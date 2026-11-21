@@ -10,13 +10,13 @@ import {
   accountObject,
   agentLimits,
   agentsOn,
-  billingOn,
   filesOn,
   filesOrigin,
   limitRate,
   previewsOn,
   registryObject,
   signups,
+  stripeOn,
   workspaceLimits,
   workspaceObject,
   workspaceOrigin,
@@ -116,7 +116,7 @@ export function capabilities(env) {
     ...(filesOn(env) ? ['files'] : []),
     ...(previewsOn(env) ? ['previews'] : []),
     ...(agentsOn(env) ? ['agents'] : []),
-    ...(billingOn(env) ? ['billing'] : [])
+    ...(stripeOn(env) ? ['billing'] : [])
   ];
 }
 
