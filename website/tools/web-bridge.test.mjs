@@ -415,8 +415,10 @@ test('every chat*, account and host method answers; anything else says it is not
   t.after(() => page.close());
   await page.ready();
   // 55 before agents in channels, plus chatAgents, chatCreateAgent, chatUpdateAgent, chatNewAgentKey, chatRemoveAgent,
-  // and chatRedactStaged, which takes an agent key out of a staged file.
-  assert.equal(CHAT_METHODS.length, 61);
+  // and chatRedactStaged, which takes an agent key out of a staged file. chatBilling and chatBillingLink among them
+  // too: the browser draws Workspace settings' Billing section.
+  assert.equal(CHAT_METHODS.length, 63);
+  assert.ok(CHAT_METHODS.includes('chatBilling') && CHAT_METHODS.includes('chatBillingLink'));
   for (const name of CHAT_METHODS) {
     const res = await page.invoke(name);
     if (name === 'chatState') {
