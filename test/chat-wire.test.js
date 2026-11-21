@@ -427,7 +427,9 @@ const METHODS = [
   'chatReact', 'chatMarkUnread', 'chatPickFiles', 'chatStage', 'chatUnstage', 'chatRetryStage', 'chatRedactStaged', 'chatStaged', 'chatFile',
   'chatRemovePreview',
   // Agents in channels (server/WORKSPACES.md "Agents").
-  'chatAgents', 'chatCreateAgent', 'chatUpdateAgent', 'chatNewAgentKey', 'chatRemoveAgent'
+  'chatAgents', 'chatCreateAgent', 'chatUpdateAgent', 'chatNewAgentKey', 'chatRemoveAgent',
+  // Billing (server/WORKSPACES.md, Billing).
+  'chatBilling', 'chatBillingLink'
 ];
 
 const zoe = vectors.mentions.find((c) => c.text.includes('Zoë') && c.bytes.length === 1);
@@ -604,8 +606,62 @@ const CALLS = {
     ]
   },
   chatNewAgentKey: { ok: [[[W, U3], [W, U3]]], bad: [[[W, 'u_x'], 'agent']] },
-  chatRemoveAgent: { ok: [[[W, U3], [W, U3]]], bad: [[[W, null], 'agent']] }
+  chatRemoveAgent: { ok: [[[W, U3], [W, U3]]], bad: [[[W, null], 'agent']] },
+  chatBilling: { ok: [[[W], [W]]], bad: [[[C], 'ws']] },
+  chatBillingLink: {
+    ok: [
+      [[W, 'checkout', 'nl'], [W, 'checkout', 'nl']],
+      [[W, 'portal'], [W, 'portal', 'auto']]
+    ],
+    bad: [[[W, 'refund', 'en'], 'kind'], [[W, 'portal', 'de'], 'locale']]
+  }
 };
+
+test('billing answers are checked before the window gets them', () => {
+  const billing = {
+    status: 'active',
+    members: 3,
+    pending: 1,
+    seats: 4,
+    periodEnd: 1795000000000,
+    cancelAtPeriodEnd: false,
+    payment: 'paid',
+    paymentAt: 1794000000000,
+    syncing: false,
+    canCheckout: false,
+    canManage: true,
+    price: { amount: 1950, currency: 'eur', interval: 'month', taxBehavior: 'inclusive' }
+  };
+  assert.deepEqual(wire.checkBilling({ billing }).billing, billing);
+  assert.equal(wire.checkBilling({ billing: { ...billing, seats: null, periodEnd: null, payment: null, paymentAt: null } }).billing.seats, null);
+  for (const bad of [
+    { ...billing, status: 'Active!' },
+    { ...billing, members: -1 },
+    { ...billing, payment: 'maybe' },
+    { ...billing, canManage: 'yes' },
+    { ...billing, price: { ...billing.price, currency: 'euro' } },
+    { ...billing, price: { ...billing.price, amount: 19.5 } },
+    { ...billing, price: undefined }
+  ]) {
+    assert.throws(() => wire.checkBilling({ billing: bad }), (err) => err instanceof ChatError && err.code === 'server');
+  }
+  assert.deepEqual(wire.checkBillingLink({ url: 'https://checkout.stripe.com/c/pay/cs_1' }), { url: 'https://checkout.stripe.com/c/pay/cs_1' });
+  for (const url of ['http://checkout.stripe.com/x', 'javascript:alert(1)', '', 5]) {
+    assert.throws(() => wire.checkBillingLink({ url }), (err) => err instanceof ChatError && err.code === 'server');
+  }
+});
+
+test('the billing error codes pick their keys', () => {
+  for (const [code, key] of [
+    ['billing_active', 'chat.errors.billingActive'],
+    ['billing_none', 'chat.errors.billingNone'],
+    ['billing_unavailable', 'chat.errors.billingUnavailable']
+  ]) {
+    const err = wire.chatError(new AccountError(code, 409, 'server words'));
+    assert.equal(err.code, code);
+    assert.equal(wire.errorKey(err.code, err), key);
+  }
+});
 
 test('every IPC method of the contract has an argument check, and nothing else does', () => {
   assert.deepEqual(Object.keys(wire.ARGS).sort(), [...METHODS].sort());

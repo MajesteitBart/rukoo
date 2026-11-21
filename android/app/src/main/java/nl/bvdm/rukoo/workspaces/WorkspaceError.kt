@@ -56,6 +56,8 @@ class WorkspaceError(
             "other_server", "not_saved", "paused", "server",
             // Agents in channels: the refusals a person's session can get (WORKSPACES.md "Agents in channels").
             "agent_limit", "agent_in_dm", "agent_not_manager", "agent_block", "agent_role", "sponsor_not_in_channel",
+            // Billing (server/WORKSPACES.md "Billing").
+            "billing_active", "billing_none", "billing_unavailable",
         )
 
         /** Answers the feed and the outbox handle themselves; none is ever shown as a call error (§3.15). */

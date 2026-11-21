@@ -98,7 +98,9 @@ class Manage {
     chatCreateAgent: (svc, ws, input) => svc.manage.createAgent(ws, input),
     chatUpdateAgent: (svc, ws, agent, input) => svc.manage.updateAgent(ws, agent, input),
     chatNewAgentKey: (svc, ws, agent) => svc.manage.newAgentKey(ws, agent),
-    chatRemoveAgent: (svc, ws, agent) => svc.manage.removeAgent(ws, agent)
+    chatRemoveAgent: (svc, ws, agent) => svc.manage.removeAgent(ws, agent),
+    chatBilling: (svc, ws) => svc.manage.billing(ws),
+    chatBillingLink: (svc, ws, kind, locale) => svc.manage.billingLink(ws, kind, locale)
   };
 
   constructor(svc) {
@@ -553,6 +555,25 @@ class Manage {
     this.svc.guard(epoch);
     this.confirm(epoch, ws);
     return true;
+  }
+
+  // ---- billing (server/WORKSPACES.md, Billing) ----
+
+  // chatBilling: the workspace's billing for an owner or admin, live (GET /billing). A server without billing answers
+  // 404 without a scope, which the window reads as no billing.
+  async billing(ws) {
+    this.row(ws);
+    if (!this.svc.capabilities().includes('billing')) throw new ChatError('not_found');
+    return wire.checkBilling(await this.svc.call(ws, 'GET', '/billing'));
+  }
+
+  // chatBillingLink: a Stripe page for an owner, Checkout ('checkout') or the customer portal ('portal'), in locale.
+  // The window opens it in the browser. Nothing is retried after a network error: Checkout hands out the page that is
+  // still open when asked again.
+  async billingLink(ws, kind, locale) {
+    this.row(ws);
+    if (!this.svc.capabilities().includes('billing')) throw new ChatError('not_found');
+    return wire.checkBillingLink(await this.svc.call(ws, 'POST', `/billing/${kind}`, { locale }));
   }
 
   // ---- channels ----
