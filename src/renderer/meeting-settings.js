@@ -163,8 +163,11 @@ export function meetingSettingsPages({ row, rerender, current }) {
     const platform = window.mail.platform;
     const status = statusOf(voice, platform);
     const canHide = platform === 'win32' || platform === 'darwin';
+    // A Mac Voice older than windows.hide leaves Rukoo out of its recordings whatever the switch says: the switch's
+    // own description says so, in the warning colour.
+    const voiceHides = platform === 'darwin' && voice && voice.alwaysHidden ? `<span class="mtset-warn">${esc(t('settings.meetings.hideOldVoice'))}</span>` : '';
     const hide = canHide
-      ? row({ title: esc(t('settings.meetings.hide')), desc: esc(hideHelp(platform)), action: 'toggle:meetingHideWindow', toggle: s.meetingHideWindow !== false })
+      ? row({ title: esc(t('settings.meetings.hide')), desc: `${esc(hideHelp(platform))}${voiceHides}`, action: 'toggle:meetingHideWindow', toggle: s.meetingHideWindow !== false })
       : `<div class="row static"><div class="text"><div class="title">${esc(t('settings.meetings.hide'))}</div><div class="desc">${esc(hideHelp(platform))}</div></div></div>`;
     const hiddenNow = voice && voice.hidden ? `<p class="settings-text">${esc(t('settings.meetings.hiddenNow'))}</p>` : '';
     // The section's heading names Voice, and so does the card's headline: the card needs no heading of its own.

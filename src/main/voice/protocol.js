@@ -149,8 +149,9 @@ function hello(m) {
   pattern(m, 'instance', INSTANCE, { nullable: true });
   int(m, 'after', 0);
   if (given(m, 'clientVersion')) str(m, 'clientVersion');
-  // Rukoo's process id, so Voice can leave its windows out of a screen recording.
+  // Rukoo's process id, so a Mac Voice can leave its windows out of a screen recording, and whether it should.
   if (given(m, 'pid')) int(m, 'pid', 1);
+  if (given(m, 'hideWindows')) bool(m, 'hideWindows');
 }
 
 // sync.settings.set's settings, and the settings in sync.settings.get's result.
@@ -270,7 +271,8 @@ const COMMAND_ARGS = {
   'media.keep': (a) => {
     pattern(a, 'meeting', MEETING_ID);
     if (given(a, 'keep')) bool(a, 'keep');
-  }
+  },
+  'windows.hide': (a) => bool(a, 'hide')
 };
 
 function command(m) {
