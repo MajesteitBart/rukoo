@@ -74,6 +74,7 @@ pub mod commands {
     pub const MEETING_DATA_SET: &str = "meeting.data.set";
     pub const MEDIA_PREFETCH: &str = "media.prefetch";
     pub const MEDIA_KEEP: &str = "media.keep";
+    pub const WINDOWS_HIDE: &str = "windows.hide";
 }
 
 /// What `media.prefetch` fetches: the only `kind` it takes.
@@ -382,10 +383,15 @@ pub struct Hello {
     pub client: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_version: Option<String>,
-    /// Rukoo's process id, when it sent one: the process that owns its windows. Voice uses it
-    /// to leave Rukoo out of its own screen recording.
+    /// Rukoo's process id, when it sent one: the process that owns its windows. Voice on macOS
+    /// uses it to leave Rukoo out of its own screen recording, or to keep it in.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pid: Option<u64>,
+    /// Whether Rukoo wants its windows left out of Voice's screen recording: `Some(false)` when
+    /// the user turned hiding off in Rukoo's Settings. Left out, as an older Rukoo does, it
+    /// counts as `true`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub hide_windows: Option<bool>,
     /// The instance Rukoo last saw, or `None` on its first connection.
     pub instance: Option<String>,
     /// The last sequence number Rukoo saw, or 0.
@@ -401,6 +407,7 @@ impl fmt::Debug for Hello {
             .field("client", &self.client)
             .field("client_version", &self.client_version)
             .field("pid", &self.pid)
+            .field("hide_windows", &self.hide_windows)
             .field("instance", &self.instance)
             .field("after", &self.after)
             .finish()
@@ -800,6 +807,11 @@ pub enum CommandBody {
         meeting: MeetingId,
         keep: Option<bool>,
     },
+    /// Changes `hideWindows` of this connection's `hello`: whether Voice leaves the windows of
+    /// Rukoo's `pid` out of its screen recording.
+    WindowsHide {
+        hide: bool,
+    },
     /// A command this version doesn't know. Voice answers `unknown_command`.
     Unknown {
         command: String,
@@ -838,6 +850,7 @@ impl CommandBody {
             CommandBody::MeetingDataSet { .. } => commands::MEETING_DATA_SET,
             CommandBody::MediaPrefetch { .. } => commands::MEDIA_PREFETCH,
             CommandBody::MediaKeep { .. } => commands::MEDIA_KEEP,
+            CommandBody::WindowsHide { .. } => commands::WINDOWS_HIDE,
             CommandBody::Unknown { command, .. } => command,
         }
     }
@@ -954,6 +967,9 @@ impl CommandBody {
                 if let Some(keep) = keep {
                     args.insert("keep".into(), (*keep).into());
                 }
+            }
+            CommandBody::WindowsHide { hide } => {
+                args.insert("hide".into(), (*hide).into());
             }
             CommandBody::Unknown { args: unknown, .. } => return Value::Object(unknown.clone()),
         }
@@ -1444,6 +1460,7 @@ mod tests {
             client: "rukoo".into(),
             client_version: None,
             pid: Some(4821),
+            hide_windows: Some(false),
             instance: None,
             after: 0,
         };
