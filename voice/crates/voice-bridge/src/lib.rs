@@ -26,7 +26,9 @@ use serde_json::Value;
 
 pub use discovery::Discovery;
 pub use log::{EventLog, LogError, Stored, DB_FILE};
-pub use server::{BridgeServer, Client, Clients, Handle, Options, Refused, RukooWindows};
+pub use server::{
+    BridgeServer, Client, Clients, Handle, Options, Refused, RukooWindows, COMMAND_BACKLOG,
+};
 pub use voice_protocol::{
     retry_reasons, split_reasons, sync_reasons, ErrorCode, MediaKind, MediaOpenArgs,
     MeetingSummary, SplitResult, SplitStage, StartArgs, Status, StatusDiarization, SyncSettings,
