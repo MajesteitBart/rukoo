@@ -14,6 +14,8 @@ const VOICE_MESSAGE_MAX = 8 * 1024 * 1024;
 const RUKOO_MESSAGE_MAX = 1024 * 1024;
 const DISCOVERY_MAX = 4096;
 const CONTEXT_MAX = 16 * 1024;
+// The most pids rukooWindows.shown in a status lists.
+const WINDOWS_PIDS_MAX = 64;
 const TITLE_MAX = 200;
 // A mark's label, like a title. PROTOCOL.md leaves it open; the shared vectors settle it.
 const LABEL_MAX = 200;
@@ -125,6 +127,13 @@ function status(o) {
   if (given(o, 'screenDefault')) oneOf(o, 'screenDefault', SCREENS);
   // The speaker labelling Voice uses now. An older Voice leaves it out; null counts as left out.
   if (given(o, 'diarization')) diarization(o);
+  // From a Mac Voice: which Rukoo the screen recording keeps in, as its screen process confirmed, and whether it can.
+  if (given(o, 'rukooWindows')) {
+    const w = o.rukooWindows;
+    check(isObj(w), 'rukooWindows');
+    check(Array.isArray(w.shown) && w.shown.length <= WINDOWS_PIDS_MAX && w.shown.every((pid) => Number.isInteger(pid) && pid >= 1), 'shown');
+    bool(w, 'canShow');
+  }
 }
 
 // status.diarization as Rukoo keeps it: {provider, model, ready}, or null when Voice didn't say or said something
