@@ -17,14 +17,16 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use voice_core::cleanup::{self, CleanupConfig};
 use voice_core::config::{
-    provider_form_problem, Config, Consent, ConsentMode, DIARIZATION_PROVIDERS, LANGUAGES,
+    provider_form_problem, Config, Consent, ConsentMode, DEFAULT_AUDIO_MODEL,
+    DEFAULT_REWRITE_MODEL, DIARIZATION_PROVIDERS, LANGUAGES,
 };
 use voice_core::consent::ConsentState;
 use voice_core::local::{self, LocalState, Location, ModelErrorKind, ModelSpec, Stage};
 use voice_core::providers::stream::{has_built_in_diarization, REALTIME_MODEL_PREFIX};
 use voice_core::providers::{
-    endpoint_host, normalize_provider, provider_endpoints, Activity, ProviderConfig, Purpose,
-    AUDIO_PROVIDER_IDS, MODELS_TIMEOUT, ORUKEET_MODEL_ID, REWRITE_PROVIDER_IDS,
+    endpoint_host, normalize_provider, provider_endpoints, shares_key, Activity, ProviderConfig,
+    Purpose, AUDIO_PROVIDER_IDS, MODELS_TIMEOUT, ORUKEET_MODEL_ID, REWRITE_PROVIDER_IDS,
+    SHARED_KEY_PROVIDER_IDS,
 };
 use voice_core::speakers::pyannote::{
     normalize_endpoint, PyannoteConfig, DEFAULT_PYANNOTE_ENDPOINT, DEFAULT_PYANNOTE_MODEL,
@@ -113,9 +115,16 @@ impl SettingsRuntime {
         }
     }
 
-    /// The page Settings opens at, once: the import after the first start.
+    /// The page Settings opens at, once: the import after the first start, or API keys after a
+    /// dictation that had no key.
     pub fn take_start_page(&self) -> Option<String> {
         lock(&self.start_page).take()
+    }
+
+    /// Settings opens at `page` the next time it opens without one of its own, unless a page is
+    /// already waiting, such as the import after the first start.
+    pub fn open_next_at(&self, page: &str) {
+        lock(&self.start_page).get_or_insert_with(|| page.to_string());
     }
 
     /// The next state reads folder sizes and Ownkey's files again.
@@ -250,8 +259,10 @@ fn slow(core: &Core) -> Slow {
 }
 
 /// voice-core's registry in Ownkey's order (ownkey-providers.md 2). An audio provider with a
-/// realtime model names its prefix in `streamingPrefix`: such a model streams meetings. The
-/// speaker diarization providers follow, Nemotron first.
+/// realtime model names its prefix in `streamingPrefix`: such a model streams meetings.
+/// `defaultModel` is the model a form fills in when the user picks the provider, where Voice
+/// ships one: Mistral's, which are Voice's own defaults. The speaker diarization providers follow,
+/// Nemotron first. `keys` lists the providers whose key is entered once, in Settings > API keys.
 pub fn providers() -> Value {
     let audio: Vec<Value> = AUDIO_PROVIDER_IDS
         .iter()
@@ -260,12 +271,19 @@ pub fn providers() -> Value {
                 "id": id,
                 "endpoints": provider_endpoints(id, Activity::Audio),
                 "streamingPrefix": (*id == "mistral").then_some(REALTIME_MODEL_PREFIX),
+                "defaultModel": (*id == "mistral").then_some(DEFAULT_AUDIO_MODEL),
             })
         })
         .collect();
     let rewrite: Vec<Value> = REWRITE_PROVIDER_IDS
         .iter()
-        .map(|id| json!({ "id": id, "endpoints": provider_endpoints(id, Activity::Rewrite) }))
+        .map(|id| {
+            json!({
+                "id": id,
+                "endpoints": provider_endpoints(id, Activity::Rewrite),
+                "defaultModel": (*id == "mistral").then_some(DEFAULT_REWRITE_MODEL),
+            })
+        })
         .collect();
     let diarization = json!([
         { "id": diarization::NEMOTRON, "local": true, "endpoint": "", "models": [], "defaultModel": "", "liveModel": null },
@@ -274,7 +292,7 @@ pub fn providers() -> Value {
             "models": PYANNOTE_MODELS, "defaultModel": DEFAULT_PYANNOTE_MODEL, "liveModel": PYANNOTE_LIVE_MODEL,
         },
     ]);
-    json!({ "audio": audio, "rewrite": rewrite, "diarization": diarization })
+    json!({ "audio": audio, "rewrite": rewrite, "diarization": diarization, "keys": SHARED_KEY_PROVIDER_IDS })
 }
 
 /// Settings > Speaker labels: who labels new meetings, whether they can, what each meeting that
@@ -530,19 +548,29 @@ pub fn save_provider(core: &Arc<Core>, save: Value) -> Result<(), ApiError> {
     // The form's fields only, so they go onto whatever Settings hold when it is saved: a change
     // saved meanwhile, for instance while Orukeet loads, stays.
     let apply = |cfg: &mut Config| {
-        // A key is never carried to another provider: `null` keeps it only for the same one.
-        let keep = |saved_provider: &str, saved_key: &str| match &api_key {
-            None if saved_provider == provider => saved_key.to_string(),
-            None => String::new(),
-            Some(key) => key.clone(),
+        let same = cfg.provider_of(purpose) == provider;
+        // A key is never carried to another provider. A provider in Settings > API keys brings
+        // its own key, and a feature that keeps its provider keeps the key it sends, an own key
+        // from before included. A custom server's key belongs to the form: `null` keeps it only
+        // for the same provider.
+        let key = if local {
+            String::new()
+        } else if shares_key(&provider) {
+            if same {
+                cfg.key_of(purpose).to_string()
+            } else {
+                cfg.key_for(&provider)
+            }
+        } else {
+            match &api_key {
+                None if same => cfg.key_of(purpose).to_string(),
+                None => String::new(),
+                Some(key) => key.clone(),
+            }
         };
         match purpose {
             Purpose::Dictation => {
-                cfg.audio_api_key = if local {
-                    String::new()
-                } else {
-                    keep(&cfg.audio_provider, &cfg.audio_api_key)
-                };
+                cfg.audio_api_key = key;
                 cfg.audio_provider = provider.clone();
                 cfg.audio_endpoint = endpoint.clone();
                 cfg.audio_model = model.clone();
@@ -552,17 +580,13 @@ pub fn save_provider(core: &Arc<Core>, save: Value) -> Result<(), ApiError> {
                 }
             }
             Purpose::Rewrite => {
-                cfg.rewrite_api_key = keep(&cfg.rewrite_provider, &cfg.rewrite_api_key);
+                cfg.rewrite_api_key = key;
                 cfg.rewrite_provider = provider.clone();
                 cfg.rewrite_endpoint = endpoint.clone();
                 cfg.rewrite_model = model.clone();
             }
             Purpose::Meetings => {
-                cfg.meetings_audio_api_key = if local {
-                    String::new()
-                } else {
-                    keep(&cfg.meetings_audio_provider, &cfg.meetings_audio_api_key)
-                };
+                cfg.meetings_audio_api_key = key;
                 cfg.meetings_audio_provider = provider.clone();
                 cfg.meetings_audio_endpoint = endpoint.clone();
                 cfg.meetings_audio_model = model.clone();
@@ -572,6 +596,14 @@ pub fn save_provider(core: &Arc<Core>, save: Value) -> Result<(), ApiError> {
                     cfg.grant_meeting_consent();
                 }
             }
+        }
+        // A key typed for a provider in Settings > API keys is that provider's key, for every
+        // feature that uses it, as settings_save_key saves it.
+        if let Some(typed) = api_key
+            .as_deref()
+            .filter(|key| !key.is_empty() && shares_key(&provider))
+        {
+            cfg.set_shared_key(&provider, typed);
         }
     };
     // A broken model never becomes active: Orukeet loads and is checked before the save. That can
@@ -720,6 +752,39 @@ impl DiarizationSave {
     }
 }
 
+/// The longest API key Voice keeps.
+const KEY_MAX_CHARS: usize = 1024;
+
+/// Saves a provider's key in Settings > API keys: every feature that uses the provider sends it
+/// from now on (API.md, `settings_save_key`).
+pub fn save_key(core: &Arc<Core>, provider: &str, key: String) -> Result<(), ApiError> {
+    let provider = normalize_provider(provider, "");
+    if !shares_key(&provider) {
+        return Err(invalid(format!(
+            "{provider:?} has no key in API keys; a custom server's key is saved with its form."
+        )));
+    }
+    let key = key.trim();
+    if key.is_empty() || key.chars().count() > KEY_MAX_CHARS {
+        return Err(invalid(format!(
+            "The key is 1 to {KEY_MAX_CHARS} characters."
+        )));
+    }
+    // It goes into an HTTP header, which can't hold a line break.
+    if key.chars().any(char::is_control) {
+        return Err(invalid("The key is one line of text."));
+    }
+    core.commit(|cfg| {
+        cfg.set_shared_key(&provider, key);
+        Ok(())
+    })
+}
+
+/// `sync` removes the bucket's secret, and `diarization` pyannoteAI's key, which the speaker
+/// diarization form keeps for itself. A provider id in `providers.keys` removes that provider's
+/// key for every feature. A feature (`transcription`, `rewriting`, `meetings`) drops the key it
+/// sends: a custom server's key goes, and a feature that kept its own key from before sends the
+/// key in Settings > API keys from now on.
 pub fn remove_key(core: &Arc<Core>, target: &str) -> Result<(), ApiError> {
     if target == "sync" {
         return change_secret(core, |sync| {
@@ -728,13 +793,16 @@ pub fn remove_key(core: &Arc<Core>, target: &str) -> Result<(), ApiError> {
     }
     core.commit(|cfg| {
         match target {
-            "transcription" => cfg.audio_api_key.clear(),
-            "rewriting" => cfg.rewrite_api_key.clear(),
-            "meetings" => cfg.meetings_audio_api_key.clear(),
+            "transcription" => cfg.drop_own_key(Purpose::Dictation),
+            "rewriting" => cfg.drop_own_key(Purpose::Rewrite),
+            "meetings" => cfg.drop_own_key(Purpose::Meetings),
             "diarization" => cfg.meetings_diarization_api_key.clear(),
+            provider if shares_key(provider) => {
+                cfg.set_shared_key(provider, "");
+            }
             _ => {
                 return Err(invalid(
-                    "target is transcription, rewriting, meetings, diarization or sync.",
+                    "target is transcription, rewriting, meetings, diarization, sync or a provider in providers.keys.",
                 ))
             }
         }
@@ -1341,25 +1409,10 @@ pub fn list_models(core: &Arc<Core>, request: Value) -> Result<Vec<String>, ApiE
     };
     let target = text("target");
     let cfg = core.config();
-    let (activity, purpose, saved_provider, saved_key) = match target.as_str() {
-        "transcription" => (
-            Activity::Audio,
-            Purpose::Dictation,
-            &cfg.audio_provider,
-            &cfg.audio_api_key,
-        ),
-        "meetings" => (
-            Activity::Audio,
-            Purpose::Meetings,
-            &cfg.meetings_audio_provider,
-            &cfg.meetings_audio_api_key,
-        ),
-        "rewriting" => (
-            Activity::Rewrite,
-            Purpose::Rewrite,
-            &cfg.rewrite_provider,
-            &cfg.rewrite_api_key,
-        ),
+    let (activity, purpose) = match target.as_str() {
+        "transcription" => (Activity::Audio, Purpose::Dictation),
+        "meetings" => (Activity::Audio, Purpose::Meetings),
+        "rewriting" => (Activity::Rewrite, Purpose::Rewrite),
         _ => return Err(invalid("target is transcription, rewriting or meetings.")),
     };
     let provider = normalize_provider(&text("provider"), "");
@@ -1370,10 +1423,12 @@ pub fn list_models(core: &Arc<Core>, request: Value) -> Result<Vec<String>, ApiE
     if endpoint.is_empty() {
         return Err(ApiError::new("config", "Choose an endpoint first."));
     }
+    // `null`: the key the form's feature sends for its saved provider, else the key in
+    // Settings > API keys for another provider that has one.
     let api_key = match &request["apiKey"] {
         Value::String(key) => key.trim().to_string(),
-        _ if *saved_provider == provider => saved_key.clone(),
-        _ => String::new(),
+        _ if cfg.provider_of(purpose) == provider => cfg.key_of(purpose).to_string(),
+        _ => cfg.key_for(&provider),
     };
     let provider_cfg = ProviderConfig {
         provider,
