@@ -471,6 +471,7 @@ impl MeetingControl for FakeControl {
             dictating: false,
             screen_default: None,
             diarization: self.diarization.lock().unwrap().clone(),
+            rukoo_windows: None,
         }
     }
 }

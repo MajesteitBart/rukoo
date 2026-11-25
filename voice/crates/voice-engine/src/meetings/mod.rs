@@ -87,9 +87,15 @@ pub struct Meetings {
     replacing: Mutex<std::collections::HashSet<String>>,
 }
 
-/// What the last `status` event said: recording, dictating, the screen default, and the
-/// post-meeting diarizer.
-type Published = (Option<String>, bool, ScreenMode, Option<StatusDiarization>);
+/// What the last `status` event said: recording, dictating, the screen default, the
+/// post-meeting diarizer, and on macOS which Rukoo the screen recording keeps in.
+type Published = (
+    Option<String>,
+    bool,
+    ScreenMode,
+    Option<StatusDiarization>,
+    Option<voice_protocol::RukooWindowsReport>,
+);
 
 impl Meetings {
     pub fn new(
@@ -543,17 +549,22 @@ impl Meetings {
         let dictating = self.dictating();
         let screen = self.controller.screen_default();
         let diarization = self.control.as_ref().and_then(|c| c.diarization());
+        // On macOS, which Rukoo the screen recording keeps in.
+        let windows = self.screen.rukoo_windows();
         let mut published = self
             .published
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let now = (recording, dictating, screen, diarization);
+        let now = (recording, dictating, screen, diarization, windows);
         if published.as_ref() == Some(&now) {
             return;
         }
         let mut data = json!({"recording": now.0, "dictating": dictating, "screenDefault": screen});
         if let Some(diarization) = &now.3 {
             data["diarization"] = json!(diarization);
+        }
+        if let Some(windows) = &now.4 {
+            data["rukooWindows"] = json!(windows);
         }
         if log
             .append(voice_protocol::events::STATUS, None, data)

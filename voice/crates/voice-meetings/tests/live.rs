@@ -131,6 +131,7 @@ impl MeetingControl for LibraryControl {
             dictating: false,
             screen_default: None,
             diarization: None,
+            rukoo_windows: None,
         }
     }
 }

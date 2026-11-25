@@ -1030,6 +1030,7 @@ impl MeetingControl for ScriptedVoice {
             dictating: false,
             screen_default: Some(ScreenMode::Off),
             diarization: self.diarization.lock().unwrap().clone(),
+            rukoo_windows: None,
         }
     }
 }

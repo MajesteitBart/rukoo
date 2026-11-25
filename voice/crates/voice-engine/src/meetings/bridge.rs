@@ -262,6 +262,7 @@ impl Control {
             dictating: self.dictating.load(Ordering::SeqCst),
             screen_default: Some(self.controller.screen_default()),
             diarization: self.diarization(),
+            rukoo_windows: self.screen.rukoo_windows(),
         }
     }
 

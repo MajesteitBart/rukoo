@@ -446,6 +446,14 @@ pub struct Status {
     /// takes it that `speakers.diarize` isn't there and uses `speakers.split`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub diarization: Option<StatusDiarization>,
+    /// What the screen recording does with Rukoo's windows, from a Mac Voice that knows
+    /// `windows.hide`. Voice elsewhere, and an older one, leaves it out.
+    #[serde(
+        rename = "rukooWindows",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub rukoo_windows: Option<RukooWindowsReport>,
 }
 
 /// `diarization` in a status: the diarizer that Rukoo's buttons to identify the speakers of a
@@ -461,6 +469,27 @@ pub struct StatusDiarization {
     /// It can run now: Nemotron runs on this computer, or pyannoteAI has an API key, settings
     /// Voice can use and the user's agreement to upload a meeting's audio.
     pub ready: bool,
+}
+
+/// `rukooWindows` in a status: the Rukoo processes whose windows the screen recording keeps in
+/// now, as its screen process confirmed, and whether it can keep one in at all.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RukooWindowsReport {
+    /// Sorted pids; empty while nothing records the screen or every Rukoo is left out.
+    pub shown: Vec<u32>,
+    /// False while the screen process that records can't keep a Rukoo in: one an older Voice
+    /// started, reattached after Voice started again, which leaves Rukoo out until it ends.
+    pub can_show: bool,
+}
+
+impl Default for RukooWindowsReport {
+    fn default() -> RukooWindowsReport {
+        RukooWindowsReport {
+            shown: Vec::new(),
+            can_show: true,
+        }
+    }
 }
 
 /// The message Voice sends before it closes a connection it refuses.
