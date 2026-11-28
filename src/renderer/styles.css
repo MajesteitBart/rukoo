@@ -14032,8 +14032,25 @@ button.ch-replies .ch-replies-n {
 .ch-form .field-help {
   color: var(--text-2);
 }
+/* The host note leads with who can read the workspace, in ink, and puts who hosts it and for how long in a smaller
+   line under it (RUK-312). --text-3 on the note's --chip falls under 4.5:1 in dark, so the quiet line keeps --text-2. */
 .ch-host {
+  display: grid;
+  gap: 6px;
   font-size: 12.5px;
+}
+.ch-host p {
+  margin: 0;
+  text-wrap: pretty;
+}
+.ch-host-lead {
+  color: var(--text);
+}
+.ch-host-reads {
+  font-weight: 500;
+}
+.ch-host-meta {
+  font-size: 12px;
 }
 .ch-join-preview p {
   margin: 0 0 4px;
@@ -14965,6 +14982,7 @@ button.ch-replies .ch-replies-n {
   overflow-wrap: anywhere;
 }
 .ch-set-why {
+  min-width: 0;
   font-size: 12.5px;
   color: var(--text-2);
   text-wrap: pretty;
@@ -14975,14 +14993,49 @@ button.ch-replies .ch-replies-n {
 .ch-set .ch-people {
   max-height: 200px;
 }
+/* Leave and Delete in a column, each with why it can't be done yet beside it, the reasons lined up (RUK-312). */
 .ch-set-leave {
+  grid-template-columns: max-content minmax(0, 1fr);
+  align-items: center;
+  column-gap: 12px;
   justify-items: start;
+}
+.ch-set-leave > .ch-set-row {
+  display: contents;
+}
+.ch-set-leave .ch-danger-btn {
+  grid-column: 1;
+}
+.ch-set-leave .ch-set-why {
+  grid-column: 2;
 }
 .ch-set-end {
   justify-content: flex-start;
 }
 .ch-browse-row > .btn {
   flex: none;
+}
+/* A channel you're in, in Browse channels: a green check and the word, no button shape. */
+.ch-joined {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 28px;
+  padding: 0 4px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.ch-joined-ic {
+  display: grid;
+  color: var(--ok);
+}
+.ch-joined-ic svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 2;
 }
 .btn.ch-danger-btn {
   background: var(--panel);
