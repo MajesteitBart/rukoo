@@ -129,7 +129,7 @@ export function bookingPages({ row, go, back, rerender, current, promptDialog })
   // The video services on this computer (videoState): the connected ones are locations a meeting type can have.
   let video = null;
   let lastView = null;
-  // After Turn on: the card with Copy link, Preview page and Add to signature.
+  // After Turn on: the card that says the page is on and offers Add to signature (doneHtml()).
   let justOn = false;
   // What the setup screen holds, kept across redraws; the type and the hours being edited.
   let setup = null;
@@ -474,16 +474,16 @@ export function bookingPages({ row, go, back, rerender, current, promptDialog })
     return n ? `${base} · ${t('settings.booking.overridesCount', { count: n })}` : base;
   };
 
+  // Right after turning the page on. The link, Copy link and Preview page are in the Your link card under it, so this
+  // only points there and offers the signature.
   function doneHtml() {
     const s = (app && app.settings) || {};
     const added = s.bookingFooter;
     return `<div class="card booking-done" role="status">
         <div class="booking-done-text"><div class="booking-done-title">${icons.check}<span>${esc(t('settings.booking.doneTitle'))}</span></div>
-          <div class="booking-url">${esc(state.url)}</div></div>
+          <div class="booking-done-line">${esc(t(added ? 'settings.booking.doneTextSigned' : 'settings.booking.doneText'))}</div></div>
         <div class="booking-done-actions">
-          <button class="btn sm secondary" data-a="booking-copy">${icons.link}${esc(t('settings.booking.copyLink'))}</button>
-          <button class="btn sm secondary" data-a="booking-preview">${icons.popOut}${esc(t('settings.booking.preview'))}</button>
-          ${added ? `<span class="booking-added">${icons.check}${esc(t('settings.booking.inSignature'))}</span>` : `<button class="btn sm primary" data-a="booking-signature">${esc(t('settings.booking.addToSignature'))}</button>`}
+          ${added ? `<span class="booking-added">${icons.check}${esc(t('settings.booking.inSignature'))}</span>` : `<button class="btn sm secondary" data-a="booking-signature">${esc(t('settings.booking.addToSignature'))}</button>`}
         </div>
       </div>`;
   }

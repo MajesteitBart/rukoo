@@ -65,10 +65,12 @@ test('calendar list and settings: no fetch for the view, choices merge per calen
   const state = await call('state');
   expect(state.settings.calendar.visible).toEqual({ [`${list[0].id}\nwork`]: false });
   const after = await call('calendarList');
-  expect(after[0].calendars.map((c) => [c.id, c.color, c.visible])).toEqual([
-    ['personal', '#112233', true],
-    ['work', after[0].color, false],
-    ['birthdays', after[0].color, true]
+  // Without a pick, the demo's calendars step through Rukoo's palette from the account's teal.
+  expect(after[0].color).toBe('#2fd6c0');
+  expect(after[0].calendars.map((c) => [c.id, c.color, c.defaultColor, c.visible])).toEqual([
+    ['personal', '#112233', '#2fd6c0', true],
+    ['work', '#4a7dff', '#4a7dff', false],
+    ['birthdays', '#ff8a3d', '#ff8a3d', true]
   ]);
   // updateSettings can't change them.
   await call('updateSettings', { calendar: { duration: 90 } });

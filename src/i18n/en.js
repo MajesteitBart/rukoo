@@ -6161,6 +6161,14 @@
     "message": "{zone} (this computer)",
     "description": "Time zone list: the zone this computer is set to, listed first; zone is an IANA name such as Europe/Amsterdam. src/renderer/calendar-shared.js (zoneOptions)"
   },
+  "calendar.free.zoneHelpHere": {
+    "message": "This computer's time zone",
+    "description": "Availability panel: line under the time zone field when it shows the zone this computer is set to; the field shows only the zone's name. src/renderer/calendar-free.js"
+  },
+  "calendar.free.zoneHelpOther": {
+    "message": "This computer is on {zone}",
+    "description": "Availability panel: line under the time zone field when another zone is chosen; zone is the IANA name of this computer's zone, such as Europe/Amsterdam. src/renderer/calendar-free.js"
+  },
   "calendar.free.checked": {
     "message": { "one": "Checked: {count} calendar", "other": "Checked: {count} calendars" },
     "description": "Availability panel: link that shows which calendars were read for busy time; count is how many. src/renderer/calendar-free.js"
@@ -6747,7 +6755,15 @@
   },
   "settings.booking.doneTitle": {
     "message": "Your booking page is on",
-    "description": "Booking page: card right after turning it on, with Copy link, Preview page and Add to signature. src/renderer/booking-settings.js"
+    "description": "Booking page: title of the card right after turning it on, above the Your link card; the card offers Add to signature. src/renderer/booking-settings.js"
+  },
+  "settings.booking.doneText": {
+    "message": "Share the link below, or put it in your signature.",
+    "description": "Booking page: line under Your booking page is on, pointing to the Your link card below it, next to the Add to signature button. src/renderer/booking-settings.js"
+  },
+  "settings.booking.doneTextSigned": {
+    "message": "Share the link below.",
+    "description": "Booking page: line under Your booking page is on once the booking link is in the signature, which the In your signature mark beside it already says; points to the Your link card below it. src/renderer/booking-settings.js"
   },
   "settings.booking.copyLink": {
     "message": "Copy link",
