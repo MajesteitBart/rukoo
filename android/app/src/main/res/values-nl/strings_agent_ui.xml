@@ -58,7 +58,7 @@
     <string name="agentui_setup_missing">%1$s is niet geïnstalleerd op die computer.</string>
     <string name="agentui_setup_unauthorized">%1$s accepteert de sleutel of het token niet.</string>
 
-    <string name="agentui_empty_title">Wat moet %1$s met deze e-mail?</string>
+    <string name="agentui_empty_title">Wat wil je dat %1$s met deze e-mail doet?</string>
     <string name="agentui_empty_title_no_email">Vraag %1$s iets over je mail</string>
     <string name="agentui_empty_body">Zoekt dingen op en schrijft het concept. Verzenden doe je zelf.</string>
     <string name="agentui_empty_body_left_out">Voeg de e-mail toe om ermee aan de slag te gaan, of begin met wat er vandaag ligt.</string>
@@ -98,7 +98,7 @@
     <string name="agentui_items_you_approved">Goedgekeurd</string>
     <string name="agentui_items_you_declined">Afgewezen</string>
 
-    <string name="agentui_draft_reply">Antwoord geschreven</string>
+    <string name="agentui_draft_reply">Antwoord klaar</string>
     <string name="agentui_draft_reply_all">Antwoord aan iedereen geschreven</string>
     <string name="agentui_draft_forward">Doorstuurbericht geschreven</string>
     <string name="agentui_draft_new">Nieuwe e-mail geschreven</string>
@@ -303,7 +303,8 @@
     <string name="agentui_tools_running_generic_vision">Bekijkt een afbeelding...</string>
     <string name="agentui_tools_running_generic_web_page">Opent een webpagina...</string>
     <string name="agentui_tools_running_generic_web_search">Zoekt op internet...</string>
-    <string name="agentui_tools_get_context">Keek mee op je scherm</string>
+    <string name="agentui_tools_get_context">Las de open e-mail</string>
+    <string name="agentui_tools_get_context_view">Bekeek wat er open staat</string>
     <string name="agentui_tools_get_draft">Bekeek het concept</string>
     <string name="agentui_tools_mail_action">Stelde een mailactie voor</string>
     <string name="agentui_tools_propose_action">Vroeg om akkoord</string>
@@ -327,7 +328,8 @@
     <string name="agentui_tools_get_meeting_media_link">Haalde een link naar geluid of scherm</string>
     <string name="agentui_tools_name_meeting_speaker">Gaf een stem in de vergadering een naam</string>
     <string name="agentui_tools_unknown">Gebruikte een tool</string>
-    <string name="agentui_tools_running_get_context">Kijkt mee op je scherm...</string>
+    <string name="agentui_tools_running_get_context">Leest de open e-mail...</string>
+    <string name="agentui_tools_running_get_context_view">Bekijkt wat er open staat...</string>
     <string name="agentui_tools_running_get_draft">Bekijkt het concept...</string>
     <string name="agentui_tools_running_mail_action">Stelt een mailactie voor...</string>
     <string name="agentui_tools_running_propose_action">Vraagt om akkoord...</string>

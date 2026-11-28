@@ -2,7 +2,7 @@
 
 Rukoo Mail has a chat panel next to the reading pane. In it you hand an email to an agent: a Hermes Agent such as Clark, Claude Code, Codex, an OpenClaw agent, or an agent of your own on Booper or another framework ([custom agents](#custom-agents)). The agent keeps its own tools, memory and integrations. Rukoo adds the chat and a small set of tools the agent uses to read your mail and change what is on your screen. It writes the reply draft, shows a plan or its sources, and asks you before anything happens.
 
-Open the panel with the sparkle button in the title bar or with `Ctrl+J`. While it is open the folders shrink to a rail, so you see the list, the email and the chat. The rail button brings the folders back, and the reading pane's expand button hides the list too, leaving the email and the chat.
+Open the panel with the agent's chip at the right of the title bar or with `Ctrl+J`. The chip shows the agent the panel is on, by its initial and name. While an agent works on an answer, a ring turns around the initial and the seconds count up after the name. With the panel closed, a blue dot after the name says an answer came in that you haven't seen, and an orange number says how many chats wait for your approval, as the Chat and Calendar tabs show theirs. In a narrow window the chip folds to the initial, with the dot or number on its corner. While Rukoo Voice records a meeting, the meeting's clock sits in the same strip, before the chip. While it is open the folders shrink to a rail, so you see the list, the email and the chat. The rail button brings the folders back, and the reading pane's expand button hides the list too, leaving the email and the chat.
 
 ![The chat panel next to a reply that Clark drafted](screenshots/dark/11-agent-reply.png)
 
@@ -68,6 +68,8 @@ The paperclip before the email chip opens a file dialog. You can also drop files
 
 Your next message takes the chips along, also a quick action or a skill. A message can be just attachments, without text. The chips show above your message in the chat. A message takes up to 10 files and 10 emails.
 
+New chat starts a message of its own, so the chips of the one you were writing don't come along. A line above the input says how many it left out, with Put back to attach them again. Files that were still being added land there too. Rukoo keeps the files until your next message goes or New chat leaves out others; then it lets go of them.
+
 An email you attached can move after you send it, for example when you archive it. Your message keeps the email's Message-ID and account, so Rukoo finds it again, as it does the chat's own email. The id the agent got still works with `read_message` and `read_attachment`, and a recap after a lost session names the id the email has now.
 
 Rukoo refuses programs and scripts, the same file types it never opens from an email (`.exe`, `.js`, `.ps1`, `.lnk` and the like), and files over 10 MB. A short notice says which file and why. A folder is refused too: add the files in it.
@@ -102,15 +104,15 @@ Continuing opens that chat. The chat stays about its own email. While the newer 
 
 ## Several chats at once
 
-A chat keeps working when you open another email. The bell in the panel's header lists your chats, the one with the newest message first. Each row names the chat's email, its agent and the time of that message, with what the chat is doing:
+A chat keeps working when you open another email. The bell in the panel's header lists your chats. Chats about the same email or meeting sit together under its subject, such as From "Call on Thursday", and the group with the newest message comes first. Each row is named after what you asked first, or the quick action you started it with, and shows its agent and the time of the last message, with what the chat is doing:
 
 - A spinner and "Working…" while the agent answers.
 - An orange dot and "Waiting for you" when it waits for your approval.
-- A blue dot and "Reply ready" when it answered while you were looking at another chat, or had the panel closed.
+- A blue dot and the start of its answer when it answered while you were looking at another chat, or had the panel closed. A screen reader hears "Reply ready" with it, and the row says "Reply ready" when the answer has no text.
 - A red dot and "Stopped with an error" when it stopped on an error you haven't seen.
-- Otherwise, the start of the last message.
+- Otherwise, the start of the agent's last answer.
 
-The bell shows how many chats have a reply ready or wait for you. It turns orange while one waits for you, and blue otherwise. With the panel closed, a dot on its button in the title bar says the same. The list updates while it is open.
+The bell shows how many chats have a reply ready or wait for you. It turns orange while one waits for you, and blue otherwise. With the panel closed, the agent's chip in the title bar says the same. The list updates while it is open.
 
 Pick a chat to open it together with its email. For a chat you continued from a newer email, that's the newest one. If the email has moved since, Rukoo finds it again by its Message-ID. Opening a chat marks its reply as read. A chat you stopped yourself doesn't count as news. Rukoo keeps which replies you haven't read in `conversations.json`, so they're still marked after a restart.
 
@@ -343,7 +345,7 @@ Sometimes the agent no longer has the session. By default, Claude Code deletes t
 
 | Tool | What it does |
 |---|---|
-| `get_context` | What you see: the open email, related mail in the same thread, selected emails, the draft in the composer, your accounts and folders |
+| `get_context` | What you see: the open email, related mail in the same thread, selected emails, the draft in the composer, your accounts and folders. Its row in the chat says "Read the open email", or "Looked at what's open" in a chat about no email. It reads Rukoo's data, never the screen |
 | `search_mail` | Searches the mail Rukoo has downloaded, in every account and folder |
 | `read_message` | One email in full, as text, with its Message-ID, attachments and List-Unsubscribe links |
 | `read_attachment` | An attachment: text, an image, a PDF's text with the file, or the file itself. Claude Code and Codex also get a local copy to open |
@@ -453,7 +455,7 @@ There are four kinds. The [permission level](#permission-level) decides when the
 
 The permission level decides which of Rukoo's approval cards a chat shows. Settings → Agents → Permission level sets it for every chat. The shield button beside Send shows the level of the chat on screen and sets one for that chat alone; Default follows Settings again. A chat keeps its own level after a restart. Rukoo checks the level in the app itself each time an agent calls a tool, so a change counts from the agent's next action.
 
-| | Ask (default) | Auto | Full permission |
+| | Ask first (default) | Auto | Full permission |
 |---|---|---|---|
 | Archive, move between folders, mark read or unread, star | Card | Goes ahead | Goes ahead |
 | Delete, or move into Trash | Card | Card | Goes ahead |
