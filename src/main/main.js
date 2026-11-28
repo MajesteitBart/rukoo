@@ -2299,6 +2299,9 @@ Object.assign(api, {
 });
 // ---- /voice ----
 
+// Set up email from a compose window without an account, until the main window takes it (composeSetup).
+let mailSetupWaiting = false;
+
 // Calls that act on the window that makes them.
 const windowApi = {
   // copy: the reader's context menu, for the selection in the email frame it has just focused. cut, paste and
@@ -2342,8 +2345,10 @@ const windowApi = {
       // A kept email leaves held.json in the write that lists its queued copy (the outbox's changed()), so held.json
       // never lists it twice, as itself and as queued, and a kill in between can't open it twice.
       heldSettled(sender, false);
-      const { id } = outbox.queue({ payload, restore, origin: sender === win.webContents ? 'main' : 'window', ms });
-      send('send-queued', { id, ms });
+      // until: the time the outbox sends it, which the notice counts down to, so the window's clock can't give the
+      // notice longer than the email waits.
+      const { id, until } = outbox.queue({ payload, restore, origin: sender === win.webContents ? 'main' : 'window', ms });
+      send('send-queued', { id, ms, until });
       return { queued: id, ms };
     }
     await engine.send(payload);
@@ -2362,7 +2367,8 @@ const windowApi = {
     return { window: true };
   },
   // The emails Don't quit kept waiting (askQuitWithHeldMail), whose clocks stood still until the main window's page
-  // could show their notices with Undo: they run again from now, and the answer is [{ id, ms }] for those notices.
+  // could show their notices with Undo: they run again from now, and the answer is [{ id, ms, until }] for those
+  // notices, until being the time each email now goes.
   // The page asks when told ('send-paused') and once its first state is drawn. Empty for a compose window, and when
   // nothing stands still.
   undoNotices: (sender) => (fromMainWindow(sender) ? outbox.resume(UNDO_AFTER_QUIT_MS) : []),
@@ -2410,6 +2416,24 @@ const windowApi = {
     if (answered === true) heldSettled(sender);
     const w = BrowserWindow.fromWebContents(sender);
     if (w && w !== win) w.destroy();
+  },
+  // Set up email in a compose window that has no account to write from (compose.js): the main window comes forward,
+  // also from the tray or minimized, and opens the page that adds one (app.js takeMailSetup). The request waits here
+  // until that window takes it: when told ('mail-setup') and after its first state, so a main window made anew for it,
+  // after the last one closed, opens the page too. The compose window stays open and becomes the editor once the
+  // account exists.
+  composeSetup: (sender) => {
+    if (!composeWindows.has(sender.id) || engine.accounts.length) return false;
+    mailSetupWaiting = true;
+    showWindow();
+    send('mail-setup');
+    return true;
+  },
+  // The main window takes the Set up email that composeSetup holds, once.
+  takeMailSetup: (sender) => {
+    if (!fromMainWindow(sender) || !mailSetupWaiting) return false;
+    mailSetupWaiting = false;
+    return true;
   }
 };
 

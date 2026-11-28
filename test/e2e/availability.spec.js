@@ -46,6 +46,8 @@ async function openCalendar() {
 async function openPanel() {
   await win.click('[data-cal-panel="free"]');
   await expect(panel().locator('h2')).toHaveText('Availability');
+  // Every period has its label, the composer's default first.
+  await expect(panel().locator('[data-free="range"] option')).toHaveText(['Next 7 days', 'This week', 'Next week', 'Next 14 days']);
   await panel().locator('[data-free="range"]').selectOption('days14');
   await expect(panel().locator('.free-slot').first()).toBeVisible({ timeout: 10000 });
   await expect(panel().locator('.free-days')).not.toHaveClass(/busy/);
@@ -235,6 +237,7 @@ test('the panel and Settings → Calendar are in Dutch with the rest of the app'
   await expect(win.locator('.calendar [data-ev]').first()).toBeVisible({ timeout: 10000 });
   await win.click('[data-cal-panel="free"]');
   await expect(panel().locator('h2')).toHaveText('Beschikbaarheid');
+  await expect(panel().locator('[data-free="range"] option')).toHaveText(['Komende 7 dagen', 'Deze week', 'Volgende week', 'Komende 14 dagen']);
   await expect(panel().locator('[data-free-act="checked"]')).toHaveText("Bekeken: 2 agenda's", { timeout: 10000 });
   await expect(panel().locator('[data-free-act="copy"]')).toHaveText('Kopiëren als tekst');
   await win.evaluate(() => document.querySelector('[data-action="settings"]')?.click());

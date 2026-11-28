@@ -36,6 +36,7 @@ import {
   inlineDay
 } from './calendar-shared.js';
 import { nextHalfHour } from './calendar-dates.js';
+import { rsvpHtml, rsvpStatusHtml, rsvpSending, rsvpKeys, rsvpTabStop } from './invite.js';
 
 // An event's card next to it in the grid or list, a booking request's card, the quick popover that makes an event
 // where the user clicked or dragged, the dialog with every field, and the changes themselves: save, move, delete,
@@ -137,8 +138,11 @@ const shiftDay = (wd, n) => (((wd + n) % 7) + 7) % 7;
 // The zone the event's series repeats in, for its rule: none for all-day events.
 const ruleZone = (v) => (!v.allDay && isZone(v.timeZone) ? v.timeZone : null);
 
+// The answers to an invitation keep one Tab stop between them, so the others (tabindex -1) aren't Tab's to reach.
 const focusables = (root) =>
-  [...root.querySelectorAll('button, input, select, textarea, a[href], [tabindex="0"]')].filter((x) => !x.disabled && !x.closest('[hidden], [inert]') && x.getClientRects().length);
+  [...root.querySelectorAll('button, input, select, textarea, a[href], [tabindex="0"]')].filter(
+    (x) => !x.disabled && x.tabIndex >= 0 && !x.closest('[hidden], [inert]') && x.getClientRects().length
+  );
 
 // Tab stays inside a card or the popover, as in a dialog.
 function trapTab(ev) {
@@ -258,6 +262,21 @@ function canRecord(e, now = Date.now()) {
   return Boolean(voice) && voice.status === 'connected' && !voice.recording && !e.allDay && now >= e.start - RECORD_BEFORE && now < e.end;
 }
 
+// The guests on an event's card, the first eight, each with the answer they gave.
+function guestsList(e) {
+  const guests = e.attendees || [];
+  const shown = guests.slice(0, 8);
+  const people = shown
+    .map((g) => {
+      const name = g.name || g.address;
+      const role = g.organizer ? `<span class="role">${esc(t('calendar.guests.organizer'))}</span>` : g.optional ? `<span class="role">${esc(t('calendar.guests.optional'))}</span>` : '';
+      return `<li class="${esc(g.response)}" title="${esc(`${g.address} · ${t(`calendar.response.${g.response}`)}`)}"><span class="mark" aria-label="${esc(t(`calendar.response.${g.response}`))}">${icons[RESPONSE_MARK[g.response]]}</span><span class="name">${esc(name)}</span>${role}</li>`;
+    })
+    .join('');
+  const more = guests.length > shown.length || e.moreAttendees ? `<li class="more">${esc(t('calendar.guests.more', { count: Math.max(guests.length - shown.length, 1) }))}</li>` : '';
+  return `<ul class="cal-guests">${people}${more}</ul>`;
+}
+
 function popHtml(e, booking) {
   const acc = account(e.accountId);
   const cal = calendarOf(e);
@@ -287,30 +306,24 @@ function popHtml(e, booking) {
   else if (record) rows.push(cardRow('mic', record));
   if (e.location) rows.push(cardRow('pin', /^https?:\/\//.test(e.location) ? linkify(e.location) : `<span class="sel">${esc(e.location)}</span>`));
   if (guests.length) {
-    const shown = guests.slice(0, 8);
-    const people = shown
-      .map((g) => {
-        const name = g.name || g.address;
-        const role = g.organizer ? `<span class="role">${esc(t('calendar.guests.organizer'))}</span>` : g.optional ? `<span class="role">${esc(t('calendar.guests.optional'))}</span>` : '';
-        return `<li class="${esc(g.response)}" title="${esc(`${g.address} · ${t(`calendar.response.${g.response}`)}`)}"><span class="mark" aria-label="${esc(t(`calendar.response.${g.response}`))}">${icons[RESPONSE_MARK[g.response]]}</span><span class="name">${esc(name)}</span>${role}</li>`;
-      })
-      .join('');
-    const more = guests.length > shown.length || e.moreAttendees ? `<li class="more">${esc(t('calendar.guests.more', { count: Math.max(guests.length - shown.length, 1) }))}</li>` : '';
-    rows.push(cardRow('people', `<div class="cal-guests-n">${esc(t('calendar.guests.count', { count: guests.length }))}</div><ul class="cal-guests">${people}${more}</ul>`));
+    rows.push(cardRow('people', `<div class="cal-guests-n">${esc(t('calendar.guests.count', { count: guests.length }))}</div>${guestsList(e)}`));
   } else if (e.organizer && !e.organizer.self && e.organizer.address) {
     rows.push(cardRow('person', esc(t('calendar.guests.organizedBy', { name: e.organizer.name || e.organizer.address }))));
   }
   if (e.description) rows.push(cardRow('notes', `<div class="cal-desc">${linkify(e.description)}</div>`));
   rows.push(cardRow('calendar', `<span class="cal-dot" style="--c:${eventColor(e)}"></span>${esc(cal ? cal.name : '')}<span class="cal-acc">${esc(acc ? acc.email : '')}</span>`));
-  const rsvp = e.canRespond
-    ? `<div class="cal-rsvp"><span>${esc(t('calendar.rsvp.question'))}</span><div class="filters" role="group" aria-label="${esc(t('calendar.rsvp.question'))}">${RESPONSES.map(
-        (r) => `<button class="filter ${e.response === r ? 'active' : ''}" data-rsvp="${r}" aria-pressed="${e.response === r}">${esc(t(`calendar.rsvp.${r}`))}</button>`
-      ).join('')}</div></div>`
-    : '';
   return `<div class="cal-pop-bar">${actions}</div>
     <div class="cal-pop-head"><span class="cal-swatch" style="--c:${eventColor(e)}"></span><div><h2 id="cal-pop-title" class="sel">${esc(titleOf(e))}</h2>
       <div class="cal-pop-when">${esc(whenText(e))}</div></div></div>
-    ${rows.join('')}${rsvp}`;
+    ${rows.join('')}${rsvpBlock(e)}`;
+}
+
+// The answers to an invitation, as the invitation's card in the reader has them (invite.js), and once there is an
+// answer its status pill with the line that says the calendar told the organizer.
+function rsvpBlock(e) {
+  if (!e.canRespond) return '';
+  const status = RESPONSES.includes(e.response) ? rsvpStatusHtml(e.response, t('invite.card.viaCalendar')) : '';
+  return `<div class="cal-rsvp">${rsvpHtml(e.response, 'rsvp')}${status}</div>`;
 }
 
 function popEl() {
@@ -328,6 +341,7 @@ export function openPop(e, anchor, { focus = true } = {}) {
     pop.setAttribute('aria-labelledby', 'cal-pop-title');
     pop.addEventListener('click', popClick);
     pop.addEventListener('keydown', trapTab);
+    pop.addEventListener('keydown', rsvpKeys);
     document.body.appendChild(pop);
   }
   for (const el of $$('.calendar .open[data-ev]')) el.classList.remove('open');
@@ -335,11 +349,25 @@ export function openPop(e, anchor, { focus = true } = {}) {
   C.pop = e.id;
   // Which of the event's places on screen it was, so a redraw opens the card at the same one.
   C.popIndex = Math.max(0, $$(`.calendar [data-ev="${CSS.escape(e.id)}"]`).indexOf(anchor));
+  // The same event's card drawn again, as when the calendar is read again, keeps the answers' Tab stop where the arrow
+  // keys left it and the focus on the control that had it, so Tab and Shift+Tab go on from there.
+  const again = pop.dataset.id === e.id;
+  const had = again && pop.contains(document.activeElement) ? document.activeElement : null;
+  const stop = again ? pop.querySelector('.rsvp-seg [role="radio"][tabindex="0"]')?.dataset.rsvp : null;
   pop.dataset.id = e.id;
   const booking = knownBooking(e);
+  // A redraw after an answer keeps the focus on the answers.
+  const onAnswers = Boolean(document.activeElement?.closest?.('.cal-pop .rsvp-seg'));
   pop.innerHTML = popHtml(e, booking);
   place(pop, anchor);
-  if (focus) (pop.querySelector('[data-rsvp], [data-pop="edit"]') || pop.querySelector('[data-pop="close"]')).focus();
+  // The answer chosen, or Yes, holds the answers' Tab stop, unless the arrow keys had moved it.
+  const kept = stop ? pop.querySelector(`.rsvp-seg [data-rsvp="${CSS.escape(stop)}"]`) : null;
+  if (kept) rsvpTabStop(kept);
+  const answers = pop.querySelector('[data-rsvp][tabindex="0"]');
+  const same = had && (had.dataset.rsvp ? answers : had.dataset.pop ? pop.querySelector(`[data-pop="${CSS.escape(had.dataset.pop)}"]`) : null);
+  if (focus) (pop.querySelector('[data-rsvp][tabindex="0"], [data-pop="edit"]') || pop.querySelector('[data-pop="close"]')).focus();
+  else if (same) same.focus();
+  else if (onAnswers && answers) answers.focus();
   // A booking older than the page's own list: main may still know it, and then the card shows it.
   if (!booking && e.bookingId && bookingOn()) {
     bookingOf(e).then((b) => {
@@ -430,7 +458,11 @@ function popClick(ev) {
   if (btn.dataset.pop === 'edit') return editEvent(e);
   if (btn.dataset.pop === 'duplicate') return duplicateEvent(e);
   if (btn.dataset.pop === 'delete') return removeEvent(e);
-  if (btn.dataset.rsvp) return respond(e, btn.dataset.rsvp);
+  // The answer clicked has the focus, so it takes the Tab stop too: where a cancelled series question hands the focus
+  // back, Tab still goes round the card. An answer that is still on its way keeps the others waiting until the card is
+  // drawn again (rsvpSending).
+  if (btn.dataset.rsvp) rsvpTabStop(btn);
+  if (btn.dataset.rsvp && btn.getAttribute('aria-disabled') !== 'true') return respond(e, btn.dataset.rsvp);
 }
 
 document.addEventListener('mousedown', (ev) => {
@@ -2356,19 +2388,52 @@ async function cancelBooking(e, b) {
   });
 }
 
+// An answer on its way; the answers take no click until it has gone.
+let answering = false;
+
+// Draws the answers and the guests on the open card of e again from e, which also ends the answers' wait
+// (rsvpSending), so the pill and the user's own row in the guests agree. The focus stays on the answers when they had it.
+function redrawRsvp(pop, e) {
+  const box = C.pop === e.id && pop && pop.isConnected ? pop.querySelector('.cal-rsvp') : null;
+  if (!box) return;
+  const had = box.contains(document.activeElement);
+  const guests = pop.querySelector('.cal-guests');
+  if (guests) guests.outerHTML = guestsList(e);
+  box.outerHTML = rsvpBlock(e);
+  if (had) pop.querySelector('[data-rsvp][tabindex="0"]')?.focus();
+}
+
 async function respond(e, response) {
-  if (e.response === response) return;
-  let series = false;
-  if (e.seriesId) {
-    const choice = await seriesChoice(t('calendar.series.respondTitle'));
-    if (!choice) return;
-    series = choice === 'all';
-  }
+  if (answering || e.response === response) return;
+  answering = true;
   try {
-    await api('calendarRespond', e.id, response, { series });
-    toast(t(`calendar.rsvp.sent.${response}`));
-  } catch (err) {
-    toast(err.message, 5000);
+    let series = false;
+    if (e.seriesId) {
+      const choice = await seriesChoice(t('calendar.series.respondTitle'));
+      if (!choice) return;
+      series = choice === 'all';
+    }
+    // The card shows the answer as chosen while it goes; the reload draws it as the calendar has it.
+    const pop = C.pop === e.id ? popEl() : null;
+    if (pop) rsvpSending(pop, response);
+    try {
+      await api('calendarRespond', e.id, response, { series });
+      // Saved: the card shows the answer with its pill and line and takes clicks again now, so a reload that fails
+      // leaves a card that works. The page's copy of the event has the answer too, for the next click to compare with.
+      for (const ev of new Set([e, byId(e.id)])) {
+        if (!ev) continue;
+        ev.response = response;
+        for (const g of ev.attendees || []) if (g.self) g.response = response;
+      }
+      redrawRsvp(pop, byId(e.id) || e);
+      toast(t(`calendar.rsvp.sent.${response}`));
+    } catch (err) {
+      toast(err.message, 5000);
+      // Back to the answer the event had, in case the reload doesn't come.
+      redrawRsvp(pop, byId(e.id) || e);
+    }
+  } finally {
+    answering = false;
   }
   reload(0);
 }

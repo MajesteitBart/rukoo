@@ -51,9 +51,12 @@
   --cat-tint: 11%;
   --text: #ecedf1;
   --text-2: #a7adba;
-  --text-3: #7a808e;
-  /* Team chat's caption grey: timestamps and counts in chat pass 4.5:1 on the panel and on dialogs, mail keeps --text-3. */
-  --ch-text-3: #8a909e;
+  /* Times, counts and captions pass 4.5:1 on the panel, the window, a selected row and menus in both themes
+     (test/chat-contrast.test.js). */
+  --text-3: #9197a5;
+  /* Team chat's own caption grey from before --text-3 passed 4.5:1. It stays an alias of --text-3 for one release,
+     then it goes. */
+  --ch-text-3: var(--text-3);
   /* Team chat's message bubble, reaction chips and file cards, and the row under the pointer around them. */
   --ch-bubble: #26272e;
   --ch-row-hover: #1f2025;
@@ -108,8 +111,7 @@
   --cat-tint: 16%;
   --text: #16181d;
   --text-2: #565c69;
-  --text-3: #868b98;
-  --ch-text-3: #666b7a;
+  --text-3: #666b7a;
   --ch-bubble: #f0f1f4;
   --ch-row-hover: #fafbfc;
   --ch-overlay: rgba(10, 12, 18, 0.52);
@@ -1721,7 +1723,7 @@ body.dragging-mail .nav-item * {
   top: 0;
   z-index: 2;
   background: var(--panel);
-  font-size: 11.5px;
+  font-size: 12px;
   font-weight: 600;
   color: var(--text-3);
   padding: 12px 12px 4px 18px;
@@ -2121,6 +2123,13 @@ body.dragging-mail .nav-item * {
 .empty .btn {
   margin-top: 10px;
 }
+/* The line that names a search's text, which can be one long word. */
+.list-scroll .empty .h {
+  max-width: 320px;
+  line-height: 1.45;
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
 .list-scroll .empty .spinner {
   width: 18px;
   height: 18px;
@@ -2493,17 +2502,137 @@ body.dragging-mail .nav-item * {
 .invite-foot .spacer {
   flex: 1;
 }
-.invite-rsvp {
+/* The answers to an invitation, here and on the event's card in the calendar (.cal-rsvp): "Going?", then Yes, Maybe
+   and No in the segmented control, built as a radio group (invite.js rsvpHtml). The thumb shows once there is an
+   answer; while one goes, the other answers dim and take no click. */
+.rsvp {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
+}
+.rsvp-q {
   font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+  white-space: nowrap;
+}
+.rsvp-seg button {
   color: var(--text-2);
 }
-.invite-rsvp .filter:disabled {
-  opacity: 0.55;
+.rsvp-seg button:hover,
+.rsvp-seg button[aria-checked='true'] {
+  color: var(--text);
+}
+.rsvp-seg .seg-thumb {
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1), opacity 120ms ease;
+}
+.rsvp-seg.unanswered .seg-thumb {
+  opacity: 0;
+}
+/* Dark's cards and popovers are lighter than the surfaces the control's track was made for, so there the track is
+   recessed instead, and the answers keep their shape before one is chosen. */
+:root:not(.light) .rsvp-seg {
+  background: color-mix(in srgb, var(--bg) 70%, transparent);
+}
+.rsvp-seg[aria-busy='true'] button {
   cursor: default;
+}
+.rsvp-seg[aria-busy='true'] button[aria-checked='false'] {
+  opacity: 0.55;
+}
+@media (prefers-reduced-motion: reduce) {
+  .rsvp-seg .seg-thumb {
+    transition: none;
+  }
+}
+/* The answer once there is one, with the line that says where it went: Going green, Maybe orange, Not going grey.
+   The line keeps the pill's 22px before the answer too, so it doesn't grow when the answer comes. The pill's ink is
+   the status color a third of the way to --text: light's --ok and --warn reach 2.8:1 on their tint, the mix 4.5:1
+   (test/chat-contrast.test.js). */
+.rsvp-status {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  min-height: 22px;
+}
+.rsvp-note {
+  min-width: 0;
+  padding-top: 2px;
+}
+.rsvp-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  flex: none;
+  height: 22px;
+  padding: 0 9px 0 8px;
+  border-radius: 9999px;
+  background: var(--chip);
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.rsvp-pill::before {
+  content: '';
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+.rsvp-pill.accepted {
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: color-mix(in srgb, var(--ok) 65%, var(--text));
+}
+.rsvp-pill.tentative {
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: color-mix(in srgb, var(--warn) 65%, var(--text));
+}
+/* The footer of an .ics file's dialog (invite.js drawFooter): the card's note on the left, then Close as a ghost
+   button beside the card's action, the one filled button. Close is outlined when it stands alone, beside an
+   invitation's answers. Close and the action go under the note together in a narrow dialog. */
+.invite-dialog .buttons {
+  align-items: center;
+}
+.invite-foot-note {
+  flex: 1 1 200px;
+  min-width: 0;
+  font-size: 12.5px;
+  line-height: 18px;
+  color: var(--text-3);
+  text-wrap: pretty;
+}
+.invite-foot-btns {
+  display: flex;
+  gap: 8px;
+  margin-left: auto;
+}
+.invite-dialog .buttons button.invite-close:not(:last-child) {
+  background: none;
+  border-color: transparent;
+  color: var(--text-2);
+}
+.invite-dialog .buttons button.invite-close:not(:last-child):hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.invite-dialog .buttons button.invite-close:last-child {
+  background: var(--panel);
+  border-color: var(--border-strong);
+  color: var(--text);
+}
+.invite-dialog .buttons button.invite-close:last-child:hover {
+  background: var(--hover);
+}
+.invite-dialog .buttons .invite-act {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.invite-dialog .buttons .invite-act svg {
+  width: 15px;
+  height: 15px;
 }
 .invite-note {
   margin-top: 8px;
@@ -2512,6 +2641,9 @@ body.dragging-mail .nav-item * {
   line-height: 18px;
   color: var(--text-3);
   text-wrap: pretty;
+}
+.invite-note.rsvp-status {
+  min-height: 22px;
 }
 
 .atts {
@@ -2860,6 +2992,60 @@ body.dragging-mail .nav-item * {
 }
 .reader-empty .keys kbd {
   margin-right: 4px;
+}
+/* The open email left the rows on screen (app.js reconcileReader): the pane names it, with Show it anyway. */
+.reader-dropped .h {
+  max-width: 300px;
+  margin: 0;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+  text-wrap: pretty;
+  overflow-wrap: anywhere;
+}
+.reader-dropped .link-btn {
+  font-size: 12.5px;
+}
+/* An email open outside the rows on screen (app.js renderReader, S.outside): a quiet card over the toolbar says its
+   actions apply to it alone, with Back to results. */
+.reader-outside {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: none;
+  margin: 8px 12px 0;
+  padding: 4px 4px 4px 12px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  box-shadow: inset 0 0 0 1px var(--border);
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--text-2);
+}
+.reader-outside > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  color: var(--text-3);
+}
+.reader-outside p {
+  flex: 1;
+  min-width: 0;
+  margin: 4px 0;
+  text-wrap: pretty;
+}
+.reader-outside b {
+  font-weight: 600;
+  color: var(--text);
+}
+.reader-outside .tbtn {
+  height: 28px;
+  padding: 0 10px;
+  border-radius: 6px;
+  font-size: 12.5px;
+}
+.reader-outside .tbtn:hover {
+  background: var(--active);
 }
 .multi .stack {
   position: relative;
@@ -3266,6 +3452,16 @@ body:has(.composer .composer-bar) .toast {
 }
 .toast button:hover {
   background: rgba(255, 255, 255, 0.08);
+}
+/* The seconds left, such as Undo send's (ui.js opts.countdown): quieter than the message, with room for two digits so
+   the notice keeps its width while it counts down. */
+.toast-count {
+  color: color-mix(in srgb, currentColor 70%, transparent);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  min-width: 4ch;
+  text-align: right;
+  white-space: nowrap;
 }
 
 /* ---------- pages (settings, setup) ---------- */
@@ -6086,6 +6282,49 @@ body.compose-window {
   gap: 16px;
   justify-items: start;
 }
+/* A compose window with no account to write from (compose.js): centred like the reading pane's empty state, with
+   Close and Set up email under it. It scrolls instead of clipping at high zoom in a small window. */
+.compose-empty {
+  height: 100%;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: safe center;
+  gap: 8px;
+  padding: 24px;
+  text-align: center;
+  color: var(--text-3);
+}
+.compose-empty > svg {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  margin-bottom: 4px;
+  opacity: 0.5;
+  stroke-width: 1.3;
+}
+.compose-empty .t {
+  margin: 0;
+  font-size: 14px;
+  font-weight: 600;
+  color: var(--text);
+  text-wrap: balance;
+}
+.compose-empty .h {
+  margin: 0;
+  max-width: 320px;
+  font-size: 12.5px;
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+.compose-empty-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 12px;
+}
 .composer.drop-files::after {
   content: attr(data-drop-hint);
   position: absolute;
@@ -8148,16 +8387,21 @@ body.calendar-mode .titlebar-search {
   color: var(--text-2);
   text-wrap: pretty;
 }
+/* The answers on an invitation's card (invite.js rsvpHtml), and once there is one its pill and the line under them. */
 .cal-rsvp {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
   margin-top: 8px;
   padding-top: 12px;
   border-top: 1px solid var(--border);
-  font-size: 12.5px;
-  color: var(--text-2);
+}
+.cal-rsvp .rsvp {
+  justify-content: space-between;
+}
+.cal-rsvp .rsvp-status {
+  margin-top: 8px;
+  font-size: 12px;
+  line-height: 18px;
+  color: var(--text-3);
+  text-wrap: pretty;
 }
 
 /* Calendars in the sidebar: a box in the calendar's colour, filled while the calendar shows. */
@@ -8789,7 +9033,7 @@ button.cal-title:hover {
   height: 22px;
   display: grid;
   place-items: center;
-  font-size: 11px;
+  font-size: 12px;
   color: var(--text-3);
 }
 .cal-mini-day {
@@ -8799,7 +9043,7 @@ button.cal-title:hover {
   border-radius: 50%;
   display: grid;
   place-items: center;
-  font-size: 11.5px;
+  font-size: 12px;
   color: var(--text-2);
   font-variant-numeric: tabular-nums;
   transition: background-color 120ms ease, color 120ms ease;
@@ -12493,17 +12737,6 @@ button.mt-person:disabled {
   min-width: 0;
   position: relative;
   container: chat / inline-size;
-}
-/* Chat's surfaces draw their captions (times, counts, "Last reply") in chat's own caption grey, which passes 4.5:1;
-   the mail around them keeps --text-3. Chat's dialogs and its mention list open on the body, outside .chat, so they
-   take it too: an agent's "Made by Olga · Answers only Olga" there is 12px. */
-.chat,
-.ch-nav,
-.ch-ws-switch,
-.ch-form,
-.dialog.ch-dialog,
-.ch-suggest {
-  --text-3: var(--ch-text-3);
 }
 .shell.chat-mode .chat {
   display: flex;

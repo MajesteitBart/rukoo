@@ -102,9 +102,11 @@ export const S = {
   list: [],
   counts: null,
   selectedId: null,
-  // The message last opened while unread: the Unread filter keeps showing it until another opens, also after
-  // Back in a narrow window.
+  // The open email a quick filter keeps showing until another opens, also after Back in a narrow window, though it no
+  // longer matches: one opened while unread, which opening reads, and one whose flag the user changed under the filter
+  // for it (keepOpen), such as one unstarred under Starred. keptFlags: the flags it is kept for, 'unread' and 'starred'.
   keptId: null,
+  keptFlags: new Set(),
   checked: new Set(),
   anchorId: null,
   // The keyboard position, shown as a focus ring: where Shift+arrows grow a selection from, the email the select key
@@ -114,6 +116,17 @@ export const S = {
   // focus ring and keep it, as in Gmail.
   picking: false,
   message: null,
+  // The email the reading pane let go of when the rows on screen left it out (reconcileReader), { id, subject, known }:
+  // the empty pane names it and offers it again. outside: the open email's id when it was opened outside the rows on
+  // purpose, such as with Show it anyway, a related email or from the chat panel, or unstarred under the Starred view
+  // (setStarred); a banner says so, and it stays open.
+  dropped: null,
+  outside: null,
+  // What main was asked for the list (refreshOnce), and the open email with what main was asked when it last listed
+  // it, { id, key }: an email main stops listing for the same ask moved or was deleted, and one a new search, folder
+  // or account leaves out is named in the empty pane (reconcileReader).
+  listedFor: '',
+  held: null,
   loading: false,
   expanded: false,
   details: false,
@@ -390,12 +403,19 @@ async function refreshOnce() {
   setLanguage(data.settings.language);
   renderedLanguage = data.settings.language;
   localize();
+  // The theme goes on before anything is drawn again, so a theme and a language picked in one Settings visit redraw
+  // the mail and the editor's quote once, in the theme the page now has. A theme alone lands here after
+  // main's 'theme' event redrew with the old one. The empty reading pane redraws too: its lines are in the language.
+  const wasLight = isLight();
+  applyTheme(data.settings.theme);
+  if (languageChanged || isLight() !== wasLight) {
+    renderReader();
+    S.composer?.retheme(data);
+  }
   if (first) takeInviteFiles();
   // In the user's language, now that it is set.
   if (first) takeUndoNotices();
   if (languageChanged) {
-    if (S.message) renderReader();
-    S.composer?.retheme(data);
     agentPanel?.relocalize();
     calendar.relocalize();
     meeting.relocalize();
@@ -414,7 +434,9 @@ async function refreshOnce() {
     api('categoriesState').catch(() => S.categories),
     api('olderState', query).catch(() => ({ more: 0, server: 0 }))
   ]);
+  const key = JSON.stringify(query);
   S.list = list;
+  S.listedFor = key;
   S.counts = counts;
   S.categories = categories;
   S.olderMore = older.more;
@@ -422,16 +444,8 @@ async function refreshOnce() {
   setCategories(categories);
   setKeymap(data.settings.keymap);
   if (S.updates === undefined) S.updates = await api('updatesState').catch(() => null);
-  const ids = new Set(list.map((m) => m.id));
+  const ids = new Set(S.list.map((m) => m.id));
   for (const id of S.checked) if (!ids.has(id)) S.checked.delete(id);
-  const wasLight = isLight();
-  applyTheme(data.settings.theme);
-  // A theme picked in Settings lands here, after main's 'theme' event redrew with the old one:
-  // redraw the mail and the editor's quote in the theme the page now has.
-  if (isLight() !== wasLight && !languageChanged) {
-    if (S.message) renderReader();
-    S.composer?.retheme(data);
-  }
   // A mode turned off in Settings, here or in another window, goes at once.
   leaveHiddenMode();
   modesChanged();
@@ -439,6 +453,7 @@ async function refreshOnce() {
   // After the shell, which holds the reading pane; the newest email that opens below makes way for the editor.
   if (first) takeSendFailures();
   if (first) takeModeOff();
+  if (first) takeMailSetup();
   if (!data.accounts.length) return noMailAccount();
   renderSearch();
   renderSidebar();
@@ -538,6 +553,39 @@ function noMailAccount() {
   }
   renderSidebar();
   if (!chat.isOpen()) chat.show();
+}
+
+// Set up email in a compose window that has no account to write from (main.js composeSetup), which brought this window
+// forward or made it anew. Main holds the request until this window takes it: when told and after the first state. A
+// window made anew waits for chat's state first, which decides between the first-run page and Chat (noMailAccount).
+async function takeMailSetup() {
+  if (!S.data || !(await api('takeMailSetup').catch(() => false))) return;
+  if (!chat.known()) await chat.refreshState();
+  setUpMailFromCompose();
+}
+
+// The page that adds a mail account. A setup page that is open already stays as it is, with what was typed in it. Open
+// Settings stays too, and the page opens once it closes, so one page at a time takes Escape. In Chat without a mail
+// account the page opens over Chat, and Mail opens once the account is added.
+let mailSetupAfterSettings = false;
+function setUpMailFromCompose() {
+  if (!S.data || S.data.accounts.length || document.querySelector('.page.setup')) return;
+  if (document.querySelector('#overlays .page.settings')) {
+    if (!mailSetupAfterSettings) {
+      mailSetupAfterSettings = true;
+      document.addEventListener(
+        'rukoo:settings-closed',
+        () => {
+          mailSetupAfterSettings = false;
+          setUpMailFromCompose();
+        },
+        { once: true }
+      );
+    }
+    return;
+  }
+  if (chatOnly()) openSetup(ctx, { added: () => modeShown('mail') && setMode('mail') });
+  else noMailAccount();
 }
 
 // After a sign-up or sign-in from the setup page's team chat steps: Chat, with the Join dialog when a link came along.
@@ -709,23 +757,113 @@ function categoryRows() {
   return hidden.size ? S.list.filter((m) => !hidden.has(m.category)) : S.list;
 }
 
-// The reading pane shows an inbox email only while Inbox or the open category lists it. One that leaves the list,
-// because it moved to another category, its category left Inbox or categories came on, leaves the reading pane too.
-// The editor stays where it is.
+// The reading pane shows an email while the rows on screen hold it: the folder or category tab, narrowed by the search
+// and the quick filter. One that leaves them leaves the reading pane too, so the toolbar never acts on an email the
+// list doesn't show. When a search, the quick filter or the category tab leaves it out, the pane names it
+// and can show it anyway (dropReader). So it does when a new search, folder or account leaves it out, as after a
+// search found an older email on the server and is cleared. Only one main stops listing for the same ask moved, was
+// deleted elsewhere or saved anew as a draft, and the pane is just empty then. An email the user unstars or marks read
+// under the quick filter for it stays (keepOpen), and one unstarred under the Starred view stays under the banner
+// (setStarred), as does one whose sender leaves the VIPs under the VIP view (vipToggled). An email opened outside the
+// rows on purpose stays under its banner, which goes once the rows hold it; one main listed before goes from the pane
+// once main's copy of the mailbox no longer has it (outsideGone).
+// The email the pane named opens again when the rows hold it again, as after the search is cleared or once the
+// server's part of a search finds it; a narrow window, which shows one pane at a time, stays on the list. The editor
+// stays where it is.
 function reconcileReader() {
-  if (!S.selectedId || S.composer || !categoriesOn()) return;
-  const m = S.list.find((x) => x.id === S.selectedId);
-  if (m && !categoryRows().includes(m)) closeReader();
+  if (S.composer) return;
+  if (S.selectedId) {
+    const id = S.selectedId;
+    const listed = S.list.some((m) => m.id === id);
+    const gone = !listed && S.held && S.held.id === id && S.held.key === S.listedFor;
+    if (listed) S.held = { id, key: S.listedFor };
+    const shown = inRows(id);
+    if (S.outside !== id) {
+      if (shown) return;
+      if (gone) closeReader();
+      else dropReader();
+    } else if (shown) {
+      S.outside = null;
+      $('.reader .reader-outside')?.remove();
+    } else if (!listed && S.held && S.held.id === id) outsideGone(id);
+    return;
+  }
+  const d = S.dropped;
+  if (d && !S.checked.size && !NARROW_QUERY.matches && inRows(d.id)) openMessage(d.id, { auto: true });
 }
+
+function inRows(id) {
+  return rows().some((m) => m.id === id);
+}
+
+// An email under the banner that main listed before and lists no more, such as one unstarred under Starred, may also
+// have been moved or deleted elsewhere. Main's copy of the mailbox says whether it is still there (messageIdentity);
+// gone, the pane lets it go, as it does for an email in the rows.
+async function outsideGone(id) {
+  const ident = await api('mailIdentity', id).catch(() => undefined);
+  if (ident === null && S.selectedId === id && S.outside === id && !S.composer) closeReader();
+}
+
+// The open email leaves the reading pane, which names it instead, with Show it anyway (renderReader). An email still
+// loading, which the pane can't name yet, leaves the plain empty pane.
+function dropReader() {
+  const id = S.selectedId;
+  const known = S.message && S.message.id === id ? S.message : S.list.find((x) => x.id === id);
+  S.dropped = id && known ? { id, subject: known.subject || '', known } : null;
+  S.selectedId = null;
+  S.message = null;
+  S.outside = null;
+  S.expanded = false;
+  renderShell();
+  renderReader();
+  syncRowClasses();
+  agentViewChanged();
+}
+
+// Show it anyway: the email the reading pane let go of, under the banner that says the rows leave it out. The search,
+// quick filter and category tab stay as they are (keepView). The redraw takes the button away, so the keyboard goes to
+// the banner's Back to results.
+async function showDropped() {
+  const d = S.dropped;
+  if (!d) return;
+  clearChecks();
+  await openMessage(d.id, { known: d.known, keepView: true });
+  if (S.selectedId === d.id) ($('.reader [data-reader="back-to-results"]') || $('.reader .reader-scroll'))?.focus({ preventScroll: true });
+}
+
+// The open email a quick filter keeps showing though it no longer matches (keptId).
+const kept = (m, flag) => m.id === S.keptId && S.keptFlags.has(flag);
+
+// The open email the user unstars or marks read, from the reader, its row or a shortcut, stays under the Unread or
+// Starred filter that was on when the flag changed, until another opens (letGo). One changed under another filter
+// isn't kept, so a filter picked later leaves it out.
+function keepOpen(list, flag) {
+  const id = S.selectedId;
+  if (!id || !list.some((m) => m.id === id)) return;
+  if (S.keptId !== id) {
+    S.keptId = id;
+    S.keptFlags = new Set();
+  }
+  S.keptFlags.add(flag);
+}
+
+// The kept email starred or marked unread again matches its filter by itself, so it is kept for that flag no more: a
+// later change under another filter then leaves it out (keepOpen).
+function letKept(list, flag) {
+  if (S.keptId && list.some((m) => m.id === S.keptId)) S.keptFlags.delete(flag);
+}
+
+// A row the list holds only because it was kept: it no longer matches the quick filter.
+const keptOnly = (m) => (S.filter === 'unread' && !m.unread) || (S.filter === 'starred' && !m.starred);
 
 // The list as shown: the category tab's list narrowed by the quick filter.
 function rows() {
   const list = categoryRows();
   switch (S.filter) {
     case 'unread':
-      return list.filter((m) => m.unread || m.id === S.keptId);
+      return list.filter((m) => m.unread || kept(m, 'unread'));
     case 'starred':
-      return list.filter((m) => m.starred);
+      return list.filter((m) => m.starred || kept(m, 'starred'));
     case 'attachments':
       return list.filter((m) => m.hasAttachments);
     default:
@@ -1625,8 +1763,9 @@ function changeView() {
   S.picking = false;
   newRows.clear();
   S.autoOpen = true;
-  // A message from the previous folder would look like it belongs to this one.
-  if (S.selectedId) closeReader();
+  // A message from the previous folder would look like it belongs to this one, and so would the email the empty
+  // reading pane names; the newest email opens instead (autoOpen).
+  if (S.selectedId || S.dropped) closeReader();
   const input = $('#search');
   if (input) input.value = '';
   $('.list-scroll')?.scrollTo(0, 0);
@@ -1875,27 +2014,42 @@ function listHtml() {
     const scoped = scopedAccounts();
     const syncing = scoped.some((a) => a.syncing);
     const failed = scoped.find((a) => a.error);
+    // The title, a line under it and a way out, as text: each goes through esc() below.
+    let icon = icons.mailOpen;
     let msg = t('mailbox.empty.folder');
     let hint = '';
+    let action = '';
     // Nothing in the cache yet, while the server is searched: that answer is the one to wait for.
     if (waitingForServer()) {
       return `<div class="empty"><span class="spinner"></span><div class="h">${esc(t('mailbox.older.searching'))}</div></div>`;
     }
-    if (S.query.trim()) {
-      msg = t('mailbox.empty.search');
-      hint = S.searchScope === 'view' ? t('mailbox.empty.searchAll') : t('mailbox.empty.searchOther');
+    const query = S.query.trim();
+    // A search whose matches the quick filter hides all says so, with Show all, as without a search.
+    if (query && (S.filter === 'all' || !categoryRows().length)) {
+      // Where it searched and for what. A search of this folder can go on in all of them.
+      icon = icons.search;
+      if (S.searchScope === 'view') {
+        msg = t('mailbox.empty.searchIn', { folder: viewLabel() });
+        hint = t('mailbox.empty.searchQuery', { folder: viewLabel(), query });
+        action = `<button class="btn secondary sm" data-action="search-everywhere" data-i18n="mailbox.empty.searchAllAction">${esc(t('mailbox.empty.searchAllAction'))}</button>`;
+      } else {
+        msg = t('mailbox.empty.searchIn', { folder: searchScopeLabel().toLowerCase() });
+        hint = t('mailbox.empty.searchAnywhere', { query });
+      }
     } else if (S.filter === 'all' && categoriesOn() && categoryOf(S.category)) {
-      msg = esc(t('mailbox.categories.empty', { name: categoryOf(S.category).name }));
+      msg = t('mailbox.categories.empty', { name: categoryOf(S.category).name });
     } else if (S.filter !== 'all') {
       msg = t('mailbox.empty.filter');
-      hint = `<button class="link-btn" data-filter="all" data-i18n="mailbox.empty.showAll">${esc(t('mailbox.empty.showAll'))}</button>`;
+      action = `<button class="link-btn" data-filter="all" data-i18n="mailbox.empty.showAll">${esc(t('mailbox.empty.showAll'))}</button>`;
+    } else if (S.view === 'saved') {
+      icon = icons.saved;
+      msg = t('mailbox.empty.saved');
+      hint = t('mailbox.empty.savedHint');
     } else if (syncing) msg = t('mailbox.empty.syncing');
     const error = failed && !syncing ? `<p class="error">${esc(failed.email)}: ${esc(failed.error)}</p>` : '';
-    const searchAll =
-      S.query.trim() && S.searchScope === 'view' ? `<button class="btn secondary sm" data-action="search-everywhere" data-i18n="mailbox.empty.searchAllAction">${esc(t('mailbox.empty.searchAllAction'))}</button>` : '';
     // A failed server search says so; a filter that finds nothing can still load older mail.
-    const older = !S.query.trim() || (S.server && S.server.state === 'failed') ? olderHtml() : '';
-    return `<div class="empty">${icons.mailOpen}<div class="t">${msg}</div>${hint && !hint.startsWith('<') ? `<div class="h">${hint}</div>` : hint}${searchAll}${error}</div>${older}`;
+    const older = !query || (S.server && S.server.state === 'failed') ? olderHtml() : '';
+    return `<div class="empty">${icon}<div class="t">${esc(msg)}</div>${hint ? `<div class="h">${esc(hint)}</div>` : ''}${action}${error}</div>${older}`;
   }
   const byDate = S.data.settings.sort === 'date-desc' || S.data.settings.sort === 'date-asc';
   const opts = {
@@ -2051,14 +2205,14 @@ function revealRow(id) {
   $(`.list-scroll .item[data-id="${CSS.escape(id)}"]`)?.scrollIntoView({ block: 'nearest' });
 }
 
-// The message the Unread filter kept leaves once another opens. Its row, and a day heading it leaves empty,
+// The message a quick filter kept (keptId) leaves once another opens. Its row, and a day heading it leaves empty,
 // fold away before the list redraws without them:
 //     0ms  the row fades out where it is
 //   110ms  its height closes and the rows below move up
 //   320ms  the list redraws
 function letGo(id) {
   const m = S.list.find((x) => x.id === id);
-  if (!m || m.unread || S.filter !== 'unread') return;
+  if (!m || !keptOnly(m)) return;
   const wrap = $(`.list-scroll .item-wrap[data-id="${CSS.escape(id)}"]`);
   if (!wrap || matchMedia('(prefers-reduced-motion: reduce)').matches) return renderList();
   const els = [wrap];
@@ -2180,7 +2334,19 @@ function bindList() {
     if (btn && btn.dataset.action) return listAction(btn.dataset.action, btn);
     if (btn && btn.dataset.filter) {
       S.filter = btn.dataset.filter;
-      return renderList();
+      // Checked emails the filter hides leave the selection, so Delete and the rest act only on rows on screen.
+      const shown = new Set(rows().map((m) => m.id));
+      const hidden = [...S.checked].filter((id) => !shown.has(id));
+      for (const id of hidden) S.checked.delete(id);
+      if (hidden.length && !S.checked.size) {
+        S.picking = false;
+        S.cursorId = S.selectedId;
+      }
+      renderList();
+      // The open email follows the filter: it leaves the reading pane when the filter leaves it out, and comes back.
+      reconcileReader();
+      if (hidden.length) selectionChanged();
+      return renderReaderNav();
     }
     if (btn && btn.dataset.quick) {
       const m = byId(btn.closest('.item-wrap')?.dataset.id);
@@ -2597,8 +2763,25 @@ async function setUnread(list, unread, { quiet = false } = {}) {
   list = list.filter((m) => m.role !== 'saved');
   if (!list.length) return { done: [], error: null };
   for (const m of list) m.unread = unread;
+  if (!unread && S.filter === 'unread') keepOpen(list, 'unread');
+  else if (unread) letKept(list, 'unread');
   renderList();
   return flagMany(list, { unread }, quiet);
+}
+
+// A sender added to or taken off the VIPs (on): their emails' VIP mark follows at once, so the reader's badge and the
+// menus offer the right action before the list comes again. Taken off, their emails leave the VIP view; the open one
+// stays, under the banner that says it isn't in these results, as an email unstarred under Starred does. Added again,
+// main lists it again and the banner goes (reconcileReader).
+function vipToggled(address, on) {
+  const a = String(address || '').toLowerCase();
+  const from = (m) => String((m && m.from && m.from.address) || '').toLowerCase() === a;
+  for (const m of S.list) if (from(m)) m.vip = on;
+  const open = S.message && from(S.message) ? S.message : null;
+  if (open) open.vip = on;
+  if (!on && open && open.id === S.selectedId && S.view === 'vip' && !searchingAll()) S.outside = open.id;
+  renderList();
+  if (open) renderReader();
 }
 
 async function setStarred(list, starred) {
@@ -2608,6 +2791,12 @@ async function setStarred(list, starred) {
     m.starred = starred;
     if (S.message && S.message.id === m.id) S.message.starred = starred;
   }
+  if (!starred && S.filter === 'starred') keepOpen(list, 'starred');
+  else if (starred) letKept(list, 'starred');
+  // Main lists the open email under the Starred view no more once it is unstarred, and its row leaves with the next
+  // list. The email stays open under the banner that says it isn't in these results, so the toolbar acts on it
+  // knowingly; starred again, main lists it again and the banner goes (reconcileReader).
+  if (!starred && S.view === 'starred' && !searchingAll() && list.some((m) => m.id === S.selectedId)) S.outside = S.selectedId;
   renderList();
   if (S.message && list.some((m) => m.id === S.message.id)) renderReader();
   await flagMany(list, { starred });
@@ -2999,6 +3188,7 @@ function messageMenu(m) {
       label: m.vip ? t('mailbox.vip.remove') : t('mailbox.vip.add'),
       action: async () => {
         const on = await api('toggleVip', m.from.address);
+        vipToggled(m.from.address, on);
         toast(on ? t('mailbox.vip.addedSender', { sender: person(m.from) }) : t('mailbox.vip.removedSender', { sender: person(m.from) }));
       }
     },
@@ -3129,12 +3319,19 @@ function restoreOpts(restore) {
 
 // After Send, while the email waits in main's outbox (Settings > General > Undo send). Undo, or Ctrl+Z, takes it back;
 // a newer notice takes this one's place, and the email then goes when its time is up. "Email sent" follows from
-// main ('send-done'). undoNotice: the email whose notice shows, and its action.
+// main ('send-done'). undoNotice: the email whose notice shows, and its action. The notice counts down to until, the
+// time main's outbox sends the email (main and this page read the same system clock), and goes then, also with the
+// pointer on it, so Undo is never offered after the email left. ms, the wait main gave, stands in without until.
 let undoNotice = null;
-function offerUndoSend({ id, ms }) {
+function offerUndoSend({ id, ms, until }) {
+  const end = Number.isFinite(until) ? until : Date.now() + (Number(ms) || 0);
+  const left = end - Date.now();
+  // Heard of only after its time: the email is on its way, and 'send-done' says when it went.
+  if (left <= 0) return;
   const action = { get label() { return t('common.actions.undo'); }, run: () => undoSend(id) };
   undoNotice = { id, action };
-  toast(t('composer.undoSend.queued'), { ms: Number(ms) || undefined, action });
+  const countdown = { until: end, label: (count) => t('composer.undoSend.secondsLeft', { count }) };
+  toast(t('composer.undoSend.queued'), { ms: left, action, countdown });
 }
 
 // The emails Don't quit kept waiting (askQuitWithHeldMail in main.js). Their clocks stand still until this page asks
@@ -3215,7 +3412,9 @@ async function reopenComposer(restore, sendError = null) {
 
 // auto: shown without being asked for (the newest message on load); it stays unread. known: the message as a related
 // email under another one, for one the list doesn't have, such as a reply in Sent; it opens and is read like a row.
-export async function openMessage(id, { auto = false, known = null } = {}) {
+// keepView: the search, quick filter and category tab stay as they are, and one they leave out opens under the banner,
+// as with Show it anyway and a related email.
+export async function openMessage(id, { auto = false, known = null, keepView = false } = {}) {
   // With Mail turned off nothing opens an email in the hidden reader (Settings > General > Tabs).
   if (!auto && !modeShown('mail')) return;
   // Opening a message cancels a reply or forward that is still loading.
@@ -3226,7 +3425,7 @@ export async function openMessage(id, { auto = false, known = null } = {}) {
   const m = listed || (known && known.id === id ? known : null);
   // An inbox email the list leaves out, from a notification or the agent, opens in its own category, so its row is
   // on screen and the reading pane keeps it (reconcileReader).
-  if (listed && categoriesOn() && !categoryRows().includes(m) && categoryOf(m.category)) {
+  if (!keepView && listed && categoriesOn() && !categoryRows().includes(m) && categoryOf(m.category)) {
     S.category = m.category;
     S.filter = 'all';
     clearChecks();
@@ -3234,10 +3433,18 @@ export async function openMessage(id, { auto = false, known = null } = {}) {
     renderList();
   }
   const left = S.keptId && S.keptId !== id ? S.keptId : null;
-  if (S.keptId !== id) S.keptId = m && m.unread ? id : null;
+  if (S.keptId !== id) {
+    S.keptId = m && m.unread ? id : null;
+    S.keptFlags = new Set(S.keptId ? ['unread'] : []);
+  }
+  if (listed) S.held = { id, key: S.listedFor };
   S.selectedId = id;
   S.anchorId = id;
   S.cursorId = id;
+  // One the rows on screen leave out, such as a related email, one from the chat panel or Show it anyway, opens under
+  // a banner and stays open when the list is drawn again (reconcileReader).
+  S.dropped = null;
+  S.outside = inRows(id) ? null : id;
   S.details = false;
   S.loading = true;
   S.message = m ? { ...m, html: null, attachments: [] } : S.message;
@@ -3401,6 +3608,8 @@ function retryAfterSync() {
 export function closeReader() {
   S.selectedId = null;
   S.message = null;
+  S.dropped = null;
+  S.outside = null;
   S.expanded = false;
   renderShell();
   renderReader();
@@ -3619,6 +3828,17 @@ function renderReader() {
     return;
   }
   const m = S.message;
+  // The email the rows on screen left out (reconcileReader): the pane says which, without its actions, and can show it.
+  if (!m && S.dropped) {
+    const subject = S.dropped.subject || t('mailbox.message.noSubject');
+    el.innerHTML = `<div class="reader-empty reader-dropped">
+      ${icons.mailOpen}
+      <div class="t" data-i18n="mailbox.reader.cleared">${esc(t('mailbox.reader.cleared'))}</div>
+      <p class="h">${esc(t('mailbox.reader.clearedText', { subject }))}</p>
+      <button class="link-btn" data-reader="show-anyway" data-i18n="mailbox.reader.showAnyway">${esc(t('mailbox.reader.showAnyway'))}</button>
+    </div>`;
+    return;
+  }
   if (!m) {
     el.innerHTML = `<div class="reader-empty">
       ${icons.mailOpen}
@@ -3636,7 +3856,14 @@ function renderReader() {
       : `<iframe class="mail-frame" sandbox="allow-same-origin allow-popups allow-popups-to-escape-sandbox" data-i18n-title="reader.content.label" title="${esc(t('reader.content.label'))}"></iframe>`;
   const unsubscribe =
     m.unsubscribe && !draft ? `<button class="chip-btn" data-reader="unsubscribe" aria-busy="${busy(m.id, 'unsubscribe')}" data-i18n-title="reader.unsubscribe.tooltip" title="${esc(t('reader.unsubscribe.tooltip'))}">${busyIcon(m.id, 'unsubscribe')}<span data-i18n="reader.unsubscribe.action">${esc(t('reader.unsubscribe.action'))}</span></button>` : '';
-  el.innerHTML = `${readerBar(m)}
+  // Opened outside the rows on screen: the banner says the toolbar acts on this email alone, with the way back. Its
+  // line is a status, so a screen reader reads it when the email opens.
+  const outside =
+    S.outside === m.id
+      ? `<div class="reader-outside">${icons.info}<p role="status"><b data-i18n="mailbox.reader.outsideView">${esc(t('mailbox.reader.outsideView'))}</b> <span data-i18n="mailbox.reader.outsideViewText">${esc(t('mailbox.reader.outsideViewText'))}</span></p>
+          <button class="tbtn" data-reader="back-to-results" data-i18n="mailbox.reader.backToResults">${esc(t('mailbox.reader.backToResults'))}</button></div>`
+      : '';
+  el.innerHTML = `${outside}${readerBar(m)}
     <div class="reader-scroll" tabindex="-1">
       <article class="message">
         <header class="msg-head">
@@ -3733,6 +3960,7 @@ function personMenu(btn) {
         label: vip ? t('mailbox.vip.remove') : t('mailbox.vip.add'),
         action: async () => {
           const on = await api('toggleVip', address);
+          vipToggled(address, on);
           toast(on ? t('mailbox.vip.added') : t('mailbox.vip.removed'));
         }
       }
@@ -3746,13 +3974,15 @@ function bindReader() {
     const btn = e.target.closest('button');
     if (!btn) return;
     if (btn.dataset.bulk) return bulkAction(btn.dataset.bulk, btn);
+    if (btn.dataset.reader === 'show-anyway') return showDropped();
     const m = S.message;
     if (!m) return;
     if (btn.dataset.related) {
       const known = S.related && S.related.id === m.id ? S.related.list.find((r) => r.id === btn.dataset.related) : null;
-      // Like a click on a row: a checked email would otherwise stay the target of Delete and the other actions.
+      // Like a click on a row: a checked email would otherwise stay the target of Delete and the other actions. The
+      // results on screen stay; one they leave out opens under the banner.
       clearChecks();
-      return openMessage(btn.dataset.related, { known });
+      return openMessage(btn.dataset.related, { known, keepView: true });
     }
     const item = byId(m.id) || m;
     if (btn.dataset.person !== undefined) return personMenu(btn);
@@ -3773,6 +4003,11 @@ function bindReader() {
     switch (btn.dataset.reader) {
       case 'back':
         return closeReader();
+      // The banner over an email the rows leave out: the pane names it again, and the keyboard goes to the list.
+      case 'back-to-results':
+        dropReader();
+        $('.list-scroll')?.focus({ preventScroll: true });
+        return;
       case 'expand':
         S.expanded = !S.expanded;
         renderShell();
@@ -4134,6 +4369,10 @@ async function openNotified(id) {
   S.category = null;
   S.query = '';
   S.filter = 'all';
+  // The email open before, or named in the empty reading pane, isn't the one asked for (changeView). An open editor
+  // stays, and openMessage asks it to leave.
+  if (!S.composer && ((S.selectedId && S.selectedId !== id) || S.dropped)) closeReader();
+  S.dropped = null;
   await refresh();
   // Mail turned off meanwhile: nothing opens.
   if (await stillShown('mail')) openMessage(id);
@@ -4241,6 +4480,8 @@ window.mail.on(async ({ type, payload }) => {
   if (type === 'invite-file') takeInviteFiles();
   // An email link opened with Rukoo while Mail is hidden (main.js offerHiddenMode).
   if (type === 'mode-off') takeModeOff();
+  // Set up email in a compose window without an account (main.js composeSetup).
+  if (type === 'mail-setup') takeMailSetup();
   if (type === 'language') api('bookingState').then(applyBooking).catch(() => {});
   if (type === 'categories') {
     S.categories = payload;
@@ -4340,6 +4581,8 @@ async function openSorted(id, category) {
   S.filter = 'all';
   S.checked.clear();
   S.picking = false;
+  if (!S.composer && ((S.selectedId && S.selectedId !== id) || S.dropped)) closeReader();
+  S.dropped = null;
   await refresh();
   // Mail turned off while the list loaded: the email stays as it is, and the notice offers it again.
   if (!(await stillShown('mail'))) return offerMail(id, (now) => openSorted(now, category));

@@ -526,7 +526,7 @@ test('with Mail off an open compose window still saves and sends, and Undo send,
   await clickClosing(popped, '[data-c="send"]');
 
   // The main window's notice offers Undo, which brings the email back in a compose window, Mail still off.
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   const [again] = await Promise.all([app.waitForEvent('window'), notice().locator('button').click()]);
   await again.waitForSelector('.composer .editor');
   await expect(again.locator('.editor')).toContainText('Still on its way.');
@@ -582,7 +582,7 @@ test('with Mail off an open compose window still saves and sends, and Undo send,
   await fourth.press('[data-rinput="to"]', 'Enter');
   await fourth.fill('[data-field="subject"]', 'Kept through a crash, Mail off');
   await clickClosing(fourth, '[data-c="send"]');
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   const exited = app.waitForEvent('close');
   kill(app.process());
   await exited;

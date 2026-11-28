@@ -192,6 +192,8 @@ let toastWaiting = null;
 let toastTag = null;
 // What to do once the toast on screen goes without its action (opts.onGone).
 let toastGone = null;
+// The next step of the countdown in the toast on screen (opts.countdown).
+let toastTick = null;
 
 function toastWent() {
   const gone = toastGone;
@@ -212,8 +214,13 @@ function showWaiting() {
 }
 
 function hideToast({ next = true } = {}) {
+  clearTimeout(toastTick);
   toastWent();
-  document.getElementById('toast')?.classList.remove('show');
+  const el = document.getElementById('toast');
+  el?.classList.remove('show');
+  // A toast fades out and stays in the page until the next one: its action, such as an Undo that has run out, leaves
+  // the Tab order with it. The next toast draws a new button.
+  el?.querySelectorAll('button').forEach((b) => (b.tabIndex = -1));
   toastAction = null;
   toastTag = null;
   if (next) showWaiting();
@@ -224,6 +231,9 @@ function hideToast({ next = true } = {}) {
 // action is up, such as Undo, this one waits until the toasts before it have gone, instead of taking their place. It
 // does replace a toast that waited itself. tag: a name dropTaggedToast takes the toast down by. onGone: called once
 // when the toast goes without its action having run, by its time, by a newer toast or by dropTaggedToast.
+// countdown: { until, label(seconds) }, the whole seconds left until the time until, shown between the message and the
+// action and drawn again each second. Screen readers hear the message, not every second. At until the toast goes, also
+// with the pointer on it, since what its action offers, such as Undo send, has run out by then.
 // It stays while the pointer is on it, and goes 2.5 s after the pointer leaves, or at ms after it showed when that is
 // later.
 export function toast(message, opts = {}) {
@@ -244,6 +254,27 @@ export function toast(message, opts = {}) {
   const text = document.createElement('span');
   text.textContent = message;
   el.appendChild(text);
+  clearTimeout(toastTick);
+  let tick = null;
+  if (opts.countdown) {
+    const { until: end, label } = opts.countdown;
+    const count = document.createElement('span');
+    count.className = 'toast-count';
+    count.setAttribute('aria-hidden', 'true');
+    el.appendChild(count);
+    // On each whole second left, so the number changes as the second passes. The first call comes once the toast is
+    // set up below, so a time already past takes it down again at once.
+    tick = () => {
+      const left = Math.max(0, end - Date.now());
+      count.textContent = label(Math.ceil(left / 1000));
+      if (left > 0) {
+        toastTick = setTimeout(tick, left % 1000 || 1000);
+        return;
+      }
+      clearTimeout(toastTimer);
+      hideToast();
+    };
+  }
   toastAction = opts.action || null;
   if (toastAction) {
     const b = document.createElement('button');
@@ -261,6 +292,7 @@ export function toast(message, opts = {}) {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(hideToast, Math.max(2500, until - Date.now()));
   };
+  if (tick) tick();
 }
 
 // Whether the toast on screen is still the one with action.

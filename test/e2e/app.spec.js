@@ -6,6 +6,7 @@ const path = require('path');
 const { tempDir, removeDir } = require('../tmp');
 const { closeApp } = require('./close');
 const { titlebar, clearance, edges } = require('./titlebar');
+const { seed } = require('../../src/main/demo');
 
 let app;
 let win;
@@ -16,6 +17,9 @@ test.beforeEach(async () => {
   // Keep the existing Dutch interaction suite as coverage for the supported Dutch locale.
   fs.mkdirSync(path.join(dataDir, 'data'));
   fs.writeFileSync(path.join(dataDir, 'data', 'settings.json'), JSON.stringify({ language: 'nl' }));
+  // A demo account made in Dutch gets Dutch sample mail. These tests name the English sample mail, so the profile
+  // starts with it, like a profile made in English and then switched to Dutch.
+  fs.writeFileSync(path.join(dataDir, 'data', 'demo-server.json'), JSON.stringify(seed(Date.now(), 'en')));
   const env = { ...process.env, SEM_DATA_DIR: dataDir, SEM_HIDDEN: '1' };
   delete env.ELECTRON_RUN_AS_NODE;
   app = await electron.launch({ args: ['.'], cwd: path.join(__dirname, '..', '..'), env });
@@ -80,7 +84,7 @@ test('the title bar keeps its actions clear of window buttons on the right', asy
 test('the modes are tabs in the title bar, with a highlight on the chosen one', async () => {
   const tabs = win.locator('.titlebar-modes .mode-tabs');
   const tab = (mode) => tabs.locator(`[data-mode="${mode}"]`);
-  await expect(tabs.locator('.mode-label')).toHaveText(['E-mail', 'Agenda', 'Meet']);
+  await expect(tabs.locator('.mode-label')).toHaveText(['E-mail', 'Agenda', 'Meetings']);
   await expect(win.locator('.sidebar [data-mode]')).toHaveCount(0);
   // How far the highlight's sides are from the chosen tab's, in pixels.
   const off = () =>

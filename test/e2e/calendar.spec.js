@@ -74,9 +74,14 @@ test('answers an invitation from its card', async () => {
   await expect(card().locator('h2')).toHaveText('Quarterly planning');
   await expect(card()).toContainText('3 guests');
   await expect(card()).toContainText('Joris Bakker');
+  // The answers as one segmented choice, nothing chosen yet, and no status until there is an answer.
+  await expect(card().getByRole('radiogroup', { name: 'Going?' }).getByRole('radio')).toHaveText(['Yes', 'Maybe', 'No']);
+  await expect(card().locator('.rsvp-pill')).toHaveCount(0);
   await card().locator('[data-rsvp="accepted"]').click();
   await expect(win.locator('#toast')).toHaveText('Invitation accepted');
-  await expect(card().locator('[data-rsvp="accepted"]')).toHaveClass(/active/);
+  await expect(card().locator('[data-rsvp="accepted"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(card().locator('.cal-rsvp .rsvp-pill')).toHaveText('Going');
+  await expect(card().locator('.cal-rsvp .rsvp-note')).toHaveText('This event is in your calendar, which sends your answer to the organizer.');
   await expect(invite).not.toHaveClass(/needs/);
   await win.keyboard.press('Escape');
   await expect(card()).toHaveCount(0);

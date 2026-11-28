@@ -67,7 +67,8 @@ class Outbox {
   }
 
   // Stops the clock of every waiting email, as while the quit question is open. resume(min) starts it again with
-  // what was left, at least min ms, and returns [{ id, ms }] for the notices.
+  // what was left, at least min ms, and returns [{ id, ms, until }] for the notices: until is the time the email
+  // now goes, which the notice counts down to.
   pause() {
     for (const entry of this.entries.values()) {
       if (entry.state !== 'waiting' || entry.left !== undefined) continue;
@@ -84,7 +85,7 @@ class Outbox {
       delete entry.left;
       entry.until = this.now() + ms;
       entry.timer = this.timers.setTimeout(() => this.go(entry), ms);
-      out.push({ id: entry.id, ms });
+      out.push({ id: entry.id, ms, until: entry.until });
     }
     return out;
   }

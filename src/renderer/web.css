@@ -47,7 +47,6 @@ html[data-platform='web'] .scrim.ch-viewer {
   min-width: 0;
   display: flex;
   flex-direction: column;
-  --text-3: var(--ch-text-3);
 }
 .web-gate .ch-empty > svg {
   width: 44px;
