@@ -9670,8 +9670,8 @@
     "description": "Meeting view and Settings > Meetings: the discovery file of Rukoo Voice is readable by other users, so Rukoo refuses it. src/renderer/meeting.js (notReadyText), src/renderer/meeting-settings.js"
   },
   "meeting.voice.absent": {
-    "message": "Start Rukoo Voice to record meetings.",
-    "description": "Meeting view toast and tooltip of Record while Rukoo Voice is not running. Rukoo cannot start it itself. src/renderer/meeting.js (notReadyText)"
+    "message": "Open Rukoo Voice to record meetings.",
+    "description": "Meeting view toast, for example after Record on a calendar event's card, while Rukoo Voice is not running. Rukoo cannot start it itself. src/renderer/meeting.js (notReadyText)"
   },
   "meeting.voice.recording": {
     "message": "Recording",
@@ -9691,19 +9691,59 @@
   },
   "meeting.voice.offShort": {
     "message": "Voice not running",
-    "description": "Sidebar status line in meeting mode while Rukoo is not connected to Rukoo Voice. Short: it shares the sidebar foot with two buttons. src/renderer/meeting.js (footStatus)"
+    "description": "Sidebar status line in meeting mode while Rukoo Voice is not running. Short: it shares the sidebar foot with two buttons. src/renderer/meeting.js (footStatus)"
+  },
+  "meeting.voice.updateShort": {
+    "message": "Update needed",
+    "description": "Sidebar status line in meeting mode while Rukoo Voice runs a bridge version this Rukoo can't talk to: Rukoo or Voice needs an update (the tooltip says which). Short: it shares the sidebar foot with two buttons. src/renderer/meeting.js (footStatus)"
+  },
+  "meeting.voice.notConnectedShort": {
+    "message": "Not connected",
+    "description": "Sidebar status line in meeting mode when Rukoo refused Rukoo Voice's connection file because other accounts on this computer can read it (the tooltip says so). Short: it shares the sidebar foot with two buttons. src/renderer/meeting.js (footStatus)"
+  },
+  "meeting.voice.get": {
+    "message": "Get Rukoo Voice",
+    "description": "Button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings while Rukoo Voice is not running: opens the Rukoo Voice download for this computer's system on rukoo.io in the browser. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
+  },
+  "meeting.voice.checkAgain": {
+    "message": "Check again",
+    "description": "Button in the meeting view's empty state and in Settings > Meetings while Rukoo can't use Rukoo Voice: looks for Rukoo Voice again, for a few seconds, and says so when nothing changed. src/renderer/meeting.js (stepsHtml), src/renderer/meeting-settings.js"
+  },
+  "meeting.voice.checking": {
+    "message": "Checking…",
+    "description": "Label of the Check again button while Rukoo looks for Rukoo Voice. src/renderer/meeting.js (stepsHtml), src/renderer/meeting-settings.js"
+  },
+  "meeting.voice.stillAbsent": {
+    "message": "Rukoo Voice still isn't running. Rukoo connects by itself once you open it.",
+    "description": "Toast after Check again when Rukoo Voice is still not running. src/renderer/meeting-settings.js (stillText)"
+  },
+  "meeting.voice.checkUpdates": {
+    "message": "Check for updates",
+    "description": "Primary button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings when Rukoo Voice is newer than this Rukoo: runs the same update check as Settings > Updates. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
+  },
+  "meeting.voice.updateVoiceAction": {
+    "message": "Update Rukoo Voice",
+    "description": "Button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings when Rukoo Voice is older than this Rukoo: opens the Rukoo Voice download for this system on rukoo.io. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
   },
   "meeting.empty.title": {
     "message": "Record a meeting",
     "description": "Meeting view empty state heading while Rukoo Voice is connected and no meeting is on screen. src/renderer/meeting.js (emptyHtml)"
   },
-  "meeting.empty.startVoice": {
-    "message": "Start Rukoo Voice to record meetings",
-    "description": "Meeting view empty state heading while Rukoo Voice is not running. Rukoo cannot start it itself. src/renderer/meeting.js (emptyHtml)"
+  "meeting.empty.absent": {
+    "message": "Rukoo Voice isn't running",
+    "description": "Meeting view empty state heading while Rukoo Voice is not running or not installed. Rukoo cannot start it itself. src/renderer/meeting.js (emptyHtml)"
   },
   "meeting.empty.cantConnect": {
     "message": "Rukoo can't connect to Rukoo Voice",
-    "description": "Meeting view empty state heading when Rukoo Voice runs but Rukoo refuses or cannot use the connection (an update is needed, or the connection file is not private). src/renderer/meeting.js (emptyHtml)"
+    "description": "Meeting view empty state heading when Rukoo Voice runs but Rukoo refuses its connection file because it is not private. src/renderer/meeting.js (emptyHtml)"
+  },
+  "meeting.empty.updateRukoo": {
+    "message": "Rukoo needs an update",
+    "description": "Meeting view empty state heading when Rukoo Voice is newer than this Rukoo, so they can't talk until Rukoo is updated. src/renderer/meeting.js (emptyHtml)"
+  },
+  "meeting.empty.updateVoice": {
+    "message": "Rukoo Voice needs an update",
+    "description": "Meeting view empty state heading when Rukoo Voice is older than this Rukoo, so they can't talk until Voice is updated. src/renderer/meeting.js (emptyHtml)"
   },
   "meeting.empty.body": {
     "message": "Rukoo Voice records your microphone and the call. The transcript shows here as people speak, next to your agent.",
@@ -9713,13 +9753,37 @@
     "message": "You can also record an event from its card in the calendar.",
     "description": "Meeting view empty state: hint under the Record a meeting button. src/renderer/meeting.js (emptyHtml)"
   },
-  "meeting.empty.voiceHint": {
-    "message": "Rukoo can't open Rukoo Voice for you. The meetings it records show here.",
-    "description": "Meeting view empty state while Rukoo Voice is not running: Rukoo cannot launch it. src/renderer/meeting.js (emptyHtml)"
+  "meeting.empty.openWindows": {
+    "message": "Open it from the Start menu, or install it first.",
+    "description": "Meeting view empty state on Windows while Rukoo Voice is not running, after meeting.empty.body: where to start Rukoo Voice. Rukoo cannot launch it. src/renderer/meeting.js (emptyHtml), src/renderer/voice-links.js"
+  },
+  "meeting.empty.openMac": {
+    "message": "Open it from Applications, or install it first.",
+    "description": "Meeting view empty state on macOS while Rukoo Voice is not running, after meeting.empty.body: where to start Rukoo Voice. Applications is the Finder folder. src/renderer/meeting.js (emptyHtml), src/renderer/voice-links.js"
+  },
+  "meeting.empty.openOther": {
+    "message": "Rukoo Voice runs on Windows and on Macs with Apple silicon.",
+    "description": "Meeting view empty state on Linux and other systems while Rukoo Voice is not running, after meeting.empty.body: Voice has no build for this system, so there is no download. src/renderer/meeting.js (emptyHtml), src/renderer/voice-links.js"
   },
   "meeting.actions.record": {
     "message": "Record a meeting",
     "description": "Meeting view: sidebar button and empty state button that start a recording in Rukoo Voice. src/renderer/meeting.js (sidebarHtml, emptyHtml)"
+  },
+  "meeting.record.whyAbsent": {
+    "message": "Open Rukoo Voice to record.",
+    "description": "Meeting view sidebar: line under the disabled Record a meeting button, and its tooltip, while Rukoo Voice is not running. src/renderer/meeting.js (recordWhy)"
+  },
+  "meeting.record.whyUpdateRukoo": {
+    "message": "Update Rukoo to record.",
+    "description": "Meeting view sidebar: line under the disabled Record a meeting button, and its tooltip, when Rukoo Voice is newer than this Rukoo. src/renderer/meeting.js (recordWhy)"
+  },
+  "meeting.record.whyUpdateVoice": {
+    "message": "Update Rukoo Voice to record.",
+    "description": "Meeting view sidebar: line under the disabled Record a meeting button, and its tooltip, when Rukoo Voice is older than this Rukoo. src/renderer/meeting.js (recordWhy)"
+  },
+  "meeting.record.whyInsecure": {
+    "message": "Start Rukoo Voice again to record.",
+    "description": "Meeting view sidebar: line under the disabled Record a meeting button, and its tooltip, when Rukoo refused Rukoo Voice's connection file because it isn't private; starting Voice again writes a new one. src/renderer/meeting.js (recordWhy)"
   },
   "meeting.actions.mark": {
     "message": "Mark",
@@ -9762,8 +9826,8 @@
     "description": "Meeting view toast after Mark; time is the meeting time, such as 12:03. src/renderer/meeting.js (onClick)"
   },
   "meeting.actions.screen": {
-    "message": "Screen",
-    "description": "Meeting view header button while a meeting records the screen: opens the list of monitors to record. src/renderer/meeting.js (renderHead)"
+    "message": "Screen recording",
+    "description": "Meeting view header button while a meeting records: opens the menu of what Rukoo Voice records of the screen and on which monitor. Not the transcript's Frames switch (meeting.frame.visibility). src/renderer/meeting.js (renderHead)"
   },
   "meeting.screen.menu": {
     "message": "Screen recording",
@@ -10133,7 +10197,7 @@
     "message": "Rukoo Voice couldn't split your microphone.",
     "description": "Meeting view people list: Voice's speaker worker failed during a split. src/renderer/meeting.js (splitError)"
   },
-  "meeting.frame.visibility": {"message":"Screen","description":"Meeting transcript toggle in meeting.js. Shows or hides screen frames; remembered on this device."},
+  "meeting.frame.visibility": {"message":"Frames","description":"Meeting transcript switch in meeting.js (framesSwitchHtml): shows or hides the screen frames between the transcript's lines; remembered on this device. Not the header's Screen recording menu (meeting.actions.screen)."},
   "meeting.frame.group": {"message":"Show {count} more screen frames","description":"Meeting transcript button opening the folded frame strip; count is the number of additional frames."},
   "meeting.notes.heading": {"message":"Heading","description":"Meeting notes toolbar action applying a level two heading with the shared editor."},
   "meeting.notes.title": {
@@ -10302,7 +10366,11 @@
   },
   "meeting.notice.failed": {
     "message": "Rukoo Voice couldn't transcribe all of this meeting. The audio is still on your computer.",
-    "description": "Meeting view: line under the header when the transcript failed. src/renderer/meeting.js (renderNotice)"
+    "description": "Meeting view: line under the header when the transcript failed and Rukoo Voice gave no reason. src/renderer/meeting.js (renderNotice)"
+  },
+  "meeting.notice.failedReason": {
+    "message": "Part of this meeting wasn't transcribed: {reason} The audio is still on your computer.",
+    "description": "Meeting view: line under the header when the transcript failed. reason is Rukoo Voice's own sentence, ending in a full stop and usually in English, such as \"The speech recognizer failed.\" src/renderer/meeting.js (renderNotice, failReason)"
   },
   "meeting.live.waiting": {
     "message": "Listening. The transcript follows as people speak.",
