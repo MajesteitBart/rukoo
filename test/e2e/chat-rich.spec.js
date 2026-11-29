@@ -556,7 +556,7 @@ test('in a short window at 200 percent the mention and emoji lists stay under th
   await expect(picker.locator('[role="option"] .mention-name')).toHaveCount(2, { timeout: 15000 });
   expect((await picker.locator('[role="option"] .mention-name').allTextContents()).sort()).toEqual(['Olga Owner', 'Revy']);
   // Revy's note gains "Not connected yet" once the agents' status loads, and the list draws again; it is measured then.
-  await expect(picker.locator('[role="option"] .mention-note')).toHaveText('Answers only Olga Owner · Not connected yet');
+  await expect(picker.locator('[role="option"] .mention-note')).toHaveText('Answers only Olga Owner · Not connected yet', { timeout: 15000 });
   const before = await inView();
   // Typing on filters the list down to Revy, whose note takes two lines: the list stays where it opened. It keeps its
   // edge at the @, or, where the room above the @ is too small for Revy whole (as with Windows' fonts), its edge under
