@@ -259,6 +259,9 @@ test('the calendar button inserts the booking link and free times, inline and in
   await win.locator('.menu button', { hasText: 'Insert my free times…' }).click();
   const dialog = win.locator('.scrim .dialog');
   await expect(dialog.locator('h2')).toHaveText('Insert free times');
+  // It starts on the next 7 days, so late in the week it doesn't open on an empty period.
+  await expect(dialog.locator('[name="range"]')).toHaveValue('days7');
+  await expect(dialog.locator('[name="range"] option')).toHaveText(['Next 7 days', 'This week', 'Next week', 'Next 14 days']);
   await expect(dialog.locator('[name="link"]')).toBeChecked();
   await expect(dialog.locator('[name="type"]')).toHaveValue('30min');
   await expect(dialog.locator('[name="hours"]')).toBeDisabled();

@@ -88,7 +88,7 @@ function controlsHtml() {
   const lengthButtons = FREE_LENGTHS.map(
     (n) => `<button role="radio" aria-checked="${n === F.length}" data-free-length="${n}" title="${esc(duration(n * 60000))}">${n}</button>`
   ).join('');
-  const rangeLabel = { week: t('calendar.free.rangeThisWeek'), next: t('calendar.free.rangeNextWeek'), days14: t('calendar.free.range14') };
+  const rangeLabel = { days7: t('calendar.free.range7'), week: t('calendar.free.rangeThisWeek'), next: t('calendar.free.rangeNextWeek'), days14: t('calendar.free.range14') };
   const hourOptions = [
     bookingOn() ? ['booking', t('calendar.free.hoursBooking')] : null,
     ['working', t('calendar.free.hoursWorking')],

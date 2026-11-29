@@ -103,7 +103,11 @@
   },
   "invite.card.add": {
     "message": "Add to calendar",
-    "description": "Button: opens a menu of the user's calendars to put a copy of the event in. Invitation card above an email that carries a calendar invitation, and in the dialog for an .ics file. src/renderer/invite.js"
+    "description": "Button: opens a menu of the user's calendars to put a copy of the event in. Invitation card above an email that carries a calendar invitation, and in the dialog for an .ics file, where it is the filled button in the footer. src/renderer/invite.js"
+  },
+  "invite.addWithoutAnswer": {
+    "message": "Add without answering",
+    "description": "Quiet link beside the answers (Yes, Maybe, No) on an invitation the user can answer: opens a menu of the user's calendars to put a copy of the event in, without telling the organizer anything. Invitation card above an email that carries a calendar invitation, and in the dialog for an .ics file. src/renderer/invite.js"
   },
   "invite.card.added": {
     "message": "Added to {calendar}",
@@ -1818,6 +1822,18 @@
     "message": "No",
     "description": "Event card: answer that declines the invitation. src/renderer/calendar.js (popHtml)"
   },
+  "calendar.rsvp.status.accepted": {
+    "message": "Going",
+    "description": "Green status pill after the user accepted an invitation, before the line that says where the answer went. Invitation card in the reader and in the dialog for an .ics file (src/renderer/invite.js), and the event card in the calendar (src/renderer/calendar-event.js)"
+  },
+  "calendar.rsvp.status.tentative": {
+    "message": "Maybe",
+    "description": "Orange status pill after the user answered Maybe to an invitation, before the line that says where the answer went. Invitation card in the reader and in the dialog for an .ics file (src/renderer/invite.js), and the event card in the calendar (src/renderer/calendar-event.js)"
+  },
+  "calendar.rsvp.status.declined": {
+    "message": "Not going",
+    "description": "Grey status pill after the user declined an invitation, before the line that says where the answer went. Invitation card in the reader and in the dialog for an .ics file (src/renderer/invite.js), and the event card in the calendar (src/renderer/calendar-event.js)"
+  },
   "calendar.rsvp.sent.accepted": {
     "message": "Invitation accepted",
     "description": "Toast after the user accepted an invitation; Google tells the organizer. src/renderer/calendar.js (respond)"
@@ -2782,6 +2798,10 @@
     "message": "Send (Ctrl+Enter)",
     "description": "composer > actions. src/renderer/composer.js (template)"
   },
+  "composer.actions.setUpEmail": {
+    "message": "Set up email",
+    "description": "Primary button in a compose window opened before any email account exists (composer.errors.noAccount): brings the main window forward on the page that adds an email account. The compose window stays open and becomes the editor once the account is there. src/renderer/compose.js (init)"
+  },
   "composer.agent.drafted": {
     "message": "Drafted by {name}",
     "description": "Composer bar mark after an agent wrote the draft; name is the agent."
@@ -2891,8 +2911,12 @@
     "description": "composer > errors. src/renderer/composer.js (settleAttachments)"
   },
   "composer.errors.noAccount": {
-    "message": "Add an email account in Rukoo Mail before you write an email.",
-    "description": "composer > errors. Shown in a compose window opened before any account exists, by a mailto: link from another app or by New message in the tray. src/renderer/compose.js (init)"
+    "message": "Add an email account first",
+    "description": "Title of the empty state in a compose window opened before any email account exists, by a mailto: link from another app or by New message in the tray. The text under it is composer.errors.noAccountHelp; the buttons are Close and Set up email (composer.actions.setUpEmail). src/renderer/compose.js (init)"
+  },
+  "composer.errors.noAccountHelp": {
+    "message": "Rukoo needs an account to send this email from.",
+    "description": "Text under 'Add an email account first' in a compose window opened before any email account exists. src/renderer/compose.js (init)"
   },
   "composer.errors.noRecipients": {
     "message": "Add at least one recipient",
@@ -3163,16 +3187,20 @@
     "description": "composer > titles. src/renderer/app.js (messageMenu); src/renderer/composer.js"
   },
   "composer.undoSend.queued": {
-    "message": "Sending email…",
-    "description": "Notice in the main window right after Send while Undo send (Settings > General) holds the email, with an Undo button; it shows for the chosen number of seconds, then the email goes and 'Email sent' (composer.status.sent) follows. src/renderer/app.js (offerUndoSend)"
+    "message": "Email queued to send",
+    "description": "Notice in the main window right after Send while Undo send (Settings > Mail) holds the email, with the seconds left (composer.undoSend.secondsLeft) and an Undo button. The email hasn't left yet: Rukoo keeps it for the chosen number of seconds, then sends it and 'Email sent' (composer.status.sent) follows. src/renderer/app.js (offerUndoSend)"
+  },
+  "composer.undoSend.secondsLeft": {
+    "message": "{count} s",
+    "description": "In the 'Email queued to send' notice, between its text and Undo: the seconds left before the email goes, counting down each second. Keep it short, an abbreviation for seconds. count is a whole number. src/renderer/app.js (offerUndoSend)"
   },
   "composer.undoSend.undone": {
     "message": "Sending undone",
-    "description": "Notice after Undo in the 'Sending email…' notice: the email was not sent and its editor is open again. src/renderer/app.js (undoSend)"
+    "description": "Notice after Undo in the 'Email queued to send' notice: the email was not sent and its editor is open again. src/renderer/app.js (undoSend)"
   },
   "composer.undoSend.late": {
     "message": "Too late to undo: the email is already on its way",
-    "description": "Notice after Undo in the 'Sending email…' notice when the waiting time had just run out and the email was being sent or was sent. src/renderer/app.js (undoSend)"
+    "description": "Notice after Undo in the 'Email queued to send' notice when the waiting time had just run out and the email was being sent or was sent. src/renderer/app.js (undoSend)"
   },
   "composer.undoSend.quitUnsure": {
     "message": "Rukoo quit before it knew whether this email went. Check Sent before you send it again.",
@@ -3831,21 +3859,29 @@
     "message": "No emails",
     "description": "mailbox > empty. src/renderer/app.js (listHtml)"
   },
-  "mailbox.empty.search": {
-    "message": "No results",
-    "description": "mailbox > empty. src/renderer/app.js (listHtml)"
+  "mailbox.empty.saved": {
+    "message": "Nothing saved yet",
+    "description": "Title of the empty Saved emails view in the message list. src/renderer/app.js (listHtml)"
   },
-  "mailbox.empty.searchAll": {
-    "message": "Try searching all folders.",
-    "description": "mailbox > empty. src/renderer/app.js (listHtml)"
+  "mailbox.empty.savedHint": {
+    "message": "Save an email from its More menu to keep a copy here.",
+    "description": "Line under mailbox.empty.saved in the empty Saved emails view, saying how emails get there: the email's More menu (reader.actions.more) has Save to Saved emails (mailbox.saved.save). src/renderer/app.js (listHtml)"
   },
   "mailbox.empty.searchAllAction": {
     "message": "Search all folders",
-    "description": "mailbox > empty. src/renderer/app.js (listHtml)"
+    "description": "Button under a search of one folder that found nothing: searches all folders for the same text. src/renderer/app.js (listHtml)"
   },
-  "mailbox.empty.searchOther": {
-    "message": "Try another search term.",
-    "description": "mailbox > empty. src/renderer/app.js (listHtml)"
+  "mailbox.empty.searchAnywhere": {
+    "message": "Nothing matches \"{query}\". Try another search term.",
+    "description": "Line under mailbox.empty.searchIn when a search of all folders, all accounts or one account found nothing. {query}: the text the user searched for. src/renderer/app.js (listHtml)"
+  },
+  "mailbox.empty.searchIn": {
+    "message": "No results in {folder}",
+    "description": "Title of the message list when a search found nothing. {folder}: the folder searched, such as Inbox, or the search scope in lower case: mailbox.search.allFolders, mailbox.search.allAccounts or mailbox.search.account. src/renderer/app.js (listHtml)"
+  },
+  "mailbox.empty.searchQuery": {
+    "message": "Nothing in {folder} matches \"{query}\".",
+    "description": "Line under mailbox.empty.searchIn when a search of one folder found nothing, above the Search all folders button. {folder}: the folder searched, such as Inbox; {query}: the text the user searched for. src/renderer/app.js (listHtml)"
   },
   "mailbox.empty.showAll": {
     "message": "Show all",
@@ -4180,6 +4216,30 @@
       "other": "Rukoo couldn't confirm what happened to {count} emails. Check where they are before trying again."
     },
     "description": "One sentence of the notice after an action on several emails of which some went one way and some another, or some didn't go: the notice names each outcome that happened with its own count, then gives the mail server's reason for the ones that didn't go. {count}: emails whose result the mail server didn't confirm, for example because the connection closed, and emails whose Undo can't be done because the folder was rebuilt on the server. Rukoo syncs the folders involved, which shows where they are, and offers no Undo for them. The notice gives no reason for these, except errors.undo.rebuilt after this sentence for a rebuilt folder. src/renderer/app.js (outcomes, removeMessages, moveMessages, undoMoves, emptyCurrent)"
+  },
+  "mailbox.reader.backToResults": {
+    "message": "Back to results",
+    "description": "Button in the banner over an email that the message list on screen leaves out (mailbox.reader.outsideView): closes the email and returns to the list's search or filter results. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.cleared": {
+    "message": "No email open",
+    "description": "Title of the empty reading pane after a search, a quick filter or a change in the folder left the open email out of the message list, so the pane closed it. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.clearedText": {
+    "message": "The email you had open, \"{subject}\", isn't in these results.",
+    "description": "Line under mailbox.reader.cleared, above mailbox.reader.showAnyway. {subject}: the subject of the email the reading pane closed. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.outsideView": {
+    "message": "Not in these results.",
+    "description": "Bold start of the banner over an email that the message list on screen leaves out, such as one opened with mailbox.reader.showAnyway, a related email in another folder or category, an email the chat panel opened, or the open email after the user unstarred it in Starred or took its sender off the VIPs in the VIP view. Followed by mailbox.reader.outsideViewText. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.outsideViewText": {
+    "message": "Actions here apply to this email only.",
+    "description": "Second sentence of the banner after mailbox.reader.outsideView: the toolbar's Reply, Archive, Delete and the rest act on the email in the reading pane, not on the list. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.showAnyway": {
+    "message": "Show it anyway",
+    "description": "Link under mailbox.reader.clearedText: opens the email the reading pane closed, under the mailbox.reader.outsideView banner. src/renderer/app.js (renderReader)"
   },
   "mailbox.saved.save": {
     "message": "Save to Saved emails",
@@ -6060,6 +6120,10 @@
   "calendar.free.range": {
     "message": "Period",
     "description": "Availability panel and the composer's free-times dialog: label of the choice of period to look in. src/renderer/calendar-free.js, src/renderer/composer.js"
+  },
+  "calendar.free.range7": {
+    "message": "Next 7 days",
+    "description": "Period option: from now to the end of the sixth day after today, so today and the six days after it. The default in the composer's free-times dialog. src/renderer/calendar-free.js, src/renderer/composer.js"
   },
   "calendar.free.rangeThisWeek": {
     "message": "This week",

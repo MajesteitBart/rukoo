@@ -10,7 +10,8 @@ const ICAL = require('ical.js');
 const { calendarError, dayKey } = require('./google');
 const { pcZone } = require('./zone');
 const ics = require('./ics');
-const { t } = require('../../i18n');
+const { t, getLanguage } = require('../../i18n');
+const { demoText } = require('./demo-text');
 
 const ME = { name: 'Demo User', address: 'demo@example.com' };
 const SANNE = { name: 'Sanne de Vries', address: 'sanne@example.com' };
@@ -19,6 +20,8 @@ const VERSION = 2;
 // The demo's meeting links lead nowhere, but show as links to a video call.
 const VIDEO = new RegExp(`${ics.VIDEO.source}|^https://meet\\.example\\.com/\\S*$`, 'i');
 
+// The personal calendar has the account's name. A seed keeps the other two names in its own language (names, from
+// demo-text.js); these are for a file made before it did.
 const CALENDARS = [
   { id: 'personal', primary: true, writable: true, owned: true },
   { id: 'work', name: 'Work', primary: false, writable: true, owned: true },
@@ -43,7 +46,11 @@ function people(comp, organizer, list) {
   }
 }
 
-function seed(now = Date.now(), zone = pcZone()) {
+// The sample events of a new demo calendar, worded in language (demo-text.js). Both languages make the same calendar:
+// the same times, series, organisers, guests and answers.
+function seed(now = Date.now(), zone = pcZone(), language = getLanguage()) {
+  const words = demoText(language);
+  const say = words.events;
   const monday = new Date(now);
   monday.setHours(0, 0, 0, 0);
   monday.setDate(monday.getDate() - ((monday.getDay() + 6) % 7));
@@ -73,7 +80,7 @@ function seed(now = Date.now(), zone = pcZone()) {
   // A stand-up every weekday, organised by Sanne.
   add(
     'work',
-    { title: 'Stand-up', start: at(-14, 9, 30), end: at(-14, 9, 45), recurrence: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;COUNT=40' },
+    { ...say.standup, start: at(-14, 9, 30), end: at(-14, 9, 45), recurrence: 'FREQ=WEEKLY;BYDAY=MO,TU,WE,TH,FR;COUNT=40' },
     {
       uid: 'standup',
       more: (comp) => {
@@ -82,12 +89,12 @@ function seed(now = Date.now(), zone = pcZone()) {
       }
     }
   );
-  add('work', { title: 'Roadmap kickoff', start: at(-6, 13), end: at(-6, 14, 30), location: 'Room 4.12' });
-  add('personal', { title: 'Dinner with Joris', start: at(-4, 19), end: at(-4, 21, 30), location: 'Restaurant Breda, Amsterdam' });
+  add('work', { ...say.kickoff, start: at(-6, 13), end: at(-6, 14, 30) });
+  add('personal', { ...say.dinner, start: at(-4, 19), end: at(-4, 21, 30) });
   // The user's own lesson every Tuesday, with a reminder an hour before: one week off, and next week's on Wednesday.
   add(
     'personal',
-    { title: 'Piano lesson', start: at(-13, 18, 30), end: at(-13, 19, 15), location: 'Muziekschool Amsterdam', recurrence: 'FREQ=WEEKLY;BYDAY=TU', reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 60 }] } },
+    { ...say.piano, start: at(-13, 18, 30), end: at(-13, 19, 15), recurrence: 'FREQ=WEEKLY;BYDAY=TU', reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 60 }] } },
     {
       uid: 'piano',
       more: (comp, obj) => {
@@ -99,21 +106,10 @@ function seed(now = Date.now(), zone = pcZone()) {
     }
   );
 
-  add('work', {
-    title: 'Roadmap review',
-    start: at(0, 11),
-    end: at(0, 12),
-    description: 'Walk through the roadmap for next quarter and agree on the top three priorities.'
-  }, { more: (comp) => people(comp, ME, [[ME, 'ACCEPTED'], [JORIS, 'ACCEPTED']]) });
+  add('work', { ...say.review, start: at(0, 11), end: at(0, 12) }, { more: (comp) => people(comp, ME, [[ME, 'ACCEPTED'], [JORIS, 'ACCEPTED']]) });
   add(
     'work',
-    {
-      title: 'Quarterly planning',
-      start: at(1, 14),
-      end: at(1, 15, 30),
-      location: 'Room 4.12',
-      description: 'Planning for the next quarter. Please bring the numbers for your team.\n\nAgenda:\n1. Results this quarter\n2. Budget\n3. Hiring'
-    },
+    { ...say.planning, start: at(1, 14), end: at(1, 15, 30) },
     {
       more: (comp) => {
         people(comp, JORIS, [[JORIS, 'ACCEPTED'], [ME, 'NEEDS-ACTION'], [SANNE, 'ACCEPTED']]);
@@ -121,19 +117,19 @@ function seed(now = Date.now(), zone = pcZone()) {
       }
     }
   );
-  add('work', { title: 'Design review', start: at(2, 10), end: at(2, 11, 30) }, { more: (comp) => people(comp, ME, [[ME, 'ACCEPTED'], [SANNE, 'TENTATIVE']]) });
-  add('personal', { title: 'Call with Vandebron', start: at(2, 10, 30), end: at(2, 11) });
-  add('personal', { title: 'Lunch with Sanne', start: at(2, 12, 30), end: at(2, 13, 30), location: 'Café de Jaren, Nieuwe Doelenstraat 20, Amsterdam' });
-  add('personal', { title: 'Dentist', start: at(3, 8, 30), end: at(3, 9, 15) });
-  add('work', { title: 'Contract review', start: at(3, 16), end: at(3, 17) }, { more: (comp) => people(comp, JORIS, [[JORIS, 'ACCEPTED'], [ME, 'TENTATIVE']]) });
-  add('work', { title: 'Vendor demo', start: at(4, 15), end: at(4, 16) }, { more: (comp) => people(comp, JORIS, [[JORIS, 'ACCEPTED'], [ME, 'DECLINED'], [SANNE, 'ACCEPTED']]) });
-  add('work', { title: 'Team offsite', allDay: true, startDate: date(3), endDate: date(5), busy: true });
-  add('birthdays', { title: 'Sanne de Vries', allDay: true, startDate: date(5), endDate: date(6) });
+  add('work', { ...say.design, start: at(2, 10), end: at(2, 11, 30) }, { more: (comp) => people(comp, ME, [[ME, 'ACCEPTED'], [SANNE, 'TENTATIVE']]) });
+  add('personal', { ...say.vandebron, start: at(2, 10, 30), end: at(2, 11) });
+  add('personal', { ...say.lunch, start: at(2, 12, 30), end: at(2, 13, 30) });
+  add('personal', { ...say.dentist, start: at(3, 8, 30), end: at(3, 9, 15) });
+  add('work', { ...say.contract, start: at(3, 16), end: at(3, 17) }, { more: (comp) => people(comp, JORIS, [[JORIS, 'ACCEPTED'], [ME, 'TENTATIVE']]) });
+  add('work', { ...say.vendor, start: at(4, 15), end: at(4, 16) }, { more: (comp) => people(comp, JORIS, [[JORIS, 'ACCEPTED'], [ME, 'DECLINED'], [SANNE, 'ACCEPTED']]) });
+  add('work', { ...say.offsite, allDay: true, startDate: date(3), endDate: date(5), busy: true });
+  add('birthdays', { title: SANNE.name, allDay: true, startDate: date(5), endDate: date(6) });
 
-  add('personal', { title: 'KL1691 Amsterdam to Lisbon', start: at(8, 7, 15), end: at(8, 9, 55), location: 'Amsterdam Airport Schiphol' });
-  add('work', { title: 'Quarterly planning follow-up', start: at(10, 11), end: at(10, 11, 30) }, { more: (comp) => people(comp, ME, [[ME, 'ACCEPTED'], [JORIS, 'NEEDS-ACTION']]) });
+  add('personal', { ...say.flight, start: at(8, 7, 15), end: at(8, 9, 55) });
+  add('work', { ...say.followUp, start: at(10, 11), end: at(10, 11, 30) }, { more: (comp) => people(comp, ME, [[ME, 'ACCEPTED'], [JORIS, 'NEEDS-ACTION']]) });
 
-  return { v: VERSION, objects };
+  return { v: VERSION, objects, names: words.calendars };
 }
 
 const notFound = () => calendarError('not_found', t('errors.calendar.notFound'));
@@ -155,10 +151,23 @@ class DemoCalendar {
       this.state = null;
     }
     if (!this.state || this.state.v !== VERSION || !Array.isArray(this.state.objects)) {
-      this.state = seed();
+      this.state = seed(Date.now(), pcZone(), this.mailLanguage());
       this.persist();
     }
     return this.state;
+  }
+
+  // The language of the demo mail beside this calendar (demo-server.json, from ../demo.js), so a profile whose mail
+  // was made in one language gets its events in that one too, also when Rukoo shows another by the time the calendar
+  // is first read. Mail from before the seed kept its language is English. Without mail yet, the language Rukoo shows.
+  mailLanguage() {
+    let mail;
+    try {
+      mail = JSON.parse(fs.readFileSync(path.join(path.dirname(this.file), 'demo-server.json'), 'utf8'));
+    } catch (_) {
+      return getLanguage();
+    }
+    return (mail && mail.language) || 'en';
   }
 
   persist() {
@@ -187,9 +196,10 @@ class DemoCalendar {
   }
 
   async calendars() {
+    const names = this.load().names || {};
     return CALENDARS.map((c) => ({
       id: c.id,
-      name: c.name || this.account.name || ME.name,
+      name: names[c.id] || c.name || this.account.name || ME.name,
       primary: c.primary,
       writable: c.writable,
       selected: true,

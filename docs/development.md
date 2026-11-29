@@ -93,7 +93,7 @@ The renderer runs sandboxed with context isolation. It can only call the methods
 | `src/main/engine.js` | Accounts, local cache, sync, flags, moves, sending, drafts, VIPs and spam |
 | `src/main/outbox.js` | Undo send: holds an email after Send until its notice runs out, a quit or Undo, and a refused one until the main window has opened it |
 | `src/main/imap.js` | IMAP via [imapflow](https://github.com/postalsys/imapflow), SMTP via nodemailer |
-| `src/main/demo.js` | The demo account: same interface as `imap.js`, backed by a local JSON file |
+| `src/main/demo.js` | The demo account: same interface as `imap.js`, backed by a local JSON file. Its sample mail's words, in English and Dutch, are in `demo-text.js`; the demo calendar's are in `calendar/demo-text.js` |
 | `src/main/google.js` | Google sign-in: loopback redirect, PKCE, token refresh |
 | `src/main/calendar/` | The calendar: cache, sync and changes for every account (`index.js`) and checks on what a window sends (`ipc.js`); Google Calendar (`google.js`), CalDAV (`caldav.js`) and the demo calendar (`demo.js`); iCalendar objects (`ics.js`) and their time zone definitions (`vtimezone.js`); clock times in named zones (`zone.js`); open time (`availability.js`, and `free.js` across your calendars); reminders (`reminders.js`, shown by `reminder-runner.js`) |
 | `src/main/booking/` | The booking page on this computer: publishing open times, taking bookings into the calendar and keeping the two in step (`index.js`), settings and guest checks (`rules.js`), and the key that opens guests' details (`keys.js`) |

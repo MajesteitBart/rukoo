@@ -860,7 +860,8 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     const url = booking && booking.status === 'on' ? safeBookingUrl(booking.url) : null;
     const types = url && booking.settings && Array.isArray(booking.settings.types) ? booking.settings.types.filter((x) => !x.hidden) : [];
     const calendar = state && state.settings && state.settings.calendar;
-    const f = { length: 30, range: 'week', hours: url ? 'booking' : 'working', zone: pcZone(), link: Boolean(url), type: types[0] ? types[0].slug : null, result: null, seq: 0 };
+    // The next 7 days by default: late in the week, the rest of this week can hold no working hours at all.
+    const f = { length: 30, range: 'days7', hours: url ? 'booking' : 'working', zone: pcZone(), link: Boolean(url), type: types[0] ? types[0].slug : null, result: null, seq: 0 };
     const MAX_LINES = 5;
     const typeOf = () => types.find((x) => x.slug === f.type) || types[0] || null;
     const linked = () => Boolean(f.link && url);
@@ -886,7 +887,7 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       ],
       render(body, done) {
         closeFreeTimes = () => done(null);
-        const rangeLabel = { week: t('calendar.free.rangeThisWeek'), next: t('calendar.free.rangeNextWeek'), days14: t('calendar.free.range14') };
+        const rangeLabel = { days7: t('calendar.free.range7'), week: t('calendar.free.rangeThisWeek'), next: t('calendar.free.rangeNextWeek'), days14: t('calendar.free.range14') };
         const draw = () => {
           const lengthField =
             linked() && types.length
@@ -986,8 +987,12 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
   };
   showFormatRow(localStorage.getItem('rukoo.formatRow') === '1');
 
-  // A small toolbar above selected text, as in most current mail apps.
+  // A small toolbar above selected text, as in most current mail apps. It stays inside the text's visible area: the
+  // editor's top, or the scroll box's once the editor's top has scrolled out of view. Above the selection it would cross
+  // that line on the first lines and cover Subject, so it goes below the selection there, and it stays above
+  // the bottom of the scroll box when a tall selection leaves no room below either.
   const floatBar = $('.float-bar', page);
+  const scroller = $('.composer-scroll', page);
   const placeFloatBar = () => {
     const sel = window.getSelection();
     const range = sel.rangeCount ? sel.getRangeAt(0) : null;
@@ -999,19 +1004,23 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     }
     const r = range.getBoundingClientRect();
     const box = page.getBoundingClientRect();
+    const view = scroller.getBoundingClientRect();
+    const textTop = Math.max(editor.getBoundingClientRect().top, view.top);
     floatBar.hidden = false;
     const w = floatBar.offsetWidth;
+    const h = floatBar.offsetHeight;
     const left = Math.max(8, Math.min(r.left - box.left + r.width / 2 - w / 2, box.width - w - 8));
-    const top = r.top - box.top - floatBar.offsetHeight - 8;
+    const above = r.top - h - 8;
+    const top = above >= textTop ? above : Math.max(textTop, Math.min(r.bottom + 8, view.bottom - h - 4));
     floatBar.style.left = `${left}px`;
-    floatBar.style.top = `${top < 4 ? r.bottom - box.top + 8 : top}px`;
+    floatBar.style.top = `${top - box.top}px`;
   };
 
   listen(document, 'selectionchange', () => {
     if (editor.contains(document.activeElement) || document.activeElement === editor) updateToolbar();
     placeFloatBar();
   });
-  $('.composer-scroll', page).addEventListener('scroll', () => (floatBar.hidden = true));
+  scroller.addEventListener('scroll', () => (floatBar.hidden = true));
   // Right-click in the text: spelling suggestions, cut, copy and paste. A right-click on a misspelled word selects it,
   // which brings up the formatting bar; the menu hides it again.
   cleanups.push(editMenu(editor, { onOpen: () => (floatBar.hidden = true) }));

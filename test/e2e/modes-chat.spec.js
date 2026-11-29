@@ -201,6 +201,67 @@ test('with only a Rukoo account, Use Chat only lands in Chat, survives a restart
   await expect(setup().locator('.provider-grid')).toBeVisible();
 });
 
+test('with only a Rukoo account, Set up email in a compose window opens the setup page over Chat, then Mail with the email', async () => {
+  const { bart } = await twoPeople(server);
+  await startWithoutMail();
+  await signIn(win, bart);
+  await expect(tab('chat')).toHaveAttribute('aria-selected', 'true', { timeout: 15000 });
+  // An email link, as Windows hands it to a running Rukoo: its compose window has no account to write from. The main
+  // window then goes to the tray.
+  await app.evaluate(({ app }) => app.emit('second-instance', {}, ['Rukoo Mail.exe', '--', 'mailto:anna@example.com?subject=From%20Chat'], process.cwd()));
+  let compose = null;
+  await expect.poll(() => (compose = app.windows().find((p) => p.url().endsWith('compose.html')) || null)).not.toBeNull();
+  compose.on('dialog', () => {});
+  await expect(compose.locator('.compose-empty [data-compose-empty]')).toHaveText('Add an email account first');
+  // Settings was left open there: it stays, and the setup page waits until it closes.
+  await win.click('[data-action="settings"]');
+  await expect(settingsPage()).toBeVisible();
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('index.html')).hide());
+  await compose.locator('.compose-empty [data-c="setup"]').click();
+  await expect.poll(() => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('index.html')).isVisible())).toBe(true);
+  await expect(settingsPage()).toBeVisible();
+  await expect(setup()).toHaveCount(0);
+  await closeSettings();
+  // The page adds mail, so it doesn't offer Chat only instead; Chat stays behind it.
+  await expect(setup().locator('.provider-grid')).toBeVisible();
+  await expect(setup().locator('[data-s="chat-only"]')).toHaveCount(0);
+  await setup().locator('[data-s="demo"]').click();
+  await expect(setup()).toHaveCount(0, { timeout: 15000 });
+  await expect(tab('mail')).toHaveAttribute('aria-selected', 'true');
+  // Back in the compose window, the link's email is there to write.
+  await compose.evaluate(() => window.dispatchEvent(new Event('focus')));
+  await expect(compose.locator('[data-field="subject"]')).toHaveValue('From Chat');
+});
+
+test('with only a Rukoo account, Set up email after the main window closed opens a new one on the setup page', async () => {
+  // The close button only hides the main window on a Mac.
+  test.skip(process.platform === 'darwin', 'the main window never closes on macOS');
+  const { bart } = await twoPeople(server);
+  await startWithoutMail();
+  await signIn(win, bart);
+  await expect(tab('chat')).toHaveAttribute('aria-selected', 'true', { timeout: 15000 });
+  await win.evaluate(() => window.mail.call('updateSettings', { closeToTray: false, minimizeToTray: false }));
+  await app.evaluate(({ app }) => app.emit('second-instance', {}, ['Rukoo Mail.exe', '--', 'mailto:anna@example.com?subject=From%20Chat'], process.cwd()));
+  let compose = null;
+  await expect.poll(() => (compose = app.windows().find((p) => p.url().endsWith('compose.html')) || null)).not.toBeNull();
+  compose.on('dialog', () => {});
+  await expect(compose.locator('.compose-empty [data-compose-empty]')).toHaveText('Add an email account first');
+  // Closing the main window closes it for good with Close to tray off; the compose window keeps Rukoo running.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().find((w) => w.webContents.getURL().endsWith('index.html')).close());
+  await expect.poll(() => app.windows().some((p) => p.url().endsWith('index.html'))).toBe(false);
+  await compose.locator('.compose-empty [data-c="setup"]').click();
+  // A new main window, which takes the request once it is up: the setup page over Chat, not Chat alone.
+  await expect.poll(() => (win = app.windows().find((p) => p.url().endsWith('index.html')) || null)).not.toBeNull();
+  await expect(setup().locator('.provider-grid')).toBeVisible({ timeout: 15000 });
+  await expect(setup().locator('[data-s="chat-only"]')).toHaveCount(0);
+  await expect(tab('chat')).toHaveAttribute('aria-selected', 'true');
+  // Main gave the request away once: it doesn't come back with the next window.
+  expect(await win.evaluate(() => window.mail.call('takeMailSetup'))).toBe(false);
+  await setup().locator('[data-s="demo"]').click();
+  await expect(setup()).toHaveCount(0, { timeout: 15000 });
+  await expect(tab('mail')).toHaveAttribute('aria-selected', 'true');
+});
+
 test('a team chat invitation while Chat is off says so, and Turn on opens the Join dialog', async () => {
   const olga = await server.seedAccount();
   const bart = await server.seedAccount({ password: 'a long enough password' });
