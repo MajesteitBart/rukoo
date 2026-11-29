@@ -83,6 +83,14 @@ function days(windows, zone) {
 
 // ---------- drawing ----------
 
+// The line under the zone field: the select shows only the zone's name, so this says whether it is this computer's,
+// and which one this computer is on when it isn't.
+const zoneHelp = () => (zoneNow() === pcZone() ? t('calendar.free.zoneHelpHere') : t('calendar.free.zoneHelpOther', { zone: pcZone().replace(/_/g, ' ') }));
+const drawZoneHelp = () => {
+  const help = F.host && F.host.querySelector('#free-zone-help');
+  if (help) help.textContent = zoneHelp();
+};
+
 function controlsHtml() {
   const hours = hoursNow();
   const lengthButtons = FREE_LENGTHS.map(
@@ -102,7 +110,8 @@ function controlsHtml() {
       <label class="free-label" for="free-hours">${esc(t('calendar.free.hours'))}</label>
       <select id="free-hours" data-free="hours">${hourOptions.map(([v, label]) => `<option value="${v}"${v === hours ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select>
       <label class="free-label" for="free-zone">${esc(t('calendar.free.zone'))}</label>
-      <select id="free-zone" data-free="zone">${zoneOptions(zoneNow(), bookingZone() ? [bookingZone()] : [])}</select>
+      <select id="free-zone" data-free="zone" aria-describedby="free-zone-help">${zoneOptions(zoneNow(), bookingZone() ? [bookingZone()] : [], { plain: true })}</select>
+      <span class="free-help" id="free-zone-help">${esc(zoneHelp())}</span>
     </div>
     <div class="free-result" aria-live="polite"></div>`;
 }
@@ -236,7 +245,10 @@ function onChange(ev) {
   if (!what) return;
   if (what === 'range') F.range = ev.target.value;
   if (what === 'hours') F.hours = ev.target.value;
-  if (what === 'zone') F.zone = ev.target.value === pcZone() ? null : ev.target.value;
+  if (what === 'zone') {
+    F.zone = ev.target.value === pcZone() ? null : ev.target.value;
+    drawZoneHelp();
+  }
   remember();
   refresh();
 }
@@ -336,6 +348,7 @@ function onClick(ev) {
       remember();
       const select = F.host.querySelector('[data-free="zone"]');
       if (select) select.value = zone;
+      drawZoneHelp();
       // The note and its button go with the redraw; the zone field keeps the keyboard.
       select?.focus();
       return refresh();

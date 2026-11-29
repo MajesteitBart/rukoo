@@ -2830,4 +2830,4 @@ class Engine extends EventEmitter {
   }
 }
 
-module.exports = { Engine, encodeId, decodeId, DEFAULT_SETTINGS };
+module.exports = { Engine, encodeId, decodeId, DEFAULT_SETTINGS, COLORS };

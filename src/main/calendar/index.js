@@ -17,6 +17,7 @@ const { CalDavCalendar } = require('./caldav');
 const { DemoCalendar } = require('./demo');
 const { isZone, zonedInstant, pcZone } = require('./zone');
 const { merge: mergeIntervals } = require('./availability');
+const { COLORS } = require('../engine');
 
 const DAY = 86400000;
 // Fetched around what is on screen, so the next week is usually there already.
@@ -51,6 +52,17 @@ const VISIBILITIES = new Set(['default', 'public', 'private', 'confidential']);
 const METHODS = new Set(['popup', 'email']);
 // The demo account's own calendars; its birthdays aren't.
 const DEMO_OWNED = new Set(['personal', 'work']);
+
+// The colour of a calendar that has none of its own and none picked: the primary calendar takes the account's, and
+// each next one the next colour of Rukoo's palette after it, so Work and Birthdays don't look like the account's own
+// calendar. An account outside the palette starts the steps at its first colour.
+function paletteColor(acc, calendars, cal) {
+  const order = [...calendars.filter((c) => c.primary), ...calendars.filter((c) => !c.primary)];
+  const i = order.findIndex((c) => c.id === cal.id);
+  if (i <= 0) return acc.color;
+  const from = COLORS.indexOf(String(acc.color || '').toLowerCase());
+  return COLORS[(from + i) % COLORS.length];
+}
 
 // Whether a calendar is the user's own, which is where Auto adds an event without guests without asking
 // (agents/permission.js). Stricter than owned, which Google sets for its owner role: that is manager access, which a
@@ -323,7 +335,7 @@ class Calendars extends EventEmitter {
       error: error || null,
       loading: this.loading.has(acc.id),
       syncedAt: (cache && cache.syncedAt) || null,
-      calendars: cache ? cache.calendars.map((c) => this.publicCalendar(acc, c)) : []
+      calendars: cache ? cache.calendars.map((c) => this.publicCalendar(acc, c, cache.calendars)) : []
     };
   }
 
@@ -334,8 +346,9 @@ class Calendars extends EventEmitter {
   }
 
   // Google names the primary calendar after the address; the account's name reads better under that address. A
-  // calendar cached before Rukoo read colours, Meet and reminders gets the defaults here.
-  publicCalendar(acc, cal) {
+  // calendar cached before Rukoo read colours, Meet and reminders gets the defaults here. calendars is the account's
+  // list, which the palette steps through for calendars without a colour (paletteColor()).
+  publicCalendar(acc, cal, calendars = this.caches?.get(acc.id)?.calendars || [cal]) {
     const { id, name, primary, writable, selected } = cal;
     const own = primary && acc.name && name.toLowerCase() === String(acc.email).toLowerCase();
     const kind = this.kind(acc);
@@ -343,6 +356,8 @@ class Calendars extends EventEmitter {
     const choices = this.choices();
     const owned = typeof cal.owned === 'boolean' ? cal.owned : kind === 'demo' ? DEMO_OWNED.has(id) : Boolean(primary);
     const providerColor = typeof cal.color === 'string' && HEX.test(cal.color) ? cal.color.toLowerCase() : null;
+    // The colour without a pick, which "Default" in the calendar's menu goes back to.
+    const defaultColor = providerColor || paletteColor(acc, calendars, cal);
     const chosen = choices.colors[key];
     let invites = 'none';
     if (kind === 'google') invites = 'provider';
@@ -353,8 +368,9 @@ class Calendars extends EventEmitter {
       primary,
       writable,
       selected,
-      color: typeof chosen === 'string' && HEX.test(chosen) ? chosen : providerColor || acc.color,
+      color: typeof chosen === 'string' && HEX.test(chosen) ? chosen : defaultColor,
       providerColor,
+      defaultColor,
       conference: kind === 'google' && cal.conference === true,
       invites,
       timeZone: cal.timeZone || null,

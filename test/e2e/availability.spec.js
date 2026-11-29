@@ -124,6 +124,28 @@ test('length and hours ask main again', async () => {
   await expect(panel().locator('[data-free="range"]')).toHaveValue('days14');
 });
 
+test("the zone field shows only the zone's name, and the line under it says whether it is this computer's", async () => {
+  await openCalendar();
+  await openPanel();
+  const here = await win.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const name = here.replace(/_/g, ' ');
+  const select = panel().locator('[data-free="zone"]');
+  const help = panel().locator('#free-zone-help');
+  await expect(select).toHaveValue(here);
+  await expect(select.locator('option:checked')).toHaveText(name);
+  await expect(select).toHaveAttribute('aria-describedby', 'free-zone-help');
+  await expect(help).toHaveText("This computer's time zone");
+  // Another zone: the line names this computer's, and the times are asked again.
+  await select.selectOption(here === 'Asia/Tokyo' ? 'America/Los_Angeles' : 'Asia/Tokyo');
+  await expect(help).toHaveText(`This computer is on ${name}`);
+  await expect(panel().locator('.free-days')).not.toHaveClass(/busy/);
+  // In Dutch, after the panel is built again.
+  await win.evaluate(() => window.mail.call('updateSettings', { language: 'nl' }));
+  await expect(panel().locator('#free-zone-help')).toHaveText(`Deze computer staat op ${name}`);
+  await panel().locator('[data-free="zone"]').selectOption(here);
+  await expect(panel().locator('#free-zone-help')).toHaveText('De tijdzone van deze computer');
+});
+
 test('accounts that could not be read are named, all-day events show under their day, and text stays text', async () => {
   await openCalendar();
   // main's answer, with a failed account and an all-day event whose title is markup.

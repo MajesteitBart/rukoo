@@ -27,7 +27,7 @@ The setup is one screen:
 | Check these calendars for conflicts | Busy time in these calendars is never offered | The calendars that count toward availability |
 | Add bookings to | The calendar that gets the events and sends the invitations. "Guests see invitations from …" names the address. | Your default account's main calendar |
 
-Turn on publishes the page, and the screen that follows has Copy link, Preview page and Add to signature. The page starts with one meeting type, "30 minute meeting", with Google Meet when the calendar allows it.
+Turn on publishes the page. The screen that follows says the page is on and offers Add to signature, with your link, Copy link and Preview page in the Your link card under it. The page starts with one meeting type, "30 minute meeting", with Google Meet when the calendar allows it.
 
 After that, Settings → Booking page shows your link, the requests and upcoming bookings, the meeting types, the hours and the page's own settings: introduction, contact line (shown when no times are open), page language (also the language of the footer text and of the booked events' titles), time zone, link and bookings per day.
 

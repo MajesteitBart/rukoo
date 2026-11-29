@@ -117,22 +117,28 @@ test('signed out, the page leads to a new account and back to the setup, which c
   await setup.locator('.booking-cal', { hasText: 'Work' }).locator('input').uncheck();
   await setup.locator('button[type=submit]').click();
 
-  // On: the link, and the three things to do with it.
+  // On: a card that points to the link card below it and offers the signature, and the link card with the link and
+  // the two things to do with it, each once.
   const done = page().locator('.booking-done');
   await expect(done).toBeVisible({ timeout: 20000 });
+  await expect(done.locator('.booking-done-line')).toHaveText('Share the link below, or put it in your signature.');
+  await expect(done.locator('.booking-url, [data-a="booking-copy"], [data-a="booking-preview"]')).toHaveCount(0);
+  const link = page().locator('.booking-link-row');
   const url = `${server.url}/meet/${HANDLE}`;
-  await expect(done.locator('.booking-url')).toHaveText(url);
+  await expect(link.locator('.booking-url')).toHaveText(url);
+  await expect(page().locator('.booking-url')).toHaveCount(1);
   expect(published().enabled).toBe(true);
   expect(published().profile.name).toBe('Demo User');
   const accountId = (await call('state')).accounts[0].id;
   expect((await call('state')).settings.calendar.availability[`${accountId}\nwork`]).toBe(false);
 
-  await done.locator('[data-a="booking-copy"]').click();
+  await link.locator('[data-a="booking-copy"]').click();
   await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(url);
-  await done.locator('[data-a="booking-preview"]').click();
+  await link.locator('[data-a="booking-preview"]').click();
   await expect.poll(() => app.evaluate(() => global.__opened)).toBe(url);
   await done.locator('[data-a="booking-signature"]').click();
   await expect(done.locator('.booking-added')).toHaveText('In your signature');
+  await expect(done.locator('.booking-done-line')).toHaveText('Share the link below.');
   expect((await call('state')).settings.bookingFooter).toBe(true);
 
   // Back on the overview's Calendar & booking section, the row says the page is on.
@@ -460,6 +466,7 @@ test('the availability panel uses booking hours while the page is on and blocks 
   await expect(note).toContainText("Days on your booking page are blocked in its time zone. Show times in " + zone.replace(/_/g, ' '));
   await note.locator('[data-free-act="booking-zone"]').click();
   await expect(panel.locator('[data-free="zone"]')).toHaveValue(zone);
+  await expect(panel.locator('#free-zone-help')).toHaveText(`This computer is on ${here.replace(/_/g, ' ')}`);
   await expect(note).toHaveCount(0);
   const block = panel.locator('[data-free-block]').first();
   await expect(block).toBeVisible({ timeout: 10000 });

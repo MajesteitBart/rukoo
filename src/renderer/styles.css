@@ -7260,10 +7260,11 @@ body.compose-window {
   user-select: text;
   overflow-wrap: anywhere;
 }
-.booking-done .booking-url {
+.booking-done-line {
   margin-top: 4px;
   color: var(--text-2);
   font-size: 12.5px;
+  text-wrap: pretty;
 }
 .booking-done-actions {
   display: flex;
@@ -7290,8 +7291,7 @@ body.compose-window {
 .booking-link-row .text {
   flex: 1 1 220px;
 }
-.booking-link-row .btn,
-.booking-done .btn {
+.booking-link-row .btn {
   gap: 6px;
 }
 .booking-item,
@@ -9838,6 +9838,17 @@ button.cal-gchip-main:hover {
 .free-label {
   color: var(--text-3);
   font-size: 12px;
+}
+/* The line under the zone field, in the control column, 4px below it. It names a zone the user reads, so it takes the
+   supporting ink, which keeps 4.5:1 on the panel in both themes. */
+.free-help {
+  grid-column: 2;
+  min-width: 0;
+  margin-top: -4px;
+  color: var(--text-2);
+  font-size: 12px;
+  line-height: 1.45;
+  text-wrap: pretty;
 }
 .free-form select,
 .free-times-grid select {

@@ -8,7 +8,7 @@ The Calendar tab in the title bar, or `Ctrl+2`, replaces the message list and th
 
 The calendar shows a month, a week, a day or a list of what's coming. A month shows a few events per day and "+N more" for the rest. A small month at the top of the sidebar marks today and the days with events, and `G` or a click on the title goes to any date.
 
-Each calendar can be switched on and off. It shows in the color it has in Google Calendar or on the CalDAV server, or in its account's color when it has none. Its menu in the sidebar, from the ⋯ button or a right-click, gives it one of 12 other colors or takes it back to its own.
+Each calendar can be switched on and off. It shows in the color it has in Google Calendar or on the CalDAV server. A calendar without one takes a color from Rukoo's palette: the account's main calendar the account's color, and each next calendar of the account the next color in the palette, so a Work or Birthdays calendar doesn't look like the main one. Its menu in the sidebar, from the ⋯ button or a right-click, gives it one of 12 other colors or takes it back to its own.
 
 Search (`/`) finds events by title, place, description and guests.
 
@@ -65,7 +65,7 @@ Reminders show for the calendars you switched on, while Rukoo runs. `data\remind
 
 ## Availability
 
-The availability panel (`A`) lists your open time across the calendars that count toward availability. You choose a length of 15 to 90 minutes, a period (the next 7 days, this week, next week or the next 14 days), the hours (your working hours, your booking page's hours or any time) and a time zone. While the panel is open the grid shows the same open time. It names the accounts it couldn't read instead of treating them as free.
+The availability panel (`A`) lists your open time across the calendars that count toward availability. You choose a length of 15 to 90 minutes, a period (the next 7 days, this week, next week or the next 14 days), the hours (your working hours, your booking page's hours or any time) and a time zone. The line under the time zone says whether it's this computer's, or which one this computer is on. While the panel is open the grid shows the same open time. It names the accounts it couldn't read instead of treating them as free.
 
 From the panel you copy the times as text, copy your booking link or block a day on your [booking page](booking.md).
 
