@@ -530,8 +530,10 @@ test('in a short window at 200 percent the mention and emoji lists stay under th
   });
   await expect.poll(() => win.evaluate(() => window.innerHeight)).toBeLessThan(300);
   const picker = win.locator('.ch-suggest');
-  // The list is between the title bar and the window's bottom edge, and its first option is whole inside it.
+  // The list is between the title bar and the window's bottom edge, and its first option is whole inside it. It is
+  // measured once it has scaled in, as its opening animation moves its edges.
   const inView = async () => {
+    await picker.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
     const bar = await win.locator('.titlebar').boundingBox();
     const height = await win.evaluate(() => window.innerHeight);
     const list = await picker.boundingBox();
@@ -553,14 +555,16 @@ test('in a short window at 200 percent the mention and emoji lists stay under th
   await win.keyboard.type('see @');
   await expect(picker.locator('[role="option"] .mention-name')).toHaveCount(2, { timeout: 15000 });
   expect((await picker.locator('[role="option"] .mention-name').allTextContents()).sort()).toEqual(['Olga Owner', 'Revy']);
+  // Revy's note gains "Not connected yet" once the agents' status loads, and the list draws again; it is measured then.
+  await expect(picker.locator('[role="option"] .mention-note')).toHaveText('Answers only Olga Owner · Not connected yet');
   const before = await inView();
   // Typing on filters the list down to Revy, whose note takes two lines: the list stays where it opened. It keeps its
   // edge at the @, or, where the room above the @ is too small for Revy whole (as with Windows' fonts), its edge under
   // the title bar, and grows down from there.
   await win.keyboard.type('Rev');
   await expect(picker.locator('[role="option"] .mention-name')).toHaveText(['Revy']);
-  const note = await picker.locator('[role="option"] .mention-note').boundingBox();
-  expect(note.height).toBeGreaterThan(20);
+  const note = picker.locator('[role="option"] .mention-note');
+  await expect.poll(async () => (await note.boundingBox())?.height ?? 0).toBeGreaterThan(20);
   const after = await inView();
   const topMoved = Math.abs(after.y - before.y);
   const bottomMoved = Math.abs(after.y + after.height - (before.y + before.height));
