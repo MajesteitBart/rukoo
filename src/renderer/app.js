@@ -1,4 +1,4 @@
-import { t, setLanguage, localize, shortcutLabel, getLocale } from './i18n.js';
+import { t, tShortcut, setLanguage, localize, shortcutLabel, getLocale } from './i18n.js';
 import { visibleModes, modeFor, withMode } from './modes.js';
 import { modeShownNow } from './mode-check.js';
 import { icons } from './icons.js';
@@ -957,13 +957,13 @@ function renderAgentChip() {
     ? t('agent.panel.label')
     : news === 'waiting'
       ? agentChip.waiting > 1
-        ? t('agent.panel.toggleWaitingMany', { count: agentChip.waiting })
-        : t('agent.panel.toggleWaiting', { name: who })
+        ? tShortcut('agent.panel.toggleWaitingMany', { count: agentChip.waiting })
+        : tShortcut('agent.panel.toggleWaiting', { name: who })
       : news === 'unread'
-        ? t('agent.panel.toggleUnread', { name: who })
+        ? tShortcut('agent.panel.toggleUnread', { name: who })
         : busy
-          ? t('agent.panel.toggleWorking', { name: busy.name || name })
-          : t('agent.panel.toggle', { name });
+          ? tShortcut('agent.panel.toggleWorking', { name: busy.name || name })
+          : tShortcut('agent.panel.toggle', { name });
   b.title = label;
   b.setAttribute('aria-label', label);
 }
