@@ -1878,6 +1878,8 @@ test('text typed while a meeting is looked up keeps the agent it was typed under
 const VOICE_DOWNLOAD = { win32: 'https://rukoo.io/download/voice-installer', darwin: 'https://rukoo.io/download/voice-mac-dmg' }[process.platform] || null;
 const OPEN_HINT = { win32: 'Open it from the Start menu, or install it first.', darwin: 'Open it from Applications, or install it first.' }[process.platform] || 'Rukoo Voice runs on Windows and on Macs with Apple silicon.';
 const voiceStatus = () => app.evaluate(() => global.__semVoice.state().status);
+// What Check again says once its few seconds pass without Voice (stillText in src/renderer/meeting-settings.js).
+const STILL_ABSENT = "Rukoo Voice still isn't running. Rukoo connects by itself once you open it.";
 
 // Voice stops and its connection file goes; main says so once its retry finds no file.
 async function voiceGone() {
@@ -1895,7 +1897,7 @@ const catchLinks = () =>
   });
 const openedLinks = () => app.evaluate(() => global.__opened);
 
-test('without Rukoo Voice the view says how to get it, Record waits with the reason, and Settings > Meetings has the same steps and both switches', async () => {
+test('without Rukoo Voice the view says how to get it, Record waits with the reason, and Settings > Meetings & Voice has the same steps and both switches', async () => {
   test.setTimeout(60000);
   await voiceGone();
   await catchLinks();
@@ -1932,39 +1934,66 @@ test('without Rukoo Voice the view says how to get it, Record waits with the rea
   await expect(again).toHaveText('Checking…');
   await expect(again).toHaveAttribute('aria-busy', 'true');
   await expect(again).toBeFocused();
-  await expect(win.locator('#toast')).toHaveText("Rukoo Voice still isn't running. Rukoo connects by itself once you open it.", { timeout: 10000 });
+  await expect(win.locator('#toast')).toHaveText(STILL_ABSENT, { timeout: 10000 });
   await expect(again).toHaveText('Check again');
   await expect(again).not.toHaveAttribute('aria-busy', 'true');
   await expect(again).toBeFocused();
 
-  // The sidebar's status line leads to Settings > Meetings, which offers the same steps.
+  // The sidebar's status line opens Settings on its Meetings & Voice section, which offers the same steps.
   await win.locator('.sidebar .sync-status').click();
   const page = win.locator('.page.settings');
-  await expect(page.locator('h1')).toHaveText('Meetings');
-  await expect(page.locator('.mtset-pill')).toHaveText('Not running');
-  await expect(page.locator('.mtset-steps .btn')).toHaveText(VOICE_DOWNLOAD ? ['Get Rukoo Voice', 'Check again'] : ['Check again']);
+  await expect(page.locator('h1')).toHaveText('Settings');
+  await expect(page.locator('[data-section="meetings"]')).toHaveAttribute('aria-selected', 'true');
+  const pane = page.locator('[data-pane="meetings"]');
+  await expect(pane).toBeVisible();
+  await expect(pane.locator('.mtset-status .title')).toHaveText("Rukoo Voice isn't running");
+  await expect(pane.locator('.mtset-steps .btn')).toHaveText(VOICE_DOWNLOAD ? ['Get Rukoo Voice', 'Check again'] : ['Check again']);
   if (VOICE_DOWNLOAD) {
-    await page.locator('[data-a="mtset-get"]').click();
+    await pane.locator('[data-a="mtset-get"]').click();
     await expect.poll(openedLinks).toEqual([VOICE_DOWNLOAD, VOICE_DOWNLOAD, VOICE_DOWNLOAD]);
+  } else {
+    await expect(pane.locator('.mtset-status .desc')).toHaveText("Rukoo Voice runs on Windows and on Macs with Apple silicon, so this computer can't record meetings with it.");
   }
-  await page.locator('[data-a="mtset-check"]').click();
-  await expect(page.locator('[data-a="mtset-check"]')).toHaveText('Checking…');
-  await expect(page.locator('[data-a="mtset-check"]')).toHaveText('Check again', { timeout: 10000 });
-  const hide = page.locator('[data-a="toggle:meetingHideWindow"]');
-  const agents = page.locator('[data-a="toggle:meetingAgentsCanRead"]');
+  const hide = pane.locator('[data-a="toggle:meetingHideWindow"]');
+  const agents = pane.locator('[data-a="toggle:meetingAgentsCanRead"]');
   if (CAN_HIDE) {
     await expect(hide.locator('.switch')).toHaveClass(/on/);
     await hide.click();
-    await expect(page.locator('[data-a="toggle:meetingHideWindow"] .switch')).not.toHaveClass(/on/);
+    await expect(pane.locator('[data-a="toggle:meetingHideWindow"] .switch')).not.toHaveClass(/on/);
     expect(await win.evaluate(() => window.mail.call('state').then((s) => s.settings.meetingHideWindow))).toBe(false);
   } else {
     await expect(hide).toHaveCount(0);
   }
   await expect(agents.locator('.switch')).toHaveClass(/on/);
   await agents.click();
-  await expect(page.locator('[data-a="toggle:meetingAgentsCanRead"] .switch')).not.toHaveClass(/on/);
+  await expect(pane.locator('[data-a="toggle:meetingAgentsCanRead"] .switch')).not.toHaveClass(/on/);
   expect(await win.evaluate(() => window.mail.call('state').then((s) => s.settings.meetingAgentsCanRead))).toBe(false);
   await shot('settings-meetings-off');
+
+  // Check again has main look for Voice right away. With the bridge's own watcher and poll paused, only Check again
+  // can find a Voice that started meanwhile. While Voice is still away, it says so.
+  await app.evaluate(() => {
+    const bridge = global.__semVoice.bridge;
+    clearInterval(bridge.pollTimer);
+    bridge.pollTimer = null;
+    if (bridge.watcher) bridge.watcher.close();
+    bridge.watcher = null;
+  });
+  const check = pane.locator('[data-a="mtset-check"]');
+  await check.click();
+  await expect(check).toHaveText('Checking…');
+  await expect(check).toHaveText('Check again', { timeout: 10000 });
+  await expect(win.locator('#toast')).toHaveText(STILL_ABSENT);
+  voice = await startVoiceServer({ file: path.join(dataDir, 'voice-bridge.json') });
+  voiceHandlers(voice);
+  voice.writeDiscovery();
+  await win.waitForTimeout(1500);
+  await expect(pane.locator('.mtset-status .title')).toHaveText("Rukoo Voice isn't running");
+  await check.click();
+  // The open section follows main's state events, and the keyboard moves from the button to the status.
+  await expect(pane.locator('.mtset-status .title')).toHaveText(/^Connected to Rukoo Voice/, { timeout: 15000 });
+  await expect(pane.locator('[data-a="mtset-check"]')).toHaveCount(0);
+  await expect(pane.locator('.mtset-status')).toBeFocused();
 });
 
 test('Check again stops looking once Rukoo Voice starts, and the keyboard lands on Record', async () => {

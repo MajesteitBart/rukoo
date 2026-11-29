@@ -214,6 +214,8 @@ test('Settings → Calendar opens from the reminders notice, and its choices per
   await expect(win.locator('.item, .calendar').first()).toBeVisible({ timeout: 15000 });
   expect(await calendarState()).toMatchObject({ weekends: false, weekStart: 0, workStart: '08:30', workEnd: '16:00' });
   await win.evaluate(() => document.querySelector('[data-action="settings"]').click());
+  // Settings opens on General; the Calendar row is in the Calendar & booking section.
+  await settingsPage().locator('[data-section="calendar"]').click();
   await settingsPage().locator('[data-a="calset-open"]').click();
   await expect(settingsPage().locator('[data-a="calset-weekstart"] .value')).toHaveText('Sunday');
   await expect(settingsPage().locator('[data-calset-time="start"]')).toHaveValue('08:30');
@@ -236,6 +238,7 @@ test('the panel and Settings → Calendar are in Dutch with the rest of the app'
   await expect(panel().locator('[data-free-act="checked"]')).toHaveText("Bekeken: 2 agenda's", { timeout: 10000 });
   await expect(panel().locator('[data-free-act="copy"]')).toHaveText('Kopiëren als tekst');
   await win.evaluate(() => document.querySelector('[data-action="settings"]')?.click());
+  await settingsPage().locator('[data-section="calendar"]').click();
   await settingsPage().locator('[data-a="calset-open"]').click();
   await expect(settingsPage().locator('h1')).toHaveText('Agenda');
   await expect(settingsPage().locator('[data-a="calset-weekends"] .title')).toHaveText('Weekenden tonen');

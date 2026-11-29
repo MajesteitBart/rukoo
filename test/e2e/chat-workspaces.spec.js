@@ -374,6 +374,7 @@ test('signing up with an invitation link in the invite field ends in the Join di
   ({ app, win } = await launch(server, { dataDir }));
   await win.click('[data-action="settings"]');
   const page = win.locator('.page.settings');
+  await page.locator('[data-section="accounts"]').click();
   await page.locator('[data-a="rukoo"]').click();
   await page.locator('[data-a="rukoo-go:rukoo-signup"]').click();
   const form = page.locator('form[data-form="rukoo-signup"]');
@@ -769,6 +770,7 @@ test('Settings has the team chat notifications switch, and the account page coun
 
   await win.click('[data-action="settings"]');
   const page = win.locator('.page.settings');
+  await page.locator('[data-section="notifications"]').click();
   const row = page.locator('[data-a="toggle:chatNotifications"]');
   await expect(row).toContainText('Team chat notifications', { timeout: 15000 });
   await expect(row).toContainText('Direct messages and mentions in your workspaces.');
@@ -779,6 +781,7 @@ test('Settings has the team chat notifications switch, and the account page coun
   await expect(page.locator('[data-a="toggle:chatNotifications"]')).toHaveAttribute('aria-checked', 'false');
   await expect.poll(() => win.evaluate(() => window.mail.call('chatState').then((s) => s.notifications))).toBe(false);
 
+  await page.locator('[data-section="accounts"]').click();
   await page.locator('[data-a="rukoo"]').click();
   await page.locator('[data-a="rukoo-signout"]').click();
   const dialog = dialogBox(win);

@@ -1,4 +1,4 @@
-// Undo send (#104): Send holds the email for the time in Settings > General > Undo send, the main window's notice
+// Undo send (#104): Send holds the email for the time in Settings > Mail > Undo send, the main window's notice
 // takes it back, and its editor opens again with everything in it. Test runs send at once unless SEM_UNDO_SEND=1
 // (main.js undoSendDelay), so this file turns it on. No test waits out a notice: they take the email back, or send
 // it now through the outbox's flush(), which is what a quit does.
@@ -222,8 +222,9 @@ test('an email from a compose window comes back in a new compose window, with it
   await expect(win.locator('.att-name')).toHaveText('Proposal-v3.pdf');
 });
 
-test('Settings > General > Undo send offers Off to 30 seconds in English and Dutch, and Off sends at once', async () => {
+test('Settings > Mail > Undo send offers Off to 30 seconds in English and Dutch, and Off sends at once', async () => {
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="mail"]');
   const row = win.locator('[data-a="undo-send"]');
   await expect(row.locator('.title')).toHaveText('Undo send');
   await expect(row.locator('.value')).toHaveText('30 seconds');
@@ -233,8 +234,11 @@ test('Settings > General > Undo send offers Off to 30 seconds in English and Dut
   await expect(row.locator('.value')).toHaveText('Off');
   expect(await app.evaluate(() => global.__semEngine.settings.undoSend)).toBe(0);
 
+  // Language is under General, Undo send under Mail.
+  await win.click('[data-section="general"]');
   await win.click('[data-a="language"]');
   await win.click('.radio-row:has-text("Nederlands")');
+  await win.click('[data-section="mail"]');
   await expect(row.locator('.title')).toHaveText('Verzenden ongedaan maken');
   await expect(row.locator('.value')).toHaveText('Uit');
   await row.click();

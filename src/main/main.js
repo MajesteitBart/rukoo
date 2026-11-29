@@ -2209,6 +2209,12 @@ function frameUrl(result) {
 }
 Object.assign(api, {
   voiceState: () => voiceState(),
+  // Settings > Meetings & Voice > Check again: looks for Rukoo Voice's discovery file now, instead of at the bridge's
+  // next look. A connection that starts reports itself with 'meeting' state events.
+  voiceCheck: () => {
+    if (voice) voice.bridge.check();
+    return voiceState();
+  },
   // Newest first.
   meetingList: () => voiceService().list(),
   meetingPull: () => voiceService().pull(),

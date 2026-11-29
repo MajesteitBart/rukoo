@@ -28,7 +28,7 @@ The builds aren't signed yet, so Windows SmartScreen warns before the first star
 
 No mail account at hand? Pick the demo account during setup. It has sample mail and a sample calendar.
 
-Few people have used Rukoo on a real Mac so far, and Mac builds are only notarized when the release notes say so. If you try it, please tell us what works and what breaks in [issue #74](https://github.com/MajesteitBart/rukoo/issues/74). Notifications may not appear on an ad-hoc signed Mac build; Settings → General → Send a test notification shows whether they do. [Platforms](docs/platforms.md) covers the tray, email links, notifications and profile folders on each system.
+Few people have used Rukoo on a real Mac so far, and Mac builds are only notarized when the release notes say so. If you try it, please tell us what works and what breaks in [issue #74](https://github.com/MajesteitBart/rukoo/issues/74). Notifications may not appear on an ad-hoc signed Mac build; Settings → Notifications → Send a test notification shows whether they do. [Platforms](docs/platforms.md) covers the tray, email links, notifications and profile folders on each system.
 
 ## What it does
 
@@ -89,9 +89,9 @@ More in [Team chat](docs/chat.md).
 
 The interface is in English and Dutch. You choose during setup or in Settings → General → Language.
 
-A new profile starts in a [setup wizard](docs/setup.md) that asks what you'll use and sets up only that, including Rukoo Voice for meetings. Use only what you need: Settings → General → Tabs turns Mail, Calendar, Meet and Chat on or off. A tab you turn off takes its shortcut, notifications, sounds and badges with it, while its accounts, data, sync and agent tools stay as they are. See [Tabs](docs/tabs.md).
+A new profile starts in a [setup wizard](docs/setup.md) that asks what you'll use and sets up only that, including Rukoo Voice for meetings. Use only what you need: Settings → General → What Rukoo shows turns Mail, Calendar, Meet and Chat on or off. A tab you turn off takes its shortcut, notifications, sounds and badges with it, while its accounts, data, sync and agent tools stay as they are. See [Tabs](docs/tabs.md).
 
-Every six hours Rukoo asks GitHub whether a newer release exists. That request shows GitHub your IP address. The Windows installer and the Linux AppImage download the new version, check it against the SHA-512 hash in the release's `latest.yml` and install it when you quit Rukoo; the Restart to update button does that right away. The portable Windows app, the `.deb` package and the Mac app show an Update button that opens the release page. Settings → About turns the check off and picks the update channel: Stable gets releases, Nightly also gets the daily builds of `main` (pre-releases on GitHub). Switching from Nightly back to Stable keeps the installed build until the next release.
+Every six hours Rukoo asks GitHub whether a newer release exists. That request shows GitHub your IP address. The Windows installer and the Linux AppImage download the new version, check it against the SHA-512 hash in the release's `latest.yml` and install it when you quit Rukoo; the Restart to update button does that right away. The portable Windows app, the `.deb` package and the Mac app show an Update button that opens the release page. Settings → Updates & about turns the check off and picks the update channel: Stable gets releases, Nightly also gets the daily builds of `main` (pre-releases on GitHub). Switching from Nightly back to Stable keeps the installed build until the next release.
 
 ## Screenshots
 

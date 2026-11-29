@@ -47,6 +47,7 @@ const shot = (testInfo, name) => win.screenshot({ path: testInfo.outputPath(`${n
 
 async function openForm(view) {
   await win.click('[data-action="settings"]');
+  await page().locator('[data-section="accounts"]').click();
   await page().locator('[data-a="rukoo"]').click();
   await expect(page().locator('h1')).toHaveText(/Rukoo account|Rukoo-account/);
   await page().locator(`[data-a="rukoo-go:${view}"]`).click();
@@ -404,7 +405,7 @@ test.describe('Setup page', () => {
   });
 });
 
-test.describe("What's new", () => {
+test.describe('The inbox categories guide', () => {
   let server;
 
   test.beforeEach(async () => {
@@ -420,8 +421,9 @@ test.describe("What's new", () => {
   test('the account step keeps its code step, held-back code and wait when the guide goes back and forth', async ({}, testInfo) => {
     const guide = win.locator('.wn');
     const next = () => guide.locator('[data-wn="next"]').click();
+    // Settings opens on General, which has the row that opens the guide.
     await win.click('[data-action="settings"]');
-    await win.locator('.page.settings [data-a="whats-new"]').click();
+    await win.locator('.page.settings [data-pane="general"] [data-a="categories-guide"]').click();
     await next();
     await next();
     await expect(guide.locator('h2')).toHaveText('Keep them the same on every device');
@@ -469,7 +471,7 @@ test.describe("What's new", () => {
       await expect(guide.locator('h2')).toHaveText('Keep them the same on every device');
     };
     await win.click('[data-action="settings"]');
-    await win.locator('.page.settings [data-a="whats-new"]').click();
+    await win.locator('.page.settings [data-pane="general"] [data-a="categories-guide"]').click();
     await next();
     await next();
     await guide.locator('[data-choice="signin"]').click();

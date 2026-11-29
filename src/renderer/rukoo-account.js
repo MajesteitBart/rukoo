@@ -252,12 +252,16 @@ export function accountPages({ row, go, back, close = back, showChat = () => {},
     return staticRow(esc(server ? hostOf(server) : t('settings.rukoo.serverNone')), desc);
   };
 
-  // The row on the Settings overview.
+  // The row on the Settings overview, under a "Rukoo account" heading: signed in, the address and what the account
+  // does on this computer; signed out, the way in and what it brings.
   function rowHtml() {
     drawnRow = rowShown(status);
-    const desc = signedIn() ? esc(t('settings.rukoo.rowSignedIn', { email: status.email })) : esc(WEB() ? t('settings.rukoo.webRowSignedOut') : t('settings.rukoo.rowSignedOut'));
+    const title = signedIn() ? esc(status.email) : esc(t('settings.rukoo.rowSignIn'));
+    const desc = signedIn()
+      ? esc(t(WEB() ? 'settings.rukoo.webRowSignedInHelp' : 'settings.rukoo.rowSignedInHelp'))
+      : esc(t(WEB() ? 'settings.rukoo.webRowSignedOut' : 'settings.rukoo.rowSignedOut'));
     const error = signedIn() && status.error ? ` · <span class="error">${esc(status.errorText || '')}</span>` : '';
-    return row({ title: esc(t('settings.rukoo.title')), desc: desc + error, action: 'rukoo' });
+    return row({ title, desc: desc + error, action: 'rukoo' });
   }
 
   // The browser shows no privacy page (What's stored and shared), so before anyone makes an account there the

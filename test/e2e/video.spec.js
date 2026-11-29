@@ -51,9 +51,11 @@ const page = () => win.locator('.page.settings');
 const call = (method, ...args) => win.evaluate(([m, a]) => window.mail.call(m, ...a), [method, args]);
 const service = (id) => page().locator(`[data-video="${id}"]`);
 
+// Settings opens on General; Video meetings and the booking page are rows of Calendar & booking.
 async function openSettings() {
   await win.evaluate(() => document.querySelector('[data-action="settings"]').click());
-  await expect(page().locator('h1')).toHaveText('Email settings');
+  await expect(page().locator('h1')).toHaveText('Settings');
+  await page().locator('[data-section="calendar"]').click();
 }
 
 async function pageOn() {
@@ -132,8 +134,9 @@ test('Video meetings turns Jitsi on, starts the Zoom sign-in, and says what Team
   await expect(win.locator('#toast')).not.toHaveText(/cancelled/);
   expect((await call('videoState')).services.find((s) => s.id === 'zoom').status).toBe('off');
 
-  // The overview names what is connected, after a restart of the page too.
+  // The overview names what is connected, after a restart of the page too. Back shows Calendar & booking again.
   await page().locator('[data-a="back"]').click();
+  await expect(page().locator('[data-section="calendar"]')).toHaveAttribute('aria-selected', 'true');
   await expect(page().locator('[data-a="video-open"] .desc')).toHaveText('Connected: Jitsi Meet');
 });
 

@@ -55,6 +55,7 @@ const published = () => server.pages.get(HANDLE);
 
 async function openBookingPage() {
   await win.evaluate(() => document.querySelector('[data-action="settings"]').click());
+  await page().locator('[data-section="calendar"]').click();
   await page().locator('[data-a="booking-open"]').click();
   await expect(page().locator('h1')).toHaveText('Booking page');
 }
@@ -134,7 +135,7 @@ test('signed out, the page leads to a new account and back to the setup, which c
   await expect(done.locator('.booking-added')).toHaveText('In your signature');
   expect((await call('state')).settings.bookingFooter).toBe(true);
 
-  // The overview says the page is on.
+  // Back on the overview's Calendar & booking section, the row says the page is on.
   await page().locator('[data-a="back"]').click();
   await expect(page().locator('[data-a="booking-open"] .desc')).toHaveText(`On · ${url.replace(/^https?:\/\//, '')}`);
 });
@@ -548,6 +549,11 @@ test('the page and the overview keep their place while the booking state comes i
   await call('bookingDisable');
   await page().locator('[data-a="back"]').click();
   await expect(page().locator('[data-a="booking-open"] .desc')).toHaveText('Let people and their AI assistants book time with you');
+  // Back shows Calendar & booking, too short to scroll, so the check scrolls Mail, the longest section, in a lower
+  // window. The booking row stays in the hidden Calendar & booking pane, where a redraw would still replace it.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1400, 700));
+  await page().locator('[data-section="mail"]').click();
+  await expect(page().locator('[data-pane="mail"]')).toBeVisible();
   await expect.poll(async () => (await call('state')).accounts.every((a) => !a.syncing)).toBe(true);
   const quiet = () => win.evaluate(() => performance.now() - window.__updatedAt.at(-1));
   let checked = null;
@@ -586,6 +592,7 @@ test('in Dutch, a date inside a sentence keeps its lowercase weekday, a publish 
   await call('bookingSync');
   await win.evaluate(() => window.mail.call('updateSettings', { language: 'nl' }));
   await win.evaluate(() => document.querySelector('[data-action="settings"]').click());
+  await page().locator('[data-section="calendar"]').click();
   await page().locator('[data-a="booking-open"]').click();
   await expect(page().locator('h1')).toHaveText('Afsprakenpagina');
   const ann = page().locator('.booking-item', { hasText: 'Ann Example' });

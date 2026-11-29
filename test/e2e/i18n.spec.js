@@ -32,7 +32,7 @@ async function language(name) {
   await win.click('[data-action="settings"]');
   await win.click('[data-a="language"]');
   await win.getByRole('radio', { name, exact: true }).click();
-  await expect(win.locator('.page.settings h1')).toHaveText(name === 'Nederlands' ? 'E-mailinstellingen' : 'Email settings');
+  await expect(win.locator('.page.settings h1')).toHaveText(name === 'Nederlands' ? 'Instellingen' : 'Settings');
   await win.click('.page.settings [data-a="back"]');
 }
 
@@ -64,6 +64,7 @@ test('mailbox, reader, menus, folder visibility, and persisted settings switch l
   await expect(win.locator('.to-summary')).toHaveText('aan mij');
   await expect(win.locator('.reader-subject')).toHaveText(subject);
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="mail"]');
   await win.click('[data-a="folders"]');
   await expect(win.locator('.page.settings')).toContainText('Opgeslagen e-mails');
   await win.click('.page.settings [data-a="back"]');
@@ -74,6 +75,7 @@ test('mailbox, reader, menus, folder visibility, and persisted settings switch l
   await expect(win.locator('.list-title h1')).toHaveText('Inbox');
   await expect(win.locator('.sidebar')).toHaveAttribute('aria-label', 'Folders');
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="mail"]');
   await win.click('[data-a="folders"]');
   await expect(win.locator('.page.settings')).toContainText('Saved emails');
 });

@@ -43,7 +43,8 @@ App code builds HTML in template strings. Every value in them goes through `esc(
 ### Pages and forms (Settings, setup)
 
 - `.page`, `.page-bar`, `.page-inner` and `.page-scroll` are the full-window pages.
-- `.row` is a settings row: a title on the left, its value or action on the right. This is Beautiful UI's text row.
+- The Settings overview is two panes: `.settings-rail` holds the page bar and a tab list of `.settings-tab` sections, and `.settings-panes` shows one `.settings-pane` at a time (the others are `hidden`). Below 820px the rail runs across the top and wraps. Pages under the overview keep the single centered column.
+- `.row` is a settings row: a title with an optional description on the left, then at its end the value in `--text-2` (`.value`), and a `.row-chevron` when it opens a page or a choice. `row()` in `settings.js` draws it; a row that acts at once gets no chevron, or a `.row-cue` drawn like a small secondary button. This is Beautiful UI's text row.
 - `.switch` (with `.on`) is the toggle, `.radio` and `.radio-row` are single choices, and `.field` and `.form` hold inputs.
 - `editSignature()` in `signature.js` is the small rich editor for signatures: the composer's `formatButtons()` plus color, image and an HTML source toggle, in a `.sig-frame` inside a wide dialog. `signaturePreview()` shows a signature under its row. Both, and the signature in the composer, draw it as it will be sent: `.sig-render` uses the `--signature-*` tokens, which turn it dark in dark mode the way the reader turns mail dark.
 - `.card`, `.note` and `.error` group content and messages on a page. `.provider` and `.provider-grid` are the account provider picker in setup.

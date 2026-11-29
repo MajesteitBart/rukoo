@@ -1,7 +1,8 @@
-// "What's new in Rukoo 2.1": one guided window that explains inbox categories, then sets them up in order: the
+// "Set up inbox categories": one guided window that explains inbox categories, then sets them up in order: the
 // categories, an account to sync them, Jev if wanted, and only then the first sort. Someone who used Rukoo before 2.1
-// sees it once on its first start (main's whatsNewState); Settings > What's new opens it again. The first step also
-// names the calendar's additions and the booking page, which need no setting up here.
+// sees it once on its first start (main's whatsNewState); Settings > General > Set up inbox categories opens it again.
+// Release notes live on rukoo.io (Settings > Updates & about > What's new). The first step also names the calendar's
+// additions and the booking page, which need no setting up here.
 //
 // A new profile makes these choices in the first-run setup wizard instead (setup.js): its Email step asks for inbox
 // categories and Jev, its Rukoo account step for the account, and it marks this guide seen so the guide doesn't ask

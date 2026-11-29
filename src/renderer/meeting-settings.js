@@ -1,20 +1,18 @@
-// Settings > Meetings: whether Rukoo Voice is connected, hiding Rukoo from screen recordings during a meeting
-// (meetingHideWindow) and whether agents can read meetings (meetingAgentsCanRead). Both settings live in main's
-// settings and default to on; main hides the windows (main.js protectWindows) and the meeting tools ask it. A line
-// under them says that main holds back mail and booking notifications while a meeting records the screen. Your other
-// computers shares Rukoo Voice's bucket through the Rukoo account (main's voice/share.js). While Voice isn't
-// connected, the status card says what to do and has the buttons for it, as the Meet view's empty state does
-// (meeting.js): get Voice, check again, or check for a newer Rukoo.
+// Settings > Meetings & Voice, a section of the overview: whether Rukoo Voice is connected, and while Rukoo can't use
+// it, what to do and the buttons for it, as the Meet view's empty state has them (meeting.js): get Voice, check again,
+// or check for a newer Rukoo. Under it: hiding Rukoo from screen recordings during a meeting (meetingHideWindow) and
+// whether agents can read meetings (meetingAgentsCanRead). Both settings live in main's settings and default to on;
+// main hides the windows (main.js protectWindows) and the meeting tools ask it. A line under them says that main holds
+// back mail and booking notifications while a meeting records the screen. Your other computers shares Rukoo Voice's
+// bucket through the Rukoo account (main's voice/share.js).
 import { t } from './i18n.js';
 import { icons } from './icons.js';
 import { api, esc, toast } from './ui.js';
 import { voiceDownload, voiceSteps } from './voice-links.js';
 
-export const MEETING_VIEWS = ['meetings'];
-
 // Main finds Rukoo Voice by itself: it watches Voice's connection file and looks again every 5 s (voice/bridge.js).
-// Check again waits up to one of those rounds, plus a moment for a Voice that is still starting, asking main twice a
-// second. It resolves with the last state main gave, or null when main didn't answer.
+// Check again has main look right away (voiceCheck), then waits up to one of those rounds for a Voice that is still
+// starting, asking main twice a second. It resolves with the last state main gave, or null when main didn't answer.
 const RECHECK_MS = 5500;
 const RECHECK_EVERY_MS = 500;
 // Whether Voice's state changed in a way the status card and the Meet view show.
@@ -22,11 +20,10 @@ export const voiceChanged = (a, b) => !a || !b || a.status !== b.status || a.old
 
 export async function recheckVoice(from) {
   const until = Date.now() + RECHECK_MS;
-  let state = null;
-  while (Date.now() < until) {
+  let state = await api('voiceCheck').catch(() => null);
+  while (!(state && voiceChanged(state, from)) && Date.now() < until) {
     await new Promise((resolve) => setTimeout(resolve, RECHECK_EVERY_MS));
     state = (await api('voiceState').catch(() => null)) || state;
-    if (state && voiceChanged(state, from)) break;
   }
   return state;
 }
@@ -39,8 +36,8 @@ export function stillText(v) {
   return '';
 }
 
-// Check for updates, where Voice needs a newer Rukoo: the same check as Settings > Updates (main's updates.js), its
-// answer in a toast. An update it finds gets the sidebar's update button. The answer can take seconds, so it waits
+// Check for updates, where Voice needs a newer Rukoo: the same check as Settings > Updates & about (main's updates.js),
+// its answer in a toast. An update it finds gets the sidebar's update button. The answer can take seconds, so it waits
 // behind a toast with an action, such as Undo after Send, instead of taking it away.
 export async function checkForUpdates() {
   const state = await api('updatesCheck').catch(() => null);
@@ -49,16 +46,21 @@ export async function checkForUpdates() {
   toast(text, { wait: true });
 }
 
-// What the overview row and the page say about Rukoo Voice (voiceState in main.js).
-function statusOf(v) {
-  if (!v || v.status === 'absent') return { tone: 'off', text: t('settings.meetings.statusAbsent'), help: t('settings.meetings.statusAbsentHelp') };
-  if (v.status === 'connected') {
-    const text = v.voiceVersion ? t('settings.meetings.statusConnectedVersion', { version: v.voiceVersion }) : t('settings.meetings.statusConnected');
-    return { tone: 'ok', text, help: v.recording ? t('settings.meetings.statusRecording') : t('settings.meetings.statusConnectedHelp') };
+// What the section says about Rukoo Voice (voiceState in main.js): a headline with a dot in the state's color, and a
+// line of help. tab: the Meet tab's name, as the title bar shows it.
+function statusOf(v, platform) {
+  const tab = t('meeting.mode.label');
+  if (!v || v.status === 'absent') {
+    const help = platform === 'darwin' ? 'settings.meetings.statusAbsentHelpMac' : platform === 'linux' ? 'settings.meetings.statusAbsentHelpLinux' : 'settings.meetings.statusAbsentHelp';
+    return { tone: 'off', title: t('settings.meetings.statusAbsent'), help: t(help, { tab }) };
   }
-  if (v.status === 'connecting') return { tone: 'busy', text: t('settings.meetings.statusConnecting'), help: t('settings.meetings.statusConnectingHelp') };
-  if (v.status === 'incompatible') return { tone: 'error', text: t('settings.meetings.statusIncompatible'), help: v.older === 'rukoo' ? t('meeting.voice.updateRukoo') : t('meeting.voice.updateVoice') };
-  return { tone: 'error', text: t('settings.meetings.statusInsecure'), help: t('meeting.voice.insecure') };
+  if (v.status === 'connected') {
+    const title = v.voiceVersion ? t('settings.meetings.headlineConnectedVersion', { version: v.voiceVersion }) : t('settings.meetings.headlineConnected');
+    return { tone: 'ok', title, help: v.recording ? t('settings.meetings.statusRecording') : t('settings.meetings.statusConnectedHelp', { tab }) };
+  }
+  if (v.status === 'connecting') return { tone: 'busy', title: t('settings.meetings.statusConnecting'), help: t('settings.meetings.statusConnectingHelp') };
+  if (v.status === 'incompatible') return { tone: 'error', title: t('settings.meetings.headlineIncompatible'), help: v.older === 'rukoo' ? t('meeting.voice.updateRukoo') : t('meeting.voice.updateVoice') };
+  return { tone: 'error', title: t('settings.meetings.headlineInsecure'), help: t('meeting.voice.insecure') };
 }
 
 // Where hiding works, and what it can't do there.
@@ -121,14 +123,19 @@ function othersHtml(voice, row) {
   return `<div class="settings-group-title">${esc(t('settings.meetings.others'))}</div>${body}`;
 }
 
-// pages: what settings.js needs. row: its row helper; go and rerender: its navigation; current(): the page on top.
-export function meetingSettingsPages({ row, go, rerender, current }) {
+// pages: what settings.js needs. row: its row helper; rerender: draws the overview again; current(): the page on top.
+export function meetingSettingsPages({ row, rerender, current }) {
   let voice = null;
   // While Check again waits for main (recheckVoice), and while Check for updates asks GitHub.
   let checking = false;
   let updating = false;
+  // What the section shows of Voice's state, as last drawn. Main sends the state again whenever the Rukoo account
+  // syncs, mostly unchanged, and a redraw replaces the rows of every section on the overview.
+  const shown = (v) => JSON.stringify(v ? [v.status, v.voiceVersion || null, Boolean(v.recording), v.older || null, Boolean(v.hidden), v.share || null] : null);
+  let drawn = null;
 
-  // The status card's buttons, under its explanation: get Voice, check again, or check for a newer Rukoo.
+  // The status card's buttons, under its help (voiceSteps in voice-links.js): get Voice, check again, or check for a
+  // newer Rukoo.
   function stepsHtml() {
     const steps = voiceSteps(voice, window.mail.platform);
     if (!steps.length) return '';
@@ -149,31 +156,26 @@ export function meetingSettingsPages({ row, go, rerender, current }) {
     }
   }
 
-  // The row on the Settings overview.
-  function rowHtml() {
-    return row({ title: esc(t('settings.meetings.title')), desc: esc(statusOf(voice).text), action: 'mtset-open' });
-  }
-
-  function view(settings) {
+  // The section's markup. settings: main's settings, for the two switches.
+  function sectionHtml(settings) {
+    drawn = shown(voice);
     const s = settings || {};
-    const status = statusOf(voice);
     const platform = window.mail.platform;
+    const status = statusOf(voice, platform);
     const canHide = platform === 'win32' || platform === 'darwin';
     const hide = canHide
       ? row({ title: esc(t('settings.meetings.hide')), desc: esc(hideHelp(platform)), action: 'toggle:meetingHideWindow', toggle: s.meetingHideWindow !== false })
       : `<div class="row static"><div class="text"><div class="title">${esc(t('settings.meetings.hide'))}</div><div class="desc">${esc(hideHelp(platform))}</div></div></div>`;
     const hiddenNow = voice && voice.hidden ? `<p class="settings-text">${esc(t('settings.meetings.hiddenNow'))}</p>` : '';
-    return {
-      title: esc(t('settings.meetings.title')),
-      body: `
-        <div class="settings-group-title">${esc(t('settings.meetings.voice'))}</div>
+    // The section's heading names Voice, and so does the card's headline: the card needs no heading of its own.
+    return `
         <div class="card">
-          <div class="row static mtset-status">
-            <div class="text"><div class="title">${esc(t('settings.meetings.connection'))}</div><div class="desc">${esc(status.help)}</div>${stepsHtml()}</div>
-            <span class="mtset-pill is-${status.tone}"><i aria-hidden="true"></i>${esc(status.text)}</span>
+          <div class="row static mtset-status" data-voice-status="${esc(status.tone)}" data-focus-fallback tabindex="-1">
+            <span class="mtset-dot is-${esc(status.tone)}" aria-hidden="true"></span>
+            <div class="text"><div class="title">${esc(status.title)}</div><div class="desc">${esc(status.help)}</div>${stepsHtml()}</div>
           </div>
         </div>
-        <p class="settings-text">${esc(t('settings.meetings.voiceHelp'))}</p>
+        <p class="settings-text">${esc(t('settings.meetings.voiceHelp', { tab: t('meeting.mode.label') }))}</p>
         <div class="settings-group-title">${esc(t('settings.meetings.privacy'))}</div>
         <div class="card">
           ${hide}
@@ -181,16 +183,11 @@ export function meetingSettingsPages({ row, go, rerender, current }) {
         </div>
         <p class="settings-text">${esc(t('settings.meetings.notices'))}</p>
         ${hiddenNow}
-        ${othersHtml(voice, row)}`
-    };
+        ${othersHtml(voice, row)}`;
   }
 
-  // Handles a data-a action of this page; false when it isn't one.
+  // Handles a data-a action of this section; false when it isn't one.
   async function click(a) {
-    if (a === 'mtset-open') {
-      go('meetings');
-      return true;
-    }
     if (a === 'mtset-get') {
       const href = voiceDownload(window.mail.platform);
       if (href) api('openExternal', href).catch(() => {});
@@ -199,24 +196,26 @@ export function meetingSettingsPages({ row, go, rerender, current }) {
     if (a === 'mtset-updates') {
       if (updating) return true;
       updating = true;
-      if (current() === 'meetings') rerender();
+      if (current() === 'main') rerender();
       try {
         await checkForUpdates();
       } finally {
         updating = false;
-        if (current() === 'meetings') rerender();
+        if (current() === 'main') rerender();
       }
       return true;
     }
+    // A connection that starts also arrives as main's 'meeting' state events (onState()).
     if (a === 'mtset-check') {
       if (checking) return true;
       checking = true;
-      if (current() === 'meetings') rerender();
+      if (current() === 'main') rerender();
       const from = voice;
       const state = await recheckVoice(from);
       checking = false;
       if (state) voice = state;
-      if (current() === 'meetings') rerender();
+      // Awaited, so the keyboard moves on only once the button is gone (settings.js gives it to the status then).
+      if (current() === 'main') await rerender();
       // Seconds after the click: it waits behind a toast with an action, such as Undo after Send.
       if (!voiceChanged(voice, from)) toast(stillText(voice), { ms: 6000, wait: true });
       return true;
@@ -230,19 +229,19 @@ export function meetingSettingsPages({ row, go, rerender, current }) {
       } catch (_) {
         // main's state event says what happened.
       }
-      if (current() === 'meetings') rerender();
+      if (current() === 'main') rerender();
       return true;
     }
     return false;
   }
 
-  // Main's 'meeting' state event: Voice connected, left or started recording. The overview row and the page follow.
+  // Main's 'meeting' state event: Voice connected, left or started recording. The section follows, and the overview
+  // redraws only when the section would change.
   function onState(state) {
     if (!state) return;
     voice = state;
-    const view = current();
-    if (view === 'meetings' || view === 'main') rerender();
+    if (current() === 'main' && shown(state) !== drawn) rerender();
   }
 
-  return { prepare, rowHtml, view, click, onState };
+  return { prepare, sectionHtml, click, onState };
 }

@@ -4,9 +4,9 @@ const path = require('path');
 const { tempDir, removeDir } = require('../tmp');
 const { closeApp } = require('./close');
 
-// Custom agents (Settings > Agents > Add an agent): Booper and other servers with the Runs API or OpenAI's Chat
-// Completions. The scripted agents (SEM_AGENT_FAKE) stand in for the servers, so this checks Settings, the panel and
-// main's handling, not a live server.
+// Custom agents (Settings > Agents & phone > Connected agents > Add an agent): Booper and other servers with the Runs
+// API or OpenAI's Chat Completions. The scripted agents (SEM_AGENT_FAKE) stand in for the servers, so this checks
+// Settings, the panel and main's handling, not a live server.
 
 const SHOTS = path.join(__dirname, '..', '..', 'tmp', 'e2e-shots', 'custom-agents');
 let app;
@@ -52,8 +52,10 @@ async function shot(name) {
   await win.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 }
 
+// Settings opens on General; the Connected agents row is in the Agents & phone section.
 async function openAgents() {
   await win.click('[data-action="settings"]');
+  await settings().locator('[data-section="agents"]').click();
   await settings().locator('[data-a="agents"]').click();
 }
 
@@ -102,11 +104,13 @@ test('add Booper, set it up, chat with it, and remove it', async () => {
   const token = copied.match(/Bearer ([A-Za-z0-9_-]+)/)[1];
   expect(await app.evaluate((_e, t) => global.__semAgents.identify(t), token)).toEqual({ agent: id, conversationId: null, remote: false });
 
-  // The default agent can be the custom one.
+  // The default agent can be the custom one. Its row is on the overview, where Back from Connected agents
+  // shows the Agents & phone section.
+  await win.click('.page.settings [data-a="back"]');
+  await expect(settings().locator('[data-section="agents"]')).toHaveAttribute('aria-selected', 'true');
   await settings().locator('[data-a="agent-default"]').click();
   await win.locator('.dialog .radio-row', { hasText: 'Clark' }).click();
   await expect(settings().locator('[data-agent-default]')).toHaveText('Clark · Ready');
-  await win.click('.page.settings [data-a="back"]');
   await win.click('.page.settings [data-a="back"]');
 
   // A chat with it, from the panel.
@@ -132,6 +136,8 @@ test('add Booper, set it up, chat with it, and remove it', async () => {
   await shot('04-remove-confirm');
   await win.locator('.dialog button', { hasText: /^Remove$/ }).click();
   await expect(settings().locator('[data-custom-card]')).toHaveCount(0);
+  // The default agent, on the overview's Agents & phone section, is Hermes again.
+  await win.click('.page.settings [data-a="back"]');
   await expect(settings().locator('[data-agent-default]')).toHaveText('Hermes · Ready');
   expect(await app.evaluate((_e, t) => global.__semAgents.identify(t), token)).toBe(null);
   expect((await app.evaluate(() => global.__semAgents.list())).some((c) => c.agent === id)).toBe(true);
@@ -425,6 +431,7 @@ for (const [theme, language] of [
     await launch({ theme, language });
     await win.evaluate(() => window.mail.call('agentAddCustom', 'booper'));
     await win.click('[data-action="settings"]');
+    await settings().locator('[data-section="agents"]').click();
     await settings().locator('[data-a="agents"]').click();
     await expect(card()).toBeVisible();
     await expect(card().locator('.agent-status .title')).toHaveText(language === 'nl' ? 'Beschikbaar' : 'Ready', { timeout: 10000 });
