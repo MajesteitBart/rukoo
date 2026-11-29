@@ -40,7 +40,7 @@ import { loadRuns, runsNow, runOf, onRuns } from './chat-agent-runs.js';
 // chat.js gives them what they need through bindDialogs(kit) once, so this module never imports chat.js:
 //   CH, ctx, errorText(err, context), hostNote(), summary(id?), me(), myRole(), isGuest(), roomName(room),
 //   memberAvatar(id, cls), tileHtml(w), selectWorkspace(ws, opts), openRoom(id, opts), openDefault(),
-//   previewChannel(channel), expectLeave(roomId), expectGone(ws), reload(), refreshState(), caps()
+//   previewChannel(channel), expectLeave(roomId), expectGone(ws), lastName(), reload(), refreshState(), caps()
 //
 // Rules every dialog keeps (desktop-ui 6): a server call disables the buttons and marks the primary one aria-busy;
 // its error shows under the field err.field names, or above the buttons; an error never closes the dialog. Names
@@ -269,9 +269,12 @@ async function waitForRoom(id, ms = 8000) {
   return K.CH.rooms.has(id);
 }
 
-// The name a person goes by in a new workspace: the first mail account's display name, else the part of the Rukoo
-// account's address before the @ (contract 3.3).
+// The name a person goes by in a new workspace, which Make a workspace and Join start with: the one they go by in the
+// workspace they used last (RUK-312), else the first mail account's display name, else the part of the Rukoo account's
+// address before the @ (contract 3.3).
 async function defaultName() {
+  const last = await Promise.resolve(K.lastName ? K.lastName() : '').catch(() => '');
+  if (nameOk(last)) return String(last).trim();
   const acc = K.ctx.S?.data?.accounts?.[0];
   if (acc && String(acc.name || '').trim()) return String(acc.name).trim();
   const status = await api('accountStatus').catch(() => null);
@@ -819,7 +822,12 @@ export async function browseChannels() {
       const joined = c.joined && K.CH.rooms.has(c.id);
       const meta = [t('chat.head.members', { count: c.members || 0 }), c.visibility === 'private' ? t('chat.head.private') : ''].filter(Boolean).join(' · ');
       const busy = joining.has(c.id) ? ' disabled aria-busy="true"' : '';
-      const side = c.archived ? '' : joined ? `<span class="ch-pill">${esc(t('chat.channel.joined'))}</span>` : `<button type="button" class="btn secondary sm" data-join="${esc(c.id)}" data-busy-off${busy}>${esc(t('chat.channel.join'))}</button>`;
+      // Joined is a state, not a control: a check and a word, so it doesn't pass for a Join button that is off (RUK-312).
+      const side = c.archived
+        ? ''
+        : joined
+          ? `<span class="ch-joined"><span class="ch-joined-ic" aria-hidden="true">${icons.check}</span><span>${esc(t('chat.channel.joined'))}</span></span>`
+          : `<button type="button" class="btn secondary sm" data-join="${esc(c.id)}" data-busy-off${busy}>${esc(t('chat.channel.join'))}</button>`;
       return `<li class="ch-browse-row"><button type="button" class="ch-browse-open" data-open="${esc(c.id)}"><span class="ch-browse-ic" aria-hidden="true">${channelIcon(c)}</span><span class="ch-browse-text"><span class="ch-browse-name">${esc(
         c.name
       )}</span><span class="ch-browse-meta">${esc(meta)}</span></span></button>${side}</li>`;
@@ -1961,22 +1969,23 @@ export async function workspaceSettings() {
               : `<p class="field-help ch-set-help">${esc(t('chat.block.none'))}</p>`
           )
         : '';
-    // Leave, and for an owner Delete, side by side at the end. Delete is off unless nobody else is in it, and says why
-    // when the directory shows others; before it loads, it says nothing.
+    // Leave, and for an owner Delete, each on a row of its own at the end with the reason it can't be done yet beside
+    // it (RUK-312). Delete is off unless nobody else is in it. It says to remove the others when the directory shows
+    // them; before the directory loads, or when it can't, only the rule, which claims nothing about who is in it.
     const others = directoryKnown() && !alone;
+    const why = (id, text) => (text ? `<span class="field-help ch-set-why" id="${id}">${esc(text)}</span>` : '');
+    const delWhy = alone ? '' : others ? t('chat.delete.onlyYou') : t('chat.delete.onlyMember');
     const del =
       myRole === 'owner'
-        ? `<button type="button" class="btn sm ch-danger-btn" data-set="delete"${alone ? '' : others ? ' disabled aria-describedby="ch-delete-why"' : ' disabled'}>${icons.trash}<span>${esc(
+        ? `<div class="ch-set-row ch-set-end"><button type="button" class="btn sm ch-danger-btn" data-set="delete"${alone ? '' : ' disabled aria-describedby="ch-delete-why"'}>${icons.trash}<span>${esc(
             t('chat.delete.submit')
-          )}</span></button>`
+          )}</span></button>${why('ch-delete-why', delWhy)}</div>`
         : '';
-    const why = myRole === 'owner' && others ? `<p class="field-help ch-set-help ch-set-why" id="ch-delete-why">${esc(t('chat.delete.onlyYou'))}</p>` : '';
     // The only owner can't leave; Leave stays on and opens the dialog that says how.
     const onlyOwnerNow = isOnlyOwner();
-    const leaveWhy = onlyOwnerNow ? `<p class="field-help ch-set-help ch-set-why" id="ch-leave-why">${esc(t('chat.leave.onlyOwnerHint'))}</p>` : '';
     const leave = `<section class="ch-set ch-set-leave" data-part="leave"><div class="ch-set-row ch-set-end"><button type="button" class="btn sm ch-danger-btn" data-set="leave"${
       onlyOwnerNow ? ' aria-describedby="ch-leave-why"' : ''
-    }>${icons.leave}<span>${esc(t('chat.workspace.leave'))}</span></button>${del}</div>${leaveWhy}${why}</section>`;
+    }>${icons.leave}<span>${esc(t('chat.workspace.leave'))}</span></button>${why('ch-leave-why', onlyOwnerNow ? t('chat.leave.onlyOwnerHint') : '')}</div>${del}</section>`;
     return `${you}${host}${invites}${blocked}${leave}<p class="error" data-error="" hidden></p>`;
   };
   const draw = () => {

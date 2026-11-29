@@ -172,17 +172,18 @@ function tileHtml(w, { dot = false } = {}) {
   return `<span class="ch-ws-tile" style="--h:${hue(w.id)}" aria-hidden="true">${esc(initials({ name: w.name }))}${mark}</span>`;
 }
 
-// The host disclosure (desktop-ui 6): who hosts the workspace, where, and that the host can read it.
+// The host disclosure (desktop-ui 6), consequences first (RUK-312): that the host can read the workspace, then what
+// agents pass on, and under them, quieter, who hosts it, where, and how long messages are kept.
 export function hostNote() {
   const s = CH.state || {};
   const operator = (s.operator && s.operator.name) || s.host || '';
   const where = ['eu', 'us', 'fedramp'].includes(s.jurisdiction) ? t(`settings.rukoo.where.${s.jurisdiction}`) : '';
-  const lines = [`${t('chat.host.lineNoLocation', { operator, host: s.host || '' })}${where ? ` ${where}.` : ''}`];
-  if (s.retention && s.retention.contentDays) lines.push(t('chat.host.retention', { count: s.retention.contentDays }));
-  lines.push(t('chat.host.reads'));
+  let lead = `<strong class="ch-host-reads">${esc(t('chat.host.reads'))}</strong>`;
   // Agents in a channel (server/WORKSPACES.md "Agents") pass what they read to whatever runs them.
-  if (caps().has('agents')) lines.push(t('chat.host.agents'));
-  return `<div class="note ch-host">${lines.map((l) => esc(l)).join(' ')}</div>`;
+  if (caps().has('agents')) lead += ` ${esc(t('chat.host.agents'))}`;
+  const meta = [`${t('chat.host.lineNoLocation', { operator, host: s.host || '' })}${where ? ` ${where}.` : ''}`];
+  if (s.retention && s.retention.contentDays) meta.push(t('chat.host.retention', { count: s.retention.contentDays }));
+  return `<div class="note ch-host"><p class="ch-host-lead">${lead}</p><p class="ch-host-meta">${esc(meta.join(' '))}</p></div>`;
 }
 
 // ---------- errors (contract 3.15) ----------
@@ -314,6 +315,10 @@ export function init(context) {
     expectGone: (ws) => goingAway.add(ws),
     cancelGone: (ws) => goingAway.delete(ws),
     firstWorkspace: () => firstWorkspace(),
+    // The name the person goes by in the workspace on screen, the last one they used, as main has it now; '' when there
+    // is none. The view here can still be the one drawn before the workspace's details came on a first sign-in. Make a
+    // workspace and Join start with it (RUK-312).
+    lastName: () => (CH.ws ? api('chatView', CH.ws).then((v) => String(v?.me?.name || '').trim(), () => '') : Promise.resolve('')),
     reload: () => reloadView(),
     refreshState: () =>
       api('chatState')

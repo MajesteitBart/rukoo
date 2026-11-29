@@ -1025,6 +1025,8 @@ export function mountView(section, H) {
     // Marked unread, here or on another device (contract 3.2): main moved the read position back and holds the room's
     // reads, so the New divider moves to it as well.
     const marked = Number.isSafeInteger(room.readMark) && room.readMark > ((V.room && V.room.readMark) || 0) && Number.isSafeInteger(room.read);
+    // An archive changes the intro at the top of the log, which says who can read the channel.
+    const archived = Boolean(room.archived) !== Boolean(V.room && V.room.archived);
     V.room = { ...V.room, ...room };
     if (marked) {
       clearTimeout(V.readTimer);
@@ -1041,7 +1043,7 @@ export function mountView(section, H) {
     if (input) input.setPlaceholder(placeholderFor(V.room));
     updateBars();
     if (T) renderThreadHead();
-    if ((directory || floored || marked) && V.loaded) {
+    if ((directory || floored || marked || archived) && V.loaded) {
       render({ position: 'keep' });
       if (T) renderThread({ position: 'keep' });
     } else updateJumps();
@@ -1069,7 +1071,7 @@ export function mountView(section, H) {
   const atBottom = () => scroll.scrollHeight - scroll.scrollTop - scroll.clientHeight < STICK_PX;
 
   // What the intro row shows, all of it, as its sig is made of this: who made the conversation and when, the people of
-  // a DM, and the room's name, kind and visibility, the host and the workspace name.
+  // a DM, and the room's name, kind, visibility and whether it is archived, the host and the workspace name.
   function introOf() {
     const first = V.events.find((e) => e.kind === 'channel.created' || e.kind === 'dm.started');
     const room = V.room || {};
@@ -1078,7 +1080,7 @@ export function mountView(section, H) {
       actor: first ? first.actor : null,
       at: first ? first.at : null,
       people: room.kind === 'dm' ? (room.participants || []).filter((id) => id !== H.me()) : [],
-      look: [H.roomName(room), room.kind || '', room.visibility || '', (s.operator && s.operator.name) || '', s.host || '', H.workspaceName()]
+      look: [H.roomName(room), room.kind || '', room.visibility || '', room.archived ? 'archived' : '', (s.operator && s.operator.name) || '', s.host || '', H.workspaceName()]
     };
   }
 
@@ -1274,15 +1276,19 @@ export function mountView(section, H) {
       li.append(h('p', { class: 'ch-intro-line', text: t('chat.log.hostNote', { host: H.state()?.host || '' }) }));
       return li;
     }
-    ic.append(svg(room.visibility === 'private' ? 'lock' : 'hash'));
-    li.append(ic, h('h2', { class: 'ch-intro-title', text: t('chat.log.startChannel', { name }) }));
+    // An archived channel says so in place of who can join it, as the bar under the log does (RUK-311).
+    const archived = Boolean(room.archived);
+    const priv = room.visibility === 'private';
+    ic.append(svg(archived ? 'archive' : priv ? 'lock' : 'hash'));
+    li.append(ic, h('h2', { class: 'ch-intro-title', text: t(archived ? 'chat.log.startArchived' : 'chat.log.startChannel', { name }) }));
     const intro = row.intro;
     const lines = [];
     if (intro && intro.actor) lines.push(t('chat.log.startChannelBy', { name: nameOf(intro.actor), date: dayOf(intro.at) }));
     // The host can read every room, private channels included, so their intro names it (desktop-ui 6).
     const s = H.state() || {};
     const host = (s.operator && s.operator.name) || s.host || '';
-    lines.push(room.visibility === 'private' ? t('chat.log.startPrivate', { host }) : t('chat.log.startPublic', { workspace: H.workspaceName() }));
+    if (archived) lines.push(priv ? t('chat.log.startArchivedPrivate', { host }) : t('chat.log.startArchivedRead'));
+    else lines.push(priv ? t('chat.log.startPrivate', { host }) : t('chat.log.startPublic', { workspace: H.workspaceName() }));
     li.append(h('p', { class: 'ch-intro-line', text: lines.join(' ') }));
     return li;
   }

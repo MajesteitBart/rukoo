@@ -412,11 +412,26 @@ test('signing up with an invitation link in the invite field ends in the Join di
 test('a pending join waits while another dialog is open and opens the Join dialog once it closes', async () => {
   const olga = await server.seedAccount();
   const bart = await server.seedAccount({ password: PASSWORD });
-  await server.seedWorkspace(bart, { name: 'Home', displayName: 'Bart' });
+  const home = await server.seedWorkspace(bart, { name: 'Home', displayName: 'Bart at Home' });
   const ws = await server.seedWorkspace(olga, { name: 'Acme', displayName: 'Olga Owner' });
   const { link } = await server.createInvite(olga, ws.id, { role: 'member' });
   await ready(bart);
   await expect(switcherName()).toHaveText('Home', { timeout: 15000 });
+  // The name Bart goes by in Home comes with the workspace's details, which can arrive after the switcher shows it.
+  await expect.poll(() => win.evaluate((id) => window.mail.call('chatView', id).then((v) => v.me.name), home.id), { timeout: 15000 }).toBe('Bart at Home');
+
+  // Make a workspace starts with the name Bart goes by in the workspace he used last, and its host note says first who
+  // can read the workspace, then who hosts it in a quieter line (RUK-312).
+  await workspaceMenu(win, 'Make a workspace');
+  const make = dialogBox(win);
+  await expect(make.locator('h2')).toHaveText('Make a workspace');
+  await expect(make.locator('[name="displayName"]')).toHaveValue('Bart at Home');
+  await expect(make.locator('.ch-host .ch-host-lead')).toHaveText(/^The host can read messages in this workspace\./);
+  await expect(make.locator('.ch-host .ch-host-reads')).toHaveText('The host can read messages in this workspace.');
+  await expect(make.locator('.ch-host .ch-host-meta')).toHaveText(/^Hosted by Test operator on /);
+  await make.locator('.buttons button').first().click();
+  await expect(win.locator('.scrim')).toHaveCount(0);
+
   await workspaceMenu(win, 'Workspace settings');
   const dialog = dialogBox(win);
   await expect(dialog.locator('h2')).toHaveText('Workspace settings');
@@ -433,6 +448,7 @@ test('a pending join waits while another dialog is open and opens the Join dialo
   await expect(dialog.locator('h2')).toHaveText('Join a workspace', { timeout: 5000 });
   await expect(dialog.locator('[name="link"]')).toHaveValue(link);
   await expect(dialog.locator('[data-preview] .ch-join-ws')).toHaveText('Acme', { timeout: 15000 });
+  await expect(dialog.locator('[name="name"]')).toHaveValue('Bart at Home');
   expect(await win.evaluate(() => window.mail.call('chatState').then((s) => s.pendingJoin))).toBe(false);
   await dialog.locator('.buttons button').first().click();
   await expect(win.locator('.scrim')).toHaveCount(0);
@@ -592,14 +608,14 @@ test('dialogs opened before the directory loads fill in when it comes, and an ow
   await expect(menuItem(win, 'Delete workspace')).toHaveCount(0);
   await win.keyboard.press('Escape');
 
-  // Workspace settings while the directory is out: Delete is off without saying others are in it, and Leave has no
-  // hint. When the directory comes, both say why, and Leave keeps the focus.
+  // Workspace settings while the directory is out: Delete is off with only the rule beside it, without saying others
+  // are in it, and Leave has no hint. When the directory comes, both say why, and Leave keeps the focus.
   await unload();
   await workspaceMenu(win, 'Workspace settings');
   await expect(dialog.locator('h2')).toHaveText('Workspace settings');
   await expect(dialog.locator('[data-set="delete"]')).toBeDisabled();
-  await expect(dialog.locator('[data-set="delete"]')).not.toHaveAttribute('aria-describedby');
-  await expect(dialog.locator('#ch-delete-why')).toHaveCount(0);
+  await expect(dialog.locator('[data-set="delete"]')).toHaveAttribute('aria-describedby', 'ch-delete-why');
+  await expect(dialog.locator('#ch-delete-why')).toHaveText("You can delete a workspace when you're its only member.");
   await expect(dialog.locator('#ch-leave-why')).toHaveCount(0);
   await dialog.locator('[data-set="leave"]').focus();
   await release();

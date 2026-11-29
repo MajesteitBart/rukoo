@@ -950,7 +950,19 @@ export function mountChatInput(container, opts = {}) {
     else input.removeAttribute('aria-activedescendant');
   }
 
-  // Under the @, or above it where the window has more room; never wider than 320px or taller than the window.
+  // The list's room on the screen: under the title bar, which is drawn over it (and drags the window on the desktop),
+  // and above the window's bottom edge.
+  function screenRoom() {
+    const bar = document.querySelector('.titlebar');
+    return { top: Math.max(8, bar ? bar.getBoundingClientRect().bottom + 4 : 0), bottom: window.innerHeight - 8 };
+  }
+
+  // Above the composer's card, or under it where the window has more room, starting at the @; never wider than 320px
+  // or taller than the window. It keeps clear of the whole card, not just the text, so the files to send and the
+  // formatting bar over the text stay in view while picking (RUK-310). A card that leaves no room for one whole option
+  // above or under it, in a short window or at a high zoom, gets the list at the @ instead, over the card, and the list
+  // stays there for this @ while the card doesn't change, so typing on to filter doesn't move it. Where even that is too
+  // little, the list still shows one whole option, over the composer.
   function place() {
     if (!pick) return;
     const tok = pick.kind === 'emoji' ? emojiCaret() : caretToken();
@@ -967,16 +979,29 @@ export function mountChatInput(container, opts = {}) {
     el.style.left = `${Math.max(8, Math.min(at.left - 10, window.innerWidth - width - 8))}px`;
     el.style.maxHeight = '';
     const full = el.offsetHeight;
-    const below = at.bottom + 6;
-    const roomBelow = window.innerHeight - 8 - below;
-    const roomAbove = at.top - 6 - 8;
+    const edge = screenRoom();
+    // One whole option: the first as drawn (an agent's note can take several lines), with the list's padding and border.
+    const first = pick.list.firstElementChild;
+    const one = Math.min(full, edge.bottom - edge.top, (first ? first.offsetHeight : 0) + full - pick.list.offsetHeight);
+    const roomAround = (rect) => ({ above: rect.top - 6 - edge.top, below: edge.bottom - (rect.bottom + 6) });
+    const card = box.getBoundingClientRect();
+    const cardAt = `${Math.round(card.top)}:${Math.round(card.bottom)}`;
+    const byCard = roomAround(card);
+    const kept = pick.anchor && pick.anchor.at === pick.at && pick.anchor.card === cardAt ? pick.anchor.caret : null;
+    const caret = kept ?? Math.max(byCard.above, byCard.below) < one;
+    pick.anchor = { at: pick.at, card: cardAt, caret };
+    const anchor = caret ? at : card;
+    const room = caret ? roomAround(at) : byCard;
     // The composer sits at the bottom of the window, so the list mostly opens upwards.
-    const down = roomBelow >= roomAbove;
-    const height = Math.min(full, Math.max(48, down ? roomBelow : roomAbove));
+    const down = room.below >= room.above;
+    const height = Math.min(full, Math.max(one, down ? room.below : room.above));
     el.style.maxHeight = `${height}px`;
-    el.style.top = `${Math.max(8, down ? Math.min(below, window.innerHeight - 8 - height) : at.top - 6 - height)}px`;
+    el.style.top = `${Math.max(edge.top, down ? Math.min(anchor.bottom + 6, edge.bottom - height) : anchor.top - 6 - height)}px`;
     el.style.transformOrigin = down ? 'top left' : 'bottom left';
   }
+  // The card grows and shrinks under an open list: a file staged or taken out, the formatting bar, another line of text.
+  const cardSize = typeof ResizeObserver === 'function' ? new ResizeObserver(() => pick && place()) : null;
+  cardSize?.observe(box);
 
   function drawPicker(tok, hits, kind = 'mention') {
     const was = pick && pick.hits[pick.active] ? pick.hits[pick.active].id : null;
@@ -1331,6 +1356,7 @@ export function mountChatInput(container, opts = {}) {
       if (draftTimer) flushDraft();
       state.disposed = true;
       detachDraft(slotKey, live);
+      cardSize?.disconnect();
       closePicker();
       if (pickerOpen()) closeEmojiPicker({ refocus: false });
       document.removeEventListener('selectionchange', onSelection);

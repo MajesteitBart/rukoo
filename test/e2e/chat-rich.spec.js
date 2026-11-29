@@ -465,6 +465,122 @@ test('captures: a populated conversation in both themes, in Dutch, and in a narr
   expect(bartMe.id).toBeTruthy();
 });
 
+// RUK-310: the @ list covered the file to send and the formatting bar, as it opened over the text inside the composer's
+// card. It opens over the whole card now, and so does the :emoji list, also in a thread over the log in a narrow window.
+test('the mention and emoji lists open above the composer card, clear of a staged file and the formatting bar', async ({}, testInfo) => {
+  const { olga, bart, ws } = await twoPeople(server);
+  await server.post(olga, ws.id, ws.general, 'Lunch on Friday?');
+  ({ app, win } = await launch(server, { dataDir }));
+  await ready(bart);
+  const picker = win.locator('.ch-suggest');
+  // The list ends above the card, so nothing in the card is under it.
+  const clearOf = async (card) => {
+    const list = await picker.boundingBox();
+    const box = await card.boundingBox();
+    expect(list.y + list.height).toBeLessThanOrEqual(box.y);
+  };
+
+  const card = pane().locator('.ch-main .ch-box');
+  await pane().locator('.ch-main [data-ch-compose="format"]').click();
+  await expect(card.locator('.ch-fmt')).toBeVisible();
+  await pasteFile(win, { name: 'pricing.png', type: 'image/png', bytes: png(200, 120, [47, 102, 214]) });
+  await expect(tray(win).locator('.ch-tray-item.is-ready')).toHaveCount(1, { timeout: 20000 });
+  await write('Done, see @', { send: false });
+  await expect(picker.locator('[role="option"] .mention-name').first()).toBeVisible({ timeout: 10000 });
+  await clearOf(card);
+  await capture(testInfo, 'mention-over-card');
+  await win.keyboard.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await win.keyboard.type(':smi');
+  await expect(win.locator('.ch-suggest.is-emoji [role="option"]').first()).toBeVisible({ timeout: 10000 });
+  await clearOf(card);
+  await capture(testInfo, 'emoji-over-card');
+  await win.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+
+  // Under 900px the thread covers the log; its composer remembers the formatting bar.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(860, 900));
+  await (await hoverTool(message('Lunch on Friday?'), 'reply')).click();
+  const threadCard = pane().locator('.ch-thread .ch-box');
+  await expect(threadCard).toBeVisible();
+  if (!(await threadCard.locator('.ch-fmt').isVisible())) await pane().locator('.ch-thread [data-ch-compose="format"]').click();
+  await expect(threadCard.locator('.ch-fmt')).toBeVisible();
+  await pasteFile(win, { name: 'notes.pdf', type: 'application/pdf', bytes: pdf('Notes') }, { thread: true });
+  await expect(tray(win, { thread: true }).locator('.ch-tray-item.is-ready')).toHaveCount(1, { timeout: 20000 });
+  await composer(win, { thread: true }).click();
+  await win.keyboard.type('@');
+  await expect(picker.locator('[role="option"] .mention-name').first()).toBeVisible({ timeout: 10000 });
+  await clearOf(threadCard);
+  await capture(testInfo, 'mention-over-thread-card-860');
+});
+
+// RUK-310's other side: where the card leaves no room for a whole option above or under it, as at 200 percent in a
+// short window, the lists open at the @ again, under the title bar, which is drawn over them, with the first option
+// whole, also an agent's whose note takes two lines, and they keep their place while typing on filters them.
+test('in a short window at 200 percent the mention and emoji lists stay under the title bar with a whole option', async () => {
+  const { olga, bart, ws } = await twoPeople(server);
+  const { agent } = await server.seedAgent(olga, ws, { name: 'Revy', answers: 'sponsor' });
+  await server.call('POST', `/v1/workspaces/${ws.id}/channels/${ws.general}/members`, { token: olga.token, body: { member: agent.id } });
+  ({ app, win } = await launch(server, { dataDir }));
+  await ready(bart);
+  await app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows()[0];
+    w.setSize(900, 560);
+    w.webContents.setZoomFactor(2);
+  });
+  await expect.poll(() => win.evaluate(() => window.innerHeight)).toBeLessThan(300);
+  const picker = win.locator('.ch-suggest');
+  // The list is between the title bar and the window's bottom edge, and its first option is whole inside it. It is
+  // measured once it has scaled in, as its opening animation moves its edges.
+  const inView = async () => {
+    await picker.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    const bar = await win.locator('.titlebar').boundingBox();
+    const height = await win.evaluate(() => window.innerHeight);
+    const list = await picker.boundingBox();
+    const first = await picker.locator('[role="option"]').first().boundingBox();
+    expect(list.y).toBeGreaterThanOrEqual(bar.y + bar.height);
+    expect(list.y + list.height).toBeLessThanOrEqual(height);
+    expect(first.y).toBeGreaterThanOrEqual(list.y);
+    expect(first.y + first.height).toBeLessThanOrEqual(list.y + list.height + 0.5);
+    return list;
+  };
+  await pane().locator('.ch-main [data-ch-compose="format"]').click();
+  await pasteFile(win, { name: 'pricing.png', type: 'image/png', bytes: png(200, 120, [47, 102, 214]) });
+  await expect(tray(win).locator('.ch-tray-item.is-ready')).toHaveCount(1, { timeout: 20000 });
+  await composer(win).click();
+  for (const line of ['First line', 'Second line', 'Third line']) {
+    await win.keyboard.type(line);
+    await win.keyboard.press('Shift+Enter');
+  }
+  await win.keyboard.type('see @');
+  await expect(picker.locator('[role="option"] .mention-name')).toHaveCount(2, { timeout: 15000 });
+  expect((await picker.locator('[role="option"] .mention-name').allTextContents()).sort()).toEqual(['Olga Owner', 'Revy']);
+  // Revy's note gains "Not connected yet" once the agents' status loads, and the list draws again; it is measured then.
+  await expect(picker.locator('[role="option"] .mention-note')).toHaveText('Answers only Olga Owner · Not connected yet', { timeout: 15000 });
+  const before = await inView();
+  // Typing on filters the list down to Revy, whose note takes two lines: the list stays where it opened. It keeps its
+  // edge at the @, or, where the room above the @ is too small for Revy whole (as with Windows' fonts), its edge under
+  // the title bar, and grows down from there.
+  await win.keyboard.type('Rev');
+  await expect(picker.locator('[role="option"] .mention-name')).toHaveText(['Revy']);
+  const note = picker.locator('[role="option"] .mention-note');
+  await expect.poll(async () => (await note.boundingBox())?.height ?? 0).toBeGreaterThan(20);
+  const after = await inView();
+  const topMoved = Math.abs(after.y - before.y);
+  const bottomMoved = Math.abs(after.y + after.height - (before.y + before.height));
+  expect(Math.min(topMoved, bottomMoved)).toBeLessThanOrEqual(1);
+  await win.keyboard.press('Escape');
+  await expect(picker).toHaveCount(0);
+  for (let i = 0; i < 4; i++) await win.keyboard.press('Backspace');
+  await win.keyboard.type('@Olg');
+  await expect(picker.locator('[role="option"] .mention-name')).toHaveText(['Olga Owner'], { timeout: 10000 });
+  await win.keyboard.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await win.keyboard.type(':smi');
+  await expect(win.locator('.ch-suggest.is-emoji [role="option"]').first()).toBeVisible({ timeout: 10000 });
+  await inView();
+});
+
 // Issue 377: the picker's group tabs showed each group's first emoji, so a click on one read as picking that emoji, and
 // nothing went in. The tabs are line icons now that only jump to their group; an emoji picked from a composer's picker
 // goes in at that composer's caret, over its selection, and the typing goes on there.

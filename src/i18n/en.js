@@ -12420,6 +12420,18 @@
     "message": "Only people who are added, and {host}, which hosts this workspace, can read it.",
     "description": "Message list: intro line of a private channel, which also says the host can read it. {host}: who runs the server (the operator's name, else the server's host name). src/renderer/chat-view.js"
   },
+  "chat.log.startArchived": {
+    "message": "#{name} is archived",
+    "description": "Message list: intro at the top of an archived channel, in place of \"This is the start of #{name}\", beside an archive icon. {name}: the channel name, after #. src/renderer/chat-view.js"
+  },
+  "chat.log.startArchivedRead": {
+    "message": "Its members can still read it.",
+    "description": "Message list: intro line of an archived channel the whole workspace could see, after \"{name} made it on {date}.\" Nobody can post or join any more. src/renderer/chat-view.js"
+  },
+  "chat.log.startArchivedPrivate": {
+    "message": "Its members, and {host}, which hosts this workspace, can still read it.",
+    "description": "Message list: intro line of an archived private channel, after \"{name} made it on {date}.\" Nobody can post any more; it also says the host can read it. {host}: who runs the server (the operator's name, else the server's host name). src/renderer/chat-view.js"
+  },
   "chat.log.startDirect": {
     "message": "This is the start of your conversation with {names}.",
     "description": "Message list: intro of a direct message. {names}: the other people, joined with the locale's list format. src/renderer/chat-view.js"
@@ -13134,19 +13146,19 @@
   },
   "chat.host.line": {
     "message": "Hosted by {operator} on {host}. Data stored in {location}.",
-    "description": "Make a workspace, Join and Workspace settings: who hosts the workspace. {operator}: who runs the server; {host}: its host name; {location}: where data is stored. src/renderer/chat-dialogs.js"
+    "description": "Make a workspace, Join and Workspace settings: who hosts the workspace, in the quieter line under who can read it. {operator}: who runs the server; {host}: its host name; {location}: where data is stored. src/renderer/chat-dialogs.js"
   },
   "chat.host.lineNoLocation": {
     "message": "Hosted by {operator} on {host}.",
-    "description": "Make a workspace, Join and Workspace settings: who hosts the workspace, when the storage location is unknown. {operator}: who runs the server; {host}: its host name. src/renderer/chat-dialogs.js"
+    "description": "Make a workspace, Join and Workspace settings: who hosts the workspace, when the storage location is unknown, in the quieter line under who can read it. {operator}: who runs the server; {host}: its host name. src/renderer/chat-dialogs.js"
   },
   "chat.host.retention": {
     "message": { "one": "Messages are kept for {count} day.", "other": "Messages are kept for {count} days." },
-    "description": "Make a workspace, Join and Workspace settings: how long messages are kept. {count}: days. src/renderer/chat-dialogs.js"
+    "description": "Make a workspace, Join and Workspace settings: how long messages are kept, after who hosts the workspace in the quieter line. {count}: days. src/renderer/chat.js (hostNote)"
   },
   "chat.host.reads": {
     "message": "The host can read messages in this workspace.",
-    "description": "Make a workspace, Join and Workspace settings: line saying the host can read the messages. src/renderer/chat-dialogs.js"
+    "description": "Make a workspace, Join and Workspace settings: first sentence of the host note, in bold, saying the host can read the messages. src/renderer/chat.js (hostNote)"
   },
   "chat.host.agents": {
     "message": "Agents in a channel pass what they read there on to the system that runs them.",
@@ -13470,7 +13482,7 @@
   },
   "chat.channel.joined": {
     "message": "Joined",
-    "description": "Browse channels dialog: pill on a channel the user is in. src/renderer/chat-dialogs.js"
+    "description": "Browse channels dialog: status after a green check on a channel the user is in, where other channels have a Join button. src/renderer/chat-dialogs.js"
   },
   "chat.channel.archivedSection": {
     "message": { "one": "Archived ({count})", "other": "Archived ({count})" },
@@ -14286,7 +14298,7 @@
   },
   "chat.leave.onlyOwnerHint": {
     "message": "Make someone else an owner first.",
-    "description": "Workspace menu and Workspace settings: quiet line under Leave workspace while the user is the workspace's only owner, who can't leave yet. Android chat_leave_only_owner_hint. src/renderer/chat-dialogs.js"
+    "description": "Workspace menu and Workspace settings: quiet line under the Leave workspace item, and beside the Leave workspace button, while the user is the workspace's only owner, who can't leave yet. Android chat_leave_only_owner_hint. src/renderer/chat-dialogs.js"
   },
   "chat.leave.lastOwner": {
     "message": "You're the only owner. Make someone else an owner first.",
@@ -14308,9 +14320,13 @@
     "message": "Delete workspace",
     "description": "Delete a workspace: confirmation button. src/renderer/chat-dialogs.js"
   },
+  "chat.delete.onlyMember": {
+    "message": "You can delete a workspace when you're its only member.",
+    "description": "Workspace settings dialog: note beside the disabled Delete workspace button while Rukoo doesn't know yet who else is in the workspace (its member list hasn't loaded). States only the rule, without saying others are in it. src/renderer/chat-dialogs.js"
+  },
   "chat.delete.onlyYou": {
     "message": "You can delete a workspace when you're its only member. Remove everyone else first.",
-    "description": "Workspace settings dialog: note under the disabled Delete workspace button while other members are left. src/renderer/chat-dialogs.js"
+    "description": "Workspace settings dialog: note beside the disabled Delete workspace button while other members are left. src/renderer/chat-dialogs.js"
   },
   "chat.delete.done": {
     "message": "Deleted {workspace}",
