@@ -10,15 +10,15 @@ Open the panel with the agent's chip at the right of the title bar or with `Ctrl
 
 The panel offers quick actions for the open email. The same actions work as slash commands in the chat input, such as `/reply`. [Skills](#skills) are slash commands too. Type `$` for the [agent's own skills](#the-agents-own-skills). You can also type anything else.
 
-The quick actions are the same with every agent. Settings → Agents → Shortcuts, or the round button after them in a new chat, lists them in their order:
+The quick actions are the same with every agent. Settings → Agents & phone → Quick actions, or the round button after them in a new chat, lists them in their order:
 
 - The switch takes one out of new chats. Its slash command keeps working.
 - The arrows move one up or down.
 - Click one to change its name or the instructions the agent gets. A quick action of Rukoo's keeps its command; "Restore default" gives it back its own name and instructions.
-- "Add a shortcut" makes one of your own: a name, a command, an icon, the instructions, and whether it shows only with an open email or always. The agent gets the instructions with the open email, if there is one.
-- "Restore Rukoo's shortcuts" removes your own and your changes.
+- "Add a quick action" makes one of your own: a name, a command, an icon, the instructions, and whether it shows only with an open email or always. The agent gets the instructions with the open email, if there is one.
+- "Restore Rukoo's quick actions" removes your own and your changes.
 
-Rukoo keeps the list in `agents.json`. It holds at most 40 shortcuts, with a name of up to 60 characters and instructions of up to 4,000.
+Rukoo keeps the list in `agents.json`. It holds at most 40 quick actions, with a name of up to 60 characters and instructions of up to 4,000.
 
 A new chat starts on the default agent from Settings → Agents. While that agent can't take a message, because it isn't set up, is turned off, isn't installed or didn't accept its key, a new chat starts on the first agent that is ready, in this order: Claude Code, Codex, OpenClaw, your own agents in their Settings order, Hermes. So on a fresh install without a Hermes server, the panel opens on Claude Code or Codex when either is installed. The default in Settings stays as it was, and the Default agent row shows its status, such as "Hermes · Not set up".
 
@@ -92,7 +92,7 @@ Rukoo reads the text of a PDF itself. Codex takes no PDF as input, and Hermes on
 
 ### Where the files are
 
-Rukoo keeps each chat's files in `agent-workspace/files` inside its profile, in a folder per chat. The profile is `%APPDATA%\Rukoo Mail` on Windows, `${XDG_CONFIG_HOME:-~/.config}/Rukoo Mail` on Linux, and `~/Library/Application Support/Rukoo Mail` on macOS. Settings → About shows the actual profile path. Claude Code and Codex work in `agent-workspace`, so they open a copy without asking. Each copy is named after its `file_id`, so a file name you got from someone else never ends up in a path the agent sees. `conversations.json` keeps each file's name, type, size and id, not its content. The files stay with the chat after a restart, and deleting the chat deletes them. When an agent has lost its session, the recap names the files and emails of earlier messages with their ids, so the new session can read them again.
+Rukoo keeps each chat's files in `agent-workspace/files` inside its profile, in a folder per chat. The profile is `%APPDATA%\Rukoo Mail` on Windows, `${XDG_CONFIG_HOME:-~/.config}/Rukoo Mail` on Linux, and `~/Library/Application Support/Rukoo Mail` on macOS. Settings → Updates & about → About Rukoo shows the actual profile path. Claude Code and Codex work in `agent-workspace`, so they open a copy without asking. Each copy is named after its `file_id`, so a file name you got from someone else never ends up in a path the agent sees. `conversations.json` keeps each file's name, type, size and id, not its content. The files stay with the chat after a restart, and deleting the chat deletes them. When an agent has lost its session, the recap names the files and emails of earlier messages with their ids, so the new session can read them again.
 
 Until you send, the files wait in Rukoo's memory, for up to two hours. Rukoo reads a file from its own dialog itself. For a dropped or pasted file the panel sends the bytes, never a path for Rukoo to open.
 
@@ -257,7 +257,7 @@ Rukoo for Android does mail on the phone and talks to Hermes and OpenClaw itself
 
 ### Pairing
 
-1. In Settings → Agents → Phone, choose "Pair a phone", then "Pair and send my accounts and agent settings" or "Pair only". Pairing turns on "Let my phone use this computer", which makes Rukoo listen on this computer's Tailscale address. It is the same listener and port (47800) that Clark's bridge uses. Windows asks once whether Rukoo may accept connections; allow it for private networks.
+1. In Settings → Agents & phone → Rukoo for Android, choose "Pair a phone", then "Pair and send my accounts and agent settings" or "Pair only". Pairing turns on "Let my phone use this computer", which makes Rukoo listen on this computer's Tailscale address. It is the same listener and port (47800) that Clark's bridge uses. Windows asks once whether Rukoo may accept connections; allow it for private networks.
 2. Rukoo shows this computer's address, such as `http://100.64.0.5:47800`, and a code such as `K7QM-2XPA`. Enter both in Rukoo on the phone. The code works once, for five minutes. Case and the dash don't matter, and O counts as 0, I and L as 1. After five wrong tries the code stops working and you start again.
 3. The dialog closes when the phone has paired. The phone then shows up in the list, with when it last reached this computer. Click it for "Send accounts and settings again" or "Remove this phone".
 
@@ -292,7 +292,7 @@ Deleting a chat on the phone closes its Claude Code process here.
 - Pairing allows five tries a minute from one address and ten a minute in total. Twenty wrong tokens within a minute lock that address out for five minutes. Each phone gets 60 requests a minute besides its streams, four turns at once and one turn per chat. A turn counts from the moment its upload starts, and all phones together get eight.
 - A phone can only continue the Claude Code sessions and Codex threads this computer started for that phone's own chats. Rukoo keeps that list in `data/phone-sessions.json`, so it survives a restart; deleting the chat on the phone or removing the phone clears its entries. Any other session or thread the phone names is dropped, and the turn starts a new one, as for a lost session.
 - A paired phone can run Claude Code and Codex on this computer, with your sign-ins and files. That is why its turns always ask before they act. Tailscale's access controls can narrow which devices reach this computer's port 47800.
-- If you lose the phone, remove it in Settings → Agents → Phone: its token stops working at once. Accounts and keys it already fetched stay on the phone, so change those passwords, remove Rukoo's access in your Google account, and give Hermes and OpenClaw new keys. The phone can also unpair itself.
+- If you lose the phone, remove it in Settings → Agents & phone → Rukoo for Android: its token stops working at once. Accounts and keys it already fetched stay on the phone, so change those passwords, remove Rukoo's access in your Google account, and give Hermes and OpenClaw new keys. The phone can also unpair itself.
 
 ### The protocol
 
@@ -371,7 +371,7 @@ Sometimes the agent no longer has the session. By default, Claude Code deletes t
 
 Times go to the agent in ISO 8601 with your time zone's offset. All-day events have dates, and their end date is the day after the last day. A long `list_events` answer stays under about 40,000 characters, so it fits what MCP clients take from one call: descriptions are cut at 500 characters and guest lists at 10, then the list stops with `truncated` and a note that tells the agent to ask for a shorter stretch, one calendar or a query. When none of your calendars counts toward your availability, `find_free_time` says its times weren't checked against any calendar. Guests need a calendar that sends invitations itself: a Google calendar, or a CalDAV calendar whose server does. Elsewhere `create_event` refuses guests before any card appears, and the agent is told to leave them out.
 
-The meeting tools read what Rukoo keeps of Rukoo Voice's meetings, so they also answer while Voice is closed; the transcript then says it may be incomplete. Without a meeting named, they take the chat's meeting, else the one recording now, else the newest. A chat about a meeting tells the agent on each turn how many passages are new, and `read_meeting_transcript` returns them. The transcript never goes into the turn itself. It says when the screen changed but not what it showed: a run of changes with nothing said in between becomes one line, and `get_meeting_frame` and `get_meeting_clip` show the screen. Frames, clips and media links come from Rukoo Voice, so those three tools need it running. Settings › Meetings › "Agents can read meetings" turns all seven off; they then tell the agent you turned them off. A new chat about a meeting is then named after your first message instead of the meeting, because the agent gets the chat's name. No tool starts or stops a recording.
+The meeting tools read what Rukoo keeps of Rukoo Voice's meetings, so they also answer while Voice is closed; the transcript then says it may be incomplete. Without a meeting named, they take the chat's meeting, else the one recording now, else the newest. A chat about a meeting tells the agent on each turn how many passages are new, and `read_meeting_transcript` returns them. The transcript never goes into the turn itself. It says when the screen changed but not what it showed: a run of changes with nothing said in between becomes one line, and `get_meeting_frame` and `get_meeting_clip` show the screen. Frames, clips and media links come from Rukoo Voice, so those three tools need it running. Settings › Meetings & Voice › "Agents can read meetings" turns all seven off; they then tell the agent you turned them off. A new chat about a meeting is then named after your first message instead of the meeting, because the agent gets the chat's name. No tool starts or stops a recording.
 
 A media link needs Rukoo Voice running on this computer, because Voice holds the media and the key that decrypts your bucket. `get_meeting_media_link` asks Voice to prepare the file before it hands out the link, so a range Voice can't serve fails in the tool call. For video it waits up to 15 seconds for Voice to cut the stretch, so `to_seconds` says where the video really ends when a pause or a monitor switch ends it early; when the cut takes longer, `to_seconds` is the end the agent asked for and the note says so. Audio of a meeting that still records gets the same wait, because Voice mixes only what is recorded so far: `to_seconds` says where the WAV ends, or, when the mix takes longer, what was recorded when the agent asked, and the note says so. Audio of a finished meeting never says more than the meeting's length. The link is `http://<listener>/media/v1/<token>/<file name>` on the listener the agent called: a plain `GET` downloads it, and a `Range` header asks for part of it. An expired link answers `410`. While Voice is still preparing the file, for instance fetching it back from your bucket, it answers `503` with `Retry-After`, and the agent can fetch the same link again a little later.
 
@@ -453,7 +453,7 @@ There are four kinds. The [permission level](#permission-level) decides when the
 
 ## Permission level
 
-The permission level decides which of Rukoo's approval cards a chat shows. Settings → Agents → Permission level sets it for every chat. The shield button beside Send shows the level of the chat on screen and sets one for that chat alone; Default follows Settings again. A chat keeps its own level after a restart. Rukoo checks the level in the app itself each time an agent calls a tool, so a change counts from the agent's next action.
+The permission level decides which of Rukoo's approval cards a chat shows. Settings → Agents & phone → Permission level sets it for every chat. The shield button beside Send shows the level of the chat on screen and sets one for that chat alone; Default follows Settings again. A chat keeps its own level after a restart. Rukoo checks the level in the app itself each time an agent calls a tool, so a change counts from the agent's next action.
 
 | | Ask first (default) | Auto | Full permission |
 |---|---|---|---|

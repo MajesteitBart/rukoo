@@ -155,6 +155,7 @@ test('Settings has the footer beside the signature, with a preview, its text and
   await pageOn();
   await win.click('[data-action="settings"]');
   const page = win.locator('.page.settings');
+  await page.locator('[data-section="mail"]').click();
   await page.locator('[data-a="signatures"]').click();
   const row = page.locator('[data-a="booking-footer"]');
   await expect(row.locator('.title')).toHaveText('Booking link under signature');
@@ -177,8 +178,9 @@ test('Settings has the footer beside the signature, with a preview, its text and
   await expect(page.locator('[data-a="booking-footer-text"] .value')).toHaveText('Pick a slot: {url}');
   expect((await call('state')).settings.bookingFooterText).toBe('Pick a slot: {url}');
 
-  // The account follows the general setting until it is set to off.
+  // The account follows the general setting until it is set to off. Back shows Mail; the account is under Accounts.
   await page.locator('[data-a="back"]').click();
+  await page.locator('[data-section="accounts"]').click();
   await page.locator('.row:has-text("demo@example.com")').first().click();
   const acc = page.locator('[data-a^="booking-acc-footer:"]');
   await expect(acc.locator('.value')).toHaveText('Follows the general setting (On)');
@@ -192,6 +194,7 @@ test('the footer rows follow the booking page while Signatures or an account pag
   await call('updateSettings', { bookingFooter: true });
   await win.click('[data-action="settings"]');
   const page = win.locator('.page.settings');
+  await page.locator('[data-section="mail"]').click();
   await page.locator('[data-a="signatures"]').click();
   const row = page.locator('[data-a="booking-footer"]');
   await expect(row.locator('.desc')).toHaveText('Shows once your booking page is on.');
@@ -207,6 +210,7 @@ test('the footer rows follow the booking page while Signatures or an account pag
 
   // The account's page follows as well: turning the booking page off takes the link away.
   await page.locator('[data-a="back"]').click();
+  await page.locator('[data-section="accounts"]').click();
   await page.locator('.row:has-text("demo@example.com")').first().click();
   const acc = page.locator('[data-a^="booking-acc-footer:"]');
   await expect(acc.locator('.sig-preview')).toHaveText(FOOTER_NL);

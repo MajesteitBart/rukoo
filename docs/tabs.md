@@ -1,6 +1,6 @@
 # Tabs
 
-The title bar has a tab for each part of Rukoo: Mail (`Ctrl+1`), Calendar (`Ctrl+2`), Meet (`Ctrl+3`) and, while the server of your [Rukoo account](account.md) has team chat, Chat (`Ctrl+4`). Settings → General → Tabs turns each of them on or off. Someone who only uses team chat can turn off Mail, Calendar and Meet; someone who only reads mail can turn off the rest.
+The title bar has a tab for each part of Rukoo: Mail (`Ctrl+1`), Calendar (`Ctrl+2`), Meet (`Ctrl+3`) and, while the server of your [Rukoo account](account.md) has team chat, Chat (`Ctrl+4`). Settings → General → What Rukoo shows turns each of them on or off. Someone who only uses team chat can turn off Mail, Calendar and Meet; someone who only reads mail can turn off the rest.
 
 ## What turning a tab off does
 

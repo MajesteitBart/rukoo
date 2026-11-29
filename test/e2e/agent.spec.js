@@ -72,6 +72,20 @@ async function say(text) {
   await input().press('Enter');
 }
 
+// Settings from the title bar, on the overview's Agents & phone section: Default agent, Permission level, Quick
+// actions, Connected agents and Rukoo for Android.
+async function openAgentsSection() {
+  await win.click('[data-action="settings"]');
+  await win.click('.page.settings [data-section="agents"]');
+}
+
+// The Connected agents page, with a card per agent.
+async function openConnectedAgents() {
+  await openAgentsSection();
+  await win.click('.page.settings [data-a="agents"]');
+  await expect(win.locator('.page.settings h1')).toHaveText('Connected agents');
+}
+
 // The chat on screen, as main has it.
 const conversationId = () => app.evaluate(() => global.__semAgents.list()[0].id);
 
@@ -864,8 +878,7 @@ test('a fresh profile without Hermes starts a new chat on Claude Code; Settings 
   await expect.poll(() => app.evaluate(() => global.__semAgents.list().map((c) => c.agent))).toEqual(['claude']);
   // Rukoo didn't change the default; Settings shows it with its status.
   expect(await win.evaluate(() => window.mail.call('agentConfig').then((c) => c.defaultAgent))).toBe('clark');
-  await win.click('[data-action="settings"]');
-  await win.locator('.page.settings .row', { hasText: 'Claude Code, Codex and OpenClaw' }).click();
+  await openAgentsSection();
   await expect(win.locator('[data-agent-default]')).toHaveText('Hermes · Not set up');
 });
 
@@ -894,7 +907,7 @@ test('the setup card offers the ready agents, and Set up opens the agent\'s card
   await win.click('.agentpane .bui-pb__modelbtn');
   await agentRow('Hermes').click();
   await recButton('Set up Hermes').click();
-  await expect(win.locator('.page.settings h1')).toHaveText('Agents');
+  await expect(win.locator('.page.settings h1')).toHaveText('Connected agents');
   await expect(win.locator('[data-agent-field="clark.url"]')).toBeFocused();
   await expect(win.locator('[data-agent-status="clark"]')).toBeInViewport();
   await win.keyboard.press('Escape');
@@ -1000,7 +1013,7 @@ test('Set up on an agent whose saved key was refused puts the keyboard on Replac
   await agentRow('Hermes').click();
   await expect(win.locator('.agentpane .bui-pb__disabled')).toContainText("Hermes didn't accept the API key.");
   await recButton('Set up Hermes').click();
-  await expect(win.locator('.page.settings h1')).toHaveText('Agents');
+  await expect(win.locator('.page.settings h1')).toHaveText('Connected agents');
   await expect(win.locator('[data-a="agent-key-replace:clark"]')).toBeFocused();
 });
 
@@ -1931,16 +1944,12 @@ test('agent-written HTML loses controls, images, styles and unsafe links', async
 });
 
 test('Settings has an Agents page with status and a way back', async () => {
-  await win.click('[data-action="settings"]');
-  await win.locator('.page.settings .row', { hasText: 'Claude Code, Codex and OpenClaw' }).click();
-  await expect(win.locator('.page.settings h1')).toHaveText('Agents');
+  await openConnectedAgents();
   await expect(win.locator('[data-agent-status="clark"] .title')).toHaveText('Ready');
   await expect(win.locator('[data-agent-field="clark.name"]')).toHaveValue('Hermes');
   await win.locator('[data-agent-field="clark.name"]').fill('Clark');
   await win.locator('[data-agent-field="clark.name"]').press('Enter');
   await expect(win.locator('[data-agent-name="clark"]').first()).toHaveText('Clark');
-  // Clark is the default agent, so that row follows the new name too, with its status.
-  await expect(win.locator('[data-agent-default]')).toHaveText('Clark · Ready');
   // Copy Hermes setup starts with the download of the bridge from this Rukoo's own release, so the two speak the
   // same bridge protocol. Recorded in main rather than put on the desktop's own clipboard.
   await app.evaluate(() => {
@@ -1961,7 +1970,12 @@ test('Settings has an Agents page with status and a way back', async () => {
     await win.screenshot({ path: path.join(SHOTS, `06-settings-${theme}-bottom.png`) });
     await win.locator('.page-scroll').evaluate((el) => el.scrollTo(0, 0));
   }
+  // Back leads to the overview on Agents & phone. Clark is the default agent, so the Default agent row there follows
+  // the new name too, with its status.
   await win.click('.page.settings [data-a="back"]');
+  await expect(win.locator('.page.settings h1')).toHaveText('Settings');
+  await expect(win.locator('.page.settings [data-section="agents"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(win.locator('[data-agent-default]')).toHaveText('Clark · Ready');
   await win.click('.page.settings [data-a="back"]');
   await expect(win.locator('.page.settings')).toHaveCount(0);
   // The new name is what the chat calls the agent.
@@ -1970,8 +1984,7 @@ test('Settings has an Agents page with status and a way back', async () => {
 });
 
 test('OpenClaw has a card in Settings and answers in the chat like the other agents', async () => {
-  await win.click('[data-action="settings"]');
-  await win.locator('.page.settings .row', { hasText: 'Claude Code, Codex and OpenClaw' }).click();
+  await openConnectedAgents();
   const status = win.locator('[data-agent-status="openclaw"]');
   await expect(status.locator('.title')).toHaveText('Ready');
   await expect(status.getByRole('button')).toHaveText('Test connection');
@@ -2302,8 +2315,9 @@ test('phone: Settings pairs a phone with the code it shows, lists it, sends the 
     await hub.updateConfig({ mcp: { remoteHost: '127.0.0.2' } });
     hub.phoneHost.isPeer = () => true;
   });
-  await win.click('[data-action="settings"]');
-  await win.locator('.page.settings .row', { hasText: 'Claude Code, Codex and OpenClaw' }).click();
+  await openAgentsSection();
+  await win.click('.page.settings [data-a="phone"]');
+  await expect(win.locator('.page.settings h1')).toHaveText('Rukoo for Android');
   const toggle = win.locator('.page.settings [data-a="agent-phone"]');
   await expect(toggle).toContainText('Let my phone use this computer');
   await expect(toggle).toContainText('Your phone runs Claude Code and Codex chats here over Tailscale.');
@@ -2379,9 +2393,12 @@ test('Settings opens at once while agent status is slow, and fills it in when it
   });
   const opened = Date.now();
   await win.click('[data-action="settings"]');
+  await win.click('.settings [data-section="agents"]');
   await expect(win.locator('.settings [data-a="agents"]')).toBeVisible({ timeout: 1500 });
   expect(Date.now() - opened).toBeLessThan(3000);
-  await expect(win.locator('.settings [data-a="agents"] .desc')).toContainText('Ready', { timeout: 10000 });
+  // The status fills in the Default agent row ("Hermes" alone until then) and the count on Connected agents.
+  await expect(win.locator('.settings [data-agent-default]')).toHaveText('Hermes · Ready', { timeout: 10000 });
+  await expect(win.locator('.settings [data-a="agents"] .value')).toHaveText(/^\d+ ready$/, { timeout: 10000 });
 });
 
 test('the panel takes a new default agent at once, before slow status probes answer', async () => {
@@ -3414,9 +3431,10 @@ test('shortcuts: the user hides, orders, edits and adds them in Settings; new ch
   await openChat('Call on Thursday');
   await expect(chips()).toHaveText(['Draft a reply', 'Brief me', 'Plan follow-ups', 'Tell the team', 'Update systems', 'Summarize']);
 
-  // The round chip after the shortcuts opens their page.
+  // The round chip after the shortcuts opens their page, Quick actions.
+  await expect(win.locator('.agentpane .bui-sugg__edit')).toHaveAttribute('aria-label', 'Edit quick actions');
   await win.click('.agentpane .bui-sugg__edit');
-  await expect(win.locator('.page.settings h1')).toHaveText('Shortcuts');
+  await expect(win.locator('.page.settings h1')).toHaveText('Quick actions');
   const rows = () => win.locator('.page.settings .shortcut-row .shortcut-main .title');
   await expect(rows()).toHaveText(['Draft a reply', 'Brief me', 'Plan follow-ups', 'Tell the team', 'Update systems', 'Unsubscribe', 'Summarize', 'What needs me today?']);
   await win.screenshot({ path: path.join(SHOTS, '31-shortcuts-settings.png') });
@@ -3440,9 +3458,9 @@ test('shortcuts: the user hides, orders, edits and adds them in Settings; new ch
 
   // A shortcut of the user's own, for every new chat.
   await win.click('.page.settings [data-a="sc-add"]');
-  await expect(win.locator('.dialog h2')).toHaveText('New shortcut');
+  await expect(win.locator('.dialog h2')).toHaveText('New quick action');
   await win.click('.dialog .buttons button:last-child');
-  await expect(win.locator('.dialog [data-error]')).toHaveText('Give the shortcut a name.');
+  await expect(win.locator('.dialog [data-error]')).toHaveText('Give the quick action a name.');
   await win.locator('.dialog [name="label"]').fill('Follow up');
   await win.locator('.dialog [name="key"]').fill('reply');
   await win.locator('.dialog [name="prompt"]').fill('Plan a follow-up call about this email and propose a time with propose_action.');
@@ -3456,6 +3474,11 @@ test('shortcuts: the user hides, orders, edits and adds them in Settings; new ch
   await expect(rows().last()).toHaveText('Follow up');
   await expect(win.locator('.page.settings .shortcut-row').last().locator('.desc')).toHaveText('/follow-up · Always');
 
+  // Back leads to the overview on Agents & phone, where the Quick actions row is.
+  await win.keyboard.press('Escape');
+  await expect(win.locator('.page.settings h1')).toHaveText('Settings');
+  await expect(win.locator('.page.settings [data-section="agents"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(win.locator('.page.settings [data-a="agent-shortcuts"] .title')).toHaveText('Quick actions');
   await closeSettings();
   await expect(chips()).toHaveText(['Answer', 'Brief me', 'Plan follow-ups', 'Summarize', 'Update systems', 'Follow up']);
   await expect(win.locator('.agentpane .ap-actions [data-icon="calendar"]')).toHaveCount(1);

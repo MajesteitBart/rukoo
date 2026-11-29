@@ -2,7 +2,7 @@
 
 Inbox categories split the inbox, like Gmail's tabs, for every kind of account: Gmail, Outlook, any IMAP server and the demo account. Rukoo doesn't label, flag or move anything on the mail server, so other mail apps see your inbox as before. The categories, the category each email got and your corrections live in Rukoo's own data, and with a [Rukoo account](account.md) every device shows the same.
 
-They show under Inbox in the sidebar, on the phone in the folder drawer. Inbox itself still shows all of it, unless you [keep a category out of it](#keeping-a-category-out-of-inbox). Each email in Inbox carries a label with its category's color and name, on the computer and on the phone. Search results and views built from the inbox, such as VIPs, show the label too. A category's own tab has its color at the top of the list, with a dot before its name. A new profile picks them on the Email step of the [setup wizard](setup.md). The first start of Rukoo 2.1 offered to set them up step by step for people who used Rukoo before (Settings → About → What's new opens that again), or turn them on in Settings → General → Inbox categories.
+They show under Inbox in the sidebar, on the phone in the folder drawer. Inbox itself still shows all of it, unless you [keep a category out of it](#keeping-a-category-out-of-inbox). Each email in Inbox carries a label with its category's color and name, on the computer and on the phone. Search results and views built from the inbox, such as VIPs, show the label too. A category's own tab has its color at the top of the list, with a dot before its name. A new profile picks them on the Email step of the [setup wizard](setup.md). The first start of Rukoo 2.1 offered to set them up step by step for people who used Rukoo before (Settings → General → Set up inbox categories opens that again), or turn them on in Settings → Mail → Inbox categories.
 
 ## The categories
 
@@ -22,7 +22,7 @@ Each email goes to one category. When several fit, the one higher in the list wi
 
 ## Keeping a category out of Inbox
 
-Each category has a **Show in Inbox** switch in its dialog under Settings → Inbox categories. It is on for every category until you turn it off. Then that category's mail leaves Inbox itself, both for one account and for All inboxes, and a crossed-out eye marks the category under Inbox in the sidebar (on the phone, the folder drawer) and in Settings. The category itself still shows all its mail and its own unread count.
+Each category has a **Show in Inbox** switch in its dialog under Settings → Mail → Inbox categories. It is on for every category until you turn it off. Then that category's mail leaves Inbox itself, both for one account and for All inboxes, and a crossed-out eye marks the category under Inbox in the sidebar (on the phone, the folder drawer) and in Settings. The category itself still shows all its mail and its own unread count.
 
 Its unread mail no longer counts toward Inbox: not in the sidebar's Inbox count, the counts per account, the taskbar badge or the tray icon. That holds for both badge settings, new mail and unread mail. Unread mail older than the messages Rukoo keeps for the inbox has no category, so it keeps counting. On the phone, the folder drawer's Inbox count and the number on the launcher badge leave it out. **Mark all as read** in Inbox marks only what Inbox lists, and in a category only that category's mail.
 
@@ -30,7 +30,7 @@ A search covers every category, as it always does, so it still finds this mail. 
 
 ## Notifications
 
-Each category has a **Notifications** switch in its dialog, under Settings → General → Inbox categories (on the phone, Settings → Inbox categories). It starts on. Turn it off, and new mail in that category shows no notification; a bell with a line through it marks the category in the list. The switch is set per device, like Settings → General → Notifications, so a phone and a computer can differ.
+Each category has a **Notifications** switch in its dialog, under Settings → Mail → Inbox categories (on the phone, Settings → Inbox categories). It starts on. Turn it off, and new mail in that category shows no notification; a bell with a line through it marks the category in the list. The switch is set per device, like Settings → Notifications → Email notifications, so a phone and a computer can differ.
 
 While a category's notifications are off and Jev is on, the notification for an email the rules aren't sure about waits for Jev and follows the category Jev gives it. After 20 seconds without an answer, the category the email has by then decides. Rukoo decides straight away for mail the rules are sure about, and when Jev is off, waits for TypeSafe or stopped because TypeSafe refused the key. While every category notifies, notifications come at once, as without categories. The taskbar badge still counts all new mail. On the phone, mail that waited for Jev joins its account's notification without a second sound, and a background sync waits for it before it ends.
 
@@ -53,7 +53,7 @@ The first device to sort an email stores the result in the Rukoo account; the ot
 
 ## Jev
 
-Jev, a decision model by [TypeSafe](https://docs.typesafe.ai), can sort the mail the rules aren't sure about, into any of your categories, using their descriptions. It needs your own TypeSafe API key: add it under Settings → General → Inbox categories → TypeSafe API key. The key stays on that computer, encrypted like your mail passwords.
+Jev, a decision model by [TypeSafe](https://docs.typesafe.ai), can sort the mail the rules aren't sure about, into any of your categories, using their descriptions. It needs your own TypeSafe API key: add it under Settings → Mail → Inbox categories → TypeSafe API key. The key stays on that computer, encrypted like your mail passwords.
 
 With Jev on, that computer sends each new inbox email's sender, subject and first 1,000 characters, a few header facts (mailing list, sent in bulk or automatically, Gmail's tab) and your category names and descriptions to TypeSafe, Inc. in the United States. TypeSafe's own terms apply to what it keeps. Nothing else leaves the computer, and mail the rules are sure about, such as a `noreply@` alert, doesn't go to Jev. Rukoo asks for one category per email, with `jev-1.13.0`, and takes Jev's answer when its confidence is at least 0.5; otherwise the email goes to the category for when Rukoo isn't sure.
 

@@ -1,4 +1,4 @@
-// Settings > General > Tabs: turning Mail, Calendar, Meet and Chat on and off (src/renderer/modes.js,
+// Settings > General > What Rukoo shows: turning Mail, Calendar, Meet and Chat on and off (src/renderer/modes.js,
 // src/main/modes.js). A hidden mode loses its tab, its shortcut, its notifications, sound and badges, and its ways in
 // from outside; its account, data and sync stay. The demo account stands in for a real one, and desktop notifications
 // are recorded instead of shown. Team chat isn't available in these tests (no account server), so Chat has no tab;
@@ -71,19 +71,20 @@ const settingsPage = () => win.locator('.page.settings');
 const modeSwitch = (mode) => settingsPage().locator(`[data-a="mode:${mode}"]`);
 const notice = () => win.locator('#toast');
 
-// Escape goes back a page at a time: Tabs, then General, then the window.
+// Escape goes back a page at a time: What Rukoo shows, then the overview, then the window.
 async function closeSettings() {
   while (await settingsPage().count()) await win.keyboard.press('Escape');
   await expect(settingsPage()).toHaveCount(0);
 }
 
+// The row is in General, the section Settings opens on.
 async function openTabsSettings() {
   await win.click('[data-action="settings"]');
   await settingsPage().locator('[data-a="tabs"]').click();
   await expect(modeSwitch('mail')).toBeVisible();
 }
 
-// The setting as Settings > General > Tabs leaves it, without the page: the window follows main's 'updated'.
+// The setting as Settings > General > What Rukoo shows leaves it, without the page: the window follows main's 'updated'.
 async function setHidden(list) {
   await win.evaluate((hiddenModes) => window.mail.call('updateSettings', { hiddenModes }), list);
   await expect.poll(() => win.evaluate(async () => JSON.stringify((await import('./app.js')).S.data.settings.hiddenModes))).toBe(JSON.stringify(list));

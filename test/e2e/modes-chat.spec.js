@@ -1,6 +1,7 @@
-// Settings > General > Tabs with team chat: Chat as a tab you can turn off, and the person it matters most to, who
-// uses Rukoo for team chat only, with a Rukoo account and no mail account. The real app on throwaway profiles against
-// the real account server (test/fixtures/real-server.js); Olga, who writes and invites, is acted for over HTTP.
+// Settings > General > What Rukoo shows with team chat: Chat as a tab you can turn off, and the person it matters
+// most to, who uses Rukoo for team chat only, with a Rukoo account and no mail account. The real app on throwaway
+// profiles against the real account server (test/fixtures/real-server.js); Olga, who writes and invites, is acted for
+// over HTTP.
 const path = require('path');
 const { test, expect, _electron: electron } = require('@playwright/test');
 const { tempDir, removeDir } = require('../tmp');
@@ -141,10 +142,12 @@ test('with only a Rukoo account, Use Chat only lands in Chat, survives a restart
   await expect(win.locator('section.chat')).toBeVisible({ timeout: 15000 });
   await expect(win.locator('.titlebar-modes .mode-tabs')).toHaveCount(0);
 
-  // Settings opens on General, without mail accounts, and its Tabs page keeps Chat on.
+  // Settings opens on General, without mail accounts, and its What Rukoo shows page keeps Chat on.
   await win.click('[data-action="settings"]');
+  await expect(settingsPage().locator('[data-section="general"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(settingsPage().locator('.settings-pane:not([hidden]) .settings-pane-title')).toHaveText('General');
+  // Every section is drawn, so no Add email account row in any of them means Accounts leaves it out.
   await expect(settingsPage().locator('[data-a="add"]')).toHaveCount(0);
-  await expect(settingsPage().locator('.settings-group-title').first()).toHaveText('General');
   await settingsPage().locator('[data-a="tabs"]').click();
   await expect(modeSwitch('chat')).toBeDisabled();
   await expect(modeSwitch('chat')).toContainText('Without a mail account, Chat is the tab you can use, so it stays on.');

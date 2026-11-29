@@ -1,7 +1,7 @@
-// The chat's permission level (Ask, Auto, Full permission): the default in Settings > Agents, a chat's own level from
-// the shield button beside Send, and the approval cards Rukoo does or doesn't show for it. The real app with the demo
-// account and the fake agents (SEM_AGENT_FAKE=1). Screenshots for review go to tmp/e2e-shots/agent-permission in the
-// checkout, which Git ignores.
+// The chat's permission level (Ask, Auto, Full permission): the default in Settings > Agents & phone, a chat's own
+// level from the shield button beside Send, and the approval cards Rukoo does or doesn't show for it. The real app
+// with the demo account and the fake agents (SEM_AGENT_FAKE=1). Screenshots for review go to
+// tmp/e2e-shots/agent-permission in the checkout, which Git ignores.
 const { test, expect, _electron: electron } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
@@ -82,10 +82,12 @@ async function useClaude() {
   await win.evaluate(() => window.mail.call('agentUpdateConfig', { defaultAgent: 'claude' }));
 }
 
+// Settings on the overview's Agents & phone section, which has the Permission level row.
 async function openAgentSettings() {
   await win.click('[data-action="settings"]');
-  await win.locator('.page.settings .row', { hasText: 'Claude Code, Codex and OpenClaw' }).click();
-  await expect(win.locator('.page.settings h1')).toHaveText('Agents');
+  await expect(win.locator('.page.settings h1')).toHaveText('Settings');
+  await win.click('.page.settings [data-section="agents"]');
+  await expect(win.locator('.page.settings [data-section="agents"]')).toHaveAttribute('aria-selected', 'true');
 }
 
 test('Settings sets the default level, plainly, and a new chat in the panel follows it', async () => {
@@ -93,7 +95,7 @@ test('Settings sets the default level, plainly, and a new chat in the panel foll
   const row = win.locator('.page.settings [data-a="agent-permission"]');
   await expect(row.locator('.title')).toHaveText('Permission level');
   await expect(row.locator('.value')).toHaveText('Ask first');
-  await expect(row.locator('.desc')).toContainText('Commands and file changes of Claude Code and Codex follow their own Access below.');
+  await expect(row.locator('.desc')).toContainText('Commands and file changes of Claude Code and Codex follow their own Access, under Connected agents.');
   await expect(win.locator('.page.settings .row', { hasText: 'Let agents archive, move and mark mail without asking' })).toHaveCount(0);
   await row.click();
   const options = win.locator('.radio-row');
@@ -110,7 +112,7 @@ test('Settings sets the default level, plainly, and a new chat in the panel foll
   expect(await app.evaluate(() => global.__semAgents.cfg.data.permission)).toBe('auto');
   expect(JSON.parse(fs.readFileSync(path.join(dataDir, 'data', 'agents.json'), 'utf8')).permission).toBe('auto');
   await shot('02-settings-row', { whole: true });
-  await win.click('.page.settings [data-a="back"]');
+  // The row is on the overview, so one Back closes Settings.
   await win.click('.page.settings [data-a="back"]');
   await expect(win.locator('.page.settings')).toHaveCount(0);
 

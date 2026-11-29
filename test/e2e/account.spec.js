@@ -40,6 +40,7 @@ const rowOf = (text) => page().locator('.row', { hasText: text }).first();
 
 async function openAccount() {
   await win.click('[data-action="settings"]');
+  await page().locator('[data-section="accounts"]').click();
   await page().locator('[data-a="rukoo"]').click();
   await expect(page().locator('h1')).toHaveText('Rukoo account');
 }
@@ -113,9 +114,12 @@ test('signing up shows the recovery key once, then the devices; signing out and 
   await expect(page().locator('h1')).toHaveText('Rukoo account');
   await expect(page()).toContainText('bart@example.com', { timeout: 15000 });
 
-  // The overview row says who is signed in.
+  // The overview row says who is signed in: Back shows the Accounts section, and the row's title is the address.
   await page().locator('[data-a="back"]').click();
-  await expect(page().locator('[data-a="rukoo"]')).toContainText('Signed in as bart@example.com');
+  const accountRow = page().locator('[data-a="rukoo"]');
+  await expect(accountRow).toBeVisible();
+  await expect(accountRow.locator('.title')).toHaveText('bart@example.com');
+  await expect(accountRow.locator('.desc')).toContainText('Team chat, your booking page and synced categories');
 });
 
 test('another device can be signed out from here', async () => {
@@ -183,8 +187,11 @@ test('a server that compresses its answers anyway makes sync fail where it shows
 test("a sync's start and end leave the overview alone, and a status its row shows redraws it", async () => {
   await win.evaluate((password) => window.mail.call('accountSignUp', { email: 'row@example.com', password, invite: '' }), PASSWORD);
   await win.click('[data-action="settings"]');
+  // The row is in the Accounts section. Switching sections only hides and shows panes, so it draws nothing again.
+  await page().locator('[data-section="accounts"]').click();
   const row = page().locator('[data-a="rukoo"]');
-  await expect(row).toContainText('Signed in as row@example.com');
+  await expect(row.locator('.title')).toHaveText('row@example.com');
+  await expect(row.locator('.desc')).toContainText('Team chat, your booking page and synced categories');
   await expect.poll(() => win.evaluate(() => window.mail.call('state').then((s) => s.accounts.every((a) => !a.syncing)))).toBe(true);
   const status = await win.evaluate(() => window.mail.call('accountStatus'));
   const send = (payload) => app.evaluate(({ BrowserWindow }, p) => BrowserWindow.getAllWindows()[0].webContents.send('mail:event', { type: 'account', payload: p }), payload);

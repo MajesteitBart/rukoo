@@ -64,7 +64,9 @@ test.afterEach(async () => {
 
 async function serverSettings(win) {
   await win.click('[data-action="settings"]');
-  await win.click(`.settings .row:has-text("${ME}")`);
+  // Settings opens on General; the email accounts are in the Accounts section.
+  await win.click('.settings [data-section="accounts"]');
+  await win.click(`.settings [data-pane="accounts"] .row:has-text("${ME}")`);
   await win.click('[data-a="acc-server"]');
   await expect(win.locator('[name="caldavInvites"]')).toBeVisible();
 }

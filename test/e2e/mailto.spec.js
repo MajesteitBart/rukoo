@@ -1,6 +1,6 @@
 // mailto: links: a link Rukoo is started with or handed while it runs (as Windows does for the app the user picked),
 // a link in a message, the compose window before any account exists, keeping what a link filled in when its editor
-// closes, and Settings > Email links.
+// closes, and Settings > Mail > Default email app.
 const { test, expect, _electron: electron } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
@@ -288,16 +288,18 @@ const unavailable = {
   }
 };
 for (const [language, title, value] of [
-  ['en', 'Email links', unavailable.en[process.platform] || unavailable.en.win32],
-  ['nl', 'E-maillinks', unavailable.nl[process.platform] || unavailable.nl.win32]
+  ['en', 'Default email app', unavailable.en[process.platform] || unavailable.en.win32],
+  ['nl', 'Standaard-e-mailapp', unavailable.nl[process.platform] || unavailable.nl.win32]
 ]) {
-  test(`Settings shows Email links, and a run from source can't offer itself (${language})`, async () => {
+  test(`Settings shows Default email app, and a run from source can't offer itself (${language})`, async () => {
     await withDemo();
     await quit();
     const win = await launch([], { language });
     await expect(win.locator('.item').first()).toBeVisible({ timeout: 15000 });
     await win.click('[data-action="settings"]');
+    await win.click('[data-section="mail"]');
     const row = win.locator('[data-mailto]');
+    await expect(row).toBeVisible();
     await expect(row.locator('.title')).toHaveText(title);
     await expect(row.locator('[data-mailto-value]')).toHaveText(value);
     await expect(row.locator('[data-a="mailto-use"]')).toBeDisabled();

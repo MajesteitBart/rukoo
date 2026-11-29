@@ -209,6 +209,7 @@ test('with a mail account, a sign-up with a link that Rukoo quits during opens C
   // Signing up in Settings with the link in the invite field; Rukoo quits while the recovery key shows.
   await win.click('[data-action="settings"]');
   const page = win.locator('.page.settings');
+  await page.locator('[data-section="accounts"]').click();
   await page.locator('[data-a="rukoo"]').click();
   await page.locator('[data-a="rukoo-go:rukoo-signup"]').click();
   const form = page.locator('form[data-form="rukoo-signup"]');

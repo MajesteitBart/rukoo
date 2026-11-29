@@ -258,7 +258,8 @@ test('every email has its own row until stacks are turned on, and then unread ma
   await expect(win.locator('.stack-btn')).toHaveCount(0);
 
   await win.click('[data-action="settings"]');
-  await expect(win.locator('[data-a="toggle:stackSenders"] .title')).toHaveText('Mail van één afzender groeperen');
+  await win.click('[data-section="mail"]');
+  await expect(win.locator('[data-a="toggle:stackSenders"] .title')).toHaveText('Gelezen mail per afzender groeperen');
   await win.click('[data-a="toggle:stackSenders"]');
   await expect(win.locator('[data-a="toggle:stackSenders"] .switch')).toHaveClass(/on/);
   await win.click('[data-a="back"]');
@@ -1126,6 +1127,7 @@ test('a reopened draft keeps its attachment', async () => {
 
 test('send as: add an alias, make it default, compose and send from it', async () => {
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await win.click('.row:has-text("demo@example.com")');
   await expect(win.locator('[data-a="acc-from"] .title')).toHaveText('Verzenden als');
   await expect(win.locator('[data-a="acc-from"] .value')).toHaveText('demo@example.com');
@@ -1194,6 +1196,7 @@ test('the account menu shows each display name with the address underneath, or t
 
   // The display name set in Settings is the one the menu shows, as text even when it looks like markup.
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await win.click('.settings [data-a="account:w1"]');
   await win.click('[data-a="acc-name"]');
   await win.fill('.scrim .form-input', '<b>Werk</b>');
@@ -1271,12 +1274,13 @@ test('a tall account menu stays inside a short window at 200 percent and scrolls
   await expect(last).toBeFocused();
   await expect(last).toBeInViewport({ ratio: 1 });
   await win.keyboard.press('Enter');
-  await expect(win.locator('.settings h1')).toHaveText('E-mailinstellingen');
+  await expect(win.locator('.settings h1')).toHaveText('Instellingen');
 });
 
 test('Settings shows the default account and makes another one the default in place; new mail then starts there', async () => {
   await addAccount();
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   const accountRow = (address) => win.locator('.settings .acc-row', { hasText: address });
   const makeDefault = (address) => accountRow(address).locator('[data-a^="acc-make-default:"]');
   await expect(accountRow('demo@example.com').locator('.default-badge')).toHaveText('Standaard');
@@ -1316,6 +1320,7 @@ test('Settings shows the default account and makes another one the default in pl
 
   // The other account's page offers it first, above the display name.
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await accountRow('demo@example.com').locator('.acc-main').click();
   await expect(firstRow()).toHaveAttribute('data-a', 'acc-default');
   await expect(firstRow()).toContainText('Instellen als standaardaccount');
@@ -1355,6 +1360,7 @@ test('a new message from another account offers Use as default account beside Fr
 
   // Settings, in front of the open message, shows the change. Changing the default back there reaches the link.
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await expect(settingsBadge('werk@example.com')).toHaveText('Standaard');
   await win.locator('.settings .acc-row', { hasText: 'demo@example.com' }).locator('[data-a^="acc-make-default:"]').click();
   await expect(settingsBadge('demo@example.com')).toHaveText('Standaard');
@@ -1385,6 +1391,7 @@ test('the compose window offers Use as default account too, without touching the
   // Nothing in the message changed, so it still closes without asking.
   await expect(popup.locator('.composer')).toHaveAttribute('data-dirty', 'false');
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await expect(settingsBadge('werk@example.com')).toHaveText('Standaard');
 
   // Made the default again in the main window: back in the compose window, the link returns.
@@ -1731,13 +1738,14 @@ test('Escape in a menu whose button a sync removed goes to the toolbar that held
 
 test('settings: theme switch and account page', async () => {
   await win.click('[data-action="settings"]');
-  await expect(win.locator('.settings h1')).toHaveText('E-mailinstellingen');
+  await expect(win.locator('.settings h1')).toHaveText('Instellingen');
   await win.click('[data-a="theme"]');
   await win.click('.radio-row:has-text("Licht")');
   await expect(win.locator('html')).toHaveClass(/light/);
   await win.click('[data-a="theme"]');
   await win.click('.radio-row:has-text("Donker")');
   await expect(win.locator('html')).not.toHaveClass(/light/);
+  await win.click('[data-section="accounts"]');
   await win.click('.row:has-text("demo@example.com")');
   await expect(win.locator('.settings h1')).toHaveText('demo@example.com');
   await win.click('[data-a="back"]');
@@ -2149,8 +2157,9 @@ test('wide mail shrinks to no less than 80% and scrolls sideways, also with fitt
   await expect.poll(async () => (await look())?.width).toBeLessThan(570);
   await expect.poll(scrollRight).toBeGreaterThan(200);
 
-  // With "Fit content to window" off the mail keeps its size, and still nothing is cut off.
+  // With "Fit wide emails to the window" off the mail keeps its size, and still nothing is cut off.
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="mail"]');
   await win.click('[data-a="toggle:fitContent"]');
   await win.click('[data-a="back"]');
   await expect.poll(look).toMatchObject({ zoom: 1, wide: true, sideways: true, cutOff: false });

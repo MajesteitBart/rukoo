@@ -80,6 +80,7 @@ test('signed out, Chat offers to create an account or sign in', async () => {
   ({ app, win } = await launch(server, { dataDir }));
   // The account page loads the server's info, which says it has team chat.
   await win.click('[data-action="settings"]');
+  await win.locator('.page.settings [data-section="accounts"]').click();
   await win.locator('.page.settings [data-a="rukoo"]').click();
   await expect(win.locator('.page.settings h1')).toHaveText('Rukoo account');
   await closeSettings();
@@ -105,6 +106,7 @@ test('first run through the UI: sign up with the invite code, make a workspace, 
   ({ app, win } = await launch(server, { dataDir }));
   await win.click('[data-action="settings"]');
   const page = win.locator('.page.settings');
+  await page.locator('[data-section="accounts"]').click();
   await page.locator('[data-a="rukoo"]').click();
   await page.locator('[data-a="rukoo-go:rukoo-signup"]').click();
   const form = page.locator('form[data-form="rukoo-signup"]');

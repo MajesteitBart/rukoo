@@ -19,13 +19,52 @@ import { editSignature, signaturePreview } from './signature.js';
 import { accountPages, ACCOUNT_VIEWS } from './rukoo-account.js';
 import { categoryPages, CATEGORY_VIEWS } from './categories-settings.js';
 import { calendarSettingsPages, CALENDAR_VIEWS } from './calendar-settings.js';
-import { meetingSettingsPages, MEETING_VIEWS } from './meeting-settings.js';
+import { meetingSettingsPages } from './meeting-settings.js';
 import { bookingPages, BOOKING_VIEWS } from './booking-settings.js';
 import { videoPages, VIDEO_VIEWS } from './video-settings.js';
 import { SCHEMES, ACTIONS as KEY_ACTIONS, bindings, display, keyLabel } from './keymap.js';
 import { MODES, visibleModes, canHide, withMode } from './modes.js';
 
-// Settings > General > Tabs: each mode's switch carries the name its tab has.
+// The overview's sections, in the order of the rail beside them. Each page under the overview belongs to one, so Back
+// from it shows that section again (sectionOf()).
+const SECTIONS = [
+  { id: 'general', icon: 'settings', label: 'settings.sections.general' },
+  { id: 'accounts', icon: 'person', label: 'settings.sections.accounts' },
+  { id: 'mail', icon: 'inbox', label: 'settings.sections.mail' },
+  { id: 'calendar', icon: 'calendar', label: 'settings.sections.calendar' },
+  { id: 'meetings', icon: 'mic', label: 'settings.sections.meetings' },
+  { id: 'agents', icon: 'sparkle', label: 'settings.sections.agents' },
+  { id: 'notifications', icon: 'bell', label: 'settings.sections.notifications' },
+  { id: 'about', icon: 'info', label: 'settings.sections.about' }
+];
+const PAGE_SECTIONS = {
+  tabs: 'general',
+  keyboard: 'general',
+  account: 'accounts',
+  server: 'accounts',
+  aliases: 'accounts',
+  signatures: 'mail',
+  folders: 'mail',
+  swipe: 'mail',
+  spam: 'mail',
+  vips: 'mail',
+  meetings: 'meetings',
+  agents: 'agents',
+  shortcuts: 'agents',
+  phone: 'agents'
+};
+// Rows that do their work at once, or in the browser, instead of opening a page or a choice: they get no chevron
+// (row()). Copying a setup, syncing, testing, checking, restarting, sorting again, exporting and links out.
+const IMMEDIATE = /^(agent-copy|acc-sync|acc-google|alias-gmail|notify-test|updates-check|updates-install|release-notes|rukoo-sync|rukoo-export|rukoo-link|booking-sync|cat-again)/;
+const sectionOf = (view) => {
+  if (PAGE_SECTIONS[view]) return PAGE_SECTIONS[view];
+  if (ACCOUNT_VIEWS.includes(view)) return 'accounts';
+  if (CATEGORY_VIEWS.includes(view)) return 'mail';
+  if (CALENDAR_VIEWS.includes(view) || BOOKING_VIEWS.includes(view) || VIDEO_VIEWS.includes(view)) return 'calendar';
+  return SECTIONS.some((x) => x.id === view) ? view : null;
+};
+
+// Settings > General > What Rukoo shows: each mode's switch carries the name its tab has.
 const MODE_LABELS = { mail: 'calendar.mode.mail', calendar: 'calendar.mode.calendar', meeting: 'meeting.mode.label', chat: 'chat.mode.label' };
 
 // Settings > Keyboard shortcuts: the schemes by the name of their app (keymap.js).
@@ -56,13 +95,16 @@ const INTERVALS = [
   { value: 30, get label() { return t('settings.sync.thirtyMinutes'); } },
   { value: 60, get label() { return t('settings.sync.hour'); } }
 ];
-// Settings > General > Undo send: seconds an email waits after Send (main's outbox.js). Main allows the same values
+// Settings > Mail > Undo send: seconds an email waits after Send (main's outbox.js). Main allows the same values
 // (engine.js UNDO_SEND_SECONDS).
 const UNDO_SEND = [
   { value: 0, get label() { return t('settings.undoSend.off'); } },
   ...[5, 10, 20, 30].map((count) => ({ value: count, get label() { return t('settings.undoSend.seconds', { count }); } }))
 ];
-// Settings > About: which releases the update check offers (main's updates.js).
+// Settings > Updates & about > What's new: the release notes on rukoo.io, at this version's entry when it is a release
+// (the changelog's anchors are v2-4-0 and the like; a nightly has none).
+const releaseNotesUrl = (version) => `https://rukoo.io/changelog/${/^\d+\.\d+\.\d+$/.test(version || '') ? `#v${version.replace(/\./g, '-')}` : ''}`;
+// Settings > Updates & about: which releases the update check offers (main's updates.js).
 const CHANNELS = [
   { value: 'stable', get label() { return t('settings.updates.stable'); }, get hint() { return t('settings.updates.stableHint'); } },
   { value: 'nightly', get label() { return t('settings.updates.nightly'); }, get hint() { return t('settings.updates.nightlyHint'); } }
@@ -243,15 +285,21 @@ export function promptDialog(title, value = '', { multiline = false, placeholder
   });
 }
 
-// view: open straight on one page (the chat panel opens 'agents'); Back still leads to the overview. An account's
-// 'server' page needs the account's id, and Back from it leads to that account.
+// view: open straight on one page (the chat panel opens 'agents'); Back still leads to the overview, on the section
+// the page belongs to. An account's 'server' page needs the account's id, and Back from it leads to that account.
+// 'meetings' opens the overview on Meetings & Voice, which took the place of its page.
 // state: with view 'agents' and an agent's id, the state the chat panel showed for that agent, so Set up can put the
 // keyboard in the right place before this page's own status check answers.
-export function openSettings(ctx, { view: start, id = null, state = null } = {}) {
+// section: the overview's section to show, when it opens on the overview.
+export function openSettings(ctx, { view, id = null, state = null, section: startSection = null } = {}) {
   const page = document.createElement('div');
   page.className = 'page settings';
   document.getElementById('overlays').appendChild(page);
-  const stack = !start ? ['main'] : start === 'server' ? ['main', 'account', 'server'] : start === 'shortcuts' ? ['main', 'agents', 'shortcuts'] : ['main', start];
+  const start = view === 'meetings' ? null : view;
+  const stack = !start ? ['main'] : start === 'server' ? ['main', 'account', 'server'] : ['main', start];
+  // The section the overview shows: the one asked for, else the one of the page opened, else General. A page drawn
+  // later makes its own section the one Back returns to (render()).
+  let section = (startSection && sectionOf(startSection)) || (view && sectionOf(view)) || 'general';
   let params = id ? { id } : {};
   // Set up {name} in the chat panel opens the agents page on that agent's card, once (revealAgent()).
   let revealing = start === 'agents' && id ? { id, state } : null;
@@ -286,6 +334,8 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
   // Whether the server of the Rukoo account has team chat (chatState().available, contract 3.1): its notifications
   // row shows only then.
   let chatOn = false;
+  // This copy's version, for the release notes row (main's appInfo).
+  let appVersion = null;
   const noticesDesc = () => {
     const r = notices.test;
     if (notices.testing) return t('settings.general.testNotificationSending');
@@ -297,14 +347,15 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
 
   // Live status (sync times, errors) matters on the overview pages; forms must not be reset under the user.
   const unsubscribe = window.mail.on(({ type, payload }) => {
-    // A phone paired, fetched the export, was removed, or was seen: the dialog and the Phone group follow.
+    // A phone paired, fetched the export, was removed, or was seen: the dialog, the Rukoo for Android page and its row
+    // on the overview follow.
     if (type === 'agent' && payload && payload.kind === 'phone') {
       if (pairWatch) pairWatch(payload);
-      if (stack[stack.length - 1] === 'agents' && agentState) refreshPhone();
+      if ((stack[stack.length - 1] === 'phone' || stack[stack.length - 1] === 'main') && agentState) refreshPhone();
     }
     const view = stack[stack.length - 1];
     if (type === 'updated' && (view === 'main' || view === 'account' || view === 'tabs')) setTimeout(render, 80);
-    // Team chat came or went on the server: the Tabs page and General's rows follow which tabs there are.
+    // Team chat came or went on the server: the What Rukoo shows page and the overview follow which tabs there are.
     if (type === 'chat' && payload && payload.kind === 'state' && payload.state && (view === 'tabs' || view === 'main') && Boolean(payload.state.available) !== chatOn) {
       setTimeout(render, 0);
     }
@@ -326,9 +377,15 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
     if (type === 'meeting' && payload && payload.kind === 'state') meetingPage.onState(payload.state);
   });
 
+  // Below 820px the rail runs across the top (styles.css); its tab list says which way the arrow keys go.
+  const narrow = window.matchMedia('(max-width: 819.98px)');
+  const onNarrow = () => page.querySelector('.settings-tabs')?.setAttribute('aria-orientation', narrow.matches ? 'horizontal' : 'vertical');
+  narrow.addEventListener('change', onNarrow);
+
   const close = () => {
     unsubscribe();
     page.remove();
+    narrow.removeEventListener('change', onNarrow);
     document.removeEventListener('keydown', onKey, true);
     window.removeEventListener('focus', showMailto);
     window.removeEventListener('focus', showLogin);
@@ -366,17 +423,28 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
   };
   document.addEventListener('keydown', onKey, true);
 
-  // preview: markup shown under the value, such as a signature as it will be sent.
+  // value: the setting's current value, at the row's end in quieter text.
+  // preview: markup shown under the description, such as a signature as it will be sent.
   // disabled: a switch that can't change now, such as the last tab that shows.
   // toggle: the row is a switch. The button that takes the focus carries the role and its state, so a screen reader
   // hears it as a switch with the row's text for its name; the drawn switch beside it is only the picture of it.
-  const row = ({ title, desc, value, preview, action, toggle, sep, cls = '', lead = '', disabled = false }) => `
+  // chevron: a row that opens a page or a choice ends in one; switches, dangerous actions and rows that act at once
+  // don't. The pages beside this file draw their rows with this helper too, so the rows that act at once are named
+  // here (IMMEDIATE); chevron: true or false overrides it.
+  // cue: for a row that acts at once, what it does, drawn like a small button at its end (the whole row is the button).
+  // trail: an icon at the end instead of the chevron, such as popOut for a row that opens the browser.
+  const row = ({ title, desc, value, preview, action, toggle, sep, cls = '', lead = '', disabled = false, chevron, cue, trail }) => {
+    const arrow = chevron ?? (Boolean(action) && toggle === undefined && !cls.includes('danger') && !disabled && !IMMEDIATE.test(action));
+    return `
     <button class="row ${cls}" ${action ? `data-a="${action}"` : ''}${toggle !== undefined ? ` role="switch" aria-checked="${Boolean(toggle)}"` : ''}${disabled ? ' disabled' : ''}>
       ${lead}
       <div class="text"><div class="title ${cls.includes('danger') ? 'danger' : ''}">${title}</div>
-      ${desc ? `<div class="desc">${desc}</div>` : ''}${value ? `<div class="value">${value}</div>` : ''}${preview || ''}</div>
+      ${desc ? `<div class="desc">${desc}</div>` : ''}${preview || ''}</div>
+      ${value ? `<span class="value">${value}</span>` : ''}${cue ? `<span class="row-cue" aria-hidden="true">${cue}</span>` : ''}
+      ${arrow || trail ? `<span class="row-chevron" aria-hidden="true">${icons[trail || 'chevronRight']}</span>` : ''}
       ${toggle !== undefined ? `${sep ? '<span class="switch-sep"></span>' : ''}<span class="switch ${toggle ? 'on' : ''}" aria-hidden="true"></span>` : ''}
     </button>`;
+  };
 
   // Marks the default account in the overview and the default address on the sender addresses page.
   const defaultBadge = () => `<span class="default-badge">${esc(t('settings.account.defaultBadge'))}</span>`;
@@ -401,19 +469,24 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
   // booking link rows beside the signature rows.
   const calendarPage = calendarSettingsPages({ row, go, rerender: () => render(), current: () => stack[stack.length - 1] });
   const bookingPage = bookingPages({ row, go, back, rerender: () => render(), current: () => stack[stack.length - 1], promptDialog });
-  // Settings > Meetings (meeting-settings.js): Rukoo Voice and what Rukoo does during a meeting.
-  const meetingPage = meetingSettingsPages({ row, go, rerender: () => render(), current: () => stack[stack.length - 1] });
+  // Settings > Meetings & Voice (meeting-settings.js): Rukoo Voice and what Rukoo does during a meeting.
+  const meetingPage = meetingSettingsPages({ row, rerender: () => render(), current: () => stack[stack.length - 1] });
   // Settings > Video meetings (video-settings.js), beside the booking page.
   const videoPage = videoPages({ row, go, rerender: () => render(), current: () => stack[stack.length - 1], promptDialog });
   // A redraw of the screen already showing keeps its scroll position on the pages with calendar, booking and signature
   // rows: the booking page changes while it is open, and a switch or a saved signature near the bottom shouldn't send
   // the page back to the top.
-  // Another page, or the booking page's setup becoming the page, starts at the top.
+  // Another page, another section of the overview, or the booking page's setup becoming the page, starts at the top.
   const scrollKept = { key: null, top: 0 };
+  const scrollKey = (view) => {
+    const kept = view === 'main' || view === 'account' || view === 'signatures' || CALENDAR_VIEWS.includes(view) || BOOKING_VIEWS.includes(view);
+    if (!kept) return null;
+    if (view === 'main') return `main:${section}`;
+    return BOOKING_VIEWS.includes(view) ? bookingPage.screen() : `${view}:${params.id || ''}`;
+  };
   function keepScroll(view) {
     const scroller = page.querySelector('.page-scroll');
-    const kept = view === 'main' || view === 'account' || view === 'signatures' || CALENDAR_VIEWS.includes(view) || BOOKING_VIEWS.includes(view);
-    const key = !kept || !scroller ? null : BOOKING_VIEWS.includes(view) ? bookingPage.screen() : `${view}:${params.id || ''}`;
+    const key = scroller ? scrollKey(view) : null;
     if (key && key === scrollKept.key && scrollKept.top > 0) {
       const top = scrollKept.top;
       scroller.scrollTop = top;
@@ -421,8 +494,45 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
       if (scroller.scrollTop < top) requestAnimationFrame(() => scroller.isConnected && (scroller.scrollTop = top));
     } else scrollKept.top = 0;
     scrollKept.key = key;
-    if (key) scroller.addEventListener('scroll', () => scrollKept.key === key && (scrollKept.top = scroller.scrollTop), { passive: true });
+    // The overview's key follows the section on show (showSection()).
+    const current = () => (view === 'main' ? scrollKey('main') : key);
+    if (key) scroller.addEventListener('scroll', () => scrollKept.key === current() && (scrollKept.top = scroller.scrollTop), { passive: true });
   }
+
+  // Shows one section of the overview, without a redraw: every section is drawn, the others hidden. focus: put the
+  // keyboard on its tab, after the arrow keys moved along the rail.
+  function showSection(id, { focus = false } = {}) {
+    if (!SECTIONS.some((x) => x.id === id) || !page.querySelector(`[data-pane="${id}"]`)) return;
+    section = id;
+    page.querySelectorAll('.settings-tab').forEach((tab) => {
+      const on = tab.dataset.section === id;
+      tab.setAttribute('aria-selected', String(on));
+      tab.tabIndex = on ? 0 : -1;
+    });
+    page.querySelectorAll('.settings-pane').forEach((pane) => (pane.hidden = pane.dataset.pane !== id));
+    const scroller = page.querySelector('.page-scroll');
+    if (scroller) scroller.scrollTop = 0;
+    scrollKept.key = scrollKey('main');
+    scrollKept.top = 0;
+    if (focus) page.querySelector(`[data-section="${id}"]`)?.focus();
+  }
+  // The rail's keys, as in any tab list: Up and Down, or Left and Right where the rail runs across in a narrow window,
+  // move to the section before or after, Home and End to the first and the last.
+  function onRailKey(e) {
+    const tab = e.target.closest && e.target.closest('.settings-tab');
+    if (!tab) return;
+    const ids = SECTIONS.map((x) => x.id);
+    const i = ids.indexOf(tab.dataset.section);
+    const step = (narrow.matches ? { ArrowRight: 1, ArrowLeft: -1 } : { ArrowDown: 1, ArrowUp: -1 })[e.key];
+    let next = null;
+    if (step) next = ids[(i + step + ids.length) % ids.length];
+    else if (e.key === 'Home') next = ids[0];
+    else if (e.key === 'End') next = ids[ids.length - 1];
+    if (!next) return;
+    e.preventDefault();
+    showSection(next, { focus: true });
+  }
+  page.addEventListener('keydown', onRailKey);
 
   // The general signature's value and preview: the signature as it will be sent, or None.
   const generalSignatureFields = (s) => {
@@ -450,8 +560,8 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
   const zoomRow = (level) => `
     <div class="row static" data-zoom>
       <div class="text"><div class="title">${esc(t('settings.general.zoom'))}</div>
-        <div class="desc">${esc(t(window.mail.platform === 'darwin' ? 'settings.general.macZoomHelp' : 'settings.general.zoomHelp'))}</div>
-        <div class="value" data-zoom-value>${esc(t('settings.general.zoomValue', { percent: level }))}</div></div>
+        <div class="desc">${esc(t(window.mail.platform === 'darwin' ? 'settings.general.macZoomHelp' : 'settings.general.zoomHelp'))}</div></div>
+      <span class="value" data-zoom-value>${esc(t('settings.general.zoomValue', { percent: level }))}</span>
       <button class="btn sm secondary" data-a="zoom-reset" ${level === 100 ? 'disabled' : ''}>${esc(t('settings.general.zoomReset'))}</button>
     </div>`;
   const showZoom = (level) => {
@@ -549,13 +659,34 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
     api('agentConfig')
       .then((config) => ({ config, status: (agentState && agentState.status) || null }))
       .catch(() => null);
-  const agentsRowDesc = () =>
-    t('settings.agents.rowDesc', { name: esc(agentName(agentState.config, agentState.config.defaultAgent)), status: t(`agent.status.${agentStateOf(agentState.status, agentState.config.defaultAgent)}`) });
+  // The overview's Connected agents row: the agents that are turned on, by name, and how many of them can take a
+  // message now. The count waits for the status check (refreshAgentStatus()).
+  const connectedIds = () => allAgentIds(agentState.config).filter((id) => agentConf(agentState.config, id).enabled !== false);
+  const connectedDesc = () => {
+    const names = connectedIds().map((id) => agentName(agentState.config, id));
+    return names.length ? new Intl.ListFormat(getLocale(), { type: 'conjunction' }).format(names) : t('settings.agents.connectedOff');
+  };
+  const connectedValue = () => {
+    if (!agentState.status) return '';
+    const ready = connectedIds().filter((id) => agentStateOf(agentState.status, id) === 'ready').length;
+    return t('settings.agents.connectedReady', { count: ready });
+  };
   const showAgentStatuses = (view) => {
     if (!agentState) return;
     if (view === 'agents') allAgentIds(agentState.config).forEach((id) => showAgentStatus(id));
-    const desc = view === 'main' && page.querySelector('[data-a="agents"] .desc');
-    if (desc) desc.innerHTML = agentsRowDesc();
+    if (view !== 'main') return;
+    showDefaultAgent();
+    const connected = page.querySelector('[data-a="agents"]');
+    if (!connected) return;
+    connected.querySelector('.desc').textContent = connectedDesc();
+    const value = connectedValue();
+    let el = connected.querySelector('.value');
+    if (value && !el) {
+      el = document.createElement('span');
+      el.className = 'value';
+      connected.querySelector('.text').after(el);
+    }
+    if (el) el.textContent = value;
   };
   const refreshAgentStatus = (view) =>
     api('agentStatus')
@@ -731,6 +862,13 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
         .join('')}
       ${row({ title: esc(t('settings.phone.pair')), desc: esc(t('settings.phone.pairHelp')), action: 'agent-phone-pair', lead: `<span class="add-ic">${icons.plus}</span>`, cls: 'indent' })}`;
   };
+  // The overview's Rukoo for Android row: off, on, or how many phones are paired.
+  const phoneValue = () => {
+    const phone = agentState.config.phone || { enabled: false, pairings: [] };
+    if (!phone.enabled) return t('common.values.off');
+    const count = (phone.pairings || []).length;
+    return count ? t('settings.phone.rowPaired', { count }) : t('common.values.on');
+  };
   async function refreshPhone() {
     try {
       agentState.config = await api('agentConfig');
@@ -739,6 +877,8 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
     }
     const card = page.querySelector('[data-phone-card]');
     if (card) card.innerHTML = phoneRows();
+    const value = page.querySelector('[data-a="phone"] .value');
+    if (value) value.textContent = phoneValue();
     showAddresses();
   }
 
@@ -861,11 +1001,6 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
     };
     return `
       <p class="settings-intro" data-i18n="settings.agents.help">${esc(t('settings.agents.help'))}</p>
-      <div class="card">
-        ${row({ title: t('settings.agents.default'), value: `<span data-agent-default>${esc(defaultAgentText())}</span>`, action: 'agent-default' })}
-        ${row({ title: t('settings.agents.shortcuts'), desc: t('settings.agents.shortcutsHelp'), action: 'agent-shortcuts' })}
-        ${row({ title: t('settings.agents.permission'), desc: t('settings.agents.permissionHelp'), value: `<span data-agent-permission>${esc(labelOf(PERMISSION, c.permission))}</span>`, action: 'agent-permission' })}
-      </div>
       ${head('clark')}
       <div class="card agent-card">
         ${statusRow('clark')}
@@ -916,9 +1051,27 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
       ${(c.custom || []).map(customCard).join('')}
       <div class="card agent-card">
         ${row({ title: esc(t('settings.agents.customAdd')), desc: esc(t('settings.agents.customAddHelp')), action: 'agent-custom-add', lead: `<span class="add-ic">${icons.plus}</span>` })}
+      </div>`;
+  }
+
+  // The overview's Agents & phone section: what every chat starts with, then the agents and the phone. The agents'
+  // own settings are on the Connected agents page, the phone's on Rukoo for Android.
+  function agentsSectionHtml() {
+    if (!agentState) return `<div class="card">${row({ title: esc(t('settings.agents.connected')), desc: esc(t('settings.agents.unavailable')), action: 'agents' })}</div>`;
+    const c = agentState.config;
+    const connected = connectedValue();
+    return `
+      <div class="settings-group-title">${esc(t('settings.groups.chats'))}</div>
+      <div class="card">
+        ${row({ title: t('settings.agents.default'), desc: t('settings.agents.defaultHelp'), value: `<span data-agent-default>${esc(defaultAgentText())}</span>`, action: 'agent-default' })}
+        ${row({ title: t('settings.agents.permission'), desc: t('settings.agents.permissionHelp'), value: `<span data-agent-permission>${esc(labelOf(PERMISSION, c.permission))}</span>`, action: 'agent-permission' })}
+        ${row({ title: t('settings.agents.shortcuts'), desc: t('settings.agents.shortcutsHelp'), action: 'agent-shortcuts' })}
       </div>
-      <div class="settings-group-title">${esc(t('settings.phone.title'))}</div>
-      <div class="card agent-card" data-phone-card>${phoneRows()}</div>`;
+      <div class="settings-group-title">${esc(t('settings.groups.connections'))}</div>
+      <div class="card">
+        ${row({ title: esc(t('settings.agents.connected')), desc: esc(connectedDesc()), value: connected ? esc(connected) : '', action: 'agents' })}
+        ${row({ title: esc(t('settings.phone.rowTitle')), desc: esc(t('settings.phone.rowHelp')), value: esc(phoneValue()), action: 'phone' })}
+      </div>`;
   }
 
   // ----- shortcuts -----
@@ -1055,7 +1208,9 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
       }
       case 'agent-permission': {
         const v = await choiceDialog(t('settings.agents.permission'), PERMISSION, c.permission, { stacked: true });
-        if (v && (await updateAgents({ permission: v }))) b.querySelector('[data-agent-permission]').textContent = labelOf(PERMISSION, agentState.config.permission);
+        // The overview can redraw while the choice is open (a settings change from main), so the value is looked up again.
+        const el = v && (await updateAgents({ permission: v })) && page.querySelector('[data-agent-permission]');
+        if (el) el.textContent = labelOf(PERMISSION, agentState.config.permission);
         return;
       }
       case 'agent-enabled':
@@ -1228,20 +1383,26 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
     setLanguage(s.language);
     localize();
     const view = stack[stack.length - 1];
+    // Back from this page shows its section of the overview.
+    if (view !== 'main') section = sectionOf(view) || section;
     let title = t('settings.title');
     let body = '';
+    // The overview's sections, each { id, html }, drawn beside the rail.
+    let sections = null;
+    const agentsView = view === 'main' || view === 'agents' || view === 'shortcuts' || view === 'phone';
     // What a page needs from main, asked for at once so a redraw takes one round trip, not three.
     const [agents, updatesState] = await Promise.all([
-      view === 'main' || view === 'agents' || view === 'shortcuts' ? loadAgents() : agentState,
+      agentsView ? loadAgents() : agentState,
       view === 'main' ? api('updatesState').catch(() => updates) : updates,
       view === 'main' ? loadLogin() : null,
       view === 'main' || ACCOUNT_VIEWS.includes(view) ? account.prepare(view) : null,
       view === 'main' || view === 'rukoo-privacy' || CATEGORY_VIEWS.includes(view) ? categoriesPage.prepare() : null,
       view === 'main' || CALENDAR_VIEWS.includes(view) ? calendarPage.prepare(view, state) : null,
       view === 'main' || view === 'account' || view === 'signatures' || BOOKING_VIEWS.includes(view) ? bookingPage.prepare(view, state) : null,
-      view === 'main' || MEETING_VIEWS.includes(view) ? meetingPage.prepare() : null,
+      view === 'main' ? meetingPage.prepare() : null,
       view === 'main' || VIDEO_VIEWS.includes(view) ? videoPage.prepare(view) : null,
       view === 'main' ? api('notificationState').then((n) => (notices.supported = n.supported)).catch(() => null) : null,
+      view === 'main' && !appVersion ? api('appInfo').then((info) => (appVersion = info.version)).catch(() => null) : null,
       view === 'main' || view === 'tabs'
         ? api('chatState')
             .then((c) => (chatOn = Boolean(c && c.available)))
@@ -1249,7 +1410,7 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
         : null,
     ]);
     if (stack[stack.length - 1] !== view) return;
-    if (view === 'main' || view === 'agents' || view === 'shortcuts') agentState = agents;
+    if (agentsView) agentState = agents;
     updates = updatesState;
 
     if (view === 'main') {
@@ -1276,74 +1437,111 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
           </div>`;
         })
         .join('');
-      // Calendar and the booking page get a group after General.
-      const calendarGroup = `
-        <div class="settings-group-title" data-i18n="settings.groups.calendar">${esc(t('settings.groups.calendar'))}</div>
-        <div class="card">${calendarPage.rowHtml()}${bookingPage.rowHtml()}${videoPage.rowHtml()}</div>`;
-      // Someone without a mail account who turned Mail off (team chat only) doesn't start on mail accounts: Settings
-      // opens on General, whose Tabs row brings Mail back, and Mail's tab then offers to add an account.
+      const group = (key) => `<div class="settings-group-title">${esc(t(key))}</div>`;
+      const card = (rows) => `<div class="card">${rows}</div>`;
+      const mac = window.mail.platform === 'darwin';
+      // Someone without a mail account who turned Mail off (team chat only) isn't asked to add one: Accounts leaves
+      // its email accounts out, and the Tabs row brings Mail back, whose tab then offers to add an account.
       const mailGroup = state.accounts.length || !(s.hiddenModes || []).includes('mail');
-      // "Email settings" says too much then.
-      if (!mailGroup) title = t('settings.title.short');
-      body = `
-        ${
-          mailGroup
-            ? `<div class="settings-group-title" data-i18n="settings.groups.accounts">${esc(t('settings.groups.accounts'))}</div>
-        <div class="card">${accounts}
-          ${row({ title: t('settings.accounts.add'), action: 'add', cls: 'indent', lead: `<span class="add-ic">${icons.plus}</span>` })}
-          ${row({ title: esc(t('settings.signatures.title')), desc: esc(t('settings.signatures.rowHelp')), action: 'signatures', cls: 'indent', lead: `<span class="sig-ic">${icons.edit}</span>` })}
-        </div>`
-            : ''
+      // What Rukoo shows: the tabs that show now, by their names (modes.js visibleModes).
+      const tabNames = new Intl.ListFormat(getLocale(), { style: 'short', type: 'unit' }).format(
+        visibleModes(s.hiddenModes || [], chatOn, state.accounts.length > 0).map((m) => t(MODE_LABELS[m]))
+      );
+      // Where the update check gets its releases: on the installs that can replace themselves, it downloads them too
+      // (main's installer.js). Until main has answered, the shorter promise.
+      const updatesHelp = t(updates && updates.install ? 'settings.updates.helpDownloads' : 'settings.updates.helpNotify');
+      const count = (key, list) => esc(t(key, { count: (list || []).length }));
+      sections = [
+        {
+          id: 'general',
+          html: `
+            ${group('settings.groups.workspace')}
+            ${card(`
+              ${row({ title: t('settings.general.tabs'), desc: t('settings.general.tabsHelp'), value: esc(tabNames), action: 'tabs' })}
+              ${row({ title: esc(t('whatsNew.settingsRow')), desc: esc(t('whatsNew.settingsHelp')), action: 'categories-guide' })}`)}
+            ${group('settings.groups.appearance')}
+            ${card(`
+              ${row({ title: t('settings.general.language'), value: esc(languages.find((language) => language.code === s.language)?.name || 'English'), action: 'language' })}
+              ${row({ title: t('settings.general.theme'), value: esc(labelOf(THEMES, s.theme)), action: 'theme' })}
+              ${zoomRow(s.zoomLevel)}`)}
+            ${group('settings.groups.desktop')}
+            ${card(`
+              ${row({ title: t(mac ? 'settings.general.macMenuBarIcon' : 'settings.general.closeToTray'), desc: t(mac ? 'settings.general.macMenuBarIconHelp' : 'settings.general.closeToTrayHelp'), action: 'toggle:closeToTray', toggle: mac ? s.closeToTray || s.minimizeToTray : s.closeToTray })}
+              ${row({ title: t(mac ? 'settings.general.macMinimize' : 'settings.general.minimizeToTray'), desc: t(mac ? 'settings.general.macMinimizeHelp' : 'settings.general.minimizeToTrayHelp'), action: 'toggle:minimizeToTray', toggle: s.minimizeToTray })}
+              ${loginRow()}
+              ${row({ title: t('settings.keyboard.title'), desc: t('settings.keyboard.rowHelp'), value: esc(SCHEME_NAMES[s.keymap] || SCHEME_NAMES.rukoo), action: 'keyboard' })}`)}`
+        },
+        {
+          id: 'accounts',
+          html: `
+            ${group('settings.rukoo.title')}
+            ${card(`
+              ${account.rowHtml()}
+              ${row({ title: esc(t('settings.rukoo.privacy')), desc: esc(t('settings.rukoo.privacyHelp')), action: 'rukoo-go:rukoo-privacy' })}`)}
+            ${
+              mailGroup
+                ? `${group('settings.groups.emailAccounts')}
+            ${card(`${accounts}
+              ${row({ title: t('settings.accounts.add'), action: 'add', cls: 'indent', lead: `<span class="add-ic">${icons.plus}</span>` })}`)}`
+                : ''
+            }`
+        },
+        {
+          id: 'mail',
+          html: `
+            ${group('settings.groups.reading')}
+            ${card(`
+              ${categoriesPage.rowHtml()}
+              ${row({ title: t('settings.general.folders'), desc: t('settings.general.foldersHelp'), action: 'folders' })}
+              ${row({ title: t('settings.general.density'), value: esc(labelOf(DENSITY, s.density)), action: 'density' })}
+              ${row({ title: t('settings.general.stackSenders'), desc: t('settings.general.stackSendersHelp'), action: 'toggle:stackSenders', toggle: s.stackSenders === true })}
+              ${row({ title: t('settings.general.darkEmails'), desc: t('settings.general.darkEmailsHelp'), action: 'toggle:darkEmails', toggle: s.darkEmails })}
+              ${row({ title: t('settings.general.fit'), desc: t('settings.general.fitHelp'), action: 'toggle:fitContent', toggle: s.fitContent })}
+              ${row({ title: t('settings.general.logos'), desc: t('settings.general.logosHelp'), action: 'toggle:senderLogos', toggle: s.senderLogos !== false })}`)}
+            ${group('settings.groups.writing')}
+            ${card(`
+              ${row({ title: esc(t('settings.signatures.title')), desc: esc(t('settings.signatures.rowHelp')), action: 'signatures' })}
+              ${row({ title: t('settings.general.undoSend'), desc: t('settings.general.undoSendHelp'), value: esc(labelOf(UNDO_SEND, Number(s.undoSend))), action: 'undo-send' })}
+              ${mailtoRow()}`)}
+            ${group('settings.groups.actions')}
+            ${card(`
+              ${row({ title: t('settings.swipe.title'), desc: t('settings.swipe.rowHelp'), action: 'swipe' })}
+              ${row({ title: esc(t('mailbox.folders.vip')), desc: t('settings.general.vipHelp'), value: count('settings.vip.count', s.vips), action: 'vips' })}
+              ${row({ title: t('settings.general.spam'), desc: t('settings.general.spamHelp'), value: count('settings.spam.count', s.spam), action: 'spam' })}
+              ${row({ title: t('settings.general.sync'), value: esc(labelOf(INTERVALS, Number(s.syncInterval))), action: 'interval' })}`)}`
+        },
+        {
+          id: 'calendar',
+          html: card(`${calendarPage.rowHtml()}${bookingPage.rowHtml()}${videoPage.rowHtml()}`)
+        },
+        { id: 'meetings', html: meetingPage.sectionHtml(s) },
+        { id: 'agents', html: agentsSectionHtml() },
+        {
+          id: 'notifications',
+          html: `
+            ${card(`
+              ${row({ title: t('settings.general.notifications'), desc: t('settings.general.notificationsHelp'), action: 'toggle:notifications', toggle: s.notifications })}
+              ${row({ title: t('settings.general.newMailSound'), desc: t('settings.general.newMailSoundHelp'), action: 'toggle:newMailSound', toggle: s.newMailSound === true })}
+              ${chatOn ? row({ title: t('settings.general.chatNotifications'), desc: t('settings.general.chatNotificationsHelp'), action: 'toggle:chatNotifications', toggle: s.chatNotifications !== false }) : ''}
+              ${row({ title: t('settings.general.badge'), value: esc(labelOf(BADGES, s.badge)), action: 'badge' })}`)}
+            <div class="settings-group-title"></div>
+            ${card(row({ title: t('settings.general.testNotification'), desc: esc(noticesDesc()), action: 'notify-test', cue: esc(t('settings.general.testNotificationCue')) }))}`
+        },
+        {
+          id: 'about',
+          html: `
+            ${group('settings.groups.updates')}
+            ${card(`
+              ${row({ title: t('settings.updates.title'), desc: esc(updatesHelp), action: 'toggle:checkUpdates', toggle: s.checkUpdates !== false })}
+              ${row({ title: t('settings.updates.channel'), value: esc(labelOf(CHANNELS, (updates && updates.channel) || s.updateChannel)), action: 'updates-channel' })}
+              ${row({ title: t('settings.updates.checkNow'), value: esc(updatesValue()), action: 'updates-check', cue: esc(t('settings.updates.checkNowCue')) })}
+              ${download() && download().status === 'ready' ? row({ title: t('settings.updates.restart'), desc: t('settings.updates.restartHelp'), action: 'updates-install' }) : ''}`)}
+            ${group('settings.groups.about')}
+            ${card(`
+              ${row({ title: t('settings.about.title'), desc: t('settings.about.help'), action: 'about' })}
+              ${row({ title: t('settings.about.releaseNotes'), desc: appVersion ? esc(t('settings.about.releaseNotesHelp', { version: appVersion })) : '', action: 'release-notes', trail: 'popOut' })}`)}`
         }
-        <div class="settings-group-title" data-i18n="settings.groups.general">${esc(t('settings.groups.general'))}</div>
-        <div class="card">
-          ${row({ title: t('settings.general.language'), desc: t('settings.general.languageHelp'), value: languages.find((language) => language.code === s.language)?.name || 'English', action: 'language' })}
-          ${row({ title: t('settings.general.tabs'), desc: esc(t('settings.general.tabsHelp', { modes: new Intl.ListFormat(getLocale(), { type: 'conjunction' }).format(MODES.filter((m) => m !== 'chat' || chatOn).map((m) => t(MODE_LABELS[m]))) })), action: 'tabs' })}
-          ${row({ title: t('settings.general.folders'), desc: t('settings.general.foldersHelp'), action: 'folders' })}
-          ${categoriesPage.rowHtml()}
-          ${row({ title: t('settings.general.density'), value: labelOf(DENSITY, s.density), action: 'density' })}
-          ${row({ title: t('settings.general.stackSenders'), desc: t('settings.general.stackSendersHelp'), action: 'toggle:stackSenders', toggle: s.stackSenders === true })}
-          ${row({ title: t('settings.general.theme'), value: labelOf(THEMES, s.theme), action: 'theme' })}
-          ${zoomRow(s.zoomLevel)}
-          ${row({ title: t('settings.general.darkEmails'), desc: t('settings.general.darkEmailsHelp'), action: 'toggle:darkEmails', toggle: s.darkEmails })}
-          ${row({ title: t('settings.swipe.title'), desc: t('settings.swipe.rowHelp'), action: 'swipe' })}
-          ${row({ title: t('settings.keyboard.title'), desc: t('settings.keyboard.rowHelp'), value: esc(SCHEME_NAMES[s.keymap] || SCHEME_NAMES.rukoo), action: 'keyboard' })}
-          ${row({ title: t('settings.general.fit'), desc: t('settings.general.fitHelp'), action: 'toggle:fitContent', toggle: s.fitContent })}
-          ${row({ title: t('settings.general.logos'), desc: t('settings.general.logosHelp'), action: 'toggle:senderLogos', toggle: s.senderLogos !== false })}
-          ${row({ title: t('settings.general.notifications'), desc: t('settings.general.notificationsHelp'), action: 'toggle:notifications', toggle: s.notifications })}
-          ${row({ title: t('settings.general.newMailSound'), desc: t('settings.general.newMailSoundHelp'), action: 'toggle:newMailSound', toggle: s.newMailSound === true })}
-          ${chatOn ? row({ title: t('settings.general.chatNotifications'), desc: t('settings.general.chatNotificationsHelp'), action: 'toggle:chatNotifications', toggle: s.chatNotifications !== false }) : ''}
-          ${row({ title: t('settings.general.testNotification'), desc: esc(noticesDesc()), action: 'notify-test' })}
-          ${row({ title: t('settings.general.badge'), value: labelOf(BADGES, s.badge), action: 'badge' })}
-          ${row({ title: t('settings.general.sync'), value: labelOf(INTERVALS, Number(s.syncInterval)), action: 'interval' })}
-          ${row({ title: t(window.mail.platform === 'darwin' ? 'settings.general.macMenuBarIcon' : 'settings.general.closeToTray'), desc: t(window.mail.platform === 'darwin' ? 'settings.general.macMenuBarIconHelp' : 'settings.general.closeToTrayHelp'), action: 'toggle:closeToTray', toggle: window.mail.platform === 'darwin' ? s.closeToTray || s.minimizeToTray : s.closeToTray })}
-          ${row({ title: t(window.mail.platform === 'darwin' ? 'settings.general.macMinimize' : 'settings.general.minimizeToTray'), desc: t(window.mail.platform === 'darwin' ? 'settings.general.macMinimizeHelp' : 'settings.general.minimizeToTrayHelp'), action: 'toggle:minimizeToTray', toggle: s.minimizeToTray })}
-          ${loginRow()}
-          ${mailtoRow()}
-          ${row({ title: t('settings.general.undoSend'), desc: t('settings.general.undoSendHelp'), value: labelOf(UNDO_SEND, Number(s.undoSend)), action: 'undo-send' })}
-          ${row({ title: t('settings.general.spam'), desc: t('settings.general.spamHelp'), action: 'spam' })}
-          ${row({ title: t('mailbox.folders.vip'), desc: t('settings.general.vipHelp'), action: 'vips' })}
-        </div>
-        ${calendarGroup}
-        <div class="settings-group-title" data-i18n="settings.groups.meetings">${esc(t('settings.groups.meetings'))}</div>
-        <div class="card">${meetingPage.rowHtml()}</div>
-        <div class="settings-group-title" data-i18n="settings.groups.sync">${esc(t('settings.groups.sync'))}</div>
-        <div class="card">${account.rowHtml()}</div>
-        <div class="settings-group-title" data-i18n="settings.groups.agents">${esc(t('settings.groups.agents'))}</div>
-        <div class="card">${row({
-          title: agentState ? t('settings.agents.rowTitle', { name: esc(agentName(agentState.config, 'clark')) }) : t('settings.agents.title'),
-          desc: agentState ? agentsRowDesc() : t('settings.agents.unavailable'),
-          action: 'agents'
-        })}</div>
-        <div class="settings-group-title" data-i18n="settings.groups.about">${esc(t('settings.groups.about'))}</div>
-        <div class="card">
-          ${row({ title: t('whatsNew.settingsRow'), desc: t('whatsNew.settingsHelp'), action: 'whats-new' })}
-          ${row({ title: t('settings.updates.title'), desc: t('settings.updates.help'), action: 'toggle:checkUpdates', toggle: s.checkUpdates !== false })}
-          ${row({ title: t('settings.updates.channel'), value: esc(labelOf(CHANNELS, (updates && updates.channel) || s.updateChannel)), action: 'updates-channel' })}
-          ${row({ title: t('settings.updates.checkNow'), value: esc(updatesValue()), action: 'updates-check' })}
-          ${download() && download().status === 'ready' ? row({ title: t('settings.updates.restart'), desc: t('settings.updates.restartHelp'), action: 'updates-install' }) : ''}
-          ${row({ title: t('settings.about.title'), desc: t('settings.about.help'), action: 'about' })}
-        </div>`;
+      ];
     }
 
     if (view === 'account') {
@@ -1525,9 +1723,17 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
     }
 
     if (view === 'agents') {
-      title = t('settings.agents.title');
+      title = t('settings.agents.connected');
       keyEditing = {};
       body = agentState ? agentsHtml() : `<p class="empty">${esc(t('settings.agents.unavailable'))}</p>`;
+    }
+
+    if (view === 'phone') {
+      title = t('settings.phone.rowTitle');
+      body = agentState
+        ? `<p class="settings-intro">${esc(t('settings.phone.intro'))}</p>
+          <div class="card agent-card" data-phone-card>${phoneRows()}</div>`
+        : `<p class="empty">${esc(t('settings.agents.unavailable'))}</p>`;
     }
 
     if (view === 'keyboard') {
@@ -1570,15 +1776,47 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
     if (CATEGORY_VIEWS.includes(view)) ({ title, body } = categoriesPage.view(view));
     if (CALENDAR_VIEWS.includes(view)) ({ title, body } = calendarPage.view(view));
     if (BOOKING_VIEWS.includes(view)) ({ title, body } = bookingPage.view(view));
-    if (MEETING_VIEWS.includes(view)) ({ title, body } = meetingPage.view(s));
     if (VIDEO_VIEWS.includes(view)) ({ title, body } = videoPage.view(view));
 
-    // A redraw, such as the one after each update from main, keeps the keyboard on the control with the same action.
-    const focused = page.contains(document.activeElement) ? document.activeElement.dataset.a : null;
-    page.innerHTML = `
-      <div class="page-bar"><button class="icon-btn" data-a="back" data-i18n-title="common.actions.back" title="${esc(t('common.actions.back'))}">${icons.back}</button><h1>${title}</h1></div>
-      <div class="page-scroll"><div class="page-inner">${body}</div></div>`;
-    if (focused) page.querySelector(`[data-a="${CSS.escape(focused)}"]`)?.focus({ preventScroll: true });
+    // A redraw, such as the one after each update from main, keeps the keyboard on the control with the same action,
+    // in the section on show when two sections have it.
+    const active = page.contains(document.activeElement) ? document.activeElement : null;
+    const focused = active ? active.dataset.a : null;
+    // Focus that the click wrapper handed to a section's status or heading stays there too.
+    const focusedOther = !focused && active ? (active.matches('[data-focus-fallback]') ? '[data-focus-fallback]' : active.matches('.settings-pane-title') ? '.settings-pane-title' : null) : null;
+    const bar = `<div class="page-bar"><button class="icon-btn" data-a="back" data-i18n-title="common.actions.back" title="${esc(t('common.actions.back'))}">${icons.back}</button><h1>${title}</h1></div>`;
+    page.classList.toggle('settings-home', Boolean(sections));
+    if (sections) {
+      if (!sections.some((x) => x.id === section)) section = 'general';
+      // The rail is a tab list: the arrow keys move along it (onRailKey()), and the section on show takes Tab.
+      const errors = state.accounts.some((a) => a.error);
+      const tabs = SECTIONS.map(({ id, icon, label }) => {
+        const on = id === section;
+        const dot = id === 'accounts' && errors ? `<span class="settings-tab-dot" title="${esc(t('settings.sections.attention'))}"></span><span class="sr-only">${esc(t('settings.sections.attention'))}</span>` : '';
+        return `<button class="settings-tab" role="tab" id="settings-tab-${id}" data-a="section:${id}" data-section="${id}" aria-controls="settings-pane-${id}" aria-selected="${on}" tabindex="${on ? 0 : -1}">${icons[icon]}<span class="settings-tab-label">${esc(t(label))}</span>${dot}</button>`;
+      }).join('');
+      const panes = sections
+        .map(({ id, html }) => {
+          const label = SECTIONS.find((x) => x.id === id).label;
+          return `<section class="page-inner settings-pane" role="tabpanel" id="settings-pane-${id}" data-pane="${id}" aria-labelledby="settings-tab-${id}" ${id === section ? '' : 'hidden'}>
+            <h2 class="settings-pane-title" tabindex="-1">${esc(t(label))}</h2>${html}</section>`;
+        })
+        .join('');
+      // The rail scrolls on its own in a short window; a redraw keeps where it was.
+      const railTop = page.querySelector('.settings-rail')?.scrollTop || 0;
+      page.innerHTML = `
+        <div class="settings-split">
+          <div class="settings-rail">${bar}<nav class="settings-tabs" role="tablist" aria-orientation="${narrow.matches ? 'horizontal' : 'vertical'}" aria-label="${esc(title)}">${tabs}</nav></div>
+          <div class="page-scroll settings-panes">${panes}</div>
+        </div>`;
+      if (railTop) page.querySelector('.settings-rail').scrollTop = railTop;
+    } else {
+      page.innerHTML = `${bar}<div class="page-scroll"><div class="page-inner">${body}</div></div>`;
+    }
+    if (focused) {
+      const sel = `[data-a="${CSS.escape(focused)}"]`;
+      (page.querySelector(`.settings-pane:not([hidden]) ${sel}`) || page.querySelector(sel))?.focus({ preventScroll: true });
+    } else if (focusedOther) page.querySelector(`.settings-pane:not([hidden]) ${focusedOther}`)?.focus({ preventScroll: true });
     if (view === 'agents' && agentState) allAgentIds(agentState.config).forEach((id) => showAgentStatus(id));
     if ((view === 'main' || view === 'agents') && agentState) refreshAgentStatus(view);
     if (view === 'agents' && agentState && revealing) {
@@ -1625,10 +1863,34 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
     }
   });
 
-  page.addEventListener('click', async (e) => {
+  // A choice or a prompt gives the keyboard back to the row that opened it. The overview redraws on main's updates,
+  // also while a dialog is open, and then that row is gone: the keyboard goes to the row with the same action that
+  // replaced it, in the section on show. Only while the same page, item and section still show: an action that ends
+  // after the person moved on, such as a sync, leaves the keyboard alone. An overview row that went with the redraw,
+  // such as Check again once Rukoo Voice connects, hands it to what the section marks for that (data-focus-fallback),
+  // else to the section's heading.
+  page.addEventListener('click', (e) => {
     const b = e.target.closest('[data-a]');
     if (!b) return;
     const a = b.dataset.a;
+    const where = () => `${stack.length}:${stack[stack.length - 1]}:${params.id || ''}:${section}`;
+    const started = where();
+    Promise.resolve(onClick(e, b, a)).finally(() => {
+      if (!page.isConnected || document.querySelector('.scrim') || where() !== started) return;
+      const active = document.activeElement;
+      if (active && active !== document.body && active.isConnected) return;
+      const sel = `[data-a="${CSS.escape(a)}"]`;
+      const pane = '.settings-pane:not([hidden])';
+      const target =
+        page.querySelector(`${pane} ${sel}`) ||
+        page.querySelector(sel) ||
+        page.querySelector(`${pane} [data-focus-fallback]`) ||
+        page.querySelector(`${pane} .settings-pane-title`);
+      target?.focus({ preventScroll: true });
+    });
+  });
+
+  async function onClick(e, b, a) {
     const s = ctx.S.data.settings;
     const set = async (patch) => {
       await api('updateSettings', patch);
@@ -1675,7 +1937,8 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
       }
       return showMailto();
     }
-    if (a === 'agents') return go('agents');
+    if (a.startsWith('section:')) return showSection(a.slice(8));
+    if (a === 'agents' || a === 'phone') return go(a);
     if (a.startsWith('agent-')) return agentAction(a, b);
     if (a.startsWith('sc-')) return shortcutAction(a);
     if (a === 'add') {
@@ -1811,8 +2074,10 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
         if (v) set({ [key]: v });
         return;
       }
-      case 'whats-new':
+      case 'categories-guide':
         return ctx.openWhatsNew().then(() => render());
+      case 'release-notes':
+        return api('openExternal', releaseNotesUrl(appVersion)).catch((err) => toast(err.message, 5000));
       case 'updates-check': {
         const state = await api('updatesCheck').catch(() => null);
         updates = state;
@@ -1956,7 +2221,7 @@ export function openSettings(ctx, { view: start, id = null, state = null } = {})
         return back();
       }
     }
-  });
+  }
 
   render();
 }

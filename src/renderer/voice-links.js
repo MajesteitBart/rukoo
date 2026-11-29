@@ -1,5 +1,5 @@
 // Where to get Rukoo Voice from inside Rukoo, and what to do while Rukoo can't use it: the Meet view's empty state and
-// sidebar (meeting.js) and Settings > Meetings (meeting-settings.js). The addresses are rukoo.io's own
+// sidebar (meeting.js) and Settings > Meetings & Voice (meeting-settings.js). The addresses are rukoo.io's own
 // (website/site/_redirects), so they follow Voice's releases. Voice runs on Windows and on Macs with Apple silicon;
 // other systems get no download.
 //

@@ -430,7 +430,7 @@
     "description": "Chat panel empty state heading when Rukoo couldn't reach the agent's server or program the last time it checked. name: the agent's name (renderEmpty in agent/panel.js)."
   },
   "agent.empty.offlineBody": {
-    "message": "Rukoo couldn't reach {name} the last time it checked. The shortcuts come back once it answers.",
+    "message": "Rukoo couldn't reach {name} the last time it checked. The quick actions come back once it answers.",
     "description": "Chat panel empty state line under agent.empty.offlineTitle; the quick action chips are hidden while the agent can't be reached. name: the agent's name (renderEmpty in agent/panel.js)."
   },
   "agent.empty.tryAgain": {
@@ -864,7 +864,7 @@
     "description": "Chat panel slash command menu: shown when no command matches what you typed."
   },
   "agent.panel.editShortcuts": {
-    "message": "Edit shortcuts",
+    "message": "Edit quick actions",
     "description": "Chat panel empty state: tooltip and accessible name of the round button after the quick action chips (suggestionEdit in agent/bui.js); it opens Settings > Agents > Shortcuts."
   },
   "agent.panel.skillsLoading": {
@@ -2734,6 +2734,14 @@
     "message": "none",
     "description": "common > values. Account signature value when no general signature is configured."
   },
+  "common.values.on": {
+    "message": "On",
+    "description": "A setting's value when it is turned on, at the end of its row, such as Rukoo for Android. src/renderer/settings.js"
+  },
+  "common.values.off": {
+    "message": "Off",
+    "description": "A setting's value when it is turned off, at the end of its row, such as Rukoo for Android. src/renderer/settings.js"
+  },
   "composer.actions.addBcc": {
     "message": "Add Bcc",
     "description": "composer > actions. src/renderer/composer.js (mountComposer)"
@@ -4296,15 +4304,15 @@
     "description": "mailbox > sort. src/renderer/app.js (chooseSort)"
   },
   "mailbox.spam.add": {
-    "message": "Add to spam addresses",
+    "message": "Add to spam senders",
     "description": "mailbox > spam. src/renderer/app.js (messageMenu)"
   },
   "mailbox.spam.added": {
-    "message": "Added to spam addresses",
+    "message": "Added to spam senders",
     "description": "mailbox > spam. src/renderer/app.js (messageMenu)"
   },
   "mailbox.spam.confirm": {
-    "message": "Add to spam addresses?",
+    "message": "Add to spam senders?",
     "description": "mailbox > spam. src/renderer/app.js (messageMenu)"
   },
   "mailbox.spam.confirmHelp": {
@@ -4752,7 +4760,7 @@
     "description": "reader > unsubscribe. src/renderer/app.js (renderReader)"
   },
   "settings.about.description": {
-    "message": "An email client for Windows, macOS and Linux, built with Electron. Data is stored in:",
+    "message": "Mail, calendar, meetings, team chat and agents in one desktop app for Windows, macOS and Linux. Your data is stored in:",
     "description": "settings > about. src/renderer/settings.js (openSettings)"
   },
   "settings.about.help": {
@@ -4760,8 +4768,16 @@
     "description": "settings > about. src/renderer/settings.js (render)"
   },
   "settings.about.title": {
-    "message": "About Rukoo Mail",
+    "message": "About Rukoo",
     "description": "settings > about. src/renderer/settings.js (render)"
+  },
+  "settings.about.releaseNotes": {
+    "message": "What's new",
+    "description": "Settings > Updates & about: row that opens the release notes on rukoo.io in the browser. src/renderer/settings.js"
+  },
+  "settings.about.releaseNotesHelp": {
+    "message": "Release notes for Rukoo {version} on rukoo.io",
+    "description": "Settings > Updates & about: help under What's new; {version} is this copy's version. src/renderer/settings.js"
   },
   "settings.about.version": {
     "message": "Version {version}",
@@ -4848,8 +4864,8 @@
     "description": "settings > account. src/renderer/settings.js (render)"
   },
   "settings.accounts.add": {
-    "message": "Add account",
-    "description": "settings > accounts. src/renderer/app.js (accountMenu); src/renderer/settings.js (render)"
+    "message": "Add email account",
+    "description": "Settings > Accounts: row under the email accounts that opens the mail setup; also in the account menu. src/renderer/settings.js; src/renderer/app.js"
   },
   "settings.accounts.makeDefault": {
     "message": "Set as default",
@@ -4888,7 +4904,7 @@
     "description": "Settings, Agents page: row that sets which actions of agents wait for your approval, as the default for chats. Opens a choice of Ask, Auto and Full permission."
   },
   "settings.agents.permissionHelp": {
-    "message": "What agents may do without asking you first. A chat can pick its own level with the shield beside Send. Commands and file changes of Claude Code and Codex follow their own Access below.",
+    "message": "What agents may do without asking you first. A chat can pick its own level with the shield beside Send. Commands and file changes of Claude Code and Codex follow their own Access, under Connected agents.",
     "description": "Settings, Agents page: explanation under the Permission level row. Access is the existing per-agent setting of Claude Code and Codex further down the page (settings.agents.access)."
   },
   "settings.agents.permissionAskHint": {
@@ -5003,9 +5019,21 @@
     "message": "OpenClaw signs in with a token Rukoo makes from the gateway token above. Enter it first.",
     "description": "Settings, Agents page, OpenClaw card: note under the remote toggle when it is on but no gateway token is saved."
   },
-  "settings.phone.title": {
-    "message": "Phone",
-    "description": "Settings, Agents page: heading of the group that lets Rukoo on a phone use this computer."
+  "settings.phone.rowTitle": {
+    "message": "Rukoo for Android",
+    "description": "Settings > Agents & phone: row and page title for letting the Android app use this computer's agents; its value says off, on or how many phones are paired. src/renderer/settings.js"
+  },
+  "settings.phone.rowHelp": {
+    "message": "Your phone runs Claude Code and Codex chats on this computer",
+    "description": "Settings > Agents & phone: help under Rukoo for Android. src/renderer/settings.js"
+  },
+  "settings.phone.rowPaired": {
+    "message": { "one": "{count} phone", "other": "{count} phones" },
+    "description": "Settings > Agents & phone: value of Rukoo for Android while it is on; count is the number of paired phones. src/renderer/settings.js"
+  },
+  "settings.phone.intro": {
+    "message": "Rukoo for Android reaches Hermes and OpenClaw by itself. For Claude Code and Codex it uses this computer, over Tailscale.",
+    "description": "Settings > Agents & phone > Rukoo for Android: intro at the top of the page. src/renderer/settings.js"
   },
   "settings.phone.host": {
     "message": "Let my phone use this computer",
@@ -5123,6 +5151,10 @@
     "message": "Default agent",
     "description": "Settings, Agents page: which agent a new chat goes to. While it can't take a message, a new chat starts on the first agent that is ready."
   },
+  "settings.agents.defaultHelp": {
+    "message": "New chats start with this agent",
+    "description": "Settings > Agents & phone: help under Default agent. src/renderer/settings.js"
+  },
   "settings.agents.defaultValue": {
     "message": "{name} · {status}",
     "description": "Settings, Agents page: value of the Default agent row, the agent and its status, e.g. \"Hermes · Not set up\", so you see why a new chat starts on another agent. status is one of the agent.status texts (defaultAgentText in settings.js)."
@@ -5140,8 +5172,8 @@
     "description": "Settings, Agents page: placeholder of the program path field."
   },
   "settings.agents.help": {
-    "message": "Agents keep their own tools and memory. Rukoo only adds this chat and lets them read mail and write drafts here. The model you set here is where a new chat starts; under the chat input each chat can pick its own model and effort.",
-    "description": "Settings, Agents page: short explanation at the top; the chat input's model and effort menus are in agent/panel.js."
+    "message": "Agents keep their own tools and memory. Rukoo adds this chat and gives them tools for your mail, calendar and meetings. The model you set for an agent is where a new chat starts; under the chat input each chat can pick its own model and effort.",
+    "description": "Settings > Agents & phone > Connected agents: intro at the top of the page. src/renderer/settings.js"
   },
   "settings.agents.key": {
     "message": "API key",
@@ -5227,14 +5259,6 @@
     "message": "{name} signs in with the API key above. Enter it first.",
     "description": "Settings, Agents page: note under the remote access toggle when it is on but no Hermes API key is saved; name is the agent."
   },
-  "settings.agents.rowDesc": {
-    "message": "Default: {name} · {status}",
-    "description": "Settings overview row description: default agent and its status."
-  },
-  "settings.agents.rowTitle": {
-    "message": "{name}, Claude Code, Codex and OpenClaw",
-    "description": "Settings overview row that opens the agents page; name is the Hermes agent name."
-  },
   "settings.agents.saved": {
     "message": "Saved",
     "description": "Settings, Agents page: short toast after a field was saved."
@@ -5251,9 +5275,17 @@
     "message": "Testing...",
     "description": "Settings, Agents page: status line while a test runs."
   },
-  "settings.agents.title": {
-    "message": "Agents",
-    "description": "Settings: title of the page where you set up Hermes, Claude Code, Codex and OpenClaw."
+  "settings.agents.connected": {
+    "message": "Connected agents",
+    "description": "Settings > Agents & phone: row and page title for every agent's own settings (Hermes, Claude Code, Codex, OpenClaw and custom agents). src/renderer/settings.js"
+  },
+  "settings.agents.connectedOff": {
+    "message": "All agents are turned off",
+    "description": "Settings > Agents & phone: under Connected agents when every agent is turned off; otherwise the row lists the agents that are on. src/renderer/settings.js"
+  },
+  "settings.agents.connectedReady": {
+    "message": { "one": "{count} ready", "other": "{count} ready" },
+    "description": "Settings > Agents & phone: value of the Connected agents row; count is the number of agents that can take a message now. src/renderer/settings.js"
   },
   "settings.agents.unavailable": {
     "message": "Agents aren't available in this version.",
@@ -5264,23 +5296,23 @@
     "description": "Settings, Agents page: field for the Hermes API server address."
   },
   "settings.agents.shortcuts": {
-    "message": "Shortcuts",
-    "description": "Settings > Agents: row that opens the page where you manage the quick action chips of a new chat."
+    "message": "Quick actions",
+    "description": "Settings > Agents & phone: row that opens the quick actions a new chat offers. src/renderer/settings.js"
   },
   "settings.agents.shortcutsHelp": {
     "message": "What a new chat offers, with every agent",
     "description": "Settings > Agents: description under the Shortcuts row."
   },
   "settings.shortcuts.title": {
-    "message": "Shortcuts",
+    "message": "Quick actions",
     "description": "Settings > Agents > Shortcuts: page title."
   },
   "settings.shortcuts.help": {
-    "message": "A new chat shows these shortcuts under the agent's card, with every agent. Each one is a / command in the chat input too. A shortcut you turn off leaves new chats, but its command keeps working.",
+    "message": "A new chat shows these quick actions under the agent's card, with every agent. Each one is a / command in the chat input too. A quick action you turn off leaves new chats, but its command keeps working.",
     "description": "Settings > Agents > Shortcuts: intro text above the list."
   },
   "settings.shortcuts.add": {
-    "message": "Add a shortcut",
+    "message": "Add a quick action",
     "description": "Settings > Agents > Shortcuts: row under the list that opens the editor for a new shortcut of your own."
   },
   "settings.shortcuts.added": {
@@ -5288,19 +5320,19 @@
     "description": "Settings > Agents > Shortcuts: toast after you added a shortcut. name: its label."
   },
   "settings.shortcuts.reset": {
-    "message": "Restore Rukoo's shortcuts",
+    "message": "Restore Rukoo's quick actions",
     "description": "Settings > Agents > Shortcuts: row that puts back Rukoo's own shortcuts, as they came."
   },
   "settings.shortcuts.resetHelp": {
-    "message": "Removes your own shortcuts and your changes to Rukoo's",
+    "message": "Removes your own quick actions and your changes to Rukoo's",
     "description": "Settings > Agents > Shortcuts: description under the restore row."
   },
   "settings.shortcuts.resetTitle": {
-    "message": "Restore Rukoo's shortcuts?",
+    "message": "Restore Rukoo's quick actions?",
     "description": "Settings > Agents > Shortcuts: title of the dialog that confirms the restore."
   },
   "settings.shortcuts.resetConfirm": {
-    "message": "Your own shortcuts go, and Rukoo's get their own names, instructions and order back.",
+    "message": "Your own quick actions go, and Rukoo's get their own names, instructions and order back.",
     "description": "Settings > Agents > Shortcuts: text of the dialog that confirms the restore."
   },
   "settings.shortcuts.resetOk": {
@@ -5308,7 +5340,7 @@
     "description": "Settings > Agents > Shortcuts: confirm button of the restore dialog."
   },
   "settings.shortcuts.resetDone": {
-    "message": "Rukoo's shortcuts are back",
+    "message": "Rukoo's quick actions are back",
     "description": "Settings > Agents > Shortcuts: toast after the restore."
   },
   "settings.shortcuts.moveUp": {
@@ -5344,11 +5376,11 @@
     "description": "Settings > Agents > Shortcuts: in a row of one of Rukoo's shortcuts whose label or instructions you changed."
   },
   "settings.shortcuts.editTitle": {
-    "message": "Edit shortcut",
+    "message": "Edit quick action",
     "description": "Settings > Agents > Shortcuts: title of the editor dialog, and tooltip of a shortcut's row."
   },
   "settings.shortcuts.newTitle": {
-    "message": "New shortcut",
+    "message": "New quick action",
     "description": "Settings > Agents > Shortcuts: title of the editor dialog for a shortcut of your own."
   },
   "settings.shortcuts.label": {
@@ -5368,7 +5400,7 @@
     "description": "Settings > Agents > Shortcuts editor: help under the command field of your own shortcut."
   },
   "settings.shortcuts.commandFixed": {
-    "message": "Rukoo's shortcuts keep their command.",
+    "message": "Rukoo's quick actions keep their command.",
     "description": "Settings > Agents > Shortcuts editor: help under the disabled command field of one of Rukoo's shortcuts."
   },
   "settings.shortcuts.when": {
@@ -5392,11 +5424,11 @@
     "description": "Settings > Agents > Shortcuts editor: label of the text the agent gets when you pick the shortcut."
   },
   "settings.shortcuts.promptHelp": {
-    "message": "The agent gets this when you pick the shortcut, with the open email if there is one.",
+    "message": "The agent gets this when you pick the quick action, with the open email if there is one.",
     "description": "Settings > Agents > Shortcuts editor: help under the instructions of your own shortcut."
   },
   "settings.shortcuts.promptHelpBuiltin": {
-    "message": "The agent gets this when you pick the shortcut. Rukoo writes its own instructions in English, for the model.",
+    "message": "The agent gets this when you pick the quick action. Rukoo writes its own instructions in English, for the model.",
     "description": "Settings > Agents > Shortcuts editor: help under the instructions of one of Rukoo's shortcuts."
   },
   "settings.shortcuts.restore": {
@@ -5404,7 +5436,7 @@
     "description": "Settings > Agents > Shortcuts editor: button that gives one of Rukoo's shortcuts its own name and instructions back."
   },
   "settings.shortcuts.needLabel": {
-    "message": "Give the shortcut a name.",
+    "message": "Give the quick action a name.",
     "description": "Settings > Agents > Shortcuts editor: error when the name field is empty."
   },
   "settings.shortcuts.needPrompt": {
@@ -5420,7 +5452,7 @@
     "description": "Settings > Agents > Shortcuts editor: error when another shortcut, or Rukoo itself, has this command. name: the command without its slash."
   },
   "settings.shortcuts.tooMany": {
-    "message": "Rukoo keeps up to {count} shortcuts.",
+    "message": "Rukoo keeps up to {count} quick actions.",
     "description": "Settings > Agents > Shortcuts: toast when you try to add one more than the limit. count: the limit."
   },
   "settings.aliases.add": {
@@ -5546,7 +5578,7 @@
     "description": "settings > general. Settings > General: explanation below Close to the tray; Quit is the label of native.tray.quit. src/renderer/settings.js (render)"
   },
   "settings.general.darkEmails": {
-    "message": "Dark email display",
+    "message": "Dark mode for emails",
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.darkEmailsHelp": {
@@ -5554,15 +5586,15 @@
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.density": {
-    "message": "Message list",
-    "description": "settings > general. src/renderer/settings.js (render); src/renderer/settings.js (openSettings)"
+    "message": "List density",
+    "description": "Settings > Mail: row and choice title for how much of each email the list shows (Standard or Compact). src/renderer/settings.js"
   },
   "settings.general.stackSenders": {
-    "message": "Group mail from one sender",
+    "message": "Group read mail by sender",
     "description": "Settings > General: switch that folds a run of emails from one sender into one row of the message list, with a +N count. Off by default. src/renderer/settings.js (render)"
   },
   "settings.general.stackSendersHelp": {
-    "message": "Three or more read emails in a row from the same sender, on the same day, share a row in the list. Unread mail always gets its own row. Right arrow and Left arrow open and close a group.",
+    "message": "Three or more read emails in a row from one sender, on the same day, share one line in the list.",
     "description": "Settings > General: explanation under the switch that groups mail from one sender. src/renderer/settings.js (render)"
   },
   "settings.general.undoSend": {
@@ -5574,28 +5606,28 @@
     "description": "Settings > General: explanation under the Undo send row. src/renderer/settings.js (render)"
   },
   "settings.general.fit": {
-    "message": "Fit content to window",
+    "message": "Fit wide emails to the window",
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.fitHelp": {
-    "message": "Shrink wide email to fit the window, down to 80%. Anything still too wide scrolls sideways.",
+    "message": "Shrink wide emails down to 80% before they scroll sideways.",
     "description": "settings > general, help under the \"Fit content to window\" toggle. 80% is MIN_ZOOM in src/renderer/mailframe.js (fillFrame). src/renderer/settings.js (render)"
   },
   "settings.general.folders": {
-    "message": "Manage folders",
-    "description": "settings > general. src/renderer/settings.js (render)"
+    "message": "Folders",
+    "description": "Settings > Mail: row and page title for showing or hiding folders in the sidebar. src/renderer/settings.js"
   },
   "settings.general.foldersHelp": {
-    "message": "Show or hide email folders.",
+    "message": "Show or hide folders in the sidebar.",
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.tabs": {
-    "message": "Tabs",
-    "description": "Settings > General: row that opens the page where the user turns the title bar's mode tabs (Mail, Calendar, Meet, Chat) on or off. src/renderer/settings.js (render)"
+    "message": "What Rukoo shows",
+    "description": "Settings > General: row and page title for turning the Mail, Calendar, Meet and Chat tabs on or off; the row's value lists the tabs that show. src/renderer/settings.js"
   },
   "settings.general.tabsHelp": {
-    "message": "Turn {modes} on or off.",
-    "description": "Settings > General: help under the Tabs row. {modes}: the tab names joined as a list in the interface language, such as \"Mail, Calendar, Meet and Chat\"; Chat is left out while team chat isn't available. src/renderer/settings.js (render)"
+    "message": "Choose which tabs show in the title bar",
+    "description": "Settings > General > What Rukoo shows: help under the row. src/renderer/settings.js"
   },
   "settings.modes.show": {
     "message": "Show in Rukoo",
@@ -5650,7 +5682,7 @@
     "description": "Setup page, opened from the Mail, Calendar or Meet tab by someone who uses team chat without a mail account: link that turns Mail, Calendar and Meet off in Settings > General > Tabs and closes the page. src/renderer/setup.js (showGrid)"
   },
   "setup.chatOnly.done": {
-    "message": "Mail, Calendar and Meet are off. Settings > General > Tabs turns them back on.",
+    "message": "Mail, Calendar and Meet are off. Settings > General > What Rukoo shows turns them back on.",
     "description": "Notice after the user chose setup.chatOnly.action on the setup page. Names the place in Settings where the tabs come back. src/renderer/setup.js"
   },
   "settings.general.language": {
@@ -5666,11 +5698,11 @@
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.logosHelp": {
-    "message": "Show logos for companies that email you. Rukoo Mail fetches each logo once from their website.",
+    "message": "Show logos of companies that email you. Rukoo fetches each logo once from their website.",
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.mailtoLinuxHelp": {
-    "message": "Open mailto: links from your browser and other apps in Rukoo Mail. Uses your desktop’s default email app setting.",
+    "message": "Open email links from your browser and other apps in Rukoo. Uses your desktop’s default email app setting.",
     "description": "Linux email-link integration in Settings > General. src/renderer/settings.js and src/main/main.js."
   },
   "settings.general.mailtoLinuxUnavailable": {
@@ -5682,8 +5714,8 @@
     "description": "Linux email-link integration in Settings > General. src/renderer/settings.js and src/main/main.js."
   },
   "settings.general.mailto": {
-    "message": "Email links",
-    "description": "settings > general, title of the row that makes Rukoo Mail the app for mailto: links. src/renderer/settings.js (mailtoRow)"
+    "message": "Default email app",
+    "description": "Settings > Mail: row for making Rukoo the app that opens email (mailto:) links from browsers and other apps. src/renderer/settings.js (mailtoRow)"
   },
   "settings.general.mailtoAppDescription": {
     "message": "Email, calendar and agent chat for Windows",
@@ -5694,7 +5726,7 @@
     "description": "settings > general, under Email links: the app that opens mailto: links now. {app} is its name from Windows, such as Firefox or Outlook. src/renderer/settings.js (mailtoRow)"
   },
   "settings.general.mailtoHelp": {
-    "message": "Open mailto: links from your browser and other apps in Rukoo Mail. Windows asks you to pick it under Default apps.",
+    "message": "Open email links from your browser and other apps in Rukoo. Windows asks you to pick Rukoo Mail under Default apps.",
     "description": "settings > general, help under Email links. \"Default apps\" is the Windows Settings page. src/renderer/settings.js (mailtoRow)"
   },
   "settings.general.mailtoNone": {
@@ -5758,8 +5790,8 @@
     "description": "settings > general. Toast after the Open when you sign in switch was used and the system kept its login item as it was. src/renderer/settings.js, src/main/main.js (setOpenAtLogin)"
   },
   "settings.general.notifications": {
-    "message": "Notifications",
-    "description": "settings > general. src/renderer/settings.js (render)"
+    "message": "Email notifications",
+    "description": "Settings > Notifications: switch for notifications about new email, beside Team chat notifications. src/renderer/settings.js"
   },
   "settings.general.notificationsHelp": {
     "message": "Show a notification for new emails: on the desktop, or inside Rukoo while its window is in front.",
@@ -5809,6 +5841,10 @@
     "message": "Send a test notification",
     "description": "settings > general. Settings > General: title of the row that shows a desktop notification now, to check that notifications reach the user. src/renderer/settings.js (render)"
   },
+  "settings.general.testNotificationCue": {
+    "message": "Send test",
+    "description": "Settings > Notifications: drawn like a button at the end of the Send a test notification row, which sends one when clicked. src/renderer/settings.js"
+  },
   "settings.general.testNotificationFailed": {
     "message": "The system didn't show it. Check that your system allows notifications from Rukoo Mail.",
     "description": "settings > general. Settings > General: below Send a test notification when the system refused the notification without a reason. src/renderer/settings.js (noticesDesc)"
@@ -5834,11 +5870,11 @@
     "description": "settings > general. src/renderer/settings.js (render); src/renderer/settings.js (openSettings)"
   },
   "settings.general.spam": {
-    "message": "Spam addresses",
-    "description": "settings > general. src/renderer/settings.js (render)"
+    "message": "Spam senders",
+    "description": "Settings > Mail: row and page title for the addresses whose mail stays out of the Inbox. src/renderer/settings.js"
   },
   "settings.general.spamHelp": {
-    "message": "Edit your list of spam senders.",
+    "message": "Emails from these addresses no longer appear in your Inbox.",
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.swipe": {
@@ -5850,8 +5886,8 @@
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.sync": {
-    "message": "Sync schedule",
-    "description": "settings > general. src/renderer/settings.js (render); src/renderer/settings.js (openSettings)"
+    "message": "Check for new mail",
+    "description": "Settings > Mail: row and choice title for how often Rukoo checks the mail servers (every minute to every hour, or by hand). src/renderer/settings.js"
   },
   "settings.general.theme": {
     "message": "Theme",
@@ -5889,13 +5925,49 @@
     "message": "Accounts",
     "description": "settings > groups. src/renderer/settings.js (render)"
   },
-  "settings.groups.agents": {
-    "message": "Agents",
-    "description": "Settings overview: heading of the group with the chat agents."
-  },
   "settings.groups.general": {
     "message": "General",
     "description": "settings > groups. src/renderer/settings.js (render)"
+  },
+  "settings.groups.workspace": {
+    "message": "Tabs and setup",
+    "description": "Settings > General: heading above What Rukoo shows and the setup wizard. src/renderer/settings.js"
+  },
+  "settings.groups.appearance": {
+    "message": "Appearance",
+    "description": "Settings > General: heading above language, theme and zoom. src/renderer/settings.js"
+  },
+  "settings.groups.desktop": {
+    "message": "Desktop & shortcuts",
+    "description": "Settings > General: heading above the tray or menu bar switches, opening at sign-in and keyboard shortcuts. src/renderer/settings.js"
+  },
+  "settings.groups.emailAccounts": {
+    "message": "Email accounts",
+    "description": "Settings > Accounts: heading above the email accounts and Add email account, under the Rukoo account. src/renderer/settings.js"
+  },
+  "settings.groups.reading": {
+    "message": "Inbox & reading",
+    "description": "Settings > Mail: heading above inbox categories, folders, list density and how emails show. src/renderer/settings.js"
+  },
+  "settings.groups.writing": {
+    "message": "Writing & sending",
+    "description": "Settings > Mail: heading above signatures, undo send and the default email app. src/renderer/settings.js"
+  },
+  "settings.groups.actions": {
+    "message": "Actions, filters & sync",
+    "description": "Settings > Mail: heading above swipe and quick actions, VIPs, spam senders and how often Rukoo checks for new mail. src/renderer/settings.js"
+  },
+  "settings.groups.updates": {
+    "message": "Updates",
+    "description": "Settings > Updates & about: heading above the update check and its channel. src/renderer/settings.js"
+  },
+  "settings.groups.chats": {
+    "message": "Chats",
+    "description": "Settings > Agents & phone: heading above the default agent, the permission level and quick actions, which every chat with an agent starts with. src/renderer/settings.js"
+  },
+  "settings.groups.connections": {
+    "message": "Connections",
+    "description": "Settings > Agents & phone: heading above Connected agents and Rukoo for Android. src/renderer/settings.js"
   },
   "settings.server.checking": {
     "message": "Checking...",
@@ -5958,7 +6030,7 @@
     "description": "Settings: the row in the Accounts card that opens the Signatures page, and that page's title. The page lists the general signature and each account's signature. src/renderer/settings.js (render)"
   },
   "settings.signatures.rowHelp": {
-    "message": "General and per account",
+    "message": "General and per email account",
     "description": "Settings: help under the Signatures row in the Accounts card. src/renderer/settings.js (render)"
   },
   "settings.signatures.general": {
@@ -6156,10 +6228,6 @@
   "composer.booking.footerDefault": {
     "message": "Want to meet with me? Pick a time, or share this link with your agent: {url}",
     "description": "Default text of the booking link under the signature, in the booking page's language, read by the mail's recipient; url becomes the link, with the address as its text. \"Agent\" means an AI assistant. src/renderer/composer.js (bookingFooterHtml)"
-  },
-  "settings.groups.calendar": {
-    "message": "Calendar",
-    "description": "Settings overview: heading of the group with the Calendar and Booking page rows. src/renderer/settings.js (render)"
   },
   "settings.calendar.title": {
     "message": "Calendar",
@@ -7210,8 +7278,12 @@
     "description": "settings > spam. src/renderer/settings.js (openSettings)"
   },
   "settings.spam.empty": {
-    "message": "No spam addresses",
-    "description": "settings > spam. src/renderer/settings.js (render)"
+    "message": "No spam senders yet. Add one here, or choose Add to spam senders from the More actions menu in an email.",
+    "description": "Settings > Mail > Spam senders: shown under the Add row while the list is empty. src/renderer/settings.js"
+  },
+  "settings.spam.count": {
+    "message": { "one": "{count} address", "other": "{count} addresses" },
+    "description": "Settings > Mail: value of the Spam senders row; count is the number of addresses on the list. src/renderer/settings.js"
   },
   "settings.sync.fifteenMinutes": {
     "message": "Every 15 minutes",
@@ -7258,8 +7330,44 @@
     "description": "settings > theme. src/renderer/settings.js"
   },
   "settings.title": {
-    "message": "Email settings",
-    "description": "settings. src/renderer/settings.js (render)"
+    "message": "Settings",
+    "description": "Settings: the overview's title, above the rail of sections. src/renderer/settings.js (render)"
+  },
+  "settings.sections.general": {
+    "message": "General",
+    "description": "Settings overview: the first section in the rail and its heading: tabs, setup, appearance, the tray and keyboard shortcuts. src/renderer/settings.js"
+  },
+  "settings.sections.accounts": {
+    "message": "Accounts",
+    "description": "Settings overview: section in the rail and its heading, with the Rukoo account and the email accounts. src/renderer/settings.js"
+  },
+  "settings.sections.mail": {
+    "message": "Mail",
+    "description": "Settings overview: section in the rail and its heading, with reading, writing and filtering mail. src/renderer/settings.js"
+  },
+  "settings.sections.calendar": {
+    "message": "Calendar & booking",
+    "description": "Settings overview: section in the rail and its heading, with the calendar's settings, the booking page and video meetings. src/renderer/settings.js"
+  },
+  "settings.sections.meetings": {
+    "message": "Meetings & Voice",
+    "description": "Settings overview: section in the rail and its heading, with Rukoo Voice's connection and what Rukoo does during a meeting. src/renderer/meeting-settings.js"
+  },
+  "settings.sections.agents": {
+    "message": "Agents & phone",
+    "description": "Settings overview: section in the rail and its heading, with the default agent, permissions, quick actions, the connected agents and Rukoo for Android. src/renderer/settings.js"
+  },
+  "settings.sections.notifications": {
+    "message": "Notifications",
+    "description": "Settings overview: section in the rail and its heading, with every notification, sound and badge setting. src/renderer/settings.js"
+  },
+  "settings.sections.about": {
+    "message": "Updates & about",
+    "description": "Settings overview: last section in the rail and its heading, with the update check, About Rukoo, the release notes and the setup wizard. src/renderer/settings.js"
+  },
+  "settings.sections.attention": {
+    "message": "Needs attention",
+    "description": "Settings overview: what the red dot on Accounts in the rail means, for screen readers and as its tooltip, when an email account has an error. src/renderer/settings.js"
   },
   "settings.title.short": {
     "message": "Settings",
@@ -7272,6 +7380,10 @@
   "settings.vip.empty": {
     "message": "No VIPs yet. Add a sender from the More actions menu in an email.",
     "description": "settings > vip. src/renderer/settings.js (render)"
+  },
+  "settings.vip.count": {
+    "message": { "one": "{count} sender", "other": "{count} senders" },
+    "description": "Settings > Mail: value of the VIPs row; count is the number of VIP senders. src/renderer/settings.js"
   },
   "setup.account.added": {
     "message": "{email} has been added",
@@ -7510,7 +7622,7 @@
     "description": "src/main/secrets.js: account or agent credential save error when Linux has no secure system keyring. No parameters."
   },
   "settings.general.mailtoMacHelp": {
-    "message": "Open mailto: links from your browser and other apps in Rukoo Mail. macOS may ask you to confirm the change.",
+    "message": "Open email links from your browser and other apps in Rukoo. macOS may ask you to confirm the change.",
     "description": "macOS email-link integration in Settings > General. src/renderer/settings.js and src/main/main.js."
   },
   "settings.general.mailtoMacUnavailable": {
@@ -8961,17 +9073,13 @@
     "message": { "one": "and {count} more", "other": "and {count} more" },
     "description": "Last line of a combined desktop reminder when more events are due than it lists. count is how many more. src/main/calendar/reminder-runner.js."
   },
-  "settings.groups.sync": {
-    "message": "Sync",
-    "description": "Settings overview: group title above the Rukoo account row. src/renderer/settings.js (render)."
-  },
   "settings.rukoo.title": {
     "message": "Rukoo account",
     "description": "Settings > Rukoo account: page title and the row on the Settings overview. src/renderer/settings.js."
   },
   "settings.rukoo.rowSignedOut": {
-    "message": "Keep your categories the same on all your devices",
-    "description": "Settings > Rukoo account: description of the Rukoo account row on the Settings overview while signed out. src/renderer/settings.js."
+    "message": "Team chat, your booking page and the same categories on every device",
+    "description": "Settings > Accounts: under Sign in or create an account, what a Rukoo account brings. src/renderer/rukoo-account.js (rowHtml)"
   },
   "settings.rukoo.webRowSignedOut": {
     "message": "Sign in to use team chat",
@@ -8981,8 +9089,20 @@
     "message": "Signed in as {email}",
     "description": "Settings > Rukoo account: description of the Rukoo account row while signed in. {email}: the account email address. src/renderer/settings.js."
   },
+  "settings.rukoo.rowSignIn": {
+    "message": "Sign in or create an account",
+    "description": "Settings > Accounts: the Rukoo account row while signed out; it opens the Rukoo account page. src/renderer/rukoo-account.js (rowHtml)"
+  },
+  "settings.rukoo.rowSignedInHelp": {
+    "message": "Team chat, your booking page and synced categories",
+    "description": "Settings > Accounts: under the signed-in address in the Rukoo account row, what the account does on this computer. src/renderer/rukoo-account.js (rowHtml)"
+  },
+  "settings.rukoo.webRowSignedInHelp": {
+    "message": "Team chat in this browser",
+    "description": "Rukoo in the browser, Settings: under the signed-in address in the Rukoo account row. src/renderer/rukoo-account.js (rowHtml), src/renderer/web-shell.js"
+  },
   "settings.rukoo.intro": {
-    "message": "A Rukoo account keeps Rukoo's own data the same on your phone and computers: your inbox categories, the category each email got and your corrections. Rukoo encrypts it on this device before it leaves, and only your devices have the key. Your mail and your mail passwords never go to the account.",
+    "message": "A Rukoo account signs you in to team chat, publishes your booking page and keeps Rukoo's own data the same on your phone and computers: your inbox categories, the category each email got and your corrections. Rukoo encrypts that data on this device before it leaves, and only your devices have the key. Your mail and your mail passwords never go to the account.",
     "description": "Settings > Rukoo account: explanation at the top of the page while signed out. src/renderer/settings.js."
   },
   "settings.rukoo.webIntro": {
@@ -9362,7 +9482,7 @@
     "description": "Settings > Rukoo account: row that signs this computer out. src/renderer/settings.js."
   },
   "settings.rukoo.signOutHelp": {
-    "message": "This computer stops syncing and keeps its own copy of your categories.",
+    "message": "This computer stops syncing. Team chat and your booking page stop here until you sign in again. Your categories stay on this computer.",
     "description": "Settings > Rukoo account: description of the sign out row. src/renderer/settings.js."
   },
   "settings.rukoo.webSignOutHelp": {
@@ -9386,7 +9506,7 @@
     "description": "Settings > Rukoo account: row and dialog title to delete the account. src/renderer/settings.js."
   },
   "settings.rukoo.deleteHelp": {
-    "message": "Deletes your account and everything in it from the server. Your devices keep their own copies and stop syncing. This cannot be undone.",
+    "message": "Turns your booking page off and deletes its bookings, takes you out of every team chat workspace, then deletes your account and everything in it from the server. Your devices keep their own copy of your categories. This can't be undone.",
     "description": "Settings > Rukoo account: description of the delete row and text of its confirmation. src/renderer/settings.js."
   },
   "settings.rukoo.deleteChatNote": {
@@ -9706,7 +9826,7 @@
     "description": "Settings > Inbox categories: help under the notifications switch in the category dialog. The choice isn't synced, so a phone can differ. src/renderer/categories-settings.js."
   },
   "settings.categories.notifyBlocked": {
-    "message": "Notifications are off for all new mail, so this category stays quiet too. Turn on Notifications in Settings first.",
+    "message": "Notifications are off for all new mail, so this category stays quiet too. Turn on Email notifications in Settings > Notifications first.",
     "description": "Settings > Inbox categories: help under the disabled notifications switch in the category dialog while notifications are off for all mail (settings.general.notifications, whose label is the Notifications named here). src/renderer/categories-settings.js."
   },
   "settings.categories.notifyOff": {
@@ -9826,7 +9946,7 @@
     "description": "Settings > Rukoo account > What's stored and shared: what TypeSafe handles when Jev is on. src/renderer/rukoo-account.js (privacyPage)."
   },
   "whatsNew.welcome.title": {
-    "message": "What's new in Rukoo 2.1",
+    "message": "Set up inbox categories",
     "description": "\"What's new in Rukoo 2.1\" guide: title of the first step. src/renderer/whats-new.js."
   },
   "whatsNew.welcome.lead": {
@@ -9890,7 +10010,7 @@
     "description": "\"What's new in Rukoo 2.1\" guide: introduction on the categories step for someone without categories yet. src/renderer/whats-new.js."
   },
   "whatsNew.categories.leadExisting": {
-    "message": "These are your categories. Change them in Settings > Inbox categories.",
+    "message": "These are your categories. Change them in Settings > Mail > Inbox categories.",
     "description": "\"What's new in Rukoo 2.1\" guide: introduction on the categories step for someone who already has categories. src/renderer/whats-new.js."
   },
   "whatsNew.categories.unsureHelp": {
@@ -10058,11 +10178,11 @@
     "description": "\"What's new in Rukoo 2.1\" guide: button that closes the guide when categories were already on. src/renderer/whats-new.js."
   },
   "whatsNew.settingsRow": {
-    "message": "What's new in Rukoo 2.1",
-    "description": "Settings > About: the row that opens the \"What's new\" guide again. src/renderer/settings.js."
+    "message": "Set up inbox categories",
+    "description": "Settings > General: row that opens the inbox categories guide again (src/renderer/whats-new.js), titled the same. The first-run setup wizard (src/renderer/setup.js) is something else. src/renderer/settings.js"
   },
   "whatsNew.settingsHelp": {
-    "message": "Inbox categories, the Rukoo account and Jev, step by step",
+    "message": "Step by step, with the Rukoo account and Jev",
     "description": "Settings > About: description of the \"What's new\" row. src/renderer/settings.js."
   },
   "updates.button.label": {
@@ -10074,16 +10194,24 @@
     "description": "Sidebar: tooltip of the update button. {version}: e.g. 2.1.0. src/renderer/app.js (updateButton)."
   },
   "settings.updates.title": {
-    "message": "Check for updates",
-    "description": "Settings > About: switch for the update check. src/renderer/settings.js."
+    "message": "Automatic update checks",
+    "description": "Settings > Updates & about: switch for checking GitHub for new releases every few hours. src/renderer/settings.js"
   },
-  "settings.updates.help": {
-    "message": "Rukoo asks GitHub for new releases every few hours. On Windows and in the AppImage it downloads them too. GitHub sees your IP address.",
-    "description": "Settings > About: description of the update check switch. src/renderer/settings.js."
+  "settings.updates.helpDownloads": {
+    "message": "Rukoo asks GitHub for new releases every few hours and downloads them. GitHub sees your IP address.",
+    "description": "Settings > Updates & about: help under Automatic update checks on installs that can update themselves (the Windows installer and the Linux AppImage). src/renderer/settings.js"
+  },
+  "settings.updates.helpNotify": {
+    "message": "Rukoo asks GitHub for new releases every few hours and tells you when one is out. GitHub sees your IP address.",
+    "description": "Settings > Updates & about: help under Automatic update checks on installs that can't update themselves (macOS, the portable Windows app, the .deb package and a checkout). src/renderer/settings.js"
   },
   "settings.updates.checkNow": {
+    "message": "Check for updates",
+    "description": "Settings > Updates & about: row that checks for a new release now; its value says what the last check found. src/renderer/settings.js"
+  },
+  "settings.updates.checkNowCue": {
     "message": "Check now",
-    "description": "Settings > About: row that checks for a newer Rukoo right away. src/renderer/settings.js."
+    "description": "Settings > Updates & about: drawn like a button at the end of the Check for updates row, which checks when clicked. src/renderer/settings.js"
   },
   "settings.updates.available": {
     "message": "Rukoo {version} is available",
@@ -10531,11 +10659,11 @@
   },
   "meeting.voice.get": {
     "message": "Get Rukoo Voice",
-    "description": "Button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings while Rukoo Voice is not running: opens the Rukoo Voice download for this computer's system on rukoo.io in the browser. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
+    "description": "Button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings & Voice while Rukoo Voice is not running: opens the Rukoo Voice download for this computer's system on rukoo.io in the browser. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
   },
   "meeting.voice.checkAgain": {
     "message": "Check again",
-    "description": "Button in the meeting view's empty state and in Settings > Meetings while Rukoo can't use Rukoo Voice: looks for Rukoo Voice again, for a few seconds, and says so when nothing changed. src/renderer/meeting.js (stepsHtml), src/renderer/meeting-settings.js"
+    "description": "Button in the meeting view's empty state and in Settings > Meetings & Voice while Rukoo can't use Rukoo Voice: has Rukoo look for Rukoo Voice right away and for a few seconds more, and says so when nothing changed. src/renderer/meeting.js (stepsHtml), src/renderer/meeting-settings.js"
   },
   "meeting.voice.checking": {
     "message": "Checking…",
@@ -10547,11 +10675,11 @@
   },
   "meeting.voice.checkUpdates": {
     "message": "Check for updates",
-    "description": "Primary button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings when Rukoo Voice is newer than this Rukoo: runs the same update check as Settings > Updates. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
+    "description": "Primary button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings & Voice when Rukoo Voice is newer than this Rukoo: runs the same update check as Settings > Updates & about. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
   },
   "meeting.voice.updateVoiceAction": {
     "message": "Update Rukoo Voice",
-    "description": "Button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings when Rukoo Voice is older than this Rukoo: opens the Rukoo Voice download for this system on rukoo.io. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
+    "description": "Button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings & Voice when Rukoo Voice is older than this Rukoo: opens the Rukoo Voice download for this system on rukoo.io. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
   },
   "meeting.empty.title": {
     "message": "Record a meeting",
@@ -11125,7 +11253,7 @@
     "description": "Meeting view header while a meeting records the screen and Rukoo isn't hidden from screen capture: Rukoo can appear in the meeting's frames. src/renderer/meeting.js (renderHead)"
   },
   "meeting.head.visibleHelp": {
-    "message": "Rukoo isn't hidden from screen recordings (Settings > Meetings), so this meeting's frames can show Rukoo.",
+    "message": "Rukoo isn't hidden from screen recordings (Settings > Meetings & Voice), so this meeting's frames can show Rukoo.",
     "description": "Meeting view header: tooltip of Visible in screen recordings; names the setting that hides Rukoo. src/renderer/meeting.js (renderHead)"
   },
   "meeting.frame.alt": {
@@ -11409,7 +11537,7 @@
     "description": "Chat panel empty state line under the heading with a meeting on screen."
   },
   "agent.empty.bodyMeetingOff": {
-    "message": "Agents can't read meetings now. Turn it on in Settings > Meetings.",
+    "message": "Agents can't read meetings now. Turn it on in Settings > Meetings & Voice.",
     "description": "Chat panel empty state line with a meeting on screen while Settings > Meetings > Agents can read meetings is off."
   },
   "agent.meetingActions.catchup.label": {
@@ -11444,49 +11572,53 @@
     "message": "To everyone in the meeting, as a draft",
     "description": "Chat panel slash command menu: one-line description of the Draft the follow-up email meeting action."
   },
-  "settings.groups.meetings": {
-    "message": "Meetings",
-    "description": "Settings overview: group heading above the Meetings row. src/renderer/settings.js"
-  },
-  "settings.meetings.title": {
-    "message": "Meetings",
-    "description": "Settings: title of the Meetings page and of its row on the overview. src/renderer/meeting-settings.js"
-  },
-  "settings.meetings.voice": {
-    "message": "Rukoo Voice",
-    "description": "Settings > Meetings: group heading above the status of Rukoo Voice. src/renderer/meeting-settings.js"
-  },
   "settings.meetings.voiceHelp": {
-    "message": "Rukoo Voice is a separate app that records meetings on this computer. Rukoo shows its meetings in the Meetings view and can't start Rukoo Voice for you.",
-    "description": "Settings > Meetings: text under the Rukoo Voice status. src/renderer/meeting-settings.js"
+    "message": "Rukoo Voice is a separate app that records meetings on this computer. Rukoo shows them in the {tab} tab.",
+    "description": "Settings > Meetings & Voice: line under the Rukoo Voice card. {tab}: the Meet tab's name in the title bar (meeting.mode.label). src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusAbsent": {
-    "message": "Not running",
-    "description": "Settings > Meetings: status pill, and the Meetings row on the overview, while Rukoo Voice is not running. src/renderer/meeting-settings.js"
+    "message": "Rukoo Voice isn't running",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when Rukoo finds no Rukoo Voice, above Get Rukoo Voice and Check again. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusAbsentHelp": {
-    "message": "Start Rukoo Voice to record meetings.",
-    "description": "Settings > Meetings: line under Rukoo Voice while it is not running. src/renderer/meeting-settings.js"
+    "message": "Open it from the Start menu, or get it to record meetings in the {tab} tab.",
+    "description": "Settings > Meetings & Voice: help under Rukoo Voice isn't running, on Windows. {tab}: the Meet tab's name. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.statusAbsentHelpMac": {
+    "message": "Open it from Applications, or get it to record meetings in the {tab} tab.",
+    "description": "Settings > Meetings & Voice: help under Rukoo Voice isn't running, on macOS. {tab}: the Meet tab's name. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.statusAbsentHelpLinux": {
+    "message": "Rukoo Voice runs on Windows and on Macs with Apple silicon, so this computer can't record meetings with it.",
+    "description": "Settings > Meetings & Voice: help under Rukoo Voice isn't running, on Linux, where Voice has no build and Get Rukoo Voice doesn't show. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnected": {
     "message": "Connected",
-    "description": "Settings > Meetings: status pill while Rukoo is connected to Rukoo Voice. src/renderer/meeting-settings.js"
+    "description": "Setup wizard, Rukoo Voice step and recap: short status pill while Rukoo is connected to Rukoo Voice. src/renderer/setup.js"
+  },
+  "settings.meetings.headlineConnected": {
+    "message": "Connected to Rukoo Voice",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when it is connected and didn't say its version. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnectedVersion": {
     "message": "Connected, version {version}",
-    "description": "Settings > Meetings: status pill while connected; version is the version of Rukoo Voice, such as 0.1.0. src/renderer/meeting-settings.js"
+    "description": "Setup wizard, Rukoo Voice step and recap: short status pill while connected; version is the version of Rukoo Voice, such as 0.1.0. src/renderer/setup.js"
+  },
+  "settings.meetings.headlineConnectedVersion": {
+    "message": "Connected to Rukoo Voice {version}",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when it is connected; {version} is Rukoo Voice's version. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnectedHelp": {
-    "message": "You can record a meeting from Rukoo or from Rukoo Voice.",
-    "description": "Settings > Meetings: line under Rukoo Voice while connected and nothing records. src/renderer/meeting-settings.js"
+    "message": "Record a meeting from the {tab} tab or from Rukoo Voice.",
+    "description": "Settings > Meetings & Voice: help under the headline while Rukoo Voice is connected and not recording. {tab}: the Meet tab's name. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusRecording": {
     "message": "A meeting is recording now.",
     "description": "Settings > Meetings: line under Rukoo Voice while it records a meeting. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnecting": {
-    "message": "Connecting",
-    "description": "Settings > Meetings: status pill while Rukoo connects to Rukoo Voice. src/renderer/meeting-settings.js"
+    "message": "Connecting to Rukoo Voice",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card while Rukoo connects to it. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnectingHelp": {
     "message": "Rukoo found Rukoo Voice and is connecting to it.",
@@ -11494,11 +11626,19 @@
   },
   "settings.meetings.statusIncompatible": {
     "message": "Needs an update",
-    "description": "Settings > Meetings: status pill when Rukoo and Rukoo Voice speak different bridge versions; the line under it says which to update. src/renderer/meeting-settings.js"
+    "description": "Setup wizard, Rukoo Voice step and recap: short status pill when Rukoo and Rukoo Voice speak different bridge versions; the step says which to update. src/renderer/setup.js"
+  },
+  "settings.meetings.headlineIncompatible": {
+    "message": "Update needed",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when Rukoo and Rukoo Voice speak different versions of their protocol; the help under it says which to update. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusInsecure": {
     "message": "Not connected",
-    "description": "Settings > Meetings: status pill when Rukoo refused the connection file of Rukoo Voice. src/renderer/meeting-settings.js"
+    "description": "Setup wizard, Rukoo Voice step: heading when Rukoo refused the connection file of Rukoo Voice. src/renderer/setup.js"
+  },
+  "settings.meetings.headlineInsecure": {
+    "message": "Rukoo Voice isn't connected",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when Rukoo refused to connect, because other accounts can read Voice's connection file. src/renderer/meeting-settings.js"
   },
   "settings.meetings.privacy": {
     "message": "During a meeting",
@@ -11535,10 +11675,6 @@
   "settings.meetings.agentsHelp": {
     "message": "Your agents read transcripts and your meeting notes through Rukoo's meeting tools, marked as text from other people. Turned off, they get nothing from your meetings.",
     "description": "Settings > Meetings: what the Agents can read meetings switch does. src/renderer/meeting-settings.js"
-  },
-  "settings.meetings.connection": {
-    "message": "Connection",
-    "description": "Settings > Meetings: title of the row with the connection status of Rukoo Voice; the status pill is on its right. src/renderer/meeting-settings.js"
   },
   "settings.meetings.others": {
     "message": "Your other computers",

@@ -24,7 +24,7 @@ Rukoo for Android and the desktop app have separate profiles. The phone keeps it
 
 The first screen offers three ways in.
 
-- **Connect to Rukoo on your computer** (recommended). On the computer, open Settings > Agents > Phone, turn on "Let my phone use this computer" and choose "Pair a phone". Enter the address and the 8-character code it shows on the phone. The address is the computer's Tailscale IP or its name in your tailnet. After pairing, the phone offers to bring over your accounts and agent settings: IMAP passwords, Google sign-ins with the Google OAuth client, the Hermes API key and the OpenClaw gateway token. The computer sends them once, within ten minutes of pairing, and only when you chose "Pair and send" there.
+- **Connect to Rukoo on your computer** (recommended). On the computer, open Settings > Agents & phone > Rukoo for Android, turn on "Let my phone use this computer" and choose "Pair a phone". Enter the address and the 8-character code it shows on the phone. The address is the computer's Tailscale IP or its name in your tailnet. After pairing, the phone offers to bring over your accounts and agent settings: IMAP passwords, Google sign-ins with the Google OAuth client, the Hermes API key and the OpenClaw gateway token. The computer sends them once, within ten minutes of pairing, and only when you chose "Pair and send" there.
 - **Add account.** Pick a provider. Google needs the Google OAuth client from the computer or Google's client JSON file; the sign-in opens in the browser and returns to Rukoo. Other providers take your email address and a password or app password, with the servers filled in from the same presets as the desktop.
 - **Try the demo account.** The desktop's demo mailbox, without a network.
 

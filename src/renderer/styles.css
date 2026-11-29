@@ -3325,6 +3325,155 @@ body:has(.composer .composer-bar) .toast {
 .settings-group-title:empty {
   padding-top: 8px;
 }
+/* The overview: a rail of sections on the left, the section on show beside it. Below 820px the rail runs across the
+ * top and wraps, above the section. Pages under the overview keep the single centered column. */
+.settings-split {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+}
+.settings-rail {
+  width: 224px;
+  flex: none;
+  display: flex;
+  flex-direction: column;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+.settings-rail .page-bar {
+  max-width: none;
+  padding: 6px 12px 6px 10px;
+}
+.settings-tabs {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 2px 10px 16px;
+}
+.settings-tab {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 32px;
+  padding: 6px 10px;
+  border-radius: var(--radius);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition:
+    background-color 120ms ease,
+    color 120ms ease;
+}
+.settings-tab svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--text-3);
+  transition: color 120ms ease;
+}
+.settings-tab:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.settings-tab[aria-selected='true'] {
+  background: var(--sel);
+  color: var(--text);
+}
+.settings-tab:hover svg,
+.settings-tab[aria-selected='true'] svg {
+  color: var(--text);
+}
+.settings-tab-label {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* An email account that needs attention: a red dot on Accounts. */
+.settings-tab-dot {
+  width: 6px;
+  height: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--danger);
+}
+.settings-panes {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  padding-top: 14px;
+}
+/* The section sits beside the rail rather than centered in what is left of the window. */
+.settings-pane {
+  max-width: 760px;
+  margin: 0;
+  padding: 0 8px 0 12px;
+}
+.settings-pane-title {
+  font-family: var(--font-display);
+  font-size: 18px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  margin: 0;
+  padding: 0 4px;
+  text-wrap: balance;
+}
+.settings-pane-title + .settings-group-title {
+  padding-top: 12px;
+}
+.settings-pane-title + .card {
+  margin-top: 14px;
+}
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+@media (max-width: 819.98px) {
+  .settings-split {
+    flex-direction: column;
+  }
+  .settings-rail {
+    width: auto;
+    border-right: none;
+    border-bottom: 1px solid var(--border);
+    overflow: visible;
+  }
+  .settings-rail .page-bar {
+    padding-left: 12px;
+  }
+  .settings-tabs {
+    flex-direction: row;
+    flex-wrap: wrap;
+    gap: 4px;
+    padding: 0 12px 10px;
+  }
+  .settings-panes {
+    padding-left: 16px;
+    padding-right: 16px;
+  }
+  .settings-pane {
+    padding: 0;
+  }
+  .settings-tab {
+    min-height: 28px;
+    padding: 4px 10px 4px 8px;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+  .settings-tab svg {
+    width: 14px;
+    height: 14px;
+  }
+  .settings-tab-label {
+    flex: none;
+  }
+}
 /* Settings > Inbox categories: a category row is a button to edit it plus buttons to move it. */
 .row.cat-row {
   gap: 4px;
@@ -3524,13 +3673,53 @@ body:has(.composer .composer-bar) .toast {
   color: var(--text-2);
   margin-top: 2px;
 }
+/* A setting's value sits at the row's end, before the chevron of a row that opens a page or a choice. A status that
+ * reads as a sentence, such as which app opens email links, stays under the description instead (.text .value). */
 .row .value {
   font-size: 12.5px;
-  color: var(--accent);
-  margin-top: 2px;
+  color: var(--text-2);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+  font-variant-numeric: tabular-nums;
+}
+.row > .value {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 45%;
+  text-align: right;
+}
+.row .text .value {
+  margin-top: 2px;
+}
+/* What a row that acts at once does, drawn like a small secondary button; the row itself takes the click. */
+.row-cue {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  height: 30px;
+  padding: 0 12px;
+  border-radius: var(--radius);
+  background: var(--panel);
+  box-shadow: var(--shadow-sm);
+  color: var(--text);
+  font-size: 12.5px;
+  font-weight: 600;
+  white-space: nowrap;
+}
+.row:disabled .row-cue {
+  opacity: 0.45;
+}
+.row-chevron {
+  display: grid;
+  place-items: center;
+  flex: none;
+  margin: 0 -6px 0 -8px;
+  color: var(--text-3);
+}
+.row-chevron svg {
+  width: 16px;
+  height: 16px;
 }
 .row .title.danger {
   color: var(--danger);
@@ -12213,10 +12402,30 @@ button.mt-person:disabled {
   background: var(--hover);
 }
 
-/* Settings > Meetings: Rukoo Voice's status as a pill with a dot, tinted when it says something. */
+/* Settings > Meetings & Voice: Rukoo Voice's state as a headline after a dot in the state's color, and while Rukoo
+ * can't use Voice, its next steps under the help (voiceSteps). The dot sits on the headline's first line. */
 .mtset-status {
   gap: 12px;
+  align-items: flex-start;
 }
+.mtset-dot {
+  width: 8px;
+  height: 8px;
+  margin-top: 6px;
+  flex: none;
+  border-radius: 50%;
+  background: var(--text-3);
+}
+.mtset-dot.is-ok {
+  background: var(--ok);
+}
+.mtset-dot.is-busy {
+  background: var(--warn);
+}
+.mtset-dot.is-error {
+  background: var(--danger);
+}
+/* The setup wizard's Rukoo Voice and agent status (setup.js): a pill with a dot, tinted when it says something. */
 .mtset-pill {
   display: inline-flex;
   align-items: center;

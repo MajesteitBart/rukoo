@@ -1,5 +1,5 @@
-// Settings > Meetings > Your other computers: Rukoo Voice's bucket shared through the Rukoo account. The real app with
-// the demo account, the in-memory account server and a fake Rukoo Voice (test/fixtures/voice-server.js) paired
+// Settings > Meetings & Voice > Your other computers: Rukoo Voice's bucket shared through the Rukoo account. The real
+// app with the demo account, the in-memory account server and a fake Rukoo Voice (test/fixtures/voice-server.js) paired
 // through <SEM_DATA_DIR>/voice-bridge.json. The user's other computer is an AccountService in this process, signed in
 // to the same account. The bucket is demo values: nothing reaches a real bucket or account. Screenshots for review go
 // to tmp/screenshots-account in the checkout, which Git ignores.
@@ -66,14 +66,18 @@ test.afterEach(async () => {
 });
 
 const page = () => win.locator('.page.settings');
-const shareSwitch = () => page().locator('[data-a="mtset-share"]');
-const offer = () => page().locator('[data-share-offer]');
-const useButton = () => page().locator('[data-a="mtset-share-use"]');
+// Meetings & Voice is a section of the overview; the other sections are drawn too, hidden.
+const pane = () => page().locator('[data-pane="meetings"]');
+const shareSwitch = () => pane().locator('[data-a="mtset-share"]');
+const offer = () => pane().locator('[data-share-offer]');
+const useButton = () => pane().locator('[data-a="mtset-share-use"]');
 
 async function openMeetingSettings() {
   await win.click('[data-action="settings"]');
-  await page().locator('[data-a="mtset-open"]').click();
-  await expect(page().locator('h1')).toHaveText('Meetings');
+  await expect(page().locator('h1')).toHaveText('Settings');
+  await page().locator('[data-section="meetings"]').click();
+  await expect(page().locator('[data-section="meetings"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(pane()).toBeVisible();
 }
 
 // The user's other computer, signed in to the same account.
@@ -88,13 +92,13 @@ const syncHere = () => app.evaluate(() => global.__semAccount.sync().then(() => 
 const recordHere = () => app.evaluate(() => global.__semAccount.getSealed('voicesync', 'bucket') || null);
 const sets = () => voice.commands.filter((c) => c.command === 'sync.settings.set').length;
 
-// An open Settings page keeps the language it was drawn in, so the page is opened again from the overview.
+// The overview draws itself again after a settings change (main's 'updated'), in the new language and on the same
+// section, so it needs no reopening.
 async function setLook(theme, language) {
   await win.evaluate(([theme, language]) => window.mail.call('updateSettings', { theme, language }), [theme, language]);
   await expect(win.locator('html')).toHaveAttribute('lang', language);
-  await page().locator('[data-a="back"]').click();
-  await page().locator('[data-a="mtset-open"]').click();
-  await expect(page().locator('.settings-group-title').last()).toHaveText(language === 'nl' ? 'Je andere computers' : 'Your other computers');
+  await expect(page().locator('[data-section="meetings"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(pane().locator('.settings-group-title').last()).toHaveText(language === 'nl' ? 'Je andere computers' : 'Your other computers');
 }
 
 // The page in light and dark, English and Dutch; back to light English after.
@@ -116,8 +120,8 @@ async function shots(name) {
 test('without an account the section points to Rukoo Voice; signed in, the switch shares the bucket and turning it off removes it', async () => {
   voice.syncSettings = { ...BUCKET };
   await openMeetingSettings();
-  await expect(page()).toContainText('Your other computers');
-  await expect(page()).toContainText("open Rukoo Voice's Settings > Storage there");
+  await expect(pane()).toContainText('Your other computers');
+  await expect(pane()).toContainText("open Rukoo Voice's Settings > Storage there");
   await expect(shareSwitch()).toHaveCount(0);
   await shots('no-account');
 
@@ -167,7 +171,7 @@ test("another computer's bucket: a refusal says why, Use it here too connects, a
   // Voice refuses: the reason shows, the button stays, and nothing changed in Voice.
   voice.syncRefusal = { code: 'busy', message: 'This computer already uploaded meetings with its own key, so it keeps that key.', reason: 'key_in_use' };
   await useButton().click();
-  await expect(page().locator('.mtset-share-error')).toContainText('already uploaded meetings with its own encryption key');
+  await expect(pane().locator('.mtset-share-error')).toContainText('already uploaded meetings with its own encryption key');
   await expect(useButton()).toBeEnabled();
   expect(voice.syncSettings).toBe(null);
   await shots('error');
@@ -189,8 +193,8 @@ test("another computer's bucket: a refusal says why, Use it here too connects, a
   await expect.poll(() => typeof answer).toBe('function');
   answer();
   await expect(offer()).toHaveCount(0);
-  await expect(page().locator('.mtset-share-error')).toHaveCount(0);
-  await expect(page()).toContainText('Rukoo Voice here uses the bucket your other computer shares.');
+  await expect(pane().locator('.mtset-share-error')).toHaveCount(0);
+  await expect(pane()).toContainText('Rukoo Voice here uses the bucket your other computer shares.');
   expect(voice.syncSettings).toEqual(BUCKET);
   await shots('following');
 
@@ -236,7 +240,7 @@ test('while Rukoo Voice is stopped, sharing can still be turned off', async () =
   // Voice quits: the section says to start it, and the switch stays to turn sharing off.
   voice.removeDiscovery();
   voice.drop();
-  await expect(page()).toContainText('Start Rukoo Voice to use its bucket on your other computers.', { timeout: 10000 });
+  await expect(pane()).toContainText('Start Rukoo Voice to use its bucket on your other computers.', { timeout: 10000 });
   await expect(shareSwitch()).toHaveAttribute('aria-checked', 'true');
   await shots('on-voice-stopped');
   await shareSwitch().click();
