@@ -41,14 +41,15 @@ test('first run defaults to English and lets users choose Dutch before adding an
   await expect(win.locator('html')).toHaveAttribute('lang', 'en');
   await win.locator('[data-s="language"]').selectOption('nl');
   await expect(win.locator('.setup h1')).toHaveText('E-mail instellen');
-  await expect(win.locator('[data-provider="other"]')).toHaveText('Overige');
+  await expect(win.locator('[data-provider="other"]')).toHaveText('Andere server');
   await win.reload();
   await expect(win.locator('.setup h1')).toHaveText('E-mail instellen');
   await expect(win.locator('html')).toHaveAttribute('lang', 'nl');
   await win.locator('[data-s="language"]').selectOption('en');
   await expect(win.locator('.setup h1')).toHaveText('Set up email');
   await win.click('[data-provider="other"]');
-  await expect(win.locator('.login-head h2')).toHaveText('Sign in to Other');
+  // Other names no company: the form is for the mail server itself.
+  await expect(win.locator('.login-head h2')).toHaveText('Connect your mail server');
   await expect(win.locator('[name=email]')).toHaveAttribute('placeholder', 'name@example.com');
   await expect(win.locator('[name=password]')).toHaveAttribute('placeholder', 'Password or app password');
 });

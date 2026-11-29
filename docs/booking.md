@@ -91,10 +91,10 @@ Rukoo signs in to Zoom and Microsoft in your browser, with OAuth 2.0 and PKCE, a
 
 ### Zoom and Teams clients
 
-Zoom and Microsoft only let a registered app sign in. Like the client for [Google sign-in](mail.md#google-sign-in), none is in this repository or its builds. Without one, Settings → Video meetings says so and offers Add client file…, instead of a Connect button. Rukoo looks for a client in this order:
+Zoom and Microsoft only let a registered app sign in. Like the client for [Google sign-in](mail.md#google-sign-in), none is in this repository or its builds. Without one, Settings → Video meetings says the service isn't available in this copy of Rukoo, instead of a Connect button, and keeps Import sign-in file… behind Advanced, beside a link to the help center's guide. Rukoo looks for a client in this order:
 
 - environment variables: `SEM_ZOOM_CLIENT_ID`, and `SEM_ZOOM_CLIENT_SECRET` for a Zoom app with a secret; `SEM_TEAMS_CLIENT_ID`, and `SEM_TEAMS_TENANT` for a single-tenant Microsoft app;
-- a file next to `google-oauth.json` in the profile (`%APPDATA%\Rukoo Mail` on Windows): `zoom-oauth.json` as `{"client_id": "...", "client_secret": "..."}`, or `teams-oauth.json` as `{"client_id": "...", "tenant": "..."}`. The secret and the tenant are optional. Add client file… writes this file for you.
+- a file next to `google-oauth.json` in the profile (`%APPDATA%\Rukoo Mail` on Windows): `zoom-oauth.json` as `{"client_id": "...", "client_secret": "..."}`, or `teams-oauth.json` as `{"client_id": "...", "tenant": "..."}`. The secret and the tenant are optional. Import sign-in file… writes this file for you.
 
 For Zoom, create a General app (user-managed) in the Zoom App Marketplace:
 

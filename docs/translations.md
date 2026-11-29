@@ -1,6 +1,6 @@
 # Translating Rukoo Mail
 
-English (`en`) is the default interface language. Dutch (`nl`) is also available. The language picker appears on the first-run provider screen and under Settings → General → Language. The preference is saved in `settings.json` and applies immediately to the main window and open compose windows.
+English (`en`) is the default interface language. Dutch (`nl`) is also available. The language picker appears on the setup wizard's Welcome step, on the plain setup page and under Settings → General → Language. The preference is saved in `settings.json` and applies immediately to the main window and open compose windows.
 
 ## Find a label
 
@@ -10,7 +10,7 @@ Keys describe the screen, feature, and purpose, rather than the displayed wordin
 
 | Prefix | Location and context |
 | --- | --- |
-| `setup.*` | First run, provider tiles, credentials, and Google sign-in |
+| `setup.*` | First run, the setup wizard (`setup.wizard.*`), provider tiles, credentials, and Google sign-in |
 | `mailbox.folders.*` | Built-in folder names; reused where a folder is identified |
 | `mailbox.sidebar.*`, `mailbox.layout.*` | Sidebar count badges and pane accessibility labels |
 | `mailbox.search.*`, `mailbox.filters.*`, `mailbox.sort.*` | Search scopes, filter controls, and sorting |

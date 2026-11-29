@@ -6226,8 +6226,8 @@
     "description": "Settings > Video meetings: line under Zoom or Teams when its stored sign-in was refused or expired. src/renderer/video-settings.js"
   },
   "settings.video.unavailable": {
-    "message": "This copy of Rukoo has no {service} app to sign in with. Add a client file, as the booking page guide explains.",
-    "description": "Settings > Video meetings: line under Zoom or Teams when no OAuth client is configured. service is Zoom or Microsoft Teams. src/renderer/video-settings.js"
+    "message": "{service} isn't available in this copy of Rukoo.",
+    "description": "Settings > Video meetings: line under Zoom or Teams when this copy of Rukoo has no sign-in setup (OAuth client) for it. Advanced beside it offers your own. service is Zoom or Microsoft Teams. src/renderer/video-settings.js"
   },
   "settings.video.pending": {
     "message": "Finish signing in to {service} in your browser.",
@@ -6246,12 +6246,12 @@
     "description": "Settings > Video meetings: button that forgets the sign-in to Zoom or Teams on this computer. src/renderer/video-settings.js"
   },
   "settings.video.addClient": {
-    "message": "Add client file…",
-    "description": "Settings > Video meetings: button that opens a file picker for a Zoom or Microsoft OAuth client file (JSON). src/renderer/video-settings.js"
+    "message": "Import sign-in file…",
+    "description": "Settings > Video meetings, under Advanced: button that opens a file picker for your own Zoom or Microsoft sign-in setup (an OAuth client JSON file). src/renderer/video-settings.js"
   },
   "settings.video.importTitle": {
-    "message": "Choose the {service} client file",
-    "description": "Title of the file picker for a video service's OAuth client file. service is Zoom or Microsoft Teams. src/main/main.js (videoImportClient)"
+    "message": "Choose the {service} sign-in file",
+    "description": "Title of the file picker for a video service's sign-in file (an OAuth client JSON file), opened by Import sign-in file… in Settings > Video meetings. service is Zoom or Microsoft Teams. src/main/main.js (videoImportClient)"
   },
   "settings.video.connected": {
     "message": "{service} connected",
@@ -6262,8 +6262,8 @@
     "description": "Toast after disconnecting a video service. service is Zoom or Microsoft Teams. src/renderer/video-settings.js"
   },
   "settings.video.clientAdded": {
-    "message": "Client file added",
-    "description": "Toast after a video service's OAuth client file was chosen and stored. src/renderer/video-settings.js"
+    "message": "Sign-in file added",
+    "description": "Settings > Video meetings: notice after a sign-in file (OAuth client) for Zoom or Teams was imported. src/renderer/video-settings.js"
   },
   "settings.video.disconnectTitle": {
     "message": "Disconnect {service}?",
@@ -7414,8 +7414,8 @@
     "description": "setup > google. src/renderer/setup.js (showGoogle)"
   },
   "setup.google.import": {
-    "message": "Import Google OAuth client",
-    "description": "setup > google. src/renderer/setup.js (showGrid); src/main/main.js"
+    "message": "Import sign-in file…",
+    "description": "Google password form, inside Advanced: button that opens a file picker for your own Google sign-in setup (an OAuth client JSON file); also the file picker's title. src/renderer/setup.js (googleAdvanced); src/main/main.js (googleImportClient)"
   },
   "setup.google.invalidRequest": {
     "message": "Invalid request. Start sign-in again from Rukoo Mail.",
@@ -7446,8 +7446,8 @@
     "description": "setup > google. src/renderer/setup.js (showGoogle)"
   },
   "setup.google.unavailable": {
-    "message": "Browser sign-in isn't available: this copy of Rukoo has no Google OAuth client.",
-    "description": "Google password form when Rukoo has no Google OAuth client: says why it shows the password form instead of browser sign-in. Followed by the Import Google OAuth client button. src/renderer/setup.js (showLogin)"
+    "message": "Google sign-in through your browser isn't set up in this copy of Rukoo, so it asks for an app password.",
+    "description": "Google password form, inside Advanced (setup.google.advanced): why the form asks for an app password instead of opening the browser. src/renderer/setup.js (googleAdvanced)"
   },
   "setup.google.wait": {
     "message": "Waiting for sign-in in your browser...",
@@ -7478,12 +7478,12 @@
     "description": "setup > providers > office365. src/main/providers.js"
   },
   "setup.providers.other.label": {
-    "message": "Other",
-    "description": "setup > providers > other. src/main/providers.js"
+    "message": "Other server",
+    "description": "Setup page and the wizard's Email step: the tile for any other mail server, set up with IMAP and SMTP. src/main/providers.js"
   },
   "setup.providers.other.note": {
-    "message": "We suggest servers based on your domain. Adjust them if needed.",
-    "description": "setup > providers > other. src/main/providers.js"
+    "message": "Rukoo fills in the servers from your address. Check them under Manual setup.",
+    "description": "Sign-in form under the Other server tile: note under the password field. Manual setup is the link that shows the server fields (setup.manual.action). src/main/providers.js"
   },
   "setup.providers.outlook.note": {
     "message": "Only works if your account allows IMAP with a password or app password.",
@@ -7567,7 +7567,787 @@
   },
   "setup.title": {
     "message": "Set up email",
-    "description": "setup. src/renderer/setup.js (showGrid)"
+    "description": "Plain setup page (Add account, and the first-run page where the wizard is off): title over the provider tiles. src/renderer/setup.js (showGrid)"
+  },
+  "setup.wizard.calendar.accountNone": {
+    "message": "This email account brings no calendar by itself. Choose A CalDAV calendar to add its calendar server.",
+    "description": "First-run setup wizard, Calendar step: help under From your email account when the account added signs in with a password and has no calendar server, so it gives no calendar. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavNeeded": {
+    "message": "Enter the calendar server's address, or choose From your email account.",
+    "description": "First-run setup wizard, Calendar step: error after Continue with A CalDAV calendar chosen and no address. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.noCalendar": {
+    "message": "No calendar server yet",
+    "description": "First-run setup wizard, Ready step: value of the Calendar row when the email account added has no calendar of its own and no CalDAV server. src/renderer/setup.js"
+  },
+  "setup.signIn.otherTitle": {
+    "message": "Connect your mail server",
+    "description": "Setup page and the wizard's Email step: title of the sign-in form under the Other server tile, which names no company. src/renderer/setup.js (loginTitle)"
+  },
+  "setup.appPassword.refused": {
+    "message": "{provider} turned down this password.",
+    "description": "Setup form for Google and Yahoo: error after the provider refused the password. The note above the field already says to use an app password and links to the page, so this line stays short. {provider}: Google or Yahoo. src/renderer/setup.js (submit)"
+  },
+  "setup.google.advanced": {
+    "message": "Advanced: use your own Google sign-in setup",
+    "description": "Google password form when this copy of Rukoo has no Google OAuth client: the collapsed row under the form that opens the import. src/renderer/setup.js (googleAdvanced)"
+  },
+  "setup.google.importHelp": {
+    "message": "Have your own Google sign-in setup? Import its file, and Rukoo signs in through your browser.",
+    "description": "Google password form, inside Advanced: what the import button does. The file is a Google OAuth client (JSON). src/renderer/setup.js (googleAdvanced)"
+  },
+  "setup.google.guide": {
+    "message": "Setup guide",
+    "description": "Google password form, inside Advanced: link to the help center page that explains how to set up your own Google sign-in. Opens in the browser. src/renderer/setup.js (googleAdvanced)"
+  },
+  "settings.video.advanced": {
+    "message": "Advanced",
+    "description": "Settings > Video meetings: toggle on the row of Zoom or Teams when this copy of Rukoo has no sign-in setup for it; opens a row with the import. src/renderer/video-settings.js"
+  },
+  "settings.video.ownSetup": {
+    "message": "Have your own {service} sign-in setup? Import its file. The guide says what it needs.",
+    "description": "Settings > Video meetings: text of the row Advanced opens under Zoom or Teams. The file is an OAuth client file (JSON) from whoever registered Rukoo with the service. service is Zoom or Microsoft Teams. src/renderer/video-settings.js"
+  },
+  "settings.video.guide": {
+    "message": "Setup guide",
+    "description": "Settings > Video meetings: link beside the import under Advanced; opens the help center page on video services in the browser. src/renderer/video-settings.js"
+  },
+  "setup.wizard.title": {
+    "message": "Set up Rukoo",
+    "description": "First-run setup wizard: accessible name of the step list on the left. src/renderer/setup.js (startWizard)"
+  },
+  "setup.wizard.stepOf": {
+    "message": "Step {step} of {count}",
+    "description": "First-run setup wizard: progress line over the step in a narrow window, where the step list is hidden, followed by the step's name. src/renderer/setup.js (render)"
+  },
+  "setup.wizard.next": {
+    "message": "Continue",
+    "description": "First-run setup wizard: the footer's primary button that goes to the next step. src/renderer/setup.js (render)"
+  },
+  "setup.wizard.skip": {
+    "message": "Skip for now",
+    "description": "First-run setup wizard: quiet footer button on the Email, Calendar, Rukoo account and Agent steps: goes on without setting this up. src/renderer/setup.js (render)"
+  },
+  "setup.wizard.steps.welcome": {
+    "message": "Welcome",
+    "description": "First-run setup wizard: name of the first step in the step list. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.modules": {
+    "message": "What you'll use",
+    "description": "First-run setup wizard: name of the step where you pick Mail, Calendar, Meetings, Team chat and Agent chat. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.mail": {
+    "message": "Email",
+    "description": "First-run setup wizard: name of the step that connects an email account. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.calendar": {
+    "message": "Calendar",
+    "description": "First-run setup wizard: name of the step about the calendar and the booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.account": {
+    "message": "Rukoo account",
+    "description": "First-run setup wizard: name of the step about the Rukoo account (team chat, booking page, sync). src/renderer/setup.js"
+  },
+  "setup.wizard.steps.agent": {
+    "message": "Agent",
+    "description": "First-run setup wizard: name of the step that picks the agent for the chat panel. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.voice": {
+    "message": "Rukoo Voice",
+    "description": "First-run setup wizard: name of the step that installs Rukoo Voice, the companion app for meetings and dictation. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.ready": {
+    "message": "Ready",
+    "description": "First-run setup wizard: name of the last step, the recap with Open Rukoo. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.title": {
+    "message": "Welcome to Rukoo",
+    "description": "First-run setup wizard, Welcome step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.lead": {
+    "message": "Mail, calendar, meetings and team chat in one window, with your own agent beside them. Set up only what you use; the rest stays out of sight.",
+    "description": "First-run setup wizard, Welcome step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.themeSystem": {
+    "message": "System",
+    "description": "First-run setup wizard, Welcome step: theme choice that follows the computer's light or dark setting, beside Dark and Light. Short: it sits in a segmented control. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.start": {
+    "message": "Get started",
+    "description": "First-run setup wizard, Welcome step: the primary button. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.demo": {
+    "message": "Try it with sample data",
+    "description": "First-run setup wizard, Welcome step: quiet button that adds the demo account and opens Rukoo at once, skipping the rest. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.signIn": {
+    "message": "I have a Rukoo account",
+    "description": "First-run setup wizard, Welcome step: quiet button that goes straight to the Rukoo account step to sign in. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.openSource": {
+    "message": "Open source",
+    "description": "First-run setup wizard, Welcome step: first of three short facts at the bottom. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.noAccount": {
+    "message": "Mail works without a Rukoo account",
+    "description": "First-run setup wizard, Welcome step: second short fact at the bottom. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.later": {
+    "message": "Change anything later in Settings",
+    "description": "First-run setup wizard, Welcome step: third short fact at the bottom. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.title": {
+    "message": "What will you use Rukoo for?",
+    "description": "First-run setup wizard, What you'll use step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.lead": {
+    "message": "Your choices decide which tabs the title bar shows. Leave out what you don't need.",
+    "description": "First-run setup wizard, What you'll use step: text under the title. The choices are saved as the tabs in Settings > General > Tabs. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.mail.title": {
+    "message": "Mail",
+    "description": "First-run setup wizard, What you'll use step: title of the Mail card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.mail.desc": {
+    "message": "Gmail, Outlook.com, Microsoft 365, Yahoo, Exchange or any IMAP account.",
+    "description": "First-run setup wizard, What you'll use step: text of the Mail card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.calendar.title": {
+    "message": "Calendar and booking",
+    "description": "First-run setup wizard, What you'll use step: title of the Calendar card, which also covers the booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.calendar.desc": {
+    "message": "Your schedule and invitations, with a booking page if people should pick a time with you.",
+    "description": "First-run setup wizard, What you'll use step: text of the Calendar card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.meeting.title": {
+    "message": "Meetings and dictation",
+    "description": "First-run setup wizard, What you'll use step: title of the Meetings card (the Meet tab, recorded by Rukoo Voice). src/renderer/setup.js"
+  },
+  "setup.wizard.modules.meeting.desc": {
+    "message": "Live transcripts with speaker names, screen capture and push-to-talk dictation in any app.",
+    "description": "First-run setup wizard, What you'll use step: text of the Meetings card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.meeting.needs": {
+    "message": "Needs Rukoo Voice",
+    "description": "First-run setup wizard, What you'll use step: small label on the Meetings card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.chat.title": {
+    "message": "Team chat",
+    "description": "First-run setup wizard, What you'll use step: title of the Team chat card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.chat.desc": {
+    "message": "Workspaces and channels with your team, on desktop, phone and the web. A workspace's host can read its messages.",
+    "description": "First-run setup wizard, What you'll use step: text of the Team chat card. Says plainly that team chat isn't end-to-end encrypted against the workspace's host. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.chat.needs": {
+    "message": "Needs a Rukoo account",
+    "description": "First-run setup wizard, What you'll use step: small label on the Team chat card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.chat.missing": {
+    "message": "Not on your Rukoo server",
+    "description": "First-run setup wizard, What you'll use step: small label on the Team chat card when the account server has no team chat; the card can't be picked then. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.agent.title": {
+    "message": "Agent chat",
+    "description": "First-run setup wizard, What you'll use step: title of the Agent chat card (the chat panel). src/renderer/setup.js"
+  },
+  "setup.wizard.modules.agent.desc": {
+    "message": "Claude Code, Codex, Hermes or OpenClaw beside your mail, calendar and meetings. You choose what it may do on its own.",
+    "description": "First-run setup wizard, What you'll use step: text of the Agent chat card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.preview": {
+    "message": "Your title bar",
+    "description": "First-run setup wizard, What you'll use step: caption of the preview of the title bar under the cards. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.previewSub": {
+    "message": "Changes as you choose",
+    "description": "First-run setup wizard, What you'll use step: right side of the preview's caption. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.search": {
+    "message": "Search",
+    "description": "First-run setup wizard, What you'll use step: the search field drawn in the title bar preview. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.hint": {
+    "message": "Anything you leave out, you can turn on later in Settings.",
+    "description": "First-run setup wizard, What you'll use step: line under the preview. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.none": {
+    "message": "Pick at least one to continue.",
+    "description": "First-run setup wizard, What you'll use step: line under the preview when nothing is picked; Continue is off then. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.title": {
+    "message": "Connect your email",
+    "description": "First-run setup wizard, Email step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.lead": {
+    "message": "Pick where your mail lives. You sign in on the next screen.",
+    "description": "First-run setup wizard, Email step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.leadNoTab": {
+    "message": "Calendar and meetings run on an email account. Pick where yours lives; the Mail tab stays hidden.",
+    "description": "First-run setup wizard, Email step: text under the title when Mail wasn't picked but Calendar or Meetings was. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.provider": {
+    "message": "Where your mail lives",
+    "description": "First-run setup wizard, Email step: accessible name of the six provider tiles. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.pickFirst": {
+    "message": "Pick where your mail lives, or skip this step.",
+    "description": "First-run setup wizard, Email step: error after Continue with no provider tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.google": {
+    "message": "Google's sign-in page opens in your browser.",
+    "description": "First-run setup wizard, Email step: note under the address with the Google tile picked, when this copy of Rukoo can sign in to Google through the browser. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.googlePassword": {
+    "message": "Gmail takes an app password here. Rukoo links to the page where you make one.",
+    "description": "First-run setup wizard, Email step: note under the address with the Google tile picked, when this copy of Rukoo has no Google browser sign-in. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.office365": {
+    "message": "Your administrator must allow IMAP and SMTP for your mailbox.",
+    "description": "First-run setup wizard, Email step: note under the address with the Microsoft 365 tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.outlook": {
+    "message": "Works when your account allows IMAP with a password or an app password.",
+    "description": "First-run setup wizard, Email step: note under the address with the Outlook.com tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.yahoo": {
+    "message": "Yahoo only takes an app password. Rukoo links to the page where you make one.",
+    "description": "First-run setup wizard, Email step: note under the address with the Yahoo tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.exchange": {
+    "message": "You enter your IMAP and SMTP servers on the next screen.",
+    "description": "First-run setup wizard, Email step: note under the address with the Exchange tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.other": {
+    "message": "Rukoo fills in the servers from your address. You can check them under Manual setup.",
+    "description": "First-run setup wizard, Email step: note under the address with the Other server tile picked. Manual setup is the link on the next screen (setup.manual.action). src/renderer/setup.js"
+  },
+  "setup.wizard.mail.connected": {
+    "message": "Connected: {email}",
+    "description": "First-run setup wizard, Email step: the account added, when you come back to the step. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.inbox": {
+    "message": "Your inbox",
+    "description": "First-run setup wizard, Email step: heading of the choice between one inbox and inbox categories. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.classic": {
+    "message": "One inbox",
+    "description": "First-run setup wizard, Email step: inbox choice without categories; also the recap's value for it. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.classicHint": {
+    "message": "Everything in one list, newest first.",
+    "description": "First-run setup wizard, Email step: help under One inbox. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.categoriesHint": {
+    "message": "{names} under Inbox. Rukoo never moves or labels your mail.",
+    "description": "First-run setup wizard, Email step: help under Inbox categories. {names}: the five category names, as a list. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.sorting": {
+    "message": "How Rukoo sorts",
+    "description": "First-run setup wizard, Email step: accessible name of the choice between rules only and rules with Jev. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.rulesHint": {
+    "message": "Sorts by sender and headers. Nothing leaves this computer.",
+    "description": "First-run setup wizard, Email step: help under Rules only. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.jev": {
+    "message": "Rules and Jev",
+    "description": "First-run setup wizard, Email step: sorting choice that adds Jev, TypeSafe's sorting model, for mail the rules aren't sure about. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.jevHint": {
+    "message": "Jev, TypeSafe's sorting model, reads the mail Rukoo isn't sure about. Needs your TypeSafe key; TypeSafe charges for what you use.",
+    "description": "First-run setup wizard, Email step: help under Rules and Jev. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.title": {
+    "message": "Calendar and booking",
+    "description": "First-run setup wizard, Calendar step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.lead": {
+    "message": "Choose where your calendar comes from, and whether people can book time with you.",
+    "description": "First-run setup wizard, Calendar step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.source": {
+    "message": "Calendar",
+    "description": "First-run setup wizard, Calendar step: heading of the choice of where the calendar comes from. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.account": {
+    "message": "From your email account",
+    "description": "First-run setup wizard, Calendar step: calendar source choice; also the recap's value for it. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.accountHint": {
+    "message": "Rukoo shows the calendars of the account you connect.",
+    "description": "First-run setup wizard, Calendar step: help under From your email account. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldav": {
+    "message": "A CalDAV calendar",
+    "description": "First-run setup wizard, Calendar step: calendar source choice with a server address field. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavHint": {
+    "message": "iCloud, Fastmail, Nextcloud or another CalDAV server. Rukoo signs in with your email account's username and password.",
+    "description": "First-run setup wizard, Calendar step: help under A CalDAV calendar, with an email account that signs in with a password. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavNoAccount": {
+    "message": "Connect an email account with a password first; Rukoo signs in to the calendar with it.",
+    "description": "First-run setup wizard, Calendar step: help under A CalDAV calendar when no email account was connected, or it has no password; the choice is off then. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavGoogle": {
+    "message": "Not for a Google account: its calendar comes with Google sign-in.",
+    "description": "First-run setup wizard, Calendar step: help under A CalDAV calendar when the connected account is Google's; the choice is off then. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavPlaceholder": {
+    "message": "For example caldav.example.com",
+    "description": "First-run setup wizard, Calendar step: placeholder of the calendar server field. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.bookingOff": {
+    "message": "Calendar only",
+    "description": "First-run setup wizard, Calendar step: choice without a booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.bookingOffHint": {
+    "message": "Your schedule and invitations.",
+    "description": "First-run setup wizard, Calendar step: help under Calendar only. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.bookingOn": {
+    "message": "Calendar and booking page",
+    "description": "First-run setup wizard, Calendar step: choice with a booking page; it adds the Rukoo account step. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.bookingOnHint": {
+    "message": "People pick a free time on your page. Needs a Rukoo account.",
+    "description": "First-run setup wizard, Calendar step: help under Calendar and booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.account.title": {
+    "message": "Your Rukoo account",
+    "description": "First-run setup wizard, Rukoo account step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.account.lead": {
+    "message": "Team chat and your booking page run on a Rukoo account. Mail never needs one.",
+    "description": "First-run setup wizard, Rukoo account step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.account.needs": {
+    "message": "Needed for: {list}",
+    "description": "First-run setup wizard, Rukoo account step: line under the lead that says what the account is for. {list}: Team chat, Booking page and Same categories on every device, as far as chosen, joined as a list. src/renderer/setup.js"
+  },
+  "setup.wizard.account.needChat": {
+    "message": "Team chat",
+    "description": "First-run setup wizard, Rukoo account step: small label after \"Needed for\". src/renderer/setup.js"
+  },
+  "setup.wizard.account.needBooking": {
+    "message": "Booking page",
+    "description": "First-run setup wizard, Rukoo account step: small label after \"Needed for\". src/renderer/setup.js"
+  },
+  "setup.wizard.account.needSync": {
+    "message": "Same categories on every device",
+    "description": "First-run setup wizard, Rukoo account step: small label after \"Needed for\", with inbox categories picked. src/renderer/setup.js"
+  },
+  "setup.wizard.account.e2eText": {
+    "message": "Rukoo encrypts your account data on this device with a key only your devices have. The server never sees your mail, senders or category names.",
+    "description": "First-run setup wizard, Rukoo account step: privacy note after \"End-to-end encrypted.\" (whatsNew.account.e2e). src/renderer/setup.js"
+  },
+  "setup.wizard.account.chatTitle": {
+    "message": "Team chat works differently:",
+    "description": "First-run setup wizard, Rukoo account step: start of the privacy note on team chat, in bold, followed by setup.wizard.account.chatText. src/renderer/setup.js"
+  },
+  "setup.wizard.account.chatText": {
+    "message": "the host of a workspace can read its messages, and agents in a channel pass what they read on to the system that runs them.",
+    "description": "First-run setup wizard, Rukoo account step: rest of the privacy note on team chat, after setup.wizard.account.chatTitle. Starts lowercase. src/renderer/setup.js"
+  },
+  "setup.wizard.account.bookingTitle": {
+    "message": "Your booking page is public:",
+    "description": "First-run setup wizard, Rukoo account step: start of the privacy note on the booking page, in bold, followed by setup.wizard.account.bookingText. src/renderer/setup.js"
+  },
+  "setup.wizard.account.bookingText": {
+    "message": "the server keeps your name, meeting types and busy times, without titles, so people can book while your computers are off.",
+    "description": "First-run setup wizard, Rukoo account step: rest of the privacy note on the booking page, after setup.wizard.account.bookingTitle. Starts lowercase. See docs/booking.md, What the server sees and keeps. src/renderer/setup.js"
+  },
+  "setup.wizard.account.link": {
+    "message": "Join with an invitation link",
+    "description": "First-run setup wizard, Rukoo account step: choice for someone with a team chat invitation link. src/renderer/setup.js"
+  },
+  "setup.wizard.account.linkHint": {
+    "message": "Paste the link a colleague sent you. You make your account or sign in after it.",
+    "description": "First-run setup wizard, Rukoo account step: help under Join with an invitation link. src/renderer/setup.js"
+  },
+  "setup.wizard.account.createHint": {
+    "message": "Free. If you forget your password, only your recovery key gets you back in.",
+    "description": "First-run setup wizard, Rukoo account step: help under Create a Rukoo account on a server that takes new accounts without an invite code. src/renderer/setup.js"
+  },
+  "setup.wizard.account.local": {
+    "message": "Not now",
+    "description": "First-run setup wizard, Rukoo account step: choice to go on without a Rukoo account. src/renderer/setup.js"
+  },
+  "setup.wizard.account.localHint": {
+    "message": "Team chat and the booking page stay off. You can add an account later in Settings.",
+    "description": "First-run setup wizard, Rukoo account step: help under Not now. src/renderer/setup.js"
+  },
+  "setup.wizard.account.signedInHelp": {
+    "message": "Team chat, your booking page and your categories use this account.",
+    "description": "First-run setup wizard, Rukoo account step: line under \"Signed in as\" once signed in. src/renderer/setup.js"
+  },
+  "setup.wizard.account.joined": {
+    "message": "Rukoo opens the workspace your link invites you to.",
+    "description": "First-run setup wizard, Rukoo account step and Ready step: line under \"Signed in as\" after an invitation link came along. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.title": {
+    "message": "Connect your agent",
+    "description": "First-run setup wizard, Agent step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.lead": {
+    "message": "Rukoo doesn't come with an agent of its own. Connect one you use, and it works beside your mail, calendar and meetings.",
+    "description": "First-run setup wizard, Agent step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.here": {
+    "message": "On this computer",
+    "description": "First-run setup wizard, Agent step: heading over Claude Code and Codex. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.server": {
+    "message": "On a server",
+    "description": "First-run setup wizard, Agent step: heading over Hermes and OpenClaw. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.found": {
+    "message": "Found",
+    "description": "First-run setup wizard, Agent step: pill beside Claude Code or Codex when Rukoo found the program on this computer. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.notFound": {
+    "message": "Not found",
+    "description": "First-run setup wizard, Agent step: pill beside Claude Code or Codex when Rukoo didn't find the program on this computer. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.local": {
+    "message": "Rukoo runs it in the background, with Rukoo's tools.",
+    "description": "First-run setup wizard, Agent step: help under Claude Code and Codex. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.install": {
+    "message": "Install it first; Rukoo finds it by itself afterwards.",
+    "description": "First-run setup wizard, Agent step: help under Claude Code or Codex when it isn't on this computer. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.serverHint": {
+    "message": "You add the server's address and a token in Settings.",
+    "description": "First-run setup wizard, Agent step: help under Hermes and OpenClaw. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.later": {
+    "message": "Set up later",
+    "description": "First-run setup wizard, Agent step: choice to pick no agent now; also the recap's value for it. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.laterHint": {
+    "message": "The chat panel shows how to connect one.",
+    "description": "First-run setup wizard, Agent step: help under Set up later. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.autonomy": {
+    "message": "What may it do on its own?",
+    "description": "First-run setup wizard, Agent step: heading of the permission level choice. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.ask": {
+    "message": "Ask before every action",
+    "description": "First-run setup wizard, Agent step: permission level Ask. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.askHint": {
+    "message": "It asks you before each change it makes.",
+    "description": "First-run setup wizard, Agent step: help under Ask before every action. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.recommended": {
+    "message": "Recommended",
+    "description": "First-run setup wizard, Agent step: pill beside Ask before every action. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.auto": {
+    "message": "Ask before sending or deleting",
+    "description": "First-run setup wizard, Agent step: permission level Auto (src/main/agents/permission.js). src/renderer/setup.js"
+  },
+  "setup.wizard.agent.autoHint": {
+    "message": "Archives, moves, marks and stars mail and adds events without guests to your calendar on its own. Asks before deleting anything and before anything other people see.",
+    "description": "First-run setup wizard, Agent step: help under Ask before sending or deleting, which is the Auto level of permission.js. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.full": {
+    "message": "Full permission, which never asks, is only in Settings.",
+    "description": "First-run setup wizard, Agent step: line under the permission choice. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.title": {
+    "message": "Install Rukoo Voice",
+    "description": "First-run setup wizard, Rukoo Voice step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.lead": {
+    "message": "Meetings and dictation run in Rukoo Voice, a small companion app. Install it once; Rukoo finds it on its own.",
+    "description": "First-run setup wizard, Rukoo Voice step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.keepsTitle": {
+    "message": "Keeps recording",
+    "description": "First-run setup wizard, Rukoo Voice step: first of four reasons Voice is a separate app. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.keepsText": {
+    "message": "A separate recorder writes to disk as it goes, so a crash or closing Rukoo never costs the meeting.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the first reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.localTitle": {
+    "message": "Transcribes here if you want",
+    "description": "First-run setup wizard, Rukoo Voice step: second reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.localText": {
+    "message": "Use a local speech model, or a provider with your own key.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the second reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.pttTitle": {
+    "message": "Push-to-talk in every app",
+    "description": "First-run setup wizard, Rukoo Voice step: third reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.pttText": {
+    "message": "Hold a key, speak and let go. The text lands where your cursor is.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the third reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.connectsTitle": {
+    "message": "Connects by itself",
+    "description": "First-run setup wizard, Rukoo Voice step: fourth reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.connectsText": {
+    "message": "Voice leaves its address in a file only your account can read. Rukoo picks it up.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the fourth reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.osLabel": {
+    "message": "Instructions for",
+    "description": "First-run setup wizard, Rukoo Voice step: accessible name of the choice between Windows, macOS and Linux. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.thisComputer": {
+    "message": "This computer: {os}",
+    "description": "First-run setup wizard, Rukoo Voice step: the system Rukoo runs on, beside the system choice. {os}: Windows, macOS or Linux. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win1Title": {
+    "message": "Download and run the installer.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: step 1, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win1Text": {
+    "message": "If Windows shows \"Windows protected your PC\", choose More info, then Run anyway.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: step 1 after the bold part. Quotes Windows SmartScreen; use the labels Windows shows in this language. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win2Title": {
+    "message": "Open Rukoo Voice and allow the microphone.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: step 2, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win2Text": {
+    "message": "It lives in the tray.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: step 2 after the bold part. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win3Title": {
+    "message": "Rukoo connects by itself.",
+    "description": "First-run setup wizard, Rukoo Voice step: last install step, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win3Text": {
+    "message": "The card below turns green.",
+    "description": "First-run setup wizard, Rukoo Voice step: last install step after the bold part. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac1Title": {
+    "message": "Open the disk image and drag Rukoo Voice to Applications.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 1, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac1Text": {
+    "message": "It runs from there.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 1 after the bold part. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac2Title": {
+    "message": "Open it.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 2, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac2Text": {
+    "message": "macOS says it can't check the app: open System Settings > Privacy & Security, choose Open Anyway, then open Rukoo Voice again.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 2 after the bold part (Gatekeeper). Use the labels macOS shows in this language. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac3Title": {
+    "message": "Allow what it asks for:",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 3, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac3Text": {
+    "message": "Microphone, System Audio Recording Only, Accessibility for dictation and Screen & System Audio Recording for screen capture.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 3 after the bold part: the four macOS permissions (voice/README.md). Use the names macOS shows in this language. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac4Title": {
+    "message": "Rukoo connects by itself.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 4, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac4Text": {
+    "message": "The card below turns green.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 4 after the bold part. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.downloadWindows": {
+    "message": "Download for Windows",
+    "description": "First-run setup wizard, Rukoo Voice step: button that opens rukoo.io/download/voice-installer in the browser. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.downloadMac": {
+    "message": "Download for Mac",
+    "description": "First-run setup wizard, Rukoo Voice step: button that opens rukoo.io/download/voice-mac-dmg in the browser. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.zipWindows": {
+    "message": "Or get the portable zip",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: link to the portable version (rukoo.io/download/voice-portable). src/renderer/setup.js"
+  },
+  "setup.wizard.voice.zipMac": {
+    "message": "Or get the zip",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: link to the zip (rukoo.io/download/voice-mac-zip). src/renderer/setup.js"
+  },
+  "setup.wizard.voice.macRequires": {
+    "message": "Needs an Apple silicon Mac with macOS 15 or later.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: line in the download card. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.ownkey": {
+    "message": "Coming from Ownkey? Voice takes over its settings and the speech models it already downloaded.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: note in the download card for people who used Ownkey for Windows. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.macPermissions": {
+    "message": "After a Voice update, macOS can drop these permissions. Remove the old entry in Privacy & Security and add Rukoo Voice again.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: note in the download card. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.linuxTitle": {
+    "message": "Rukoo Voice records on Windows and on Apple silicon Macs for now.",
+    "description": "First-run setup wizard, Rukoo Voice step, Linux: first line of the notice. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.linuxText": {
+    "message": "Meetings and dictation stay off on this computer. The rest of Rukoo works as usual.",
+    "description": "First-run setup wizard, Rukoo Voice step, Linux: second line of the notice. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.waitTitle": {
+    "message": "Waiting for Rukoo Voice",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card while Voice isn't running. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.waitText": {
+    "message": "Open Rukoo Voice after you install it. This card changes by itself.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the connection card while Voice isn't running. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.checkAgain": {
+    "message": "Check again",
+    "description": "First-run setup wizard, Rukoo Voice step: button on the connection card that asks for Voice's state again. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.connectingTitle": {
+    "message": "Connecting to Rukoo Voice",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card while Rukoo connects. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.connectingText": {
+    "message": "Rukoo found Voice and is connecting.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the connection card while Rukoo connects. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.connectedTitle": {
+    "message": "Rukoo Voice is connected",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card once Voice is connected; the privacy switches follow. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.updateRukooTitle": {
+    "message": "Rukoo needs an update",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card when this Rukoo Voice is newer than Rukoo. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.updateVoiceTitle": {
+    "message": "Rukoo Voice needs an update",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card when this Rukoo Voice is older than Rukoo. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.updateVoice": {
+    "message": "Download the latest Rukoo Voice",
+    "description": "First-run setup wizard, Rukoo Voice step: button on the connection card when Voice is older than Rukoo; opens the download in the browser. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.later": {
+    "message": "Install later",
+    "description": "First-run setup wizard, Rukoo Voice step: quiet footer button that goes on without Voice. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.title": {
+    "message": "You're ready",
+    "description": "First-run setup wizard, Ready step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.lead": {
+    "message": "Here's what you set up. Settings has all of it.",
+    "description": "First-run setup wizard, Ready step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.tabs": {
+    "message": "Tabs",
+    "description": "First-run setup wizard, Ready step: recap row with the tabs the title bar shows. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.noTabs": {
+    "message": "Mail, since Rukoo always shows one tab",
+    "description": "First-run setup wizard, Ready step: value of the Tabs row when no tab was picked (Agent chat alone): Mail stays on. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.email": {
+    "message": "Email",
+    "description": "First-run setup wizard, Ready step: recap row for the email account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.notConnected": {
+    "message": "Not connected yet",
+    "description": "First-run setup wizard, Ready step: value of the Email row when no account was added. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.categoriesRules": {
+    "message": "Inbox categories, rules only",
+    "description": "First-run setup wizard, Ready step: line under the email account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.categoriesJev": {
+    "message": "Inbox categories with Jev",
+    "description": "First-run setup wizard, Ready step: line under the email account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.calendar": {
+    "message": "Calendar",
+    "description": "First-run setup wizard, Ready step: recap row for the calendar. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.caldav": {
+    "message": "CalDAV at {host}",
+    "description": "First-run setup wizard, Ready step: value of the Calendar row with a CalDAV server. {host}: the server's host name. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.bookingOn": {
+    "message": "Booking page: you make it in Settings",
+    "description": "First-run setup wizard, Ready step: line under the calendar when a booking page was picked. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.bookingOff": {
+    "message": "No booking page",
+    "description": "First-run setup wizard, Ready step: line under the calendar without a booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.account": {
+    "message": "Rukoo account",
+    "description": "First-run setup wizard, Ready step: recap row for the Rukoo account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.accountNone": {
+    "message": "Not now: team chat and the booking page stay off",
+    "description": "First-run setup wizard, Ready step: value of the Rukoo account row without an account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.agent": {
+    "message": "Agent",
+    "description": "First-run setup wizard, Ready step: recap row for the agent. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.agentAsk": {
+    "message": "Asks before every action.",
+    "description": "First-run setup wizard, Ready step: line under the agent with the Ask level. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.agentAuto": {
+    "message": "Asks before sending or deleting.",
+    "description": "First-run setup wizard, Ready step: line under the agent with the Auto level. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.agentServer": {
+    "message": "Add its server's address in Settings.",
+    "description": "First-run setup wizard, Ready step: added to the line under Hermes or OpenClaw. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voice": {
+    "message": "Rukoo Voice",
+    "description": "First-run setup wizard, Ready step: recap row for Rukoo Voice. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voiceWaiting": {
+    "message": "Not connected yet",
+    "description": "First-run setup wizard, Ready step: Voice pill while Voice isn't connected. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voiceLater": {
+    "message": "Install later",
+    "description": "First-run setup wizard, Ready step: Voice pill after Install later. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voiceLaterHelp": {
+    "message": "Rukoo connects by itself once Voice runs.",
+    "description": "First-run setup wizard, Ready step: line under Rukoo Voice after Install later. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voiceLinux": {
+    "message": "Not available on Linux yet",
+    "description": "First-run setup wizard, Ready step: Voice pill on Linux. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.open": {
+    "message": "Open Rukoo",
+    "description": "First-run setup wizard, Ready step: the primary button that closes the wizard. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.noAccount": {
+    "message": "Rukoo opens with an email account or team chat. Connect your email, or look around with sample data first.",
+    "description": "First-run setup wizard, Ready step: line over the buttons when no email account was added and team chat can't open the window. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.sample": {
+    "message": "Open with sample data",
+    "description": "First-run setup wizard, Ready step: button that adds the demo account and opens Rukoo, when no email account was added. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.connectEmail": {
+    "message": "Connect email",
+    "description": "First-run setup wizard, Ready step: button that goes back to the Email step, when no email account was added. src/renderer/setup.js"
   },
   "account.errors.invalid": {
     "message": "The server didn't accept the request. Update Rukoo and try again.",
@@ -12229,8 +13009,8 @@
     "description": "Join a workspace dialog: button that opens the workspace the user is already in. src/renderer/chat-dialogs.js"
   },
   "chat.join.badLink": {
-    "message": "This isn't a Rukoo invitation link.",
-    "description": "Join a workspace dialog: error under the field when the text isn't a Rukoo invitation link. src/renderer/chat-dialogs.js"
+    "message": "This isn't a Rukoo invitation link. Copy the whole link, or ask for a new one.",
+    "description": "Join a workspace dialog and the setup page's team chat step: error under the field when the text isn't a Rukoo invitation link, with what to do next. src/renderer/chat-dialogs.js; src/renderer/setup.js"
   },
   "chat.invite.title": {
     "message": "Invite people to {workspace}",

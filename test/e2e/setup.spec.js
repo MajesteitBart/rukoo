@@ -1,5 +1,6 @@
-// The setup form in the real app with a throwaway profile: the app password note for Google and Yahoo, a refused
-// password, and an account added with a calendar server. The mail servers are stand-ins on this PC: the test IMAP
+// The setup form in the real app with a throwaway profile: the provider tiles without OAuth words, the app password
+// note for Google and Yahoo, a refused password said once, your own Google sign-in setup behind Advanced, and an
+// account added with a calendar server. The mail servers are stand-ins on this PC: the test IMAP
 // server in test/fixtures, or a session that accepts any sign-in. The calendar server is the CalDAV test server.
 const { test, expect, _electron: electron } = require('@playwright/test');
 const fs = require('fs');
@@ -43,6 +44,18 @@ test.afterEach(async () => {
 const opened = () => app.evaluate(() => global.__opened);
 const form = () => win.locator('.setup form');
 
+test('the provider tiles use plain names, and none of them talks about OAuth', async () => {
+  await expect(win.locator('.provider')).toHaveText(['Google', 'Microsoft 365', 'Outlook.com', 'Yahoo', 'Exchange', 'Other server']);
+  await expect(win.locator('.setup-inner')).not.toContainText(/OAuth|client/i);
+  await expect(win.locator('[data-s="import-google"]')).toHaveCount(0);
+  // Other names no company: its form is for the mail server, and its note says where the servers can be checked.
+  await win.click('[data-provider="other"]');
+  await expect(win.locator('.login-head h2')).toHaveText('Connect your mail server');
+  await expect(form().locator('.note')).toHaveText('Rukoo fills in the servers from your address. Check them under Manual setup.');
+  await expect(form().locator('[data-s="manual"]')).toHaveText('Manual setup');
+  await expect(form().locator('button[type=submit]')).toHaveClass(/primary/);
+});
+
 test('Gmail and Yahoo say to use an app password before sign-in, and a refused password says so without the server fields', async () => {
   const server = await imapServer({ login: GMAIL_APP_PASSWORD_REQUIRED });
   try {
@@ -56,9 +69,16 @@ test('Gmail and Yahoo say to use an app password before sign-in, and a refused p
     await expect(form().locator('[name=password]')).toHaveAttribute('placeholder', 'App password');
     await callout.locator('[data-s="app-password"]').click();
     expect(await opened()).toEqual(['https://myaccount.google.com/apppasswords']);
-    // Without an OAuth client the form says why it shows no browser sign-in, and offers the import.
-    await expect(win.locator('.setup-foot')).toContainText('Browser sign-in isn\'t available: this copy of Rukoo has no Google OAuth client.');
-    await expect(win.locator('.setup-foot [data-s="import-google"]')).toHaveText('Import Google OAuth client');
+    // Without an OAuth client, your own sign-in setup waits behind Advanced: closed, it is one quiet line.
+    const advanced = win.locator('.setup-advanced');
+    await expect(advanced.locator('summary')).toHaveText('Advanced: use your own Google sign-in setup');
+    await expect(advanced.locator('[data-s="import-google"]')).toBeHidden();
+    await advanced.locator('summary').click();
+    await expect(advanced).toContainText("Google sign-in through your browser isn't set up in this copy of Rukoo, so it asks for an app password.");
+    await expect(advanced.locator('[data-s="import-google"]')).toHaveText('Import sign-in file…');
+    await advanced.locator('[data-s="open-url"]').click();
+    expect((await opened()).at(-1)).toBe('https://help.rukoo.io/mail/google-sign-in/');
+    await advanced.locator('summary').click();
     // Gmail has no CalDAV for app passwords, so its server fields leave the calendar out.
     await expect(form().locator('[name=caldavUrl]')).toHaveCount(0);
 
@@ -76,14 +96,14 @@ test('Gmail and Yahoo say to use an app password before sign-in, and a refused p
     await form().locator('[name=password]').fill('normal-password');
     await form().locator('button[type=submit]').click();
     const error = form().locator('[data-error]');
-    await expect(error).toContainText("Google didn't accept this password. Gmail only works here with an app password", { timeout: 15000 });
-    expect(await error.textContent()).not.toContain('IMAP:');
+    // The note above the field says what to do and links to the page already: the error says it once, in one line.
+    await expect(error).toHaveText('Google turned down this password.', { timeout: 15000 });
     expect(server.logins).toHaveLength(1);
+    await expect(win.locator('.setup [data-s="app-password"]')).toHaveCount(1);
+    await expect(error.locator('[data-s="app-password"]')).toHaveCount(0);
     // A refused password is not a server problem: the server fields stay closed.
     await expect(form().locator('.manual')).toBeHidden();
     await expect(form().locator('[data-s="manual"]')).toBeVisible();
-    await error.locator('[data-s="app-password"]').click();
-    expect(await opened()).toEqual(['https://myaccount.google.com/apppasswords', 'https://myaccount.google.com/apppasswords']);
     expect(await app.evaluate(() => global.__semEngine.accounts.length)).toBe(0);
 
     // Yahoo gets the same note, with its own page.
@@ -91,7 +111,7 @@ test('Gmail and Yahoo say to use an app password before sign-in, and a refused p
     await win.click('[data-provider="yahoo"]');
     await expect(win.locator('.setup-callout')).toContainText('Yahoo Mail only accepts an app password here');
     await expect(form().locator('[name=password]')).toHaveAttribute('placeholder', 'App password');
-    await expect(win.locator('.setup-foot')).toHaveCount(0);
+    await expect(win.locator('.setup-advanced')).toHaveCount(0);
     await win.locator('.setup-callout [data-s="app-password"]').click();
     expect((await opened()).at(-1)).toBe('https://login.yahoo.com/account/security');
 
@@ -171,18 +191,20 @@ test('a Gmail or Yahoo address added under Other gets the app password message a
   }
 });
 
-test('importing a Google OAuth client from the Gmail form goes on to browser sign-in', async () => {
+test('importing your own Google sign-in setup from Advanced on the Gmail form goes on to browser sign-in', async () => {
   const client = path.join(dataDir, 'client.json');
   fs.writeFileSync(client, JSON.stringify({ installed: { client_id: 'test-client.apps.googleusercontent.com', client_secret: 'test-secret' } }));
   await app.evaluate(({ dialog }, file) => {
     dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [file] });
   }, client);
   await win.click('[data-provider="google"]');
-  await win.click('.setup-foot [data-s="import-google"]');
+  await win.click('.setup-advanced summary');
+  await win.click('.setup-advanced [data-s="import-google"]');
   await expect(win.locator('#toast')).toHaveText('Google sign-in is ready');
   await expect(win.locator('.login-head h2')).toHaveText('Sign in to Google');
   await expect(win.locator('[data-s="google"]')).toHaveText('Sign in with Google');
-  await expect(win.locator('.setup-foot')).toHaveCount(0);
+  await expect(win.locator('[data-s="google"]')).toHaveClass(/primary/);
+  await expect(win.locator('.setup-advanced')).toHaveCount(0);
 });
 
 test('an account added with a calendar server shows its calendar without a visit to Server settings', async () => {

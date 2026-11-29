@@ -2,8 +2,9 @@
 
 const { t } = require('../i18n');
 
-// Server presets for the provider tiles on the "E-mail instellen" screen. appPasswordUrl: the page where the user
-// creates an app password, for providers whose mail servers turn down the account's normal password.
+// Server presets for the provider tiles of the setup page and the setup wizard's Email step (setup.js). label: the
+// tile's name, a product name in every language except Other server's. appPasswordUrl: the page where the user creates
+// an app password, for providers whose mail servers turn down the account's normal password.
 const PROVIDERS = {
   google: {
     label: 'Google',
@@ -20,7 +21,7 @@ const PROVIDERS = {
     get note() { return t('setup.providers.yahoo.note'); }
   },
   outlook: {
-    label: 'Outlook',
+    label: 'Outlook.com',
     imap: { host: 'outlook.office365.com', port: 993, secure: true },
     smtp: { host: 'smtp-mail.outlook.com', port: 587, secure: false },
     get note() { return t('setup.providers.outlook.note'); }
@@ -33,7 +34,7 @@ const PROVIDERS = {
     get note() { return t('setup.providers.exchange.note'); }
   },
   office365: {
-    label: 'Office365',
+    label: 'Microsoft 365',
     imap: { host: 'outlook.office365.com', port: 993, secure: true },
     smtp: { host: 'smtp.office365.com', port: 587, secure: false },
     get note() { return t('setup.providers.office365.note'); }
@@ -46,7 +47,7 @@ const PROVIDERS = {
   }
 };
 
-// Domains that map to a known provider, so "Overige" still gets correct servers.
+// Domains that map to a known provider, so Other server still gets correct servers.
 const DOMAIN_HINTS = {
   'gmail.com': 'google',
   'googlemail.com': 'google',

@@ -8,7 +8,7 @@ Rukoo reads and sends mail over IMAP and SMTP. Gmail and Google Workspace sign i
 
 "Sign in with Google" works for Gmail and Google Workspace. You sign in in your browser (OAuth 2.0 with PKCE), after which IMAP and SMTP use XOAUTH2. You don't need an app password.
 
-Yahoo, Outlook, Exchange, Office365 and any other provider connect over IMAP, with preset servers per provider or manual IMAP and SMTP settings. Yahoo, and Gmail without Google sign-in, only accept an app password. Their setup form says so above the password field and links to the page where you create one.
+Yahoo, Outlook.com, Exchange, Microsoft 365 and any other provider connect over IMAP, with preset servers per provider or manual IMAP and SMTP settings. Yahoo, and Gmail without Google sign-in, only accept an app password. Their setup form says so above the password field and links to the page where you create one.
 
 Microsoft has switched off password sign-in for most Outlook.com and many Microsoft 365 mailboxes. Those need OAuth, which Rukoo doesn't implement yet. Exchange works when the server offers IMAP and SMTP; Exchange ActiveSync isn't supported.
 
@@ -19,7 +19,7 @@ The account switcher at the top of the sidebar lists each account by its display
 Google sign-in needs an OAuth client of type "Desktop app" from Google Cloud. The client isn't in this repository, so released builds don't have one either. Rukoo looks for it in this order:
 
 - the `SEM_GOOGLE_CLIENT_ID` and `SEM_GOOGLE_CLIENT_SECRET` environment variables;
-- `%APPDATA%\Rukoo Mail\google-oauth.json`, as `{"client_id": ..., "client_secret": ...}` or Google's own download format. "Import Google OAuth client" on the setup screen writes this file for you.
+- `%APPDATA%\Rukoo Mail\google-oauth.json`, as `{"client_id": ..., "client_secret": ...}` or Google's own download format. Import sign-in file…, under Advanced on the Google password form of the setup page, writes this file for you.
 
 While the client's consent screen is unverified, Google shows a warning before you can continue. A Workspace admin may also have to trust the app for the `https://mail.google.com/` scope. The calendar needs two more scopes and the Google Calendar API; see [Google calendars](calendar.md#google-calendars).
 

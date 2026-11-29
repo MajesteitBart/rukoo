@@ -1655,6 +1655,11 @@ const api = {
     engine.updateSettings({ whatsNewSeen: WHATS_NEW }, { quiet: true });
     return true;
   },
+  // The first-run page is the setup wizard (setup.js). Hidden test windows keep the plain provider grid unless they ask
+  // for the wizard (SEM_ONBOARDING=1), as the specs that start from the demo account do; SEM_ONBOARDING=0 turns it off.
+  setupWizardState: () => ({
+    show: process.env.SEM_ONBOARDING !== '0' && (!process.env.SEM_HIDDEN || process.env.SEM_ONBOARDING === '1')
+  }),
   // Which app opens mailto: links now, for Settings. available: false where Rukoo can't offer itself.
   mailtoStatus: async () => {
     if (process.platform === 'darwin') return new MacMailClient(app, Boolean(process.env.SEM_DATA_DIR)).status();

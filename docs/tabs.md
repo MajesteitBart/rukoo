@@ -31,5 +31,6 @@ Turning a tab off isn't disconnecting. Accounts, cached mail and events, meeting
 - A switch saves the tabs as they show. If the setting turns off a tab that shows anyway, because it is the one that stays, the next switch you use saves that tab as on, so the other switches stay free.
 - Chat can be turned off, but turning it on doesn't make it appear: it shows only while the server has team chat. If you turned everything off except Chat and Chat goes away, for example after you sign out, Mail shows until Chat is back.
 - Someone who uses team chat without a mail account sees the setup page when they pick Mail, Calendar or Meet. That page also offers "Use Chat only, without email", which turns those three off. Settings then opens on General instead of on mail accounts.
+- The [setup wizard](setup.md)'s What you'll use step writes this setting for a new profile: the tabs left out there are off.
 - When the setup page is the first page Rukoo shows, for a profile with a Rukoo account or with tabs turned off, it has a Settings button, so Tabs stays within reach.
 - The browser app at rukoo.io has Chat only and doesn't use this setting. Rukoo for Android doesn't have it yet.
