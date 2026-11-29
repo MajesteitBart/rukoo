@@ -117,6 +117,9 @@ class AgentTextTest {
     @Test
     fun toolLabelsAndActions() {
         assertEquals(Txt.Res(R.string.agentui_tools_running_search_mail), AgentText.tool(ToolLabel.Rukoo("search_mail", true)))
+        assertEquals(Txt.Res(R.string.agentui_tools_get_context), AgentText.tool(ToolLabel.Rukoo("get_context", false)))
+        assertEquals(Txt.Res(R.string.agentui_tools_get_context_view), AgentText.tool(ToolLabel.Rukoo("get_context_view", false)))
+        assertEquals(Txt.Res(R.string.agentui_tools_running_get_context_view), AgentText.tool(ToolLabel.Rukoo("get_context_view", true)))
         assertEquals(Txt.Res(R.string.agentui_tools_generic_web_search), AgentText.tool(ToolLabel.Generic("webSearch", false)))
         assertEquals(Txt.Raw("strap: search"), AgentText.tool(ToolLabel.Literal("strap: search")))
         assertEquals(Txt.Res(R.string.agentui_tools_running_unknown), AgentText.tool(ToolLabel.Unknown(true)))

@@ -857,6 +857,7 @@ export function queuedBubble({ text = '', attachments = [], skills = [], status 
   return h('div', { class: `bui-ubwrap bui-queued bui-queued--${tone}` }, chips, bubble, line);
 }
 
+// item.icon: an icon in place of the tone's mark, such as the paperclip on the line New chat leaves about attachments.
 export function noticeLine(item = {}, { labels = {}, onUndo } = {}) {
   const ico = h('span', { class: 'bui-notice__ico' });
   const text = h('span', { class: 'bui-notice__text' });
@@ -870,8 +871,8 @@ export function noticeLine(item = {}, { labels = {}, onUndo } = {}) {
   function update(next = {}) {
     current = { ...current, ...next };
     const tone = current.tone || 'info';
-    el.className = `bui-notice bui-notice--${tone}`;
-    ico.replaceChildren(tone === 'success' ? icon('check', 9, 3.5) : tone === 'error' ? icon('x', 9, 3.5) : icon('minus', 9, 3));
+    el.className = `bui-notice bui-notice--${tone}` + (current.icon ? ' bui-notice--icon' : '');
+    ico.replaceChildren(current.icon ? icon(current.icon, 13, 1.9) : tone === 'success' ? icon('check', 9, 3.5) : tone === 'error' ? icon('x', 9, 3.5) : icon('minus', 9, 3));
     text.textContent = current.text || '';
     undo.hidden = !current.undo || !onUndo;
   }
@@ -1262,6 +1263,8 @@ export function offerRow({ label, sub, monogram: mono, title, onClick } = {}) {
 // ---------- glide menu ----------
 
 let openMenu = null;
+// Ids for menu headings, which their rows point at (glideMenu fill).
+let headingIds = 0;
 
 // The agents' connection states, and a chat's: 'unread' (an answer you have not seen), 'waiting' (for your approval),
 // 'error', and 'none' (an empty slot that keeps the rows aligned).
@@ -1292,6 +1295,8 @@ function menuRow(it, pick) {
     it.status ? (two ? h('span', { class: 'bui-menu__mark' }, statusDot(it.status)) : statusDot(it.status)) : null,
     two ? h('span', { class: 'bui-menu__text' }, h('span', { class: 'bui-menu__top' }, label, tag), h('span', { class: 'bui-menu__sub', text: it.sub })) : label,
     two ? null : tag,
+    // What a status dot says, for a screen reader only: the dot itself is hidden from it.
+    it.statusLabel ? h('span', { class: 'bui-sr', text: it.statusLabel }) : null,
     h('span', { class: 'bui-menu__check' }, icon('check', 13, 2.5))
   );
   row.disabled = Boolean(it.disabled);
@@ -1310,20 +1315,26 @@ export function glideMenu({ items = [], anchor, onPick, align = 'left', width } 
     close();
     if (onPick) onPick(it.id, it);
   };
+  // A heading names the rows under it, up to the next separator: each row's description, so a screen reader that moves
+  // from option to option still hears which email or provider a row belongs to.
   function fill(next) {
     rows = [];
     list.replaceChildren(hl);
+    let heading = null;
     for (const it of next) {
       if (!it) continue;
       if (it.separator) {
         list.append(h('div', { class: 'bui-menu__sep', role: 'separator' }));
+        heading = null;
         continue;
       }
       if (it.heading) {
-        list.append(h('div', { class: 'bui-menu__heading', text: it.heading }));
+        heading = `bui-menu-h${++headingIds}`;
+        list.append(h('div', { class: 'bui-menu__heading', id: heading, text: it.heading }));
         continue;
       }
       const row = menuRow(it, pick);
+      if (heading) row.setAttribute('aria-describedby', heading);
       rows.push(row);
       list.append(row);
     }

@@ -874,28 +874,150 @@ body.no-accounts .titlebar-actions,
 body:has(.page) .titlebar-actions {
   display: none;
 }
-/* With the chat panel closed, a dot on its button: an answer you have not seen (blue), or an agent waiting for your
- * approval (orange). Open, the bell in the panel's header counts them. */
-.titlebar-actions [data-agent-toggle] {
-  position: relative;
+/* The agent chip (app.js renderAgentChip): a second track, the twin of the mode tabs', that holds the agent the chat
+ * panel shows, as its monogram and name. Its news reads as the tabs' does: an accent dot for an answer you have not
+ * seen, an orange count of the chats that wait for your approval. Open, the chip takes the panel's surface, while the
+ * chosen mode tab stays the only ink fill in the bar. While Rukoo Voice records, the meeting's clock is a segment of
+ * the same track, before a hairline. The track's 10px corners hold 8px segments at a 2px inset. */
+.agent-track {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--border) 70%, transparent);
 }
-.titlebar-actions [data-agent-toggle].has-news:not(.on)::after {
-  content: '';
-  position: absolute;
-  top: 4px;
-  right: 4px;
-  width: 7px;
-  height: 7px;
+.agent-chip {
+  position: relative;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 10px 0 5px;
+  border-radius: var(--radius);
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text-2);
+  white-space: nowrap;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    color 120ms ease,
+    box-shadow 160ms ease;
+}
+.agent-chip:hover {
+  color: var(--text);
+}
+.agent-chip.on {
+  background: var(--panel);
+  color: var(--text);
+  box-shadow: var(--shadow-sm);
+}
+/* Until the panel has said which agent it shows: the chip keeps its place, without a name. */
+.agent-chip:not(.is-ready) .agent-av {
+  visibility: hidden;
+}
+.agent-av {
+  position: relative;
+  width: 20px;
+  height: 20px;
+  display: grid;
+  place-items: center;
+  flex: none;
+}
+/* The agent's own colour, as its monogram has in the panel (the list's avatar scheme). */
+.agent-mono {
+  width: 18px;
+  height: 18px;
   border-radius: 50%;
-  background: var(--accent);
-  box-shadow: 0 0 0 2px var(--bg);
+  display: grid;
+  place-items: center;
+  font-size: 9.5px;
+  font-weight: 650;
+  line-height: 1;
+  background: hsl(var(--h, 220) 38% 27%);
+  color: hsl(var(--h, 220) 70% 84%);
+}
+:root.light .agent-mono {
+  background: hsl(var(--h, 220) 60% 93%);
+  color: hsl(var(--h, 220) 45% 32%);
+}
+/* Agent names vary: up to about 14 characters, then an ellipsis. The tooltip has the whole name. */
+.agent-name {
+  max-width: 14ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.agent-time {
+  margin-left: -2px;
+  font-size: 11.5px;
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.agent-chip .mode-badge,
+.agent-chip .mode-dot {
+  margin-left: -2px;
   animation: pop 140ms cubic-bezier(0.2, 0.8, 0.2, 1) both;
 }
-.titlebar-actions [data-agent-toggle][data-news='waiting']::after {
-  background: var(--warn);
+/* Working: a 1.6px arc turns around the monogram, in the orange that means busy. */
+.agent-ring {
+  position: absolute;
+  inset: -1px;
+  border-radius: 50%;
+  border: 1.6px solid transparent;
+}
+.agent-chip.is-working .agent-ring {
+  border-top-color: var(--warn);
+  border-right-color: color-mix(in srgb, var(--warn) 40%, transparent);
+  animation: spin 900ms linear infinite;
+}
+/* The recording clock as a segment of the track: no pill of its own. */
+.agent-track .rec-indicator {
+  height: 28px;
+  margin: 0;
+  border-radius: var(--radius);
+  background: transparent;
+}
+.agent-track .rec-indicator:hover {
+  background: color-mix(in srgb, var(--panel) 60%, transparent);
+}
+.agent-track .rec-dot {
+  width: 7px;
+  height: 7px;
+  box-shadow: none;
+}
+.agent-sep {
+  width: 1px;
+  height: 14px;
+  flex: none;
+  background: var(--border-strong);
+}
+.rec-indicator[hidden] + .agent-sep,
+body.hides-meeting .agent-sep {
+  display: none;
+}
+/* A narrow window: the chip folds to its monogram as the tabs fold to icons, and its dot or count moves to the
+ * corner by the tabs' own rule (.mode-badge and .mode-dot above). The ring and the tooltip still say it works. */
+@media (max-width: 939px) {
+  .agent-chip {
+    width: 28px;
+    padding: 0;
+    justify-content: center;
+  }
+  .agent-name,
+  .agent-time {
+    display: none;
+  }
 }
 @media (prefers-reduced-motion: reduce) {
-  .titlebar-actions [data-agent-toggle].has-news::after {
+  .agent-chip,
+  .agent-chip .mode-badge,
+  .agent-chip .mode-dot {
+    transition: none;
+    animation: none;
+  }
+  /* The arc stands still: it still says the agent works. */
+  .agent-chip.is-working .agent-ring {
     animation: none;
   }
 }
@@ -4990,6 +5112,10 @@ body.compose-window {
 .agentpane .ap-foot {
   flex: none;
   padding: 0 10px 10px;
+}
+/* What New chat left out of the message, with Put back, right above the input it would go back into. */
+.agentpane .ap-leftout {
+  padding: 0 4px 8px;
 }
 /* In the input while the agent cannot take a message: why, and the way to Settings. */
 /* A long custom agent name (up to 40 characters) wraps the sentence and ends the link in an ellipsis, inside the input. */

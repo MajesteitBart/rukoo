@@ -350,6 +350,7 @@ object AgentText {
 
     private val RUKOO_DONE = mapOf(
         "get_context" to R.string.agentui_tools_get_context,
+        "get_context_view" to R.string.agentui_tools_get_context_view,
         "read_message" to R.string.agentui_tools_read_message,
         "search_mail" to R.string.agentui_tools_search_mail,
         "write_draft" to R.string.agentui_tools_write_draft,
@@ -376,6 +377,7 @@ object AgentText {
 
     private val RUKOO_RUNNING = mapOf(
         "get_context" to R.string.agentui_tools_running_get_context,
+        "get_context_view" to R.string.agentui_tools_running_get_context_view,
         "read_message" to R.string.agentui_tools_running_read_message,
         "search_mail" to R.string.agentui_tools_running_search_mail,
         "write_draft" to R.string.agentui_tools_running_write_draft,

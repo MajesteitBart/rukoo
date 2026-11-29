@@ -1,4 +1,4 @@
-import { t, setLanguage, localize, shortcutLabel, getLocale } from './i18n.js';
+import { t, tShortcut, setLanguage, localize, shortcutLabel, getLocale } from './i18n.js';
 import { visibleModes, modeFor, withMode } from './modes.js';
 import { modeShownNow } from './mode-check.js';
 import { icons } from './icons.js';
@@ -806,9 +806,12 @@ function renderShell() {
       <div class="agent-divider" role="separator" aria-orientation="vertical" data-i18n-aria-label="agent.panel.width" aria-label="${esc(t('agent.panel.width'))}" tabindex="0"></div>
       <aside class="agentpane bui" data-i18n-aria-label="agent.panel.label" aria-label="${esc(t('agent.panel.label'))}"></aside>
     </div>`;
-    // While Rukoo Voice records a meeting, its clock sits before the chat button, in every mode (meeting.js).
-    $('.titlebar-actions').innerHTML = `${meeting.indicatorHtml()}<button class="icon-btn sm" data-agent-toggle data-i18n-title="agent.panel.toggle" title="${esc(t('agent.panel.toggle'))}" aria-pressed="false">${icons.sparkle}</button>`;
+    // The agent chip opens the chat panel: the agent's monogram and name in a track like the mode tabs', with its state
+    // (renderAgentChip). While Rukoo Voice records a meeting, its clock is a segment of the same track, before the chip,
+    // in every mode (meeting.js).
+    $('.titlebar-actions').innerHTML = `<div class="agent-track">${meeting.indicatorHtml()}<span class="agent-sep" aria-hidden="true"></span><button type="button" class="agent-chip" data-agent-toggle aria-pressed="false"><span class="agent-av" aria-hidden="true"><span class="agent-mono"></span><span class="agent-ring"></span></span><span class="agent-name"></span><span class="agent-time" aria-hidden="true" hidden></span><span class="agent-news" aria-hidden="true"></span></button></div>`;
     $('.titlebar-actions [data-agent-toggle]').addEventListener('click', () => toggleAgent());
+    renderAgentChip();
     $('.titlebar-actions [data-meeting-indicator]').addEventListener('click', (e) => openMeeting(e.currentTarget.dataset.meetingIndicator));
     meeting.renderIndicator();
     bindModeTabs();
@@ -849,6 +852,8 @@ function renderShell() {
     b.classList.toggle('on', Boolean(prefs.agentOpen));
     b.setAttribute('aria-pressed', String(Boolean(prefs.agentOpen)));
   }
+  // News shows on the chip only while the panel is closed.
+  renderAgentChip();
   // Chat with a Rukoo account alone keeps the mode tabs, which lead to adding mail, and leaves out the mail search.
   document.body.classList.toggle('no-accounts', !S.data?.accounts.length && !chatOnly());
   document.body.classList.toggle('chat-only', chatOnly());
@@ -883,14 +888,84 @@ function setAgentOpen(open, { focus = false } = {}) {
   }
 }
 
-// The chat panel's news (agent/panel.js renderNews): 'unread' when an answer came in a chat you have not seen, 'waiting'
-// when an agent waits for your approval, null for none. The title bar button shows a dot while the panel is closed.
-function setAgentNews(tone) {
-  for (const b of $$('[data-agent-toggle]')) {
-    b.classList.toggle('has-news', Boolean(tone));
-    if (tone) b.dataset.news = tone;
-    else delete b.dataset.news;
+// The title bar's agent chip, as the chat panel reports it (agent/panel.js renderHead, renderNews, renderBusy).
+// agent: the agent the panel shows ({id, name}), null until the panel has loaded. news: 'unread' when an answer came in
+// a chat you have not seen, 'waiting' when chats wait for your approval (waiting: how many), null for none; newsName:
+// the agent of the newest. busy: {since, name} while an agent works on an answer.
+const agentChip = { agent: null, news: null, waiting: 0, newsName: '', busy: null };
+let agentClock = null;
+
+function setAgentPresence(agent) {
+  agentChip.agent = agent && agent.id ? { id: String(agent.id), name: String(agent.name || '') } : null;
+  renderAgentChip();
+}
+
+function setAgentNews(tone, { count = 0, name = '' } = {}) {
+  agentChip.news = tone === 'unread' || tone === 'waiting' ? tone : null;
+  agentChip.waiting = Math.max(0, Number(count) || 0);
+  agentChip.newsName = String(name || '');
+  renderAgentChip();
+}
+
+function setAgentBusy(busy) {
+  agentChip.busy = busy && Number(busy.since) ? { since: Number(busy.since), name: String(busy.name || '') } : null;
+  renderAgentChip();
+}
+
+// Whole seconds while it works, as the panel's thinking line counts them ("12s").
+const busyTime = (since) => `${Math.max(0, Math.floor((Date.now() - since) / 1000))}s`;
+
+// Closed: the agent's name with an accent dot for an answer you have not seen, or an orange count of the chats that
+// wait for you, as the mode tabs show news. Open: the chip takes the panel's surface and the bell in the panel counts
+// the news instead. Working, open or closed: a ring spins around the monogram, with the seconds after the name.
+function renderAgentChip() {
+  const b = $('.titlebar-actions [data-agent-toggle]');
+  if (!b) return;
+  const agent = agentChip.agent;
+  const name = agent ? agent.name : '';
+  b.classList.toggle('is-ready', Boolean(agent));
+  const av = b.querySelector('.agent-av');
+  av.style.setProperty('--h', String(hue(agent ? agent.id : '')));
+  b.querySelector('.agent-mono').textContent = ([...name][0] || '').toUpperCase();
+  b.querySelector('.agent-name').textContent = name;
+  const news = prefs.agentOpen ? null : agentChip.news;
+  b.classList.toggle('has-news', Boolean(news));
+  if (news) b.dataset.news = news;
+  else delete b.dataset.news;
+  const mark = b.querySelector('.agent-news');
+  const count = agentChip.waiting > 99 ? '99+' : String(agentChip.waiting || 1);
+  mark.className = news === 'waiting' ? 'agent-news mode-badge' : news === 'unread' ? 'agent-news mode-dot' : 'agent-news';
+  mark.textContent = news === 'waiting' ? count : '';
+  const busy = agentChip.busy;
+  b.classList.toggle('is-working', Boolean(busy));
+  const time = b.querySelector('.agent-time');
+  time.hidden = !busy;
+  time.textContent = busy ? busyTime(busy.since) : '';
+  // The seconds tick without a redraw, so the ring keeps turning and the label stays as it is for a screen reader.
+  if (busy && !agentClock) {
+    agentClock = setInterval(() => {
+      const el = agentChip.busy && $('.titlebar-actions [data-agent-toggle] .agent-time');
+      if (el) el.textContent = busyTime(agentChip.busy.since);
+    }, 1000);
+  } else if (!busy && agentClock) {
+    clearInterval(agentClock);
+    agentClock = null;
   }
+  // What a click does and what goes on: news first, as it waits for you, then the work.
+  const who = agentChip.newsName || name;
+  const label = !agent
+    ? t('agent.panel.label')
+    : news === 'waiting'
+      ? agentChip.waiting > 1
+        ? tShortcut('agent.panel.toggleWaitingMany', { count: agentChip.waiting })
+        : tShortcut('agent.panel.toggleWaiting', { name: who })
+      : news === 'unread'
+        ? tShortcut('agent.panel.toggleUnread', { name: who })
+        : busy
+          ? tShortcut('agent.panel.toggleWorking', { name: busy.name || name })
+          : tShortcut('agent.panel.toggle', { name });
+  b.title = label;
+  b.setAttribute('aria-label', label);
 }
 
 function toggleAgent() {
@@ -4294,7 +4369,9 @@ export const ctx = {
   closeAgent: () => setAgentOpen(false),
   agentOpen: () => Boolean(prefs.agentOpen),
   agentOverlay: () => Boolean(prefs.agentOpen) && OVERLAY_QUERY.matches,
-  agentNews: (tone) => setAgentNews(tone),
+  agentNews: (tone, more) => setAgentNews(tone, more),
+  agentPresence: (agent) => setAgentPresence(agent),
+  agentBusy: (busy) => setAgentBusy(busy),
   // For settings that change how mail is drawn: the open mail and the editor's quote.
   redrawMail: () => {
     if (S.message) renderReader();

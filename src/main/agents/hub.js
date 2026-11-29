@@ -572,6 +572,12 @@ class AgentHub extends EventEmitter {
       c.files = Array.isArray(c.files) ? c.files.filter((f) => isObj(f) && typeof f.id === 'string' && typeof f.file === 'string') : [];
       // Saved before chats could be about a meeting: none.
       c.meeting = meetingRef(c.meeting);
+      // Saved before Rukoo kept the first request: the oldest message the chat still has, before a new one comes.
+      if (typeof c.request !== 'string' || !c.request) {
+        const first = c.items.find((i) => i.type === 'user');
+        if (first) c.request = clip(userLine(first), 140);
+        else delete c.request;
+      }
       // Messages that waited when Rukoo quit wait again, until the user sends one: the turn they waited for is gone.
       c.queue = cleanQueue(c.queue);
       // A turn cannot survive a restart: close whatever was still open.
@@ -743,7 +749,13 @@ class AgentHub extends EventEmitter {
       .map(({ c, lastAt }) => {
         const last = [...c.items].reverse().find((i) => (i.type === 'assistant' && !i.interim) || i.type === 'user');
         // A message with only attachments reads as their names.
-        const text = last ? last.text || [...(last.files || []).map((f) => f.name), ...(last.emails || []).map((e) => e.subject)].join(', ') : '';
+        const text = userLine(last);
+        // The list names a chat by what the user first asked (a quick action by its label), with the agent's last answer
+        // under it (agent/panel.js chatItems). A chat saved before Rukoo kept the request goes by its first message.
+        const request = c.request || userLine(c.items.find((i) => i.type === 'user'));
+        const answer = [...c.items].reverse().find((i) => i.type === 'assistant' && !i.interim);
+        // When the turn that runs now started, for the seconds on the title bar's agent chip.
+        const turn = c.status === 'running' ? this.turns.get(c.id) : null;
         return {
           id: c.id,
           agent: c.agent,
@@ -758,7 +770,13 @@ class AgentHub extends EventEmitter {
           unread: c.unread || null,
           // An approval card in it waits for the user.
           waiting: c.items.some((i) => i.type === 'approval' && i.status === 'pending'),
-          preview: clip(String(text || '').replace(/\s+/g, ' ').trim(), 140)
+          preview: clip(String(text || '').replace(/\s+/g, ' ').trim(), 140),
+          request: clip(String(request || '').replace(/\s+/g, ' ').trim(), 140),
+          // The email's identity as findFor() matches it: its Message-ID within its account, so the list groups a chat's
+          // copies in two accounts apart and the same email's chats together.
+          emailKey: c.message ? `${c.message.accountId || tools.accountOfId(c.message.id) || ''}|${normId(c.message.messageId) || c.message.id}` : null,
+          answer: answer ? clip(String(answer.text || '').replace(/\s+/g, ' ').trim(), 140) : '',
+          runningSince: turn && Number(turn.startedAt) ? Number(turn.startedAt) : null
         };
       });
   }
@@ -1393,7 +1411,11 @@ class AgentHub extends EventEmitter {
     this.addFiles(c, kept);
     // A chat is named after its first message, or after what it brought when it has no text.
     const naming = !c.title;
-    if (naming) c.title = clip((line.trim() ? line : [...kept.map((f) => f.name), ...mails.map((m) => m.subject)].join(', ')).replace(/\s+/g, ' ').trim(), 80);
+    const said = (line.trim() ? line : [...kept.map((f) => f.name), ...mails.map((m) => m.subject)].join(', ')).replace(/\s+/g, ' ').trim();
+    if (naming) c.title = clip(said, 80);
+    // What the user asked first names the chat in the panel's list (list()). Kept apart from the items, which lose their
+    // oldest past MAX_ITEMS.
+    if (!c.request) c.request = clip(said, 140);
     const userItem = this.addItem(c, {
       type: 'user',
       text: line,
@@ -1409,6 +1431,8 @@ class AgentHub extends EventEmitter {
       cid: c.id,
       // Where this turn starts in the transcript; a recap covers what came before it.
       userItem: userItem.id,
+      // When it started, for the seconds on the title bar's agent chip (list()), also once its message is trimmed.
+      startedAt: Number(userItem.at) || Date.now(),
       controller: new AbortController(),
       items: new Set(),
       tools: new Map(),
@@ -3105,6 +3129,11 @@ function oneLine(v) {
 
 // When the chat's last message came (MESSAGE_TYPES); a chat without one counts from when it was made. Items are kept in
 // the order they came, so the last message is the newest.
+// A message as one line of text; one with only attachments reads as their names.
+function userLine(item) {
+  return item ? item.text || [...(item.files || []).map((f) => f.name), ...(item.emails || []).map((e) => e.subject)].join(', ') : '';
+}
+
 function lastMessageAt(c) {
   for (let i = c.items.length - 1; i >= 0; i--) {
     const item = c.items[i];

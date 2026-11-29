@@ -193,7 +193,10 @@ a.append(
   bui.noticeLine({ text: 'Archived 3 emails', tone: 'success', undo: { kind: 'move', ids: [] } }, { labels: { undo: 'Undo' }, onUndo: noop }).el,
   // Full permission: a proposal went ahead without a card.
   bui.noticeLine({ text: 'Allowed without asking: Add 2 tasks to Todoist', tone: 'info', code: 'auto-approved' }, { labels: { undo: 'Undo' } }).el,
-  bui.noticeLine({ text: 'Could not reach Clark.', tone: 'error', code: 'offline' }, { labels: { undo: 'Undo' } }).el
+  bui.noticeLine({ text: 'Could not reach Clark.', tone: 'error', code: 'offline' }, { labels: { undo: 'Undo' } }).el,
+  // New chat left the attachments of the message being written out: a line of its own icon above the input, with
+  // Put back.
+  bui.noticeLine({ text: 'New chat left out 2 files you added.', tone: 'info', icon: 'clip', undo: true }, { labels: { undo: 'Put back' }, onUndo: noop }).el
 );
 
 // ---------- column 2: cards ----------
@@ -319,6 +322,18 @@ b.append(
       actions: [
         { id: 'reply', label: 'Draft a reply', kind: 'primary' },
         { id: 'brief', label: 'Brief me', kind: 'default' }
+      ]
+    },
+    noop
+  ).el,
+  // An agent that isn't set up: Set up sits on the card. No eyebrow, as the panel's header already names the agent.
+  bui.recommendationCard(
+    {
+      title: 'Set up Hermes to start',
+      body: 'Rukoo needs a few details before it can reach Hermes.',
+      actions: [
+        { id: 'chat:claude', label: 'Chat with Claude' },
+        { id: 'setup', label: 'Set up Hermes', kind: 'primary' }
       ]
     },
     noop
@@ -704,6 +719,12 @@ async function check() {
   scratch.append(nl.el);
   nl.el.querySelector('.bui-notice__undo').click();
   ok(undone, 'noticeLine undo calls back');
+  let putBack = false;
+  const lo = bui.noticeLine({ text: 'New chat left out 1 file you added.', tone: 'info', icon: 'clip', undo: true }, { labels: { undo: 'Put back' }, onUndo: () => (putBack = true) });
+  scratch.append(lo.el);
+  ok(lo.el.classList.contains('bui-notice--icon') && lo.el.querySelector('.bui-notice__ico [data-icon="clip"]'), 'noticeLine shows its own icon in place of the tone mark');
+  lo.el.querySelector('.bui-notice__undo').click();
+  ok(putBack && lo.el.querySelector('.bui-notice__undo').textContent === 'Put back', 'its Put back calls back');
   ok(bui.userBubble({ text: 'T', action: 'approved', labels: { approved: 'You approved' } }).classList.contains('bui-sys'), 'userBubble approved renders a system line');
   ok(bui.userBubble({ text: '<i>x</i>' }).textContent === '<i>x</i>', 'userBubble escapes text');
   const picked = [];
@@ -827,13 +848,16 @@ async function check() {
   document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
   ok(!document.querySelector('.bui-menu'), 'outside pointerdown closes the picker');
 
-  // The chat list under the bell: two-line rows with a status mark and the time on the first line. update() redraws
-  // an open menu, and the row with the focus keeps it.
+  // The chat list under the bell: a heading per email, two-line rows named by what was asked, with a status mark and the
+  // time on the first line. update() redraws an open menu, and the row with the focus keeps it.
   const bell = document.createElement('button');
   document.body.append(bell);
   const chats = (doing) => [
-    { id: 'a', label: 'Call on Thursday', tag: '10:42', sub: `Claude · ${doing}`, status: doing === 'Working…' ? 'running' : 'unread' },
-    { id: 'b', label: 'Your parcel is on its way', tag: '10:40', sub: 'Hermes · Waiting for you', status: 'waiting' }
+    { heading: 'From "Call on Thursday"' },
+    { id: 'a', label: 'Draft a reply', tag: '10:42', sub: `Claude · ${doing}`, status: doing === 'Working…' ? 'running' : 'unread', statusLabel: doing === 'Working…' ? '' : 'Reply ready' },
+    { separator: true },
+    { heading: 'From "Your parcel is on its way"' },
+    { id: 'b', label: 'When does it arrive?', tag: '10:40', sub: 'Hermes · Waiting for you', status: 'waiting' }
   ];
   const pickedChats = [];
   const chatList = bui.glideMenu({ items: chats('Working…'), anchor: bell, onPick: (id) => pickedChats.push(id) });
@@ -846,10 +870,17 @@ async function check() {
     'a two-line row has its mark, the time on its first line and its second line'
   );
   ok(chatRow('b').querySelector('.bui-dot--busy'), 'a chat waiting for approval has an orange dot');
+  ok(
+    [...chatList.el.querySelectorAll('.bui-menu__heading')].map((el) => el.textContent).join('|') === 'From "Call on Thursday"|From "Your parcel is on its way"',
+    'each email heads its own group of chats'
+  );
+  const describedBy = (id) => document.getElementById(chatRow(id).getAttribute('aria-describedby') || '')?.textContent;
+  ok(describedBy('a') === 'From "Call on Thursday"' && describedBy('b') === 'From "Your parcel is on its way"', 'each row is described by the heading of its group');
   key(document.activeElement, 'ArrowDown');
-  ok(document.activeElement === chatRow('b'), 'ArrowDown moves to the second chat');
+  ok(document.activeElement === chatRow('b'), 'ArrowDown moves to the second chat, past the heading');
   chatList.update(chats('Reply ready'));
   ok(chatRow('a').querySelector('.bui-dot--unread') && chatRow('a').querySelector('.bui-menu__sub').textContent === 'Claude · Reply ready', 'update() redraws the rows of the open menu');
+  ok(chatRow('a').querySelector('.bui-sr')?.textContent === 'Reply ready' && !chatRow('b').querySelector('.bui-sr'), 'an unread row tells a screen reader what its dot means');
   ok(document.activeElement === chatRow('b'), 'the row with the focus keeps it after update()');
   chatRow('a').click();
   ok(pickedChats[0] === 'a' && !document.querySelector('.bui-menu'), 'picking a chat reports its id and closes the list');

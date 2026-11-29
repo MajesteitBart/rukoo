@@ -136,7 +136,7 @@ test('the chat drafts a reply into the composer, marks it and can undo it', asyn
   await chip('Draft a reply').click();
   await expect(transcript().locator('.bui-ub')).toHaveText('Draft a reply');
   await expect(transcript().locator('[data-type="thinking"]')).toBeVisible();
-  await expect(transcript().locator('.bui-tool').first()).toContainText('Looked at your screen');
+  await expect(transcript().locator('.bui-tool').first()).toContainText('Read the open email');
   await expect(transcript()).toContainText('I checked your earlier mail with Sanne');
   await expect(transcript()).toContainText('Done. The draft is in the composer.', { timeout: 10000 });
   await expect(transcript().locator('.bui-draft')).toContainText('Wrote a reply');
@@ -173,6 +173,16 @@ test('the chat drafts a reply into the composer, marks it and can undo it', asyn
   await expect.poll(() => app.evaluate((_e, cid) => global.__semAgents.conversations.get(cid).items.find((i) => i.type === 'draft').undone, cid)).toBe(true);
   await win.evaluate(() => window.mail.call('updateSettings', { language: 'nl' }));
   await expect(transcript().locator('.bui-draft')).toContainText('Ongedaan gemaakt');
+});
+
+// RUK-306: get_context reads the email a chat is about, or what Rukoo has open. It never looks at the screen, which
+// Rukoo Voice can record, and its chip no longer says so.
+test("in a chat about no email, the context tool says it looked at what's open", async () => {
+  await openChat('Call on Thursday');
+  await win.locator('.agentpane').getByRole('button', { name: 'Leave this email out' }).click();
+  await say('Please write a reply');
+  await expect(transcript().locator('.bui-tool').first()).toContainText("Looked at what's open", { timeout: 10000 });
+  expect(await app.evaluate(() => global.__semAgents.list()[0].message)).toBe(null);
 });
 
 test('a runtime approval waits for the user, then the agent carries on', async () => {
@@ -867,6 +877,8 @@ test('the setup card offers the ready agents, and Set up opens the agent\'s card
   await win.click('.agentpane .bui-pb__modelbtn');
   await agentRow('Hermes').click();
   await expect(win.locator('.agentpane .bui-rec__title')).toHaveText('Set up Hermes to start');
+  // Set up sits on the card, which doesn't repeat the agent's name above its title: the header says it.
+  await expect(win.locator('.agentpane .bui-rec__eyebrow')).toHaveCount(0);
   await expect(win.locator('.agentpane .bui-rec__foot .bui-btn')).toHaveText(['Chat with Claude', 'Chat with Codex', 'Set up Hermes']);
   await expect(chip('Draft a reply')).toHaveCount(0);
   // Chat with Codex switches this chat, as the agent menu does.
@@ -1151,9 +1163,9 @@ test('picking another agent in an open chat starts a new chat on it, also when t
   await win.click('.agentpane .bui-pb__modelbtn');
   await agentRow('Codex').click();
   await expect(headAgent()).toHaveText('Codex');
-  // The Hermes chat from the list.
+  // The Hermes chat from the list, named by what was asked in it.
   await win.click('.agentpane [data-ap="history"]');
-  await win.locator('.bui-menu .bui-menu__row', { hasText: 'Call on Thursday' }).click();
+  await win.locator('.bui-menu .bui-menu__row', { hasText: 'Hello Hermes' }).click();
   await expect(headAgent()).toHaveText('Hermes');
   await expect(transcript().locator('.bui-ub')).toHaveText(['Hello Hermes']);
   await win.click('.agentpane .bui-pb__modelbtn');
@@ -1437,7 +1449,9 @@ test('conversations come back after a reload', async () => {
   await expect(transcript()).toContainText('It needs a short reply from you, today.');
   await expect(transcript().locator('.bui-ub')).toHaveText('Summarize');
   await win.click('.agentpane [data-ap="history"]');
-  await expect(win.locator('.bui-menu .bui-menu__row')).toContainText(['Call on Thursday']);
+  // Under its email, named by the quick action that started it.
+  await expect(win.locator('.bui-menu .bui-menu__heading')).toHaveText(['From "Call on Thursday"']);
+  await expect(win.locator('.bui-menu .bui-menu__row .bui-menu__label')).toHaveText(['Summarize']);
 });
 
 test('the bell counts chats with news from off screen; its list follows them live and opens a chat with its email', async () => {
@@ -1457,7 +1471,7 @@ test('the bell counts chats with news from off screen; its list follows them liv
   await expect(bell()).toHaveAttribute('aria-label', 'Recent chats, 1 new');
   await expect(bell().locator('.ap-count')).toHaveText('1');
   await bell().click();
-  const row = chatRow('Call on Thursday');
+  const row = chatRow('Add the proposal task; ask for approval first');
   await expect(row.locator('.bui-menu__sub')).toHaveText('Hermes · Waiting for you');
   await expect(row.locator('.bui-dot--busy')).toBeVisible();
   // Approved elsewhere, the agent finishes while the list is open: the row and the bell follow without reopening.
@@ -1465,8 +1479,13 @@ test('the bell counts chats with news from off screen; its list follows them liv
     const hub = global.__semAgents;
     hub.decide(cid, hub.get(cid).items.find((i) => i.type === 'approval').id, 'allow');
   }, cid);
-  await expect(row.locator('.bui-menu__sub')).toHaveText('Hermes · Reply ready');
+  // Unread: the blue dot, with the answer itself under the request.
+  await expect(row.locator('.bui-menu__sub')).toHaveText('Hermes · Added "Send proposal" to Todoist, due Friday.');
   await expect(row.locator('.bui-dot--unread')).toBeVisible();
+  // The dot is hidden from a screen reader, which hears what it means instead.
+  await expect(row.locator('.bui-sr')).toHaveText('Reply ready');
+  await expect(row).toHaveAttribute('aria-describedby', /.+/);
+  expect(await row.evaluate((el) => document.getElementById(el.getAttribute('aria-describedby')).textContent)).toBe('From "Call on Thursday"');
   await expect(bell()).toHaveAttribute('data-tone', 'unread');
 
   // The email has moved to the archive since. Picking the chat opens it, and its email from where it is now.
@@ -1510,6 +1529,94 @@ test('the bell counts chats with news from off screen; its list follows them liv
   await expect(win.locator('.agentpane .ap-empty')).toBeVisible();
   await expect(bell()).toHaveAttribute('aria-label', 'Recent chats, 1 new');
   expect(await app.evaluate((_e, cid) => global.__semAgents.get(cid).unread, cid)).toBe('reply');
+});
+
+// RUK-304: the title bar's agent chip names the agent and shows its state, as the mode tabs show theirs.
+test('the title bar chip names the agent, spins with the seconds while it works, and counts the chats that wait for you', async () => {
+  const toggle = () => win.locator('.titlebar [data-agent-toggle]');
+  const label = () => toggle().getAttribute('aria-label');
+  await item('Call on Thursday').click();
+  await expect(toggle().locator('.agent-name')).toHaveText('Hermes');
+  await expect(toggle().locator('.agent-mono')).toHaveText('H');
+  await expect(toggle()).toHaveAttribute('aria-label', 'Chat with Hermes (Ctrl+J)');
+  await expect(toggle()).toHaveAttribute('title', 'Chat with Hermes (Ctrl+J)');
+  // Closed, it sits on the track; open, it takes the panel's surface, and the chosen mode tab keeps the only ink fill.
+  const surface = () => toggle().evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(await surface()).toBe('rgba(0, 0, 0, 0)');
+  await toggle().click();
+  await expect(pane()).toBeVisible();
+  await expect(toggle()).toHaveClass(/\bon\b/);
+  await expect.poll(surface).toBe(await win.evaluate(() => getComputedStyle(document.querySelector('.titlebar-search')).backgroundColor));
+  // The agent the panel shows is the agent the chip names; its monogram has the same colour in both.
+  await win.click('.agentpane .bui-pb__modelbtn');
+  await agentRow('Claude').click();
+  await expect(toggle().locator('.agent-name')).toHaveText('Claude');
+  const tint = (sel) => win.locator(sel).first().evaluate((el) => getComputedStyle(el).backgroundColor);
+  expect(await tint('.titlebar .agent-mono')).toBe(await tint('.agentpane .ap-mono .bui-mono'));
+  await win.click('.agentpane .bui-pb__modelbtn');
+  await agentRow('Hermes').click();
+
+  // Working: a ring turns around the monogram, and the seconds count up after the name, open or closed.
+  const slow = (scale) => app.evaluate((_e, scale) => (global.__semAgents.adapters.get('clark').scale = scale), scale);
+  await slow(6);
+  await chip('Draft a reply').click();
+  await expect(toggle()).toHaveClass(/is-working/);
+  await expect(toggle().locator('.agent-time')).toHaveText(/^\d+s$/);
+  await expect(toggle()).toHaveAttribute('aria-label', 'Hermes is working (Ctrl+J)');
+  expect(await toggle().locator('.agent-ring').evaluate((el) => getComputedStyle(el).animationName)).toBe('spin');
+  const seconds = async () => Number((await toggle().locator('.agent-time').textContent()).replace('s', ''));
+  const first = await seconds();
+  await expect.poll(seconds, { timeout: 5000 }).toBeGreaterThan(first);
+  await toggle().click();
+  await expect(pane()).toBeHidden();
+  await expect(toggle()).toHaveClass(/is-working/);
+  await slow(0.5);
+  await expect(toggle()).not.toHaveClass(/is-working/, { timeout: 30000 });
+  await expect(toggle().locator('.agent-time')).toBeHidden();
+  // Main closes a turn a moment after its status says so; the next message waits for that.
+  const turnsDone = () => expect.poll(() => app.evaluate(() => global.__semAgents.turns.size), { timeout: 10000 }).toBe(0);
+  await turnsDone();
+
+  // An answer you have not seen: an accent dot, as on the Chat tab.
+  const cid = await conversationId();
+  await app.evaluate((_e, cid) => global.__semAgents.send(cid, { text: 'And now?' }), cid);
+  await expect(toggle().locator('.agent-news.mode-dot')).toBeVisible({ timeout: 10000 });
+  expect(await label()).toBe('New answer from Hermes (Ctrl+J)');
+  await turnsDone();
+  // An approval that waits for you: the orange count, as on the Calendar tab; two chats count 2.
+  await app.evaluate((_e, cid) => global.__semAgents.send(cid, { text: 'Add the proposal task; ask for approval first' }), cid);
+  await expect(toggle().locator('.agent-news.mode-badge')).toHaveText('1', { timeout: 10000 });
+  expect(await label()).toBe('Hermes is waiting for you (Ctrl+J)');
+  const other = await app.evaluate(() => global.__semAgents.create({ agent: 'claude', message: null }).id);
+  await app.evaluate((_e, cid) => global.__semAgents.send(cid, { text: 'Add the proposal task; ask for approval first' }), other);
+  await expect(toggle().locator('.agent-news.mode-badge')).toHaveText('2', { timeout: 10000 });
+  expect(await label()).toBe('2 chats are waiting for you (Ctrl+J)');
+
+  // While Rukoo Voice records, its clock is a segment of the same track, after a hairline.
+  const sep = win.locator('.titlebar .agent-sep');
+  await expect(sep).toBeHidden();
+  await win.evaluate(() => {
+    const b = document.querySelector('[data-meeting-indicator]');
+    b.hidden = false;
+    b.querySelector('.rec-time').textContent = '4:02';
+  });
+  await expect(sep).toBeVisible();
+  expect(await win.locator('.titlebar .agent-track [data-meeting-indicator]').count()).toBe(1);
+
+  // A narrow window folds the chip to its monogram, with the count on its corner, as the tabs fold to icons.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(900, 800));
+  await expect(toggle().locator('.agent-name')).toBeHidden();
+  await expect.poll(() => toggle().evaluate((el) => Math.round(el.getBoundingClientRect().width))).toBe(28);
+  expect(await toggle().locator('.mode-badge').evaluate((el) => getComputedStyle(el).position)).toBe('absolute');
+  await expect(toggle().locator('.mode-badge')).toBeVisible();
+
+  // Dutch.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 950));
+  await win.evaluate(() => window.mail.call('updateSettings', { language: 'nl' }));
+  await expect.poll(label).toBe('2 chats wachten op jou (Ctrl+J)');
+  await toggle().click();
+  await expect(pane()).toBeVisible();
+  await expect.poll(label).toBe('Chatten met Hermes (Ctrl+J)');
 });
 
 // #79: the closed panel still holds chat A, whose answer is unread. "Show" on another chat's approval toast must open that
@@ -1595,14 +1702,19 @@ test('the open chat list goes by the last message: a chat moves up as soon as it
   await expect.poll(() => app.evaluate((_e, cid) => global.__semAgents.turns.has(cid), b)).toBe(false);
   await win.waitForTimeout(400);
   await win.click('.agentpane [data-ap="history"]');
-  await expect(labels()).toHaveText(['Your parcel is on its way', 'Call on Thursday']);
+  // Each chat under its email's heading, named by what was asked in it.
+  const headings = () => win.locator('.bui-menu .bui-menu__heading');
+  const asked = 'Add the proposal task; ask for approval first';
+  await expect(headings()).toHaveText(['From "Your parcel is on its way"', 'From "Call on Thursday"']);
+  await expect(labels()).toHaveText(['Hello there', asked]);
   // A's agent says something while its turn still runs: only that message's item event reaches the panel, and A moves up.
   await app.evaluate((_e, cid) => {
     const hub = global.__semAgents;
     hub.addItem(hub.get(cid), { type: 'assistant', text: 'One moment, I am checking Todoist first.', status: 'done', interim: true });
   }, a);
-  await expect(labels()).toHaveText(['Call on Thursday', 'Your parcel is on its way']);
-  await expect(sub('Call on Thursday')).toHaveText('Hermes · Waiting for you');
+  await expect(headings()).toHaveText(['From "Call on Thursday"', 'From "Your parcel is on its way"']);
+  await expect(labels()).toHaveText([asked, 'Hello there']);
+  await expect(sub(asked)).toHaveText('Hermes · Waiting for you');
 });
 
 test('a chat picked from the list opens with the newest email it was continued from', async () => {
@@ -1619,7 +1731,7 @@ test('a chat picked from the list opens with the newest email it was continued f
   await item('Your parcel is on its way').click();
   await expect(win.locator('.agentpane .ap-empty')).toBeVisible();
   await win.click('.agentpane [data-ap="history"]');
-  await win.locator('.bui-menu .bui-menu__row', { hasText: 'Call on Thursday' }).click();
+  await win.locator('.bui-menu .bui-menu__row', { hasText: 'Summarize this' }).click();
   await expect(win.locator('.reader-subject')).toHaveText('Re: Call on Thursday');
   await expect(transcript()).toContainText('You asked: "Summarize this"');
 });
@@ -1707,6 +1819,9 @@ test('each chat has its own model and effort: the next turn uses them, and they 
   await modelButton().click();
   await expect(win.locator('.bui-menu .bui-menu__heading')).toHaveText(['Model', 'Anthropic', 'OpenRouter', 'Model routes']);
   await row('mistral/small-4').click();
+  // The button names the model without its provider; its accessible name and the menu keep the full name.
+  await expect(modelButton()).toHaveText('small-4');
+  await expect(modelButton()).toHaveAttribute('aria-label', 'Model: mistral/small-4');
   await expect(effortButton()).toBeHidden();
   await modelButton().click();
   await row('claude-opus-5-5').click();
@@ -1727,7 +1842,7 @@ test('each chat has its own model and effort: the next turn uses them, and they 
   await expect(effortButton()).toHaveText('Max');
   await win.click('.agentpane [data-ap="history"]');
   // By the agent that starts the row's second line: the Hermes chat's last answer names a claude model.
-  await row('Call on Thursday').filter({ has: win.locator('.bui-menu__sub', { hasText: /^Claude · / }) }).click();
+  await row('Which model do you use?').filter({ has: win.locator('.bui-menu__sub', { hasText: /^Claude · / }) }).click();
   await expect(win.locator('.agentpane .ap-agent')).toHaveText('Claude');
   await expect(modelButton()).toHaveText('Opus');
   await expect(effortButton()).toHaveText('Low');
@@ -1780,7 +1895,7 @@ test('the panel follows a language change, the open conversation included', asyn
   await expect(transcript().locator('.bui-notice__text').last()).toHaveText('Hermes is een nieuwe sessie begonnen');
   await expect(win.locator('.agentpane [data-ap="new"]')).toHaveAttribute('title', 'Nieuwe chat');
   await win.click('.agentpane [data-ap="new"]');
-  await expect(win.locator('.agentpane .bui-rec__title')).toHaveText('Wat moet Hermes met deze e-mail?');
+  await expect(win.locator('.agentpane .bui-rec__title')).toHaveText('Wat wil je dat Hermes met deze e-mail doet?');
   await expect(chip('Antwoord opstellen')).toBeVisible();
   await shot('09-dutch');
 });
@@ -2608,6 +2723,104 @@ test('nothing goes while a dropped file is still being added: Enter keeps the te
   await expect.poll(async () => ((await received()) || { files: [] }).files.map((f) => f.name)).toEqual(['notes.txt']);
   await expect.poll(inputValue).toBe('');
   await expect(fileChips()).toHaveCount(0);
+});
+
+// RUK-305: files staged before New chat went out with the next chat's first quick action.
+test('New chat leaves the attached files and emails out, with Put back, and a quick action in it goes without them', async () => {
+  await openChat('Call on Thursday');
+  // The attached files and emails, without the chat's own email chip.
+  const names = win.locator('.agentpane .bui-pb__files .bui-entity--attached .bui-entity__name');
+  const line = win.locator('.agentpane .ap-leftout');
+  const staged = () => app.evaluate(() => [...global.__semAgents.files.staged.values()].map((s) => s.name).sort());
+  await dropFiles([textFile('Quarterly report.txt'), textFile('Call notes.txt')]);
+  await dragToChat('Your parcel is on its way');
+  await expect(names).toHaveText(['Quarterly report.txt', 'Call notes.txt', 'Your parcel is on its way']);
+  await win.click('.agentpane [data-ap="new"]');
+  await expect(names).toHaveCount(0);
+  await expect(line).toHaveText(/^New chat left out 3 files and emails you added\.\s*Put back$/);
+  await expect(line).toHaveAttribute('role', 'status');
+  // Main keeps the files while they can come back.
+  expect(await staged()).toEqual(['Call notes.txt', 'Quarterly report.txt']);
+  await line.getByRole('button', { name: 'Put back' }).click();
+  await expect(line).toHaveCount(0);
+  await expect(names).toHaveText(['Quarterly report.txt', 'Call notes.txt', 'Your parcel is on its way']);
+  await expect(input()).toBeFocused();
+
+  // Left out again: a quick action in the new chat goes without them, and main lets go of the files.
+  await win.click('.agentpane [data-ap="new"]');
+  await expect(line).toContainText('New chat left out 3 files and emails you added.');
+  await chip('Draft a reply').click();
+  await expect(line).toHaveCount(0);
+  await expect(transcript().locator('.bui-ub')).toHaveText('Draft a reply');
+  await expect(transcript().locator('.bui-ubatt')).toHaveCount(0);
+  await expect.poll(async () => {
+    const got = await received();
+    return got ? [got.files.length, got.emails.length] : null;
+  }).toEqual([0, 0]);
+  await expect.poll(staged).toEqual([]);
+  await expect(transcript()).toContainText('Done. The draft is in the composer.', { timeout: 10000 });
+
+  // A file still on its way when New chat comes lands with the ones left out, not in the next message.
+  await win.click('.agentpane [data-ap="new"]');
+  await holdReads();
+  await dropFiles([textFile('late.txt')]);
+  await expect(pendingChips()).toHaveCount(1);
+  await win.click('.agentpane [data-ap="new"]');
+  await expect(pendingChips()).toHaveCount(0);
+  await expect(line).toContainText('New chat left out 1 file you added.');
+  await expect(win.locator('.agentpane .bui-pb__send')).not.toHaveAttribute('title', 'Wait until the files are added, then send.');
+  await letGo('late.txt');
+  await expect.poll(staged).toEqual(['late.txt']);
+  await expect(fileChips()).toHaveCount(0);
+  await expect(line).toContainText('New chat left out 1 file you added.');
+  await line.getByRole('button', { name: 'Put back' }).click();
+  await expect(fileChips().locator('.bui-entity__name')).toHaveText(['late.txt']);
+});
+
+test('files from the paperclip that arrive after New chat, and those of a message that failed after it, wait on its line', async () => {
+  await openChat('Call on Thursday');
+  const line = win.locator('.agentpane .ap-leftout');
+  const report = path.join(dataDir, 'report.txt');
+  fs.writeFileSync(report, 'The report');
+  // The dialog answers only once New chat has been clicked.
+  await app.evaluate(({ dialog }, paths) => {
+    dialog.showOpenDialog = () => new Promise((resolve) => (global.__pick = () => resolve({ canceled: false, filePaths: paths })));
+  }, [report]);
+  await win.click('.agentpane .bui-pb__attach');
+  await expect.poll(() => app.evaluate(() => typeof global.__pick)).toBe('function');
+  await win.click('.agentpane [data-ap="new"]');
+  // Nothing to say yet: no line until the files are there.
+  await expect(line).toHaveCount(0);
+  await app.evaluate(() => global.__pick());
+  await expect(line).toContainText('New chat left out 1 file you added.');
+  await expect(fileChips()).toHaveCount(0);
+  await line.getByRole('button', { name: 'Put back' }).click();
+  await expect(fileChips().locator('.bui-entity__name')).toHaveText(['report.txt']);
+
+  // Sent, and main refuses it only after New chat: the file waits on the line, not in the new message.
+  await app.evaluate(() => {
+    const hub = global.__semAgents;
+    const send = hub.send.bind(hub);
+    hub.send = (...args) =>
+      new Promise((resolve, reject) => {
+        global.__fail = () => {
+          hub.send = send;
+          reject(new Error('offline: connect ECONNREFUSED 100.91.52.84:8642'));
+        };
+      });
+  });
+  await say('What is in this file?');
+  await expect.poll(() => app.evaluate(() => typeof global.__fail)).toBe('function');
+  await expect(fileChips()).toHaveCount(0);
+  await win.click('.agentpane [data-ap="new"]');
+  await app.evaluate(() => global.__fail());
+  await expect(line).toContainText('New chat left out 1 file you added.');
+  await expect(fileChips()).toHaveCount(0);
+  await chip('Summarize').click();
+  await expect.poll(async () => {
+    const got = await received();
+    return got ? got.files.length : null;
+  }).toBe(0);
 });
 
 test('a message held for a file goes to the chat it is sent from, not to an email opened while the file was on its way', async () => {

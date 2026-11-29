@@ -136,9 +136,16 @@ object ToolNames {
         }
     }
 
-    fun label(item: Item.Tool): ToolLabel {
+    /**
+     * [email]: whether the chat is about an email. get_context then read that email; in any other chat it read what
+     * Rukoo had open ("get_context_view"). Neither is a look at the screen.
+     */
+    fun label(item: Item.Tool, email: Boolean = true): ToolLabel {
         val running = item.status == ToolStatus.RUNNING
-        if (isRukoo(item)) return ToolLabel.Rukoo(rukooTool(item.name), running)
+        if (isRukoo(item)) {
+            val tool = rukooTool(item.name)
+            return ToolLabel.Rukoo(if (tool == "get_context" && !email) "get_context_view" else tool, running)
+        }
         GENERIC.firstOrNull { it.first.containsMatchIn(item.name) }?.let { return ToolLabel.Generic(it.second, running) }
         mcpLabel(item.name)?.let { return ToolLabel.Literal(it) }
         val own = if (item.label.isNotEmpty() && item.label != item.name) item.label else item.name.replace('_', ' ').trim()

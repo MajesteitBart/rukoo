@@ -730,7 +730,7 @@
   },
   "agent.model.defaultButton": {
     "message": "Default model",
-    "description": "Chat panel input: text of the model button while the chat follows the agent's default and Settings name no model (refreshPickers in agent/panel.js)."
+    "description": "Chat panel input: text of the model button while the chat follows the agent's default and Settings name no model (refreshPickers in agent/panel.js). Keep it short: at the panel's usual 380px it shares the row with the agent, the effort dial and the permission level."
   },
   "agent.model.failed": {
     "message": "Could not load the models",
@@ -782,6 +782,14 @@
   "agent.panel.history": {
     "message": "Recent chats",
     "description": "Chat panel header: tooltip of the bell button that lists the chats, newest message first, while none has news (renderNews in agent/panel.js)."
+  },
+  "agent.panel.historyFrom": {
+    "message": "From \"{title}\"",
+    "description": "Chat panel, list of chats under the bell: heading above the chats about one email or meeting, which are listed by what you asked. title is the email subject or meeting title (chatItems in agent/panel.js)."
+  },
+  "agent.panel.historyOther": {
+    "message": "Other chats",
+    "description": "Chat panel, list of chats under the bell: heading above chats that are about no email or meeting (chatItems in agent/panel.js)."
   },
   "agent.panel.historyNews": {
     "message": "Recent chats, {count} new",
@@ -899,6 +907,22 @@
     "message": "Send",
     "description": "Chat panel input: label of the button that sends your chat message (not an email)."
   },
+  "agent.panel.leftOutFiles": {
+    "message": { "one": "New chat left out {count} file you added.", "other": "New chat left out {count} files you added." },
+    "description": "Chat panel, above the input after New chat: the files you had attached to the message you were writing did not come along. Put back attaches them again (newChat in agent/panel.js)."
+  },
+  "agent.panel.leftOutEmails": {
+    "message": { "one": "New chat left out {count} email you added.", "other": "New chat left out {count} emails you added." },
+    "description": "Chat panel, above the input after New chat: the emails you had added to the message you were writing did not come along. Put back adds them again (newChat in agent/panel.js)."
+  },
+  "agent.panel.leftOutBoth": {
+    "message": "New chat left out {count} files and emails you added.",
+    "description": "Chat panel, above the input after New chat: the files and emails you had added to the message you were writing did not come along. count is the total, 2 or more. Put back adds them again (newChat in agent/panel.js)."
+  },
+  "agent.panel.putBack": {
+    "message": "Put back",
+    "description": "Chat panel: button on the line above the input after New chat; it attaches the files and emails New chat left out again (newChat in agent/panel.js)."
+  },
   "agent.panel.setUp": {
     "message": "Set up {name}",
     "description": "Chat panel: link-style button above the disabled input and primary button on the empty state's card; it opens Settings, Agents at that agent's card. name is the agent name."
@@ -972,8 +996,24 @@
     "description": "Chat panel: button under a waiting message that takes it out of the queue without sending it."
   },
   "agent.panel.toggle": {
-    "message": "Chat with an agent (Ctrl+J)",
-    "description": "Title bar button tooltip that opens or closes the chat panel."
+    "message": "Chat with {name} (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip that opens or closes the chat panel, while the agent has no news and isn't working. name is the agent the panel shows (setAgentPresence in app.js)."
+  },
+  "agent.panel.toggleWorking": {
+    "message": "{name} is working (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip while an agent works on an answer; the chip shows a spinning ring and the seconds. name is the agent (setAgentPresence in app.js)."
+  },
+  "agent.panel.toggleUnread": {
+    "message": "New answer from {name} (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip while the panel is closed and an answer came in that you haven't seen; the chip shows a blue dot. name is the agent that answered (setAgentPresence in app.js)."
+  },
+  "agent.panel.toggleWaiting": {
+    "message": "{name} is waiting for you (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip while the panel is closed and one chat waits for your approval; the chip shows an orange 1. name is the agent that waits (setAgentPresence in app.js)."
+  },
+  "agent.panel.toggleWaitingMany": {
+    "message": "{count} chats are waiting for you (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip while the panel is closed and several chats wait for your approval; the chip shows the orange count. count is 2 or more (setAgentPresence in app.js)."
   },
   "agent.panel.tooLong": {
     "message": {
@@ -1003,7 +1043,7 @@
     "description": "Chat panel permission menu: first row, the chat follows the permission level in Settings > Agents. The level it comes down to shows beside it (permissionItems in agent/panel.js)."
   },
   "agent.permission.ask": {
-    "message": "Ask",
+    "message": "Ask first",
     "description": "Name of the permission level where every action that changes something waits for your approval. Chat panel permission menu and button, Settings > Agents > Permission level. Keep it short: the button beside Send shows it."
   },
   "agent.permission.auto": {
@@ -1195,8 +1235,12 @@
     "description": "Chat transcript tool chip: the agent analysed an image."
   },
   "agent.tools.get_context": {
-    "message": "Looked at your screen",
-    "description": "Chat transcript tool chip: the agent read what Rukoo shows (open email, selection, draft)."
+    "message": "Read the open email",
+    "description": "Chat transcript tool chip in a chat about an email: the agent read the email and what goes with it in Rukoo (the thread, checked emails, the draft). Not a screenshot. Without an email: agent.tools.get_context_view."
+  },
+  "agent.tools.get_context_view": {
+    "message": "Looked at what's open",
+    "description": "Chat transcript tool chip in a chat about no email (a meeting, the calendar, a chat without an email): the agent read what Rukoo has open. Not a screenshot. With an email: agent.tools.get_context."
   },
   "agent.tools.get_draft": {
     "message": "Checked the draft",
@@ -1251,8 +1295,12 @@
     "description": "Chat transcript tool chip: the agent wrote into the composer."
   },
   "agent.tools.running.get_context": {
-    "message": "Looking at your screen...",
-    "description": "Chat transcript tool chip while it runs: the agent reads what is on screen. Present tense; the done form is agent.tools.get_context."
+    "message": "Reading the open email...",
+    "description": "Chat transcript tool chip while it runs, in a chat about an email: the agent reads the email and what goes with it. Present tense; the done form is agent.tools.get_context."
+  },
+  "agent.tools.running.get_context_view": {
+    "message": "Looking at what's open...",
+    "description": "Chat transcript tool chip while it runs, in a chat about no email: the agent reads what Rukoo has open. Present tense; the done form is agent.tools.get_context_view."
   },
   "agent.tools.running.get_draft": {
     "message": "Checking the draft...",

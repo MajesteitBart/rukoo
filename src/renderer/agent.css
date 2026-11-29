@@ -1037,6 +1037,11 @@
 .bui-notice--error .bui-notice__text {
   color: var(--ink);
 }
+/* A line with an icon of its own (the paperclip New chat leaves about attachments): the icon alone, no disc. */
+.bui-notice--icon .bui-notice__ico {
+  background: none;
+  color: var(--ink-3);
+}
 .bui-notice__text {
   min-width: 0;
   flex: 1;
@@ -2188,10 +2193,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The narrowest panels: the effort dial alone shows the level (its name is in the tooltip), and the menus lose
- * their chevrons, so the model name stays readable. */
+/* A panel at its usual 380px or narrower: the menus beside the agent lose their chevrons, so the model name and the
+ * permission level both fit, also in Dutch ("Standaard", "Vooraf vragen"). The narrowest panels: the effort
+ * dial alone shows the level, and the shield the permission (their names are in the tooltips). */
+@container (max-width: 360px) {
+  .bui-pb__opt > [data-icon='chevron'] {
+    display: none;
+  }
+}
 @container (max-width: 330px) {
-  .bui-pb__opt > [data-icon='chevron'],
   .bui-pb__opt[data-pick='effort'] .bui-pb__opttext,
   .bui-pb__opt[data-pick='permission'] .bui-pb__opttext {
     display: none;
@@ -2520,11 +2530,27 @@
   height: 1px;
   background: var(--line);
 }
+/* Text for a screen reader only, such as what a status dot in a menu row means. */
+.bui-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 .bui-menu__heading {
   padding: 4px 8px;
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-3);
+  /* A long subject over a group of chats ends in an ellipsis. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------- reduced motion ---------- */

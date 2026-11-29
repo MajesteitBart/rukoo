@@ -92,13 +92,13 @@ test('Settings sets the default level, plainly, and a new chat in the panel foll
   await openAgentSettings();
   const row = win.locator('.page.settings [data-a="agent-permission"]');
   await expect(row.locator('.title')).toHaveText('Permission level');
-  await expect(row.locator('.value')).toHaveText('Ask');
+  await expect(row.locator('.value')).toHaveText('Ask first');
   await expect(row.locator('.desc')).toContainText('Commands and file changes of Claude Code and Codex follow their own Access below.');
   await expect(win.locator('.page.settings .row', { hasText: 'Let agents archive, move and mark mail without asking' })).toHaveCount(0);
   await row.click();
   const options = win.locator('.radio-row');
-  await expect(options.locator('.rl')).toHaveText(['Ask', 'Auto', 'Full permission']);
-  await expect(win.locator('.radio-row[aria-checked="true"] .rl')).toHaveText('Ask');
+  await expect(options.locator('.rl')).toHaveText(['Ask first', 'Auto', 'Full permission']);
+  await expect(win.locator('.radio-row[aria-checked="true"] .rl')).toHaveText('Ask first');
   // Full permission says plainly that it sends without asking.
   await expect(options.nth(2).locator('.rh')).toHaveText(
     'Nothing waits for your approval. Agents can send messages and calendar invitations, delete mail and change other systems without asking. Only for agents you trust completely.'
@@ -129,7 +129,7 @@ test("a chat's own level: Ask shows the card, Full permission lets the proposal 
   await useClaude();
   await openChat('Call on Thursday');
   await expect(win.locator('.agentpane .ap-agent')).toHaveText('Claude');
-  await expect(button()).toHaveAttribute('aria-label', 'Permission level: Ask');
+  await expect(button()).toHaveAttribute('aria-label', 'Permission level: Ask first');
   await expect(button().locator('[data-icon="shield"]')).toHaveCount(1);
   await chip('Plan follow-ups').click();
   await expect(cards()).toHaveCount(1);
@@ -139,8 +139,8 @@ test("a chat's own level: Ask shows the card, Full permission lets the proposal 
   // The menu: the default from Settings, then the three levels, each with what it means.
   await button().click();
   await expect(win.locator('.bui-menu .bui-menu__heading')).toHaveText('Permission level');
-  await expect(win.locator('.bui-menu .bui-menu__label')).toHaveText(['Default', 'Ask', 'Auto', 'Full permission']);
-  await expect(menuRow('Default').locator('.bui-menu__tag')).toHaveText('Ask');
+  await expect(win.locator('.bui-menu .bui-menu__label')).toHaveText(['Default', 'Ask first', 'Auto', 'Full permission']);
+  await expect(menuRow('Default').locator('.bui-menu__tag')).toHaveText('Ask first');
   await expect(menuRow('Default')).toHaveAttribute('aria-selected', 'true');
   await expect(menuRow('Full permission').locator('.bui-menu__sub')).toHaveText('Never asks, not even before sending');
   await shot('03-menu');
@@ -172,7 +172,7 @@ test("a chat's own level: Ask shows the card, Full permission lets the proposal 
   // Back to the default: the chat follows Settings again.
   await button().click();
   await menuRow('Default').click();
-  await expect(button().locator('.bui-pb__opttext')).toHaveText('Ask');
+  await expect(button().locator('.bui-pb__opttext')).toHaveText('Ask first');
   await expect.poll(async () => (await conversation()).permission).toBe(null);
 });
 
@@ -181,10 +181,10 @@ test('Auto adds an event without guests to your own calendar without a card, and
   await win.evaluate(() => window.mail.call('updateSettings', { language: 'nl' }));
   await expect(win.locator('.list-title h1')).toHaveText('Postvak IN');
   await openChat('Call on Thursday');
-  await expect(button()).toHaveAttribute('aria-label', 'Toestemmingsniveau: Vragen');
+  await expect(button()).toHaveAttribute('aria-label', 'Toestemmingsniveau: Vooraf vragen');
   await button().click();
   await expect(win.locator('.bui-menu .bui-menu__heading')).toHaveText('Toestemmingsniveau');
-  await expect(win.locator('.bui-menu .bui-menu__label')).toHaveText(['Standaard', 'Vragen', 'Auto', 'Volledige toestemming']);
+  await expect(win.locator('.bui-menu .bui-menu__label')).toHaveText(['Standaard', 'Vooraf vragen', 'Auto', 'Volledige toestemming']);
   await expect(menuRow('Auto').locator('.bui-menu__sub')).toHaveText('Vraagt bij verwijderen of wat anderen zien');
   await shot('05-menu-nl');
   await menuRow('Auto').click();
@@ -216,8 +216,8 @@ test('a Hermes chat offers no level looser than Settings, in English and Dutch',
   await openChat('Call on Thursday');
   await expect(win.locator('.agentpane .ap-agent')).toHaveText('Hermes');
   await button().click();
-  await expect(win.locator('.bui-menu .bui-menu__label')).toHaveText(['Default', 'Ask', 'Auto', 'Full permission']);
-  await expect(menuRow('Ask')).toBeEnabled();
+  await expect(win.locator('.bui-menu .bui-menu__label')).toHaveText(['Default', 'Ask first', 'Auto', 'Full permission']);
+  await expect(menuRow('Ask first')).toBeEnabled();
   for (const level of ['Auto', 'Full permission']) {
     await expect(menuRow(level)).toBeDisabled();
     await expect(menuRow(level).locator('.bui-menu__sub')).toHaveText('For Hermes, only in Settings');
@@ -241,8 +241,8 @@ test('a Hermes chat offers no level looser than Settings, in English and Dutch',
   await expect.poll(async () => Boolean(await conversation())).toBe(true);
   await expect.poll(() => app.evaluate(() => global.__semAgents.turns.size), { timeout: 15000 }).toBe(0);
   await button().click();
-  await menuRow('Ask').click();
-  await expect(button().locator('.bui-pb__opttext')).toHaveText('Ask');
+  await menuRow('Ask first').click();
+  await expect(button().locator('.bui-pb__opttext')).toHaveText('Ask first');
   await expect.poll(async () => (await conversation()).permission).toBe('ask');
   // A looser level saved for the chat before shows as the default it comes down to.
   const { id } = await conversation();

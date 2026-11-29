@@ -15,10 +15,13 @@ function source(file) {
 
 test('Mac shortcut labels use Command in both languages without changing user values', () => {
   const context = vm.createContext({ RukooI18n: i18n, mail: { platform: 'darwin' } });
-  vm.runInContext(`${source('i18n.js')}\nglobalThis.labels = { t, shortcutLabel };`, context);
+  vm.runInContext(`${source('i18n.js')}\nglobalThis.labels = { t, shortcutLabel, tShortcut };`, context);
   try {
     for (const language of ['en', 'nl']) {
       i18n.setLanguage(language);
+      // The title bar's agent chip: the agent's name is the user's text and keeps its Ctrl.
+      assert.equal(context.labels.tShortcut('agent.panel.toggle', { name: 'Ctrl bot' }), `${language === 'en' ? 'Chat with' : 'Chatten met'} Ctrl bot (⌘+J)`);
+      assert.match(context.labels.tShortcut('agent.panel.toggleWaitingMany', { count: 2 }), /^2 .*\(⌘\+J\)$/);
       assert.match(context.labels.t('composer.actions.sendShortcut'), /⌘\+Enter/);
       assert.equal(context.labels.shortcutLabel('Ctrl+Shift+R'), '⌘+Shift+R');
       assert.equal(context.labels.shortcutLabel('Ctrl+Q'), '⌘+Shift+U');
@@ -29,6 +32,7 @@ test('Mac shortcut labels use Command in both languages without changing user va
     context.mail.platform = 'linux';
     assert.match(context.labels.t('composer.actions.sendShortcut'), /Ctrl\+Enter/);
     assert.match(context.labels.t('mailbox.actions.readShortcut'), /Ctrl\+Q/);
+    assert.match(context.labels.tShortcut('agent.panel.toggleWorking', { name: 'Hermes' }), /^Hermes .*\(Ctrl\+J\)$/);
   } finally {
     i18n.setLanguage('en');
   }
