@@ -6,7 +6,7 @@ const path = require('path');
 const { tempDir, removeDir } = require('../tmp');
 const { closeApp } = require('./close');
 
-test('sign in with "Overige" and read real IMAP mail', async () => {
+test('sign in with "Other server" and read real IMAP mail', async () => {
   test.setTimeout(120000);
   let eth;
   try {
@@ -31,7 +31,7 @@ test('sign in with "Overige" and read real IMAP mail', async () => {
     const win = await app.firstWindow();
     await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 950));
     await win.click('[data-provider="other"]');
-    await expect(win.locator('.login-head h2')).toHaveText('Sign in to Other');
+    await expect(win.locator('.login-head h2')).toHaveText('Connect your mail server');
 
     await win.fill('[name=email]', eth.user);
     await win.fill('[name=password]', 'verkeerd');
