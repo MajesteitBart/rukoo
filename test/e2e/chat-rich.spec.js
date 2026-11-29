@@ -516,7 +516,7 @@ test('the mention and emoji lists open above the composer card, clear of a stage
 
 // RUK-310's other side: where the card leaves no room for a whole option above or under it, as at 200 percent in a
 // short window, the lists open at the @ again, under the title bar, which is drawn over them, with the first option
-// whole, also an agent's whose note takes two lines, and they stay put while typing on filters them.
+// whole, also an agent's whose note takes two lines, and they keep their place while typing on filters them.
 test('in a short window at 200 percent the mention and emoji lists stay under the title bar with a whole option', async () => {
   const { olga, bart, ws } = await twoPeople(server);
   const { agent } = await server.seedAgent(olga, ws, { name: 'Revy', answers: 'sponsor' });
@@ -554,13 +554,17 @@ test('in a short window at 200 percent the mention and emoji lists stay under th
   await expect(picker.locator('[role="option"] .mention-name')).toHaveCount(2, { timeout: 15000 });
   expect((await picker.locator('[role="option"] .mention-name').allTextContents()).sort()).toEqual(['Olga Owner', 'Revy']);
   const before = await inView();
-  // Typing on filters the list down to Revy, whose note takes two lines: the list stays where it opened.
+  // Typing on filters the list down to Revy, whose note takes two lines: the list stays where it opened. It keeps its
+  // edge at the @, or, where the room above the @ is too small for Revy whole (as with Windows' fonts), its edge under
+  // the title bar, and grows down from there.
   await win.keyboard.type('Rev');
   await expect(picker.locator('[role="option"] .mention-name')).toHaveText(['Revy']);
   const note = await picker.locator('[role="option"] .mention-note').boundingBox();
   expect(note.height).toBeGreaterThan(20);
   const after = await inView();
-  expect(Math.abs(after.y + after.height - (before.y + before.height))).toBeLessThanOrEqual(1);
+  const topMoved = Math.abs(after.y - before.y);
+  const bottomMoved = Math.abs(after.y + after.height - (before.y + before.height));
+  expect(Math.min(topMoved, bottomMoved)).toBeLessThanOrEqual(1);
   await win.keyboard.press('Escape');
   await expect(picker).toHaveCount(0);
   for (let i = 0; i < 4; i++) await win.keyboard.press('Backspace');
