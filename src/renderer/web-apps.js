@@ -5,8 +5,8 @@
 // module.
 //
 // The download links are rukoo.io's own (website/site/_redirects), so they follow its releases; the desktop step offers
-// the files that fit the visitor's system (platformOf). Rukoo Voice links to its release page until the site has a
-// /download/ address for it.
+// the files that fit the visitor's system (platformOf). Rukoo Voice links to /download/voice, which leads to its
+// latest release's page with the Windows and Mac files.
 //
 // No imports, so website/tools/web-apps.test.mjs can load the module on its own: web-shell.js passes t, esc and the
 // icons.
@@ -22,7 +22,7 @@ export const LINKS = {
   appImage: `${SITE}/download/appimage`,
   android: `${SITE}/download/android`,
   all: `${SITE}/#download`,
-  voice: 'https://github.com/MajesteitBart/rukoo/releases/tag/voice-v0.2.0'
+  voice: `${SITE}/download/voice`
 };
 
 // The visitor's system, as far as the browser says: 'windows', 'mac', 'linux', 'android', 'ios' or 'other'. An iPad

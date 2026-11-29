@@ -570,7 +570,7 @@ test('notes another computer changed at the same time wait beside these until th
   await expect(view().locator('h1')).toHaveText('Launch planning');
 });
 
-test('similar screen frames fold across speech, open as a strip, and the Screen toggle persists after restart', async () => {
+test('similar screen frames fold across speech, open as a strip, and the Frames switch persists after restart', async () => {
   const id = voiceStarts({ title: 'Launch review', screen: 'frames' });
   say(id, 'call', 1000, 'We can ship on Thursday.');
   frameAt(id, 2000, 'Google Meet\nLaunch review\nSanne Joris Bart');
@@ -593,14 +593,22 @@ test('similar screen frames fold across speech, open as a strip, and the Screen 
   await expect(frame(2000).locator('.mt-frame-count')).toHaveText('+3');
   await expect(frame(2000).locator('.mt-frame-count')).toBeFocused();
   await shot('folded-frames-strip');
-  await view().locator('[data-mt="show-frames"]').click();
+  // The transcript's switch is Frames with the image icon; the header's Screen recording menu is another control.
+  const frames = view().locator('[data-mt="show-frames"]');
+  await expect(frames).toHaveText('Frames');
+  await expect(frames).toHaveAttribute('role', 'switch');
+  await expect(frames).toHaveAttribute('aria-checked', 'true');
+  await expect(view().locator('.mt-head [data-mt="screen"]')).toHaveText('Screen recording');
+  await frames.click();
+  await expect(frames).toHaveAttribute('aria-checked', 'false');
+  await expect(frames.locator('.switch')).not.toHaveClass(/\bon\b/);
   await expect(view().locator('.mt-frame')).toHaveCount(0);
   await expect(rows()).toHaveCount(2);
   expect(await app.evaluate((_e, id) => global.__semVoice.get(id).frames.length, id)).toBe(6);
   await closeApp(app);
   await launch();
   await expect(view().locator('.mt-title')).toHaveText('Launch review');
-  await expect(view().locator('[data-mt="show-frames"]')).toHaveAttribute('aria-pressed', 'false');
+  await expect(view().locator('[data-mt="show-frames"]')).toHaveAttribute('aria-checked', 'false');
   await expect(view().locator('.mt-frame')).toHaveCount(0);
   await view().locator('[data-mt="show-frames"]').click();
   await expect(win.locator('.mt-transcript > .mt-frame')).toHaveCount(2);
@@ -1863,22 +1871,85 @@ test('text typed while a meeting is looked up keeps the agent it was typed under
   ]);
 });
 
-test('without Rukoo Voice the view says to start it, and Settings > Meetings has both switches', async () => {
+// ---------- Rukoo Voice not there, too old or too new (RUK-308, RUK-309) ----------
+
+// Where this system gets Rukoo Voice (src/renderer/voice-links.js), and the line that says where to open it. Voice has
+// no Linux build, so CI's Linux run and ClarkBox see no download.
+const VOICE_DOWNLOAD = { win32: 'https://rukoo.io/download/voice-installer', darwin: 'https://rukoo.io/download/voice-mac-dmg' }[process.platform] || null;
+const OPEN_HINT = { win32: 'Open it from the Start menu, or install it first.', darwin: 'Open it from Applications, or install it first.' }[process.platform] || 'Rukoo Voice runs on Windows and on Macs with Apple silicon.';
+const voiceStatus = () => app.evaluate(() => global.__semVoice.state().status);
+
+// Voice stops and its connection file goes; main says so once its retry finds no file.
+async function voiceGone() {
   await voice.close();
   voice.removeDiscovery();
   await expect.poll(connected).toBe(false);
+  await expect.poll(voiceStatus, { timeout: 15000 }).toBe('absent');
+}
+
+// Links Rukoo opens in the browser, kept instead of opened.
+const catchLinks = () =>
+  app.evaluate(({ shell }) => {
+    global.__opened = [];
+    shell.openExternal = async (url) => global.__opened.push(url);
+  });
+const openedLinks = () => app.evaluate(() => global.__opened);
+
+test('without Rukoo Voice the view says how to get it, Record waits with the reason, and Settings > Meetings has the same steps and both switches', async () => {
+  test.setTimeout(60000);
+  await voiceGone();
+  await catchLinks();
   await openMeetings();
-  await expect(view().locator('.mt-empty .t')).toHaveText('Start Rukoo Voice to record meetings');
+  const empty = view().locator('.mt-empty');
+  await expect(empty.locator('.t')).toHaveText("Rukoo Voice isn't running");
+  await expect(empty.locator('.mt-empty-body')).toHaveText(`Rukoo Voice records your microphone and the call. The transcript shows here as people speak, next to your agent. ${OPEN_HINT}`);
   await expect(win.locator('.sidebar .sync-status .t')).toHaveText('Voice not running');
-  await win.locator('.sidebar [data-mt-side="record"]').click();
-  await expect(win.locator('#toast')).toHaveText('Start Rukoo Voice to record meetings.');
+
+  // Record waits for Voice, and says why under it as well as in its tooltip.
+  const record = win.locator('.sidebar [data-mt-side="record"]');
+  await expect(record).toBeDisabled();
+  await expect(record).toHaveAttribute('title', 'Open Rukoo Voice to record.');
+  await expect(win.locator('.sidebar [data-mt-side="record-menu"]')).toBeDisabled();
+  await expect(win.locator('.sidebar .mt-record-why > span')).toHaveText('Open Rukoo Voice to record.');
+
+  // Get Rukoo Voice opens this system's download, from the view and from under Record. Linux gets none.
+  if (VOICE_DOWNLOAD) {
+    await expect(empty.locator('.mt-steps .btn')).toHaveText(['Get Rukoo Voice', 'Check again']);
+    await empty.locator('[data-mt="voice-get"]').click();
+    await win.locator('.sidebar [data-mt-side="voice-get"]').click();
+    await expect.poll(openedLinks).toEqual([VOICE_DOWNLOAD, VOICE_DOWNLOAD]);
+  } else {
+    await expect(empty.locator('.mt-steps .btn')).toHaveText(['Check again']);
+    await expect(win.locator('.sidebar [data-mt-side="voice-get"]')).toHaveCount(0);
+  }
   await shot('voice-absent');
 
-  // The sidebar's status line leads to Settings > Meetings.
+  // Check again looks for a few seconds and shows that it does; the keyboard stays on it, and a toast says when Voice
+  // still isn't there.
+  const again = empty.locator('[data-mt="voice-check"]');
+  await again.focus();
+  await win.keyboard.press('Enter');
+  await expect(again).toHaveText('Checking…');
+  await expect(again).toHaveAttribute('aria-busy', 'true');
+  await expect(again).toBeFocused();
+  await expect(win.locator('#toast')).toHaveText("Rukoo Voice still isn't running. Rukoo connects by itself once you open it.", { timeout: 10000 });
+  await expect(again).toHaveText('Check again');
+  await expect(again).not.toHaveAttribute('aria-busy', 'true');
+  await expect(again).toBeFocused();
+
+  // The sidebar's status line leads to Settings > Meetings, which offers the same steps.
   await win.locator('.sidebar .sync-status').click();
   const page = win.locator('.page.settings');
   await expect(page.locator('h1')).toHaveText('Meetings');
   await expect(page.locator('.mtset-pill')).toHaveText('Not running');
+  await expect(page.locator('.mtset-steps .btn')).toHaveText(VOICE_DOWNLOAD ? ['Get Rukoo Voice', 'Check again'] : ['Check again']);
+  if (VOICE_DOWNLOAD) {
+    await page.locator('[data-a="mtset-get"]').click();
+    await expect.poll(openedLinks).toEqual([VOICE_DOWNLOAD, VOICE_DOWNLOAD, VOICE_DOWNLOAD]);
+  }
+  await page.locator('[data-a="mtset-check"]').click();
+  await expect(page.locator('[data-a="mtset-check"]')).toHaveText('Checking…');
+  await expect(page.locator('[data-a="mtset-check"]')).toHaveText('Check again', { timeout: 10000 });
   const hide = page.locator('[data-a="toggle:meetingHideWindow"]');
   const agents = page.locator('[data-a="toggle:meetingAgentsCanRead"]');
   if (CAN_HIDE) {
@@ -1894,6 +1965,124 @@ test('without Rukoo Voice the view says to start it, and Settings > Meetings has
   await expect(page.locator('[data-a="toggle:meetingAgentsCanRead"] .switch')).not.toHaveClass(/on/);
   expect(await win.evaluate(() => window.mail.call('state').then((s) => s.settings.meetingAgentsCanRead))).toBe(false);
   await shot('settings-meetings-off');
+});
+
+test('Check again stops looking once Rukoo Voice starts, and the keyboard lands on Record', async () => {
+  await voiceGone();
+  await openMeetings();
+  const again = view().locator('[data-mt="voice-check"]');
+  await again.focus();
+  await win.keyboard.press('Enter');
+  await expect(again).toHaveText('Checking…');
+  // Voice starts while Rukoo looks.
+  const next = new FakeVoice({ file: voice.file });
+  voiceHandlers(next);
+  voice = next;
+  await voice.listen();
+  voice.writeDiscovery();
+  await expect(view().locator('.mt-empty .t')).toHaveText('Record a meeting', { timeout: 10000 });
+  // Check again went with the connecting state; the keyboard waited for Record.
+  await expect(view().locator('[data-mt="record"]')).toBeFocused();
+  await expect(win.locator('.sidebar [data-mt-side="record"]')).toBeEnabled();
+  await expect(win.locator('.sidebar .mt-record-why')).toHaveCount(0);
+  await expect(win.locator('.sidebar .sync-status .t')).toHaveText('Voice connected');
+  // Past the time Check again would have waited: it found Voice, so it says nothing.
+  await win.waitForTimeout(6500);
+  await expect(win.locator('#toast')).not.toHaveText(/still isn't running/);
+});
+
+test('a Voice newer than Rukoo says Update needed in the sidebar too and checks for updates; a connection file others can read says Not connected', async () => {
+  test.setTimeout(60000);
+  await voiceGone();
+  voice.writeDiscovery({ protocol: 99, minProtocol: 99 });
+  await expect.poll(voiceStatus).toBe('incompatible');
+  await openMeetings();
+  const empty = view().locator('.mt-empty');
+  const newer = 'This Rukoo Voice is newer than Rukoo. Update Rukoo to record meetings.';
+  await expect(empty.locator('.t')).toHaveText('Rukoo needs an update');
+  await expect(empty.locator('.mt-empty-body')).toHaveText(newer);
+  // The sidebar says what the view says, not "Voice not running" (RUK-308).
+  const status = win.locator('.sidebar .sync-status');
+  await expect(status.locator('.t')).toHaveText('Update needed');
+  await expect(status).toHaveClass(/\bwarn\b/);
+  await expect(status).toHaveAttribute('title', newer);
+  await expect(win.locator('.sidebar [data-mt-side="record"]')).toBeDisabled();
+  await expect(win.locator('.sidebar .mt-record-why > span')).toHaveText('Update Rukoo to record.');
+  // Checking again would find the same Voice: the one step is Rukoo's update check.
+  await expect(empty.locator('.mt-steps .btn')).toHaveText(['Check for updates']);
+  await expect(empty.locator('[data-mt="voice-updates"]')).toHaveClass(/\bprimary\b/);
+  await shot('voice-newer');
+
+  // Check for updates runs Rukoo's own check. Tests have no GitHub: the checker answers as it would after finding 9.1.0.
+  await app.evaluate(() => {
+    const u = global.__semUpdates;
+    global.__checks = 0;
+    u.check = async () => {
+      global.__checks++;
+      u.available = { version: '9.1.0', name: 'v9.1.0', url: 'https://github.com/MajesteitBart/rukoo/releases/tag/v9.1.0', prerelease: false };
+      u.checkedAt = Date.now();
+      u.failed = false;
+      u.emit('changed', u.state());
+      return u.state();
+    };
+  });
+  await empty.locator('[data-mt="voice-updates"]').click();
+  await expect(win.locator('#toast')).toHaveText('Rukoo 9.1.0 is available');
+  await expect(win.locator('.update-btn')).toHaveText('Update to 9.1.0');
+  // From the keyboard too: the found update draws the sidebar again, and the keyboard stays on the link.
+  const link = win.locator('.sidebar [data-mt-side="voice-updates"]');
+  await link.focus();
+  await win.keyboard.press('Enter');
+  await expect.poll(() => app.evaluate(() => global.__checks)).toBe(2);
+  await expect(link).not.toHaveAttribute('aria-busy', 'true');
+  await expect(link).toBeFocused();
+  await setLanguage('nl');
+  await expect(status.locator('.t')).toHaveText('Update nodig');
+  await expect(empty.locator('.t')).toHaveText('Rukoo moet worden bijgewerkt');
+  await setLanguage('en');
+
+  // Windows checks the file's access list instead of its mode bits.
+  if (process.platform === 'win32') return;
+  voice.removeDiscovery();
+  await expect.poll(voiceStatus).toBe('absent');
+  fs.writeFileSync(voice.file, JSON.stringify(voice.discovery()), { mode: 0o644 });
+  fs.chmodSync(voice.file, 0o644);
+  await expect.poll(voiceStatus).toBe('insecure');
+  await expect(status.locator('.t')).toHaveText('Not connected');
+  await expect(status).toHaveClass(/\berror\b/);
+  await expect(empty.locator('.t')).toHaveText("Rukoo can't connect to Rukoo Voice");
+  await expect(empty.locator('.mt-steps .btn')).toHaveText(['Check again']);
+  await expect(win.locator('.sidebar .mt-record-why > span')).toHaveText('Start Rukoo Voice again to record.');
+  await expect(win.locator('.sidebar .mt-record-why .link-btn')).toHaveCount(0);
+  await shot('voice-insecure');
+});
+
+test("a meeting whose transcript failed says Voice's reason in its notice; a reason that is only a code says none", async () => {
+  const fail = (title, reason) => {
+    const id = voiceStarts({ title });
+    say(id, 'call', 1000, 'Thanks for joining. Can everyone hear me?');
+    voice.append('meeting.state', id, { state: 'processing', at: 9000, endedAt: Date.now(), reason: 'user' });
+    voice.append('meeting.state', id, { state: 'failed', at: 9000, endedAt: Date.now(), reason });
+    voice.append('status', null, { recording: null, dictating: false });
+    return id;
+  };
+  const coded = fail('Older Voice', 'interrupted');
+  fail('Customer call', '  The speech recognizer\n stopped answering  ');
+  await openMeetings();
+  await expect(view().locator('.mt-title')).toHaveText('Customer call');
+  const notice = view().locator('.mt-notice');
+  // One line, ending in a full stop, between the two sentences of the notice.
+  await expect(notice).toHaveText("Part of this meeting wasn't transcribed: The speech recognizer stopped answering. The audio is still on your computer.");
+  await expect(notice).toHaveClass(/\bis-failed\b/);
+  await expect(view().locator('.mt-state.is-failed')).toHaveText('Transcript incomplete');
+  await shot('meeting-failed');
+  await setLanguage('nl');
+  await expect(notice).toHaveText('Een deel van deze meeting is niet uitgeschreven: The speech recognizer stopped answering. De audio staat nog op je computer.');
+  await setLanguage('en');
+
+  await win.locator(`.sidebar [data-mt-open="${coded}"]`).click();
+  await expect(view().locator('.mt-title')).toHaveText('Older Voice');
+  await expect(notice).toHaveText("Rukoo Voice couldn't transcribe all of this meeting. The audio is still on your computer.");
 });
 
 // ---------- the screen (RUK-108) ----------
@@ -2007,11 +2196,13 @@ test('frames sit between the lines at their moments, load as they come into view
   await expect(frame(297500).locator('.mt-frame-full')).toBeVisible();
   await expect(frame(297500).locator('.mt-frame-full')).toHaveText('Next steps\nWrite the follow-up');
   // The row draws again as it opens, so measure within one poll: between two reads the image can be gone for a moment.
-  // The row was the last one in view; the opened image scrolled into view instead of growing below it.
+  // The row was the last one in view; the opened image scrolled into view instead of growing below it. It keeps the
+  // frame's 16:9 shape at 360px high at most, so the lines around it stay on screen.
   const opened = async () => {
     const wide = await frame(297500).locator('.mt-shot').boundingBox();
     const port = await view().locator('.mt-scroll').boundingBox();
-    return Boolean(wide && port && wide.width > 300 && wide.y + wide.height <= port.y + port.height + 1);
+    const shape = wide && Math.abs(wide.width / wide.height - 16 / 9) < 0.03;
+    return Boolean(wide && port && shape && wide.width > 300 && wide.height <= 361 && wide.y + wide.height <= port.y + port.height + 1);
   };
   await expect.poll(opened).toBe(true);
   await shot('frame-open');
@@ -2044,6 +2235,46 @@ test('frames sit between the lines at their moments, load as they come into view
   await expect(frame(152500)).not.toHaveClass(/has-image/);
   await expect(frame(4000)).toHaveClass(/has-image/);
   await shot('frames-offline');
+});
+
+test('an opened frame stays within reach of the lines around it: the image at 360px high at most, a screen full of text scrolling in its frame', async () => {
+  const id = voiceStarts({ title: 'Contract review', screen: 'frames' });
+  say(id, 'call', 1000, 'Let me share the contract.');
+  const page = Array.from({ length: 40 }, (_, i) => `Clause ${i + 1}: the parties agree to the terms in this section.`);
+  frameAt(id, 4000, ['Contract draft', ...page].join('\n'));
+  say(id, 'mic', 6000, 'Clause 12 needs another look.');
+  await setSize(1920, 1080);
+  await openMeetings();
+  await expect(frame(4000)).toHaveClass(/has-image/);
+  await frame(4000).locator('.mt-shot').click();
+  await expect(frame(4000)).toHaveClass(/is-open/);
+  const text = frame(4000).locator('.mt-frame-full');
+  await expect(text).toBeVisible();
+  // Wide as the transcript is here, the image keeps its 16:9 shape at 360px high.
+  const measure = () =>
+    frame(4000).evaluate((row) => {
+      const shot = row.querySelector('.mt-shot').getBoundingClientRect();
+      const full = row.querySelector('.mt-frame-full');
+      return { shot: [Math.round(shot.width), Math.round(shot.height)], text: full.clientHeight, scrolls: full.scrollHeight > full.clientHeight + 1, row: Math.round(row.getBoundingClientRect().height) };
+    });
+  await expect.poll(async () => (await measure()).shot).toEqual([640, 360]);
+  const m = await measure();
+  expect(m.text).toBeLessThanOrEqual(240);
+  expect(m.scrolls).toBe(true);
+  expect(m.row).toBeLessThan(720);
+  // All of the text is there to select and copy, and the line after the frame is on screen with it.
+  await expect(text).toContainText('Clause 40: the parties agree to the terms in this section.');
+  await expect(rows().last()).toBeInViewport();
+  await shot('frame-open-long-text');
+  // The keys scroll the text, not the transcript's rows, and Space doesn't close the frame.
+  await text.focus();
+  await expect(text).toBeFocused();
+  await win.keyboard.press('ArrowDown');
+  await win.keyboard.press('ArrowDown');
+  await expect.poll(() => text.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await win.keyboard.press('Space');
+  await expect(frame(4000)).toHaveClass(/is-open/);
+  await expect(text).toBeFocused();
 });
 
 test("the view keeps at most the cached frames' images, and a frame scrolled back to loads its image again", async () => {

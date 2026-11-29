@@ -6,6 +6,8 @@ import { markdownToNotes, notesToMarkdown } from './notes-markdown.js';
 import { foldFrames } from './meeting-frames.js';
 import { editMenu } from './editmenu.js';
 import { promptDialog } from './settings.js';
+import { recheckVoice, stillText, checkForUpdates, voiceChanged } from './meeting-settings.js';
+import { voiceDownload, voiceOpenHint, voiceSteps } from './voice-links.js';
 
 // The meeting view: Rukoo Voice's meetings, a third mode next to Mail and Calendar (Ctrl+3). Voice records and
 // transcribes; main keeps what Rukoo owns of each meeting (src/main/voice) and sends 'meeting' events. This module
@@ -49,6 +51,13 @@ const M = {
   // What main says about Rukoo Voice (voiceState in main.js). screenDefault: the screen a meeting records when
   // Rukoo doesn't choose, from Voice's Settings, or null when Voice didn't say.
   voice: { status: 'absent', reason: 'none', voiceVersion: null, older: null, recording: null, dictating: false, hidden: false, canHide: false, screenDefault: null },
+  // Whether main said how Voice is yet: until then the sidebar doesn't say why Record is off.
+  voiceKnown: false,
+  // While Check again waits for main, and while Check for updates asks GitHub.
+  checking: false,
+  updating: false,
+  // The empty state's button the keyboard was on when a redraw took it away (renderView).
+  emptyFocus: null,
   // Summaries, newest first (meetingList).
   list: [],
   listLoaded: false,
@@ -159,10 +168,35 @@ function notReadyText(v = M.voice) {
   return t('meeting.voice.absent');
 }
 
+// Why Record is off, short enough for the line under it in the sidebar; null where that line says nothing: before
+// main said how Voice is, while Rukoo connects, which passes by itself, and while a meeting records, which the list
+// shows.
+function recordWhy(v = M.voice) {
+  if (!M.voiceKnown) return null;
+  if (v.status === 'absent') return t('meeting.record.whyAbsent');
+  if (v.status === 'incompatible') return t(v.older === 'rukoo' ? 'meeting.record.whyUpdateRukoo' : 'meeting.record.whyUpdateVoice');
+  if (v.status === 'insecure') return t('meeting.record.whyInsecure');
+  return null;
+}
+
+// Voice's reason for a failed meeting, as the notice quotes it: Voice sends an error text (voice/PROTOCOL.md,
+// meeting.state), one line, ending in a full stop. A bare code from an older Voice, such as interrupted, says nothing
+// to the reader and gives none.
+const REASON_MAX = 240;
+function failReason(reason) {
+  if (typeof reason !== 'string') return '';
+  let text = reason.replace(/\s+/g, ' ').trim();
+  if (!text || /^[a-z_]+$/.test(text)) return '';
+  if (Array.from(text).length > REASON_MAX) text = `${Array.from(text).slice(0, REASON_MAX - 1).join('').trimEnd()}…`;
+  return /[.!?…]["'”’)]*$/.test(text) ? text : `${text}.`;
+}
+
 // ---------- the API app.js uses ----------
 
 export function init(context) {
   ctx = context;
+  // A press anywhere ends the empty state's wait to put the keyboard on Record (renderView).
+  document.addEventListener('pointerdown', () => (M.emptyFocus = null), true);
   document.addEventListener('contextmenu', (e) => {
     const row = e.target.closest('[data-mt-open]');
     if (!row) return;
@@ -177,7 +211,10 @@ export function init(context) {
     }
   });
   Promise.all([api('voiceState').catch(() => null), api('meetingList').catch(() => null)]).then(([state, list]) => {
-    if (state) M.voice = state;
+    if (state) {
+      M.voice = state;
+      M.voiceKnown = true;
+    }
     if (Array.isArray(list)) M.list = list;
     M.listLoaded = true;
     afterVoice();
@@ -210,6 +247,7 @@ function pullMeetings() {
 
 export function hide() {
   M.open = false;
+  M.emptyFocus = null;
   clearTimeout(K.timer);
   K.timer = null;
   stopBucketRetries();
@@ -438,7 +476,9 @@ async function fetchMeeting(id) {
 
 function setVoice(state) {
   const before = M.voice;
+  const known = M.voiceKnown;
   M.voice = { ...M.voice, ...state };
+  M.voiceKnown = true;
   const started = M.voice.recording && M.voice.recording !== before.recording;
   // Voice records everything this computer plays: a clip stops the moment a meeting records.
   if (started && (P.playing || P.loading)) stopClip();
@@ -447,7 +487,8 @@ function setVoice(state) {
   if (started && M.open && M.voice.recording !== M.id && !busyHere()) open(M.voice.recording);
   afterVoice();
   if (M.open && before.status !== M.voice.status) pullMeetings();
-  if (before.status !== M.voice.status || before.recording !== M.voice.recording) redrawSide();
+  // The sidebar's line under Record and its link follow the status and which side is older.
+  if (!known || before.status !== M.voice.status || before.recording !== M.voice.recording || before.older !== M.voice.older) redrawSide();
   if (M.open) {
     if (M.data) {
       renderHead();
@@ -568,9 +609,19 @@ function renderView({ fetched = false } = {}) {
     delete el.dataset.id;
     // A recording whose first events haven't arrived yet loads until they do.
     const waiting = M.id && (M.fetched !== M.id || M.id === M.voice.recording);
+    // Voice's state events draw it again: the keyboard stays on the button it was on, such as Check again. When that
+    // button goes, as Voice connects, the keyboard waits (emptyFocus) and lands on Record once it is there. A click
+    // elsewhere meanwhile ends the wait.
+    const active = document.activeElement;
+    const idle = !active || active === document.body;
+    const focused = el.contains(active) ? active.dataset.mt || null : idle ? M.emptyFocus : null;
     el.innerHTML = !M.listLoaded || waiting ? loadingHtml() : emptyHtml();
+    const target = focused && (el.querySelector(`[data-mt="${CSS.escape(focused)}"]`) || (focused.startsWith('voice-') ? el.querySelector('[data-mt="record"]') : null));
+    target?.focus();
+    M.emptyFocus = target ? null : focused;
     return;
   }
+  M.emptyFocus = null;
   if (el.dataset.id !== d.meeting.id) {
     el.dataset.id = d.meeting.id;
     notesEditor?.dispose();
@@ -597,24 +648,113 @@ function loadingHtml() {
   return `<div class="mt-empty" aria-busy="true"><span class="spinner"></span></div>`;
 }
 
-// Nothing to show: the way to record a meeting, or why Rukoo can't.
+// Nothing to show: the way to record a meeting, or why Rukoo can't and what to do about it (voiceSteps).
 function emptyHtml() {
   const v = M.voice;
-  let title = t('meeting.empty.startVoice');
-  let body = t('meeting.empty.body');
-  let after = `<div class="mt-empty-hint">${esc(t('meeting.empty.voiceHint'))}</div>`;
+  let icon = icons.mic;
+  let title = t('meeting.empty.absent');
+  let body = `${t('meeting.empty.body')} ${t(voiceOpenHint(window.mail.platform))}`;
+  let after = stepsHtml();
   if (v.status === 'connected') {
     title = t('meeting.empty.title');
+    body = t('meeting.empty.body');
     after = `<div class="mt-record-split"><button class="btn primary" data-mt="record">${icons.record}<span>${esc(t('meeting.actions.record'))}</span></button>${recordMoreHtml('btn primary', 'data-mt="record-menu"')}</div><div class="mt-empty-hint">${esc(t('meeting.empty.calendarHint'))}</div>`;
   } else if (v.status === 'connecting') {
     title = t('meeting.voice.connecting');
+    body = t('meeting.empty.body');
     after = '';
+  } else if (v.status === 'incompatible') {
+    icon = icons.sync;
+    title = t(v.older === 'rukoo' ? 'meeting.empty.updateRukoo' : 'meeting.empty.updateVoice');
+    body = notReadyText(v);
   } else if (v.status !== 'absent') {
     title = t('meeting.empty.cantConnect');
     body = notReadyText(v);
-    after = '';
   }
-  return `<div class="mt-empty">${icons.mic}<div class="t">${esc(title)}</div><div class="mt-empty-body">${esc(body)}</div>${after}</div>`;
+  return `<div class="mt-empty">${icon}<div class="t">${esc(title)}</div><div class="mt-empty-body">${esc(body)}</div>${after}</div>`;
+}
+
+// The buttons of a state that needs the user (voiceSteps in voice-links.js): get or update Voice for this
+// system, check again, or check for a newer Rukoo. A step that runs shows that it does, and keeps the keyboard: it
+// says it is busy instead of turning disabled, and a second click waits for the first.
+function stepsHtml() {
+  const steps = voiceSteps(M.voice, window.mail.platform);
+  if (!steps.length) return '';
+  const button = (s) => {
+    const busy = (s.action === 'check' && M.checking) || (s.action === 'updates' && M.updating);
+    const cls = s.primary ? 'btn primary' : s.action === 'check' ? 'btn ghost' : 'btn secondary';
+    const icon = busy ? '<span class="spinner" aria-hidden="true"></span>' : icons[s.icon];
+    const label = busy && s.action === 'check' ? t('meeting.voice.checking') : t(s.key);
+    return `<button class="${cls}" data-mt="voice-${s.action}" ${busy ? 'aria-busy="true" aria-disabled="true"' : ''}>${icon}<span>${esc(label)}</span></button>`;
+  };
+  return `<div class="mt-steps">${steps.map(button).join('')}</div>`;
+}
+
+// Draws the empty state again while it is on screen, after a step started or finished.
+function redrawEmpty() {
+  const el = $('.meeting');
+  if (M.open && el && !M.data && el.querySelector('.mt-empty')) renderView();
+}
+
+// Get Rukoo Voice, or Update Rukoo Voice: the download for this system, in the browser.
+function getVoice() {
+  const href = voiceDownload(window.mail.platform);
+  if (href) api('openExternal', href).catch(() => {});
+}
+
+// Check again: waits for main to look for Voice once more (recheckVoice), and says so when nothing changed.
+async function checkAgain() {
+  if (M.checking) return;
+  M.checking = true;
+  redrawEmpty();
+  const from = { ...M.voice };
+  try {
+    const state = await recheckVoice(from);
+    if (state) setVoice(state);
+  } finally {
+    M.checking = false;
+  }
+  redrawEmpty();
+  // Seconds after the click: it waits behind a toast with an action, such as Undo after Send.
+  if (!voiceChanged(M.voice, from)) toast(stillText(M.voice), { ms: 6000, wait: true });
+}
+
+// Check for updates, for a Voice that needs a newer Rukoo. Its button in the view and its link in the sidebar show that
+// it runs.
+async function updatesCheck() {
+  if (M.updating) return;
+  M.updating = true;
+  // An update the check finds draws the sidebar again (app.js), which takes the link the keyboard was on.
+  const fromSide = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('.sidebar [data-mt-side="voice-updates"]'));
+  redrawEmpty();
+  sideUpdatesBusy();
+  try {
+    await checkForUpdates();
+  } finally {
+    M.updating = false;
+    redrawEmpty();
+    sideUpdatesBusy();
+    const active = document.activeElement;
+    if (fromSide && (!active || active === document.body)) document.querySelector('.sidebar [data-mt-side="voice-updates"]')?.focus();
+  }
+}
+
+// The sidebar's Check for updates link, changed in place so the keyboard stays on it.
+function sideUpdatesBusy() {
+  const link = document.querySelector('.sidebar [data-mt-side="voice-updates"]');
+  if (!link) return;
+  for (const name of ['aria-busy', 'aria-disabled']) {
+    if (M.updating) link.setAttribute(name, 'true');
+    else link.removeAttribute(name);
+  }
+  const icon = link.firstElementChild;
+  if (icon) icon.outerHTML = M.updating ? '<span class="spinner" aria-hidden="true"></span>' : icons.sync;
+}
+
+// Frames in the transcript, on or off: a labelled switch, with the image icon, so it doesn't read as the header's
+// Screen recording menu. Remembered on this device.
+function framesSwitchHtml() {
+  return `<button class="tbtn mt-frames-switch" data-mt="show-frames" role="switch" aria-checked="${M.showFrames}">${icons.image}<span>${esc(t('meeting.frame.visibility'))}</span><span class="switch${M.showFrames ? ' on' : ''}" aria-hidden="true"></span></button>`;
 }
 
 // The arrow half of a Record button, which opens the screen choice (screenMenu).
@@ -639,7 +779,7 @@ function shellHtml() {
     <div class="mt-tabs">${tabs}</div>
     <div class="mt-body">
       <section class="mt-transcript-pane" aria-label="${esc(t('meeting.tabs.transcript'))}">
-        <div class="mt-transcript-head"><span>${esc(t('meeting.tabs.transcript'))}</span><button class="tbtn" data-mt="show-frames" aria-pressed="${M.showFrames}">${icons.monitor}<span>${esc(t('meeting.frame.visibility'))}</span></button></div>
+        <div class="mt-transcript-head"><span>${esc(t('meeting.tabs.transcript'))}</span>${framesSwitchHtml()}</div>
         <div class="mt-scroll" tabindex="-1">
           <ol class="mt-transcript" tabindex="0" aria-label="${esc(t('meeting.transcript.label'))}"></ol>
           <div class="mt-live" aria-live="polite"></div>
@@ -704,7 +844,7 @@ function renderHead() {
   const canSwitch = M.voice.protocol >= 2 && M.noScreenSwitch !== voiceKey();
   const screenLabel = esc(t('meeting.actions.screen'));
   const actions = live(s)
-    ? `${canSwitch ? `<button class="tbtn" data-mt="screen" aria-haspopup="menu" title="${screenLabel}" ${disabled}>${icons.monitor}<span>${screenLabel}</span></button>` : ''}
+    ? `${canSwitch ? `<button class="tbtn mt-screen-btn" data-mt="screen" aria-haspopup="menu" title="${screenLabel}" ${disabled}>${icons.monitor}<span>${screenLabel}</span>${icons.chevronDown}</button>` : ''}
        <button class="tbtn" data-mt="mark" ${disabled}>${icons.flag}<span>${esc(t('meeting.actions.mark'))}</span></button>
        <button class="tbtn" data-mt="${s.state === 'paused' ? 'resume' : 'pause'}" ${disabled}>${s.state === 'paused' ? icons.play : icons.pause}<span>${esc(t(s.state === 'paused' ? 'meeting.actions.resume' : 'meeting.actions.pause'))}</span></button>
        <button class="tbtn primary ${confirming ? 'is-confirm' : ''}" data-mt="stop" ${disabled}>${icons.stop}<span>${esc(t(confirming ? 'meeting.actions.stopConfirm' : 'meeting.actions.stop'))}</span></button>`
@@ -875,11 +1015,17 @@ function renderNotice() {
   if (!el || !d) return;
   const s = d.meeting;
   let text = '';
+  // A failed transcript says why, in Voice's words, beside the assurance that the audio stays.
+  const failed = !s.removed && s.state === 'failed';
   if (s.removed) text = t('meeting.notice.removed');
   else if (M.voice.status !== 'connected' && (live(s) || s.state === 'processing')) text = t('meeting.notice.offline');
-  else if (s.state === 'failed') text = t('meeting.notice.failed');
+  else if (failed) {
+    const reason = failReason(s.reason);
+    text = reason ? t('meeting.notice.failedReason', { reason }) : t('meeting.notice.failed');
+  }
   el.hidden = !text;
-  el.innerHTML = text ? `${icons.info}<span>${esc(text)}</span>` : '';
+  el.classList.toggle('is-failed', Boolean(text) && failed);
+  el.innerHTML = text ? `${failed ? icons.warning : icons.info}<span>${esc(text)}</span>` : '';
 }
 
 // ---------- the monitor Voice records ----------
@@ -2444,12 +2590,19 @@ async function onClick(e) {
       return record();
     case 'record-menu':
       return recordMenu(b);
+    case 'voice-get':
+      return getVoice();
+    case 'voice-check':
+      return checkAgain();
+    case 'voice-updates':
+      return updatesCheck();
     case 'screen':
       return monitorMenu(b);
     case 'show-frames':
       M.showFrames = !M.showFrames;
       localStorage.setItem('rukoo.meeting.showFrames', M.showFrames ? '1' : '0');
-      b.setAttribute('aria-pressed', String(M.showFrames));
+      b.setAttribute('aria-checked', String(M.showFrames));
+      b.querySelector('.switch')?.classList.toggle('on', M.showFrames);
       return renderTranscript(true);
     case 'frame-group': {
       const row = b.closest('.mt-frame');
@@ -2564,6 +2717,8 @@ function onViewKey(e) {
     }
   }
   if (e.target.closest('button')) return;
+  // An opened frame's text scrolls by itself once a screen full of it overflows: its keys stay with it.
+  if (e.target.closest('.mt-frame-full')) return;
   if (e.target.matches && e.target.matches('.mt-edit')) {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -2612,13 +2767,19 @@ function renderSideSoon() {
   sideTimer = setTimeout(redrawSide, 0);
 }
 
-// "Record a meeting", then the meetings by day. In the rail a meeting shows as its day of the month.
+// "Record a meeting", then the meetings by day. In the rail a meeting shows as its day of the month. While Rukoo
+// can't record, Record is disabled; under it a line says why and, where there is one, offers the next step
+// (voiceSteps): get or update Voice, or check for a newer Rukoo.
 export function sidebarHtml() {
   const why = notReadyText();
+  const short = recordWhy();
   const off = why ? 'is-off' : '';
-  const busy = M.starting ? 'disabled' : '';
+  const busy = why || M.starting ? 'disabled' : '';
   // The main part records with Voice's default; the arrow chooses what to record of the screen first.
-  const record = `<div class="mt-record-split is-side"><button class="btn compose-btn mt-record-btn ${off}" data-mt-side="record" title="${esc(why || t('meeting.actions.record'))}" ${busy}>${icons.record}<span>${esc(t('meeting.actions.record'))}</span></button>${recordMoreHtml(`btn compose-btn ${off}`, 'data-mt-side="record-menu"', busy)}</div>`;
+  const record = `<div class="mt-record-split is-side"><button class="btn compose-btn mt-record-btn ${off}" data-mt-side="record" title="${esc(short || why || t('meeting.actions.record'))}" ${busy}>${icons.record}<span>${esc(t('meeting.actions.record'))}</span></button>${recordMoreHtml(`btn compose-btn ${off}`, 'data-mt-side="record-menu"', busy)}</div>`;
+  const step = short ? voiceSteps(M.voice, window.mail.platform).find((s) => s.action !== 'check') : null;
+  const stepBusy = step && step.action === 'updates' && M.updating;
+  const next = step ? `<button class="link-btn" data-mt-side="voice-${step.action}" ${stepBusy ? 'aria-busy="true" aria-disabled="true"' : ''}>${stepBusy ? '<span class="spinner" aria-hidden="true"></span>' : icons[step.icon]}<span>${esc(t(step.key))}</span></button>` : '';  const note = short ? `<div class="mt-record-why"><span>${esc(short)}</span>${next}</div>` : '';
   let lastGroup = null;
   const rows = M.list
     .map((m) => {
@@ -2635,13 +2796,21 @@ export function sidebarHtml() {
     })
     .join('');
   const list = rows || `<p class="mt-side-empty">${esc(t('meeting.sidebar.empty'))}</p>`;
-  return `${record}<nav class="nav mt-list" aria-label="${esc(t('meeting.sidebar.label'))}">${list}</nav>`;
+  return `${record}${note}<nav class="nav mt-list" aria-label="${esc(t('meeting.sidebar.label'))}">${list}</nav>`;
 }
 
 // Handles a click in the sidebar; false when it isn't the meeting list's.
 export function sidebarClick(btn) {
   if (btn.dataset.mtSide === 'record') {
     record();
+    return true;
+  }
+  if (btn.dataset.mtSide === 'voice-get') {
+    getVoice();
+    return true;
+  }
+  if (btn.dataset.mtSide === 'voice-updates') {
+    updatesCheck();
     return true;
   }
   if (btn.dataset.mtSide === 'record-menu') {
@@ -2662,6 +2831,9 @@ export function footStatus() {
     return { cls: v.recording ? 'rec' : 'ok', text: v.recording ? t('meeting.voice.recording') : t('meeting.voice.connected'), title: v.voiceVersion ? t('meeting.voice.version', { version: v.voiceVersion }) : '' };
   }
   if (v.status === 'connecting') return { cls: 'busy', text: t('meeting.voice.connectingShort'), title: '' };
+  // The same state the view shows (notReadyText): an update, or a connection Rukoo refused, isn't "not running".
+  if (v.status === 'incompatible') return { cls: 'warn', text: t('meeting.voice.updateShort'), title: notReadyText(v) || '' };
+  if (v.status === 'insecure') return { cls: 'error', text: t('meeting.voice.notConnectedShort'), title: notReadyText(v) || '' };
   return { cls: '', text: t('meeting.voice.offShort'), title: notReadyText(v) || '' };
 }
 

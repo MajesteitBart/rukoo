@@ -9454,6 +9454,22 @@ body.meeting-mode .titlebar-search {
   flex: none;
   color: var(--text-3);
 }
+/* A transcript that failed: Voice's reason, and the warning beside it. */
+.mt-notice.is-failed {
+  align-items: flex-start;
+  user-select: text;
+}
+.mt-notice.is-failed svg {
+  margin-top: 1px;
+  color: var(--warn);
+}
+/* The header's Screen recording button opens a menu: its arrow says so. */
+.mt-screen-btn > svg:last-child {
+  width: 14px;
+  height: 14px;
+  margin-left: -2px;
+  color: var(--text-3);
+}
 
 .mt-tabs {
   display: block;
@@ -9495,9 +9511,39 @@ body.meeting-mode .titlebar-search {
 .mt-transcript-head .tbtn {
   height: 28px;
 }
-.mt-transcript-head .tbtn[aria-pressed='true'] {
-  background: var(--sel);
+/* Frames on or off: a labelled switch, smaller than a settings row's so it fits the 28px button. */
+.mt-frames-switch {
+  gap: 8px;
+  padding: 0 8px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.mt-frames-switch svg {
+  width: 15px;
+  height: 15px;
+}
+.mt-frames-switch[aria-checked='true'] {
   color: var(--text);
+}
+.mt-frames-switch .switch {
+  width: 28px;
+  height: 16px;
+  border-radius: 8px;
+}
+.mt-frames-switch .switch::after {
+  top: 2px;
+  left: 2px;
+  width: 12px;
+  height: 12px;
+}
+.mt-frames-switch .switch.on::after {
+  transform: translateX(12px);
+}
+@media (prefers-reduced-motion: reduce) {
+  .mt-frames-switch .switch,
+  .mt-frames-switch .switch::after {
+    transition: none;
+  }
 }
 .mt-frame-count {
   height: 24px;
@@ -9779,11 +9825,13 @@ body.meeting-mode .titlebar-search {
 .mt-frame.is-open > .mt-main {
   grid-template-columns: minmax(0, 1fr);
 }
+/* Open, a frame keeps its shape at 360px high at most, so the lines around it stay on screen; a narrow transcript
+   makes it narrower still. --ar is the frame's width / height. */
 .mt-frame.is-open > .mt-main > .mt-shot {
-  width: 100%;
+  width: min(100%, calc(360px * var(--ar)));
   height: auto;
   aspect-ratio: var(--ar);
-  max-height: 72vh;
+  max-height: 360px;
 }
 .mt-frame.is-open > .mt-main > .mt-shot img {
   object-fit: contain;
@@ -9860,6 +9908,12 @@ body.meeting-mode .titlebar-search {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
   user-select: text;
+}
+/* A screen full of text, such as a document, scrolls within its frame: about 12 lines show, and the transcript's
+   lines around the frame stay within reach. */
+.mt-frame.is-open > .mt-main > .mt-frame-body > .mt-frame-rest > .mt-frame-full {
+  max-height: 240px;
+  overflow-y: auto;
 }
 @media (prefers-reduced-motion: reduce) {
   .mt-frame-rest,
@@ -10572,8 +10626,39 @@ button.mt-person:disabled {
 .mt-empty .btn {
   margin-top: 10px;
 }
-.mt-empty .btn svg {
+.mt-empty [data-mt='record'] svg {
   color: var(--danger);
+}
+/* What to do while Rukoo can't record: get Voice, check again, or check for updates. They wrap under each other in a
+   narrow view. */
+.mt-steps {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+.mt-steps .btn {
+  margin-top: 0;
+}
+.mt-steps .btn[aria-busy='true'],
+.mtset-steps .btn[aria-busy='true'] {
+  cursor: default;
+}
+.mt-steps .spinner,
+.mtset-steps .spinner {
+  width: 14px;
+  height: 14px;
+  margin: 0;
+  border-color: color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+}
+@media (prefers-reduced-motion: reduce) {
+  .mt-steps .spinner,
+  .mtset-steps .spinner,
+  .mt-record-why .spinner {
+    animation-duration: 2.4s;
+  }
 }
 .mt-empty .mt-record-split {
   margin-top: 10px;
@@ -10699,6 +10784,42 @@ button.mt-person:disabled {
   flex: none;
   border-radius: var(--radius);
 }
+/* Why Record is off, under it, and the next step where there is one. The rail keeps only the disabled button and its
+   tooltip. */
+.mt-record-why {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 2px 6px;
+  margin: -6px 6px 12px;
+  font-size: 12px;
+  line-height: 1.45;
+  color: var(--text-2);
+  text-wrap: pretty;
+}
+.mt-record-why .link-btn {
+  min-height: 24px;
+  margin-left: -4px;
+  font-size: 12px;
+}
+.mt-record-why .link-btn svg {
+  width: 13px;
+  height: 13px;
+}
+.mt-record-why .link-btn[aria-busy='true'] {
+  cursor: default;
+  text-decoration: none;
+}
+.mt-record-why .spinner {
+  width: 12px;
+  height: 12px;
+  margin: 0;
+  border-color: color-mix(in srgb, currentColor 25%, transparent);
+  border-top-color: currentColor;
+}
+.shell.collapsed .mt-record-why {
+  display: none;
+}
 .mt-nav .ic.mdot b {
   display: none;
 }
@@ -10739,6 +10860,10 @@ button.mt-person:disabled {
 }
 .sync-status.rec .dot {
   background: var(--danger);
+}
+/* Voice and Rukoo need an update to talk: waiting for the user, so orange and still. */
+.sync-status.warn .dot {
+  background: var(--warn);
 }
 
 /* The title bar while a meeting records: a dot and the meeting's clock, in every mode. A click opens the meeting. */
@@ -10841,6 +10966,13 @@ button.mt-person:disabled {
 }
 .mtset-pill.is-error i {
   background: var(--danger);
+}
+/* The status card's next steps, under its explanation. */
+.mtset-steps {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 10px;
 }
 /* Your other computers: the other computer's bucket with its button on the right, and why using it didn't work. */
 .mtset-offer {
