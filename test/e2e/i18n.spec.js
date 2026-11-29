@@ -307,8 +307,21 @@ test('a demo account made in Dutch has Dutch sample mail, folders, events and mo
   const tabs = win.locator('.titlebar-modes .mode-tabs');
   await expect(tabs.locator('.mode-label')).toHaveText(['E-mail', 'Agenda', 'Meetings']);
   await expect(tabs.locator('[data-mode="meeting"]')).toHaveAttribute('title', /^Meetings/);
-  const searchLeft = () => win.evaluate(() => Math.round(document.querySelector('.titlebar-search').getBoundingClientRect().left));
-  const dutchSearch = await searchLeft();
+  // The search is centred, so its place is read with the width it was read at. Just after a resize, innerWidth is
+  // already new while the bar still has its old columns, so the place counts once two reads agree.
+  const searchAt = () =>
+    win.evaluate(() => [innerWidth, Math.round(document.querySelector('.titlebar-search').getBoundingClientRect().left)]);
+  const settledSearch = async () => {
+    let last = null;
+    const steady = async () => {
+      const now = await searchAt();
+      const same = last !== null && now.join() === last.join();
+      last = now;
+      return same;
+    };
+    await expect.poll(steady, { intervals: [200] }).toBe(true);
+    return last;
+  };
 
   // The newest email is open: ANWB's newsletter, Dutch around its content too, without "view in browser" in its preview.
   await expect(win.locator('.reader-subject')).toHaveText('Verkeersboetes in 2027: dit ga je betalen');
@@ -352,12 +365,12 @@ test('a demo account made in Dutch has Dutch sample mail, folders, events and mo
   await expect.poll(fits).toBe(true);
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 950));
   await expect.poll(() => win.evaluate(() => innerWidth)).toBeGreaterThan(1400);
-  await expect.poll(searchLeft).toBe(dutchSearch);
+  const dutchSearch = await settledSearch();
 
   // In English the tabs change and the search stays; the mail made in Dutch stays Dutch, also after a restart.
   await win.evaluate(() => window.mail.call('updateSettings', { language: 'en' }));
   await expect(tabs.locator('.mode-label')).toHaveText(['Mail', 'Calendar', 'Meet']);
-  await expect.poll(searchLeft).toBe(dutchSearch);
+  await expect.poll(searchAt).toEqual(dutchSearch);
   await closeApp(app);
   await launch();
   await expect(win.locator('.sidebar')).toHaveAttribute('aria-label', 'Folders', { timeout: 15000 });
