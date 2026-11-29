@@ -315,9 +315,10 @@ export function init(context) {
     expectGone: (ws) => goingAway.add(ws),
     cancelGone: (ws) => goingAway.delete(ws),
     firstWorkspace: () => firstWorkspace(),
-    // The name the person goes by in the workspace on screen, the last one they used, once its view has loaded; '' when
-    // there is none. Make a workspace and Join start with it (RUK-312).
-    lastName: () => viewReady().then(() => String(CH.view?.me?.name || '').trim()),
+    // The name the person goes by in the workspace on screen, the last one they used, as main has it now; '' when there
+    // is none. The view here can still be the one drawn before the workspace's details came on a first sign-in. Make a
+    // workspace and Join start with it (RUK-312).
+    lastName: () => (CH.ws ? api('chatView', CH.ws).then((v) => String(v?.me?.name || '').trim(), () => '') : Promise.resolve('')),
     reload: () => reloadView(),
     refreshState: () =>
       api('chatState')

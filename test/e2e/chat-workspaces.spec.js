@@ -412,11 +412,13 @@ test('signing up with an invitation link in the invite field ends in the Join di
 test('a pending join waits while another dialog is open and opens the Join dialog once it closes', async () => {
   const olga = await server.seedAccount();
   const bart = await server.seedAccount({ password: PASSWORD });
-  await server.seedWorkspace(bart, { name: 'Home', displayName: 'Bart at Home' });
+  const home = await server.seedWorkspace(bart, { name: 'Home', displayName: 'Bart at Home' });
   const ws = await server.seedWorkspace(olga, { name: 'Acme', displayName: 'Olga Owner' });
   const { link } = await server.createInvite(olga, ws.id, { role: 'member' });
   await ready(bart);
   await expect(switcherName()).toHaveText('Home', { timeout: 15000 });
+  // The name Bart goes by in Home comes with the workspace's details, which can arrive after the switcher shows it.
+  await expect.poll(() => win.evaluate((id) => window.mail.call('chatView', id).then((v) => v.me.name), home.id), { timeout: 15000 }).toBe('Bart at Home');
 
   // Make a workspace starts with the name Bart goes by in the workspace he used last, and its host note says first who
   // can read the workspace, then who hosts it in a quieter line (RUK-312).
