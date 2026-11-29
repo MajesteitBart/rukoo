@@ -323,7 +323,7 @@ test("joining Olga's workspace with a link from the Join dialog opens its first 
   // Text that isn't an invitation link is refused here, without a request.
   await dialog.locator('[name="link"]').fill('see you on Monday');
   await primary.click();
-  await expect(dialog.locator('[data-error="link"]')).toHaveText("This isn't a Rukoo invitation link.");
+  await expect(dialog.locator('[data-error="link"]')).toHaveText("This isn't a Rukoo invitation link. Copy the whole link, or ask for a new one.");
   // A link for another server only explains, with Close.
   await dialog.locator('[name="link"]').fill(`https://chat.example.org/join#w=${ws.id}&i=${secret}`);
   await primary.click();

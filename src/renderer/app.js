@@ -524,8 +524,9 @@ function noMailAccount() {
     if (!document.querySelector('.page.setup')) openSetup(ctx, { first: true });
     return;
   }
-  // A setup page the person opened to add mail stays; the first-run one makes way.
-  closeSetup({ firstOnly: true });
+  // A setup page the person opened to add mail stays; the first-run one makes way. The setup wizard someone is going
+  // through stays too, and the window waits for its end to pick Chat (setup.js closeSetup).
+  if (!closeSetup({ firstOnly: true })) return;
   chatWanted = false;
   if (!chatMode()) {
     const was = prefs.mode;
@@ -4423,6 +4424,8 @@ export const ctx = {
   settingsFromSetup: () => Boolean(S.data && (hiddenModes().length || (chat.known() && chat.signedIn()))),
   chatHost: () => chat.host(),
   enterChat: () => enterChat(),
+  // The setup wizard's end (setup.js finish): the window opens on the first tab chosen, when it shows.
+  showMode: (mode) => setMode(mode),
   // Chat's signed-out state: the same steps, on the setup page opened straight on them.
   openChatSetup: (step = 'link') => openSetup(ctx, { chat: step })
 };

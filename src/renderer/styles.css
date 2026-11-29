@@ -3951,21 +3951,79 @@ body:has(.composer .composer-bar) .toast {
   margin: 4px 0 0 -4px;
   white-space: normal;
 }
-/* Under the Google password form when Rukoo has no Google OAuth client: why, and the way to add one. */
-.setup-foot {
-  margin-top: 24px;
-  padding-top: 14px;
+/* Under the Google password form when Rukoo has no Google OAuth client (setup.js googleAdvanced): closed, one quiet
+ * line; open, why there is no browser sign-in, the import and the guide. */
+.setup-advanced {
+  margin-top: 22px;
+  padding-top: 12px;
   border-top: 1px solid var(--border);
   color: var(--text-2);
   font-size: 12.5px;
   line-height: 1.5;
 }
-.setup-foot p {
+.setup-advanced summary {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 6px 0 2px;
+  margin-left: -2px;
+  border-radius: 6px;
+  list-style: none;
+  font-weight: 500;
+  cursor: pointer;
+}
+.setup-advanced summary::-webkit-details-marker {
+  display: none;
+}
+.setup-advanced summary:hover {
+  color: var(--text);
+}
+.setup-advanced summary svg {
+  width: 14px;
+  height: 14px;
+  flex: none;
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.setup-advanced[open] summary svg {
+  transform: rotate(90deg);
+}
+.setup-advanced-body {
+  display: grid;
+  gap: 6px;
+  padding: 6px 0 0 20px;
+}
+.setup-advanced-body p {
   margin: 0;
   text-wrap: pretty;
 }
-.setup-foot .link-btn {
-  margin: 4px 0 0 -4px;
+.setup-advanced-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  margin-top: 4px;
+}
+/* Google's browser sign-in, while the browser is open: what Rukoo waits for, and Cancel. */
+.google-wait {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-top: 22px;
+}
+.google-wait > span:nth-child(2) {
+  flex: 1;
+  min-width: 0;
+}
+.google-wait .spinner {
+  margin-right: 0;
+  border-color: color-mix(in srgb, var(--text-3) 45%, transparent);
+  border-top-color: var(--primary);
+}
+@media (prefers-reduced-motion: reduce) {
+  .setup-advanced summary svg {
+    transition: none;
+  }
 }
 
 /* Team chat without a mail account (RUK-234): under the providers on the first-run page while the account server has
@@ -4028,6 +4086,27 @@ body:has(.composer .composer-bar) .toast {
   white-space: normal;
   text-align: left;
 }
+/* Opened straight from Chat: what the server can and can't read, before the account form (setup.js chatAccountForm). */
+.setup-chat-privacy {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  box-shadow: 0 0 0 1px var(--border);
+  font-size: 12.5px;
+}
+.setup-chat-privacy > svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  margin-top: 2px;
+}
+.setup-chat-privacy b {
+  color: var(--text);
+  font-weight: 500;
+}
 .login-head .logo.setup-chat-logo {
   background: var(--chip);
   border-color: transparent;
@@ -4040,6 +4119,1065 @@ body:has(.composer .composer-bar) .toast {
 .login .actions .link-btn {
   white-space: normal;
   text-align: left;
+}
+
+/* ---------- setup wizard (first run, setup.js startWizard) ----------
+ * A rail of steps on the left and one step at a time on the right, with its Back, Skip and Continue in a footer. Only
+ * the steps for the modules chosen show (setup-plan.js stepsOf). Below 820px the rail folds into a "Step 3 of 6" line.
+ *
+ *    0ms  a new step's content fades up 8px
+ *  260ms  rests; only the Voice card's spinner keeps moving while it waits for Rukoo Voice */
+.page.setup.wizard {
+  display: flex;
+  flex-direction: row;
+  align-items: stretch;
+  overflow: hidden;
+}
+.wz {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: grid;
+  grid-template-columns: 224px minmax(0, 1fr);
+}
+.wz-rail {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-height: 0;
+  padding: 24px 12px 16px 16px;
+  border-right: 1px solid var(--border);
+  overflow-y: auto;
+}
+.wz-rail ol {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.wz-step {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  min-height: 32px;
+  padding: 4px 8px;
+  border-radius: var(--radius);
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.wz-step:not(:disabled):hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.wz-step:disabled {
+  cursor: default;
+}
+.wz-step.cur {
+  background: var(--sel);
+  color: var(--text);
+}
+.wz-step-label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wz-ring {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  color: var(--text-3);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.wz-step.cur .wz-ring {
+  background: var(--primary);
+  color: var(--on-primary);
+  box-shadow: none;
+}
+.wz-step.done .wz-ring {
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+  box-shadow: none;
+}
+.wz-step.done .wz-ring svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.4;
+}
+.wz-rail-settings {
+  margin-top: auto;
+  align-self: flex-start;
+}
+.wz-main {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.wz-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding: 36px 40px 28px;
+}
+.wz-content {
+  max-width: 600px;
+  margin: 0 auto;
+}
+.wz-content.wide {
+  max-width: 740px;
+}
+.wz-content.enter {
+  animation: wz-in 260ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+@keyframes wz-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+.wz-kicker {
+  display: none;
+  margin: 0 0 6px;
+  color: var(--text-3);
+  font-size: 12px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+.wz-h {
+  margin: 0 0 6px;
+  font-family: var(--font-display);
+  font-size: 26px;
+  font-weight: 650;
+  line-height: 1.2;
+  letter-spacing: -0.02em;
+  text-wrap: balance;
+}
+.wz-h:focus {
+  outline: none;
+}
+.wz-lead {
+  max-width: 600px;
+  margin: 0 0 22px;
+  color: var(--text-2);
+  font-size: 13.5px;
+  line-height: 1.55;
+  text-wrap: pretty;
+}
+.wz-label {
+  margin: 22px 0 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 600;
+}
+.wz-label-first {
+  margin-top: 0;
+}
+.wz-hint {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 12px 0 0;
+  color: var(--text-3);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.wz-hint svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+}
+.wz-error {
+  margin: 10px 0 0;
+  color: var(--danger);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.wz-small {
+  margin: 0;
+  color: var(--text-3);
+  font-size: 12px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.wz-field {
+  display: grid;
+  gap: 5px;
+  margin-top: 14px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+.wz-field input,
+.wz-jev input {
+  width: 100%;
+  padding: 7px 10px;
+  border: 1px solid var(--border-strong);
+  border-radius: var(--radius);
+  background: var(--panel);
+  color: var(--text);
+  font-size: 13.5px;
+  outline: none;
+  user-select: text;
+}
+.wz-field input:focus,
+.wz-jev input:focus {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 3px var(--accent-soft);
+}
+.wz-foot {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 24px;
+  border-top: 1px solid var(--border);
+  background: var(--bg);
+}
+.wz-foot .btn {
+  height: 34px;
+}
+.wz-foot .btn.primary {
+  padding: 0 18px;
+}
+.wz-grow {
+  flex: 1;
+}
+.wz-skip {
+  height: 32px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+.wz-skip:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.wz-big {
+  height: 36px;
+  padding: 0 18px;
+  font-size: 13.5px;
+}
+.wz-quiet {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  padding: 0 6px;
+  margin-left: -6px;
+  border-radius: 6px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  font-weight: 500;
+}
+.wz-quiet:hover {
+  background: var(--hover);
+  color: var(--text);
+}
+.wz-quiet svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+}
+.wz-ok {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+}
+.wz-ok svg {
+  width: 15px;
+  height: 15px;
+  stroke-width: 2.2;
+}
+
+/* Welcome: the brand, language and theme, Get started and the two quiet ways past the wizard. */
+.wz-logo {
+  display: block;
+  height: 40px;
+  margin-bottom: 24px;
+}
+.wz-pref {
+  display: grid;
+  grid-template-columns: max-content auto;
+  align-items: center;
+  gap: 12px 20px;
+  margin: 4px 0 26px;
+}
+.wz-pref > span {
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 500;
+}
+.wz-seg {
+  justify-self: start;
+  max-width: 100%;
+}
+.wz-seg button {
+  padding: 0 14px;
+}
+.wz-seg button[aria-checked='true'] {
+  color: var(--text);
+}
+.wz-paths {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 18px;
+  margin-top: 20px;
+}
+.wz-trust {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 18px;
+  margin: 32px 0 0;
+  padding: 16px 0 0;
+  border-top: 1px solid var(--border);
+  list-style: none;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.wz-trust li {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.wz-trust svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+}
+
+/* What you'll use: five cards to tick, and the title bar they give. */
+.wz-mods {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.wz-mod {
+  display: grid;
+  grid-template-columns: 36px minmax(0, 1fr) 18px;
+  align-items: start;
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--border);
+  text-align: left;
+  transition: box-shadow 120ms ease;
+}
+.wz-mod.wide {
+  grid-column: 1 / -1;
+}
+.wz-mod:not(:disabled):hover {
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+.wz-mod.on {
+  box-shadow: 0 0 0 1.5px var(--primary);
+}
+.wz-mod:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.wz-mod-ic {
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  border-radius: 10px;
+  background: var(--chip);
+  color: var(--text-2);
+}
+.wz-mod.on .wz-mod-ic {
+  color: var(--text);
+}
+.wz-mod-ic svg {
+  width: 18px;
+  height: 18px;
+}
+.wz-mod-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.wz-mod-title {
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.wz-mod-desc {
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.wz-check {
+  display: grid;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  margin-top: 1px;
+  border-radius: 5px;
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  color: transparent;
+}
+.wz-check svg {
+  width: 12px;
+  height: 12px;
+  stroke-width: 2.4;
+}
+.wz-mod.on .wz-check {
+  background: var(--primary);
+  box-shadow: none;
+  color: var(--on-primary);
+}
+/* What a module needs: a fact, so plain text rather than a chip that could pass for a control. */
+.wz-needs {
+  margin-top: 4px;
+  color: var(--text-3);
+  font-size: 12px;
+}
+.wz-preview {
+  margin-top: 16px;
+  overflow: hidden;
+  border-radius: 10px;
+  box-shadow: 0 0 0 1px var(--border);
+}
+.wz-preview-cap {
+  display: flex;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--border);
+  background: var(--panel-2);
+  color: var(--text-3);
+  font-size: 11.5px;
+  font-weight: 500;
+}
+.wz-preview-bar {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 44px;
+  padding: 8px 12px;
+  background: var(--bg);
+}
+.wz-preview-icon {
+  width: 20px;
+  height: 20px;
+}
+.wz-tabs {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 2px;
+  padding: 2px;
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--border) 70%, transparent);
+}
+.wz-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 24px;
+  padding: 0 9px;
+  border-radius: 8px;
+  color: var(--text-2);
+  font-size: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+  animation: wz-pop 200ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+.wz-tab.on {
+  background: var(--primary);
+  color: var(--on-primary);
+}
+.wz-tab svg {
+  width: 13px;
+  height: 13px;
+}
+@keyframes wz-pop {
+  from {
+    opacity: 0;
+    transform: scale(0.95);
+  }
+}
+.wz-preview-search {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+  height: 26px;
+  padding: 0 10px;
+  border-radius: var(--radius);
+  background: var(--chip);
+  color: var(--text-3);
+  font-size: 12px;
+}
+.wz-preview-search svg {
+  width: 13px;
+  height: 13px;
+}
+.wz-preview-agent {
+  display: grid;
+  place-items: center;
+  width: 26px;
+  height: 26px;
+  border-radius: var(--radius);
+  color: var(--text-2);
+}
+.wz-preview-agent svg {
+  width: 16px;
+  height: 16px;
+}
+
+/* Choices: cards with a radio, a title and help, and what the chosen one asks for under it. */
+.wz-opts {
+  display: grid;
+  gap: 8px;
+}
+.wz-opts.two {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+.wz-gap {
+  margin-top: 8px;
+}
+.wz-opt {
+  min-width: 0;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--border);
+  transition: box-shadow 120ms ease;
+}
+.wz-opt:not(.off):hover {
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+.wz-opt.on,
+.wz-opt.on:hover {
+  box-shadow: 0 0 0 1.5px var(--primary);
+}
+.wz-opt.off {
+  opacity: 0.55;
+}
+.wz-opt-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  width: 100%;
+  padding: 12px 14px;
+  border-radius: 10px;
+  text-align: left;
+}
+.wz-opt-head:disabled {
+  cursor: default;
+}
+.wz-opt-head .radio {
+  margin-top: 1px;
+}
+.wz-opt-text {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+}
+.wz-opt-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.wz-opt-hint {
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.wz-opt-extra {
+  padding: 0 14px 14px 44px;
+}
+.wz-opt-extra .form {
+  gap: 12px;
+  padding: 0;
+}
+.wz-opt-extra .setup-chat-lead {
+  font-size: 12.5px;
+}
+.wz-sub {
+  display: grid;
+  gap: 8px;
+  margin: 8px 0 0 28px;
+}
+.wz-jev {
+  display: grid;
+  gap: 8px;
+}
+.wz-jev label {
+  display: grid;
+  gap: 5px;
+  color: var(--text-2);
+  font-size: 12.5px;
+}
+/* Recommended: advice, not a status, so neutral rather than green. */
+.wz-tag {
+  display: inline-flex;
+  align-items: center;
+  height: 20px;
+  padding: 0 7px;
+  border-radius: 9999px;
+  background: var(--chip);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 500;
+}
+.wz-opt-title .mtset-pill {
+  height: 20px;
+  padding: 0 8px 0 7px;
+  font-size: 11.5px;
+}
+
+/* Email: the six providers, the address and the inbox. */
+.wz-provs {
+  display: grid;
+  grid-template-columns: repeat(6, minmax(0, 1fr));
+  gap: 8px;
+}
+.wz-prov {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  min-width: 0;
+  min-height: 84px;
+  padding: 8px 6px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--border);
+  font-size: 12.5px;
+  font-weight: 500;
+  transition: box-shadow 120ms ease;
+}
+.wz-prov:hover {
+  box-shadow: 0 0 0 1px var(--border-strong);
+}
+.wz-prov.on {
+  box-shadow: 0 0 0 1.5px var(--primary);
+}
+.wz-prov-logo svg {
+  display: block;
+  width: 30px;
+  height: 30px;
+}
+.wz-prov-name {
+  max-width: 100%;
+  overflow: hidden;
+  text-align: center;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.wz-added {
+  margin-bottom: 4px;
+}
+.wz-login .actions {
+  margin-top: 4px;
+}
+.wz-login-head {
+  margin-bottom: 18px;
+}
+.wz-login-head .wz-h {
+  margin: 0;
+  font-size: 20px;
+}
+
+/* Rukoo account: what it is needed for and who can read what, before the choice. */
+.wz-needs-row {
+  margin: -12px 0 14px;
+  color: var(--text-3);
+  font-size: 12.5px;
+  text-wrap: pretty;
+}
+.wz-privacy {
+  display: flex;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding: 12px 14px;
+  border-radius: 10px;
+  background: var(--panel-2);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.wz-privacy-ic {
+  flex: none;
+  margin-top: 1px;
+  color: var(--text-2);
+}
+.wz-privacy-ic svg {
+  width: 16px;
+  height: 16px;
+}
+.wz-privacy p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.wz-privacy p + p {
+  margin-top: 6px;
+}
+.wz-privacy b {
+  color: var(--text);
+  font-weight: 500;
+}
+
+/* Rukoo Voice: why it is a separate app, how to install it here, and the card that follows its connection. */
+.wz-why {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 18px;
+  margin-bottom: 18px;
+}
+.wz-why-item {
+  display: flex;
+  gap: 10px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+}
+.wz-why-item b {
+  display: block;
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 500;
+}
+.wz-why-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius);
+  background: var(--chip);
+  color: var(--text-2);
+}
+.wz-why-ic svg {
+  width: 15px;
+  height: 15px;
+}
+.wz-os {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 12px;
+  margin-bottom: 12px;
+}
+.wz-os-here {
+  color: var(--text-3);
+  font-size: 12px;
+}
+.wz-install {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 260px;
+  align-items: start;
+  gap: 14px;
+}
+.wz-steps {
+  display: grid;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: wz-step;
+}
+.wz-steps li {
+  display: grid;
+  grid-template-columns: 22px minmax(0, 1fr);
+  gap: 10px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.wz-steps li::before {
+  counter-increment: wz-step;
+  content: counter(wz-step);
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-top: 1px;
+  border-radius: 50%;
+  box-shadow: inset 0 0 0 1.5px var(--border-strong);
+  color: var(--text-2);
+  font-size: 11px;
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+.wz-steps b {
+  color: var(--text);
+  font-weight: 500;
+}
+.wz-dl {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 8px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.wz-dl .btn {
+  height: 34px;
+}
+.wz-dl .link-btn {
+  align-self: flex-start;
+  margin-left: -4px;
+  white-space: normal;
+  text-align: left;
+}
+.wz-dl-note {
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+}
+.wz-linux {
+  display: flex;
+  gap: 12px;
+  padding: 14px;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.wz-linux > svg {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  margin-top: 2px;
+  color: var(--text-2);
+}
+.wz-linux p {
+  margin: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  line-height: 1.5;
+  text-wrap: pretty;
+}
+.wz-linux b {
+  display: block;
+  margin-bottom: 2px;
+  color: var(--text);
+  font-weight: 500;
+}
+.wz-conn {
+  margin-top: 14px;
+  overflow: hidden;
+  border-radius: 10px;
+  background: var(--panel);
+  box-shadow: 0 0 0 1px var(--border);
+}
+.wz-conn-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px 12px;
+  min-height: 58px;
+  padding: 12px 14px;
+}
+.wz-conn-top .text {
+  flex: 1 1 220px;
+  min-width: 0;
+}
+.wz-conn-top .text b {
+  display: block;
+  font-size: 13.5px;
+  font-weight: 500;
+}
+.wz-conn-top .text span {
+  display: block;
+  margin-top: 1px;
+  color: var(--text-2);
+  font-size: 12.5px;
+  line-height: 1.45;
+  text-wrap: pretty;
+}
+.wz-conn-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--chip);
+  color: var(--text-2);
+}
+.wz-conn-ic svg {
+  width: 15px;
+  height: 15px;
+}
+.wz-conn-ic.ok {
+  background: color-mix(in srgb, var(--ok) 16%, transparent);
+  color: var(--ok);
+}
+.wz-conn-ic.busy {
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  color: var(--warn);
+}
+.wz-conn-ic.error {
+  background: color-mix(in srgb, var(--danger) 14%, transparent);
+  color: var(--danger);
+}
+.wz-spin {
+  width: 14px;
+  height: 14px;
+  border: 2px solid color-mix(in srgb, var(--text-3) 40%, transparent);
+  border-top-color: var(--text-2);
+  border-radius: 50%;
+  animation: spin 900ms linear infinite;
+}
+.wz-conn-rows {
+  border-top: 1px solid var(--border);
+  animation: wz-in 260ms cubic-bezier(0.23, 1, 0.32, 1) both;
+}
+.wz-conn-rows .row {
+  min-height: 50px;
+  padding: 9px 14px;
+}
+.wz-conn-rows .row + .row::before {
+  left: 14px;
+  right: 14px;
+}
+.wz-conn-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  padding: 0 14px 12px 54px;
+}
+
+/* Ready: what was set up, and Open Rukoo. */
+.wz-recap .row {
+  min-height: 56px;
+  gap: 12px;
+}
+.wz-recap-ic {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: var(--radius);
+  background: var(--chip);
+  color: var(--text-2);
+}
+.wz-recap-ic svg {
+  width: 15px;
+  height: 15px;
+}
+.wz-recap-val {
+  flex: 0 1 auto;
+  max-width: 55%;
+  color: var(--text);
+  font-size: 12.5px;
+  text-align: right;
+  overflow-wrap: anywhere;
+}
+.wz-recap-val .wz-tabs {
+  justify-content: flex-end;
+}
+.wz-ready {
+  margin-top: 20px;
+}
+.wz-ready-note {
+  margin: 0 0 12px;
+}
+.wz-ready-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+
+/* The window gets narrow: the rail folds into the kicker over the step, and pairs stack. */
+@media (max-width: 1040px) {
+  .wz {
+    grid-template-columns: 196px minmax(0, 1fr);
+  }
+  .wz-scroll {
+    padding: 28px 28px 24px;
+  }
+  .wz-provs {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}
+@media (max-width: 820px) {
+  .wz {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wz-rail {
+    display: none;
+  }
+  .wz-kicker {
+    display: block;
+  }
+  .wz-scroll {
+    padding: 22px 18px 20px;
+  }
+  .wz-foot {
+    padding: 10px 16px;
+  }
+  .wz-mods,
+  .wz-opts.two,
+  .wz-why,
+  .wz-install {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .wz-preview-bar {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+  .wz-preview-search {
+    display: none;
+  }
+  .wz-opt-extra {
+    padding-left: 14px;
+  }
+  .wz-recap-val {
+    max-width: 50%;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .wz-content.enter,
+  .wz-conn-rows,
+  .wz-tab {
+    animation: none;
+  }
+  .wz-spin {
+    animation: none;
+    border-top-color: color-mix(in srgb, var(--text-3) 40%, transparent);
+  }
+  .wz-step,
+  .wz-mod,
+  .wz-opt,
+  .wz-prov {
+    transition: none;
+  }
 }
 
 /* ---------- composer (inline in the reader, or in a compose window) ---------- */
@@ -5809,6 +6947,29 @@ body.compose-window {
 .video-service .text {
   flex: 1 1 220px;
   min-width: 0;
+}
+/* A service this copy of Rukoo has no sign-in setup for: Advanced opens a row under it with the guide and the import
+ * of your own (video-settings.js). */
+.video-advanced-toggle svg {
+  transition: transform 150ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+.video-advanced-toggle[aria-expanded='true'] svg {
+  transform: rotate(180deg);
+}
+.video-service.video-advanced {
+  min-height: 0;
+  padding-top: 4px;
+}
+.video-service.video-advanced::before {
+  display: none;
+}
+.video-advanced .booking-item-actions {
+  align-items: center;
+}
+@media (prefers-reduced-motion: reduce) {
+  .video-advanced-toggle svg {
+    transition: none;
+  }
 }
 .video-dot {
   width: 8px;
