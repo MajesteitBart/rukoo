@@ -18,17 +18,19 @@ function placeWindowControls() {
 overlay?.addEventListener('geometrychange', placeWindowControls);
 placeWindowControls();
 
-// A dialog's scrim dims the title bar too (styles.css), and main dims the native window buttons beside it. The image
-// viewer leaves the bar uncovered and doesn't dim it.
+// A dialog's scrim dims the title bar too (styles.css), and main dims the native window buttons beside it, once per
+// dialog, as a confirmation over a dialog adds a second scrim. The image viewer leaves the bar uncovered and doesn't
+// dim it. The first count also clears what a page reloaded with a dialog open left behind.
 if (overlay) {
-  let dimmed = false;
+  let scrims = null;
   const dimWhileDialog = () => {
-    const now = !!document.querySelector('body > .scrim:not(.ch-viewer)');
-    if (now === dimmed) return;
-    dimmed = now;
+    const now = document.querySelectorAll('body > .scrim:not(.ch-viewer)').length;
+    if (now === scrims) return;
+    scrims = now;
     window.mail.call('dimTitleBar', now).catch(() => {});
   };
   new MutationObserver(dimWhileDialog).observe(document.body, { childList: true });
+  dimWhileDialog();
 }
 
 // Set the persisted language before importing modules that construct interface labels.
