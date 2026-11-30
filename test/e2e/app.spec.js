@@ -7,6 +7,7 @@ const { tempDir, removeDir } = require('../tmp');
 const { closeApp } = require('./close');
 const { titlebar, clearance, edges } = require('./titlebar');
 const { seed } = require('../../src/main/demo');
+const { titleBar } = require('../../src/main/desktop');
 
 let app;
 let win;
@@ -77,6 +78,51 @@ test('the title bar keeps its actions clear of window buttons on the right', asy
   test.skip(g.area.left > 0, 'this Linux desktop puts the window buttons on the left');
   expect(await edges(win)).toMatchObject({ controls: null, icon: 22 });
   expect(await clearance(win)).toEqual({ icon: 22, actions: 12 });
+});
+
+// A dialog dims the whole window, the title bar included: its tabs and actions lie under the scrim, which takes their
+// clicks, and the native window buttons take the colors they have under the scrim (titleBar in desktop.js), once
+// more for a confirmation over the dialog.
+test('an open dialog dims the title bar and the native window buttons', async () => {
+  test.skip(process.platform === 'darwin', 'macOS has traffic lights, without a window controls overlay');
+  const dark = await app.evaluate(({ BrowserWindow, nativeTheme }) => {
+    global.__bars = [];
+    const own = BrowserWindow.prototype.setTitleBarOverlay;
+    BrowserWindow.prototype.setTitleBarOverlay = function (bar) {
+      global.__bars.push(bar.color);
+      return own.call(this, bar);
+    };
+    return nativeTheme.shouldUseDarkColors;
+  });
+  const color = (scrims) => titleBar(dark, 100, { scrims }).color;
+  const bars = () => app.evaluate(() => global.__bars);
+  // What lies on top in the middle of the Calendar tab.
+  const onTab = () =>
+    win.evaluate(() => {
+      const r = document.querySelector('.titlebar-modes [data-mode="calendar"]').getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).closest('.scrim, .titlebar')?.className;
+    });
+  expect(await onTab()).toBe('titlebar');
+  await win.click('[data-action="new-folder"]');
+  await expect(win.locator('.scrim .form-input')).toBeVisible();
+  expect(await onTab()).toBe('scrim');
+  await expect.poll(bars).toEqual([color(1)]);
+  // Not awaited: the confirmation answers only when it closes.
+  await win.evaluate(() => {
+    import('./ui.js').then((ui) => ui.confirmDialog('Sure?', 'A confirmation over the dialog.'));
+  });
+  await expect(win.locator('.scrim')).toHaveCount(2);
+  await expect.poll(bars).toEqual([color(1), color(2)]);
+  await win.keyboard.press('Escape');
+  await win.keyboard.press('Escape');
+  await expect(win.locator('.scrim')).toHaveCount(0);
+  await expect.poll(bars).toEqual([color(1), color(2), color(1), color(0)]);
+  expect(await onTab()).toBe('titlebar');
+  // A page reloaded with a dialog open starts with the buttons undimmed.
+  await win.click('[data-action="new-folder"]');
+  await expect.poll(bars).toHaveLength(5);
+  await win.reload();
+  await expect.poll(bars).toEqual([color(1), color(2), color(1), color(0), color(1), color(0)]);
 });
 
 // Mail, Calendar and Meet are tabs in the title bar, beside the icon, with one highlight behind the chosen tab. They

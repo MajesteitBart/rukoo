@@ -488,6 +488,13 @@ kbd {
     100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, calc(100vw - 138px)) + 12px
   );
 }
+/* An open dialog dims the desktop's bar with the rest of the window: the bar goes just under the scrim (70), so the
+ * scrim's tint covers its tabs and actions and takes their clicks, and main dims the native window buttons to match
+ * (bootstrap.js). The bar still drags the window. The image viewer starts under the bar and leaves it on top. The
+ * browser app keeps its bar above dialogs, for Back and Settings on a phone. */
+:root:not([data-platform="web"]) body:has(> .scrim:not(.ch-viewer)) .titlebar {
+  z-index: 69;
+}
 /* The icon, then the modes and the search. The brand is as wide as its icon, whatever the sidebar's width, so the
  * modes and the search stay where they are when the sidebar folds to its rail. */
 .titlebar-brand {
@@ -16029,7 +16036,7 @@ button.ch-replies .ch-replies-n {
 /* The image viewer (contract 3.6, 5.2): the picture at fit size on a dark scrim, its name, Open, Save and close on top,
    arrows beside it when the message has several. Dark in both themes, as a photo viewer is. */
 .scrim.ch-viewer {
-  /* Under the 40px title bar, which stays above every scrim with the window's own buttons. */
+  /* Under the 40px title bar, which stays above the viewer with the window's own buttons (a dialog dims it). */
   inset: 40px 0 0 0;
   display: flex;
   flex-direction: column;
