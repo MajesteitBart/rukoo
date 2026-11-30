@@ -18,6 +18,19 @@ function placeWindowControls() {
 overlay?.addEventListener('geometrychange', placeWindowControls);
 placeWindowControls();
 
+// A dialog's scrim dims the title bar too (styles.css), and main dims the native window buttons beside it. The image
+// viewer leaves the bar uncovered and doesn't dim it.
+if (overlay) {
+  let dimmed = false;
+  const dimWhileDialog = () => {
+    const now = !!document.querySelector('body > .scrim:not(.ch-viewer)');
+    if (now === dimmed) return;
+    dimmed = now;
+    window.mail.call('dimTitleBar', now).catch(() => {});
+  };
+  new MutationObserver(dimWhileDialog).observe(document.body, { childList: true });
+}
+
 // Set the persisted language before importing modules that construct interface labels.
 try {
   const { settings } = await window.mail.call('state');

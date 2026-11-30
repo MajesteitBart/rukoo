@@ -247,15 +247,21 @@ function updatesState() {
 }
 
 // The window's background and its native window buttons, for the theme and the zoom (titleBar in desktop.js).
-function themeColors({ compose = false } = {}) {
-  const bar = titleBar(nativeTheme.shouldUseDarkColors, engine.settings.zoomLevel, { compose });
-  return { bar, background: bar.color };
+function themeColors({ compose = false, dimmed = false } = {}) {
+  const bar = titleBar(nativeTheme.shouldUseDarkColors, engine.settings.zoomLevel, { compose, dimmed });
+  return { bar, background: titleBar(nativeTheme.shouldUseDarkColors).color };
 }
 
+// The windows that show a dialog now (windowApi.dimTitleBar): their native buttons dim with the rest of the bar.
+const dimmedWindows = new WeakSet();
+
 // Every window but the main one is a compose window (windows()).
+function applyBar(w) {
+  if (process.platform === 'darwin' || !w || w.isDestroyed()) return;
+  w.setTitleBarOverlay(themeColors({ compose: w !== win, dimmed: dimmedWindows.has(w) }).bar);
+}
 function applyBars() {
-  if (process.platform === 'darwin') return;
-  for (const w of windows()) w.setTitleBarOverlay(themeColors({ compose: w !== win }).bar);
+  for (const w of windows()) applyBar(w);
 }
 
 function applyTheme() {
@@ -2304,6 +2310,15 @@ let mailSetupWaiting = false;
 
 // Calls that act on the window that makes them.
 const windowApi = {
+  // A dialog opened or closed in the window (bootstrap.js): its native window buttons dim with the title bar.
+  dimTitleBar: (sender, dimmed) => {
+    const w = BrowserWindow.fromWebContents(sender);
+    if (!w) return false;
+    if (dimmed) dimmedWindows.add(w);
+    else dimmedWindows.delete(w);
+    applyBar(w);
+    return true;
+  },
   // copy: the reader's context menu, for the selection in the email frame it has just focused. cut, paste and
   // pasteAndMatchStyle (paste as plain text): the composer's context menu, for its text (editmenu.js).
   nativeEdit: (sender, action) => {

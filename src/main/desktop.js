@@ -8,10 +8,21 @@ const mailto = require('./mailto');
 // The native window buttons on Windows and Linux (titleBarOverlay), in screen pixels. The title bar is 40 CSS px, so
 // it grows and shrinks with the zoom, and the buttons follow it. A compose window's bar has a 1px border at the
 // bottom, which the overlay would paint over: there the buttons stop above it.
+// While a dialog is open (dimmed), the buttons take the colors they have under the dialog's scrim, rgba(10, 12, 18,
+// 0.45) in styles.css, so they dim with the rest of the bar.
 const TITLE_BAR = 40;
-function titleBar(dark, zoom = 100, { compose = false } = {}) {
+const SCRIM = { rgb: [10, 12, 18], alpha: 0.45 };
+function underScrim(hex) {
+  const mix = SCRIM.rgb.map((c, i) => {
+    const own = parseInt(hex.slice(1 + i * 2, 3 + i * 2), 16);
+    return Math.round(own * (1 - SCRIM.alpha) + c * SCRIM.alpha).toString(16).padStart(2, '0');
+  });
+  return `#${mix.join('')}`;
+}
+function titleBar(dark, zoom = 100, { compose = false, dimmed = false } = {}) {
   const height = compose ? Math.floor(((TITLE_BAR - 1) * zoom) / 100) : Math.round((TITLE_BAR * zoom) / 100);
-  return dark ? { color: '#141519', symbolColor: '#e6e8ee', height } : { color: '#f4f5f7', symbolColor: '#1a1c22', height };
+  const bar = dark ? { color: '#141519', symbolColor: '#e6e8ee', height } : { color: '#f4f5f7', symbolColor: '#1a1c22', height };
+  return dimmed ? { ...bar, color: underScrim(bar.color), symbolColor: underScrim(bar.symbolColor) } : bar;
 }
 
 function windowChrome(platform, bar) {

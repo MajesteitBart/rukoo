@@ -27,6 +27,13 @@ test('the native window buttons are as tall as the title bar at every zoom, and 
   assert.deepEqual(titleBar(false), { color: '#f4f5f7', symbolColor: '#1a1c22', height: 40 });
 });
 
+// While a dialog is open the buttons take the colors they have under its scrim, rgba(10, 12, 18, 0.45).
+test('the native window buttons dim with the title bar under a dialog', () => {
+  assert.deepEqual(titleBar(false, 100, { dimmed: true }), { color: '#8b8c90', symbolColor: '#13151b', height: 40 });
+  assert.deepEqual(titleBar(true, 100, { dimmed: true }), { color: '#101116', symbolColor: '#83858b', height: 40 });
+  assert.equal(titleBar(true, 150, { compose: true, dimmed: true }).height, titleBar(true, 150, { compose: true }).height);
+});
+
 test('email URLs arriving before ready are queued once and later URLs open immediately', () => {
   const opened = [];
   const queue = new MailtoQueue((url) => opened.push(url));

@@ -79,6 +79,36 @@ test('the title bar keeps its actions clear of window buttons on the right', asy
   expect(await clearance(win)).toEqual({ icon: 22, actions: 12 });
 });
 
+// A dialog dims the whole window, the title bar included: its tabs and actions lie under the scrim, which takes their
+// clicks, and the native window buttons take the colors they have under the scrim (titleBar in desktop.js).
+test('an open dialog dims the title bar and the native window buttons', async () => {
+  test.skip(process.platform === 'darwin', 'macOS has traffic lights, without a window controls overlay');
+  await app.evaluate(({ BrowserWindow }) => {
+    global.__bars = [];
+    const own = BrowserWindow.prototype.setTitleBarOverlay;
+    BrowserWindow.prototype.setTitleBarOverlay = function (bar) {
+      global.__bars.push(bar.color);
+      return own.call(this, bar);
+    };
+  });
+  const bars = () => app.evaluate(() => global.__bars);
+  // What lies on top in the middle of the Calendar tab.
+  const onTab = () =>
+    win.evaluate(() => {
+      const r = document.querySelector('.titlebar-modes [data-mode="calendar"]').getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).closest('.scrim, .titlebar')?.className;
+    });
+  expect(await onTab()).toBe('titlebar');
+  await win.click('[data-action="new-folder"]');
+  await expect(win.locator('.scrim .form-input')).toBeVisible();
+  expect(await onTab()).toBe('scrim');
+  await expect.poll(bars).toEqual(['#8b8c90']);
+  await win.keyboard.press('Escape');
+  await expect(win.locator('.scrim')).toHaveCount(0);
+  await expect.poll(bars).toEqual(['#8b8c90', '#f4f5f7']);
+  expect(await onTab()).toBe('titlebar');
+});
+
 // Mail, Calendar and Meet are tabs in the title bar, beside the icon, with one highlight behind the chosen tab. They
 // stay where they are when the sidebar folds, show icons in a narrow window and go behind Settings with the search.
 test('the modes are tabs in the title bar, with a highlight on the chosen one', async () => {
