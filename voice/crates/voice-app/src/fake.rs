@@ -574,7 +574,7 @@ impl State {
             "detail": null,
             "missing": [],
             "cpu": { "avx2": true, "fma": true, "f16c": true, "bmi2": true },
-            "runtime": installed.then(|| json!({ "location": "voice", "commit": "97a15af" })),
+            "runtime": installed.then(|| json!({ "location": "voice", "commit": "97a15af", "gpu": false })),
             "live": live,
         })
     }

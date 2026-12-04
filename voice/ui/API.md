@@ -368,7 +368,7 @@ Meeting transcription has no "Same as dictation" choice. Decision 10 makes it Or
   "detail": null,
   "missing": [],
   "cpu": { "avx2": true, "fma": true, "f16c": true, "bmi2": true, "neon": false, "dotprod": false, "fp16": false },
-  "runtime": { "location": "voice", "commit": "97a15af" },
+  "runtime": { "location": "voice", "commit": "97a15af", "gpu": false },
   "live": [{ "meeting": "m-20261102-101500-1a2b", "mode": "nemotron", "state": "listening", "speakers": 3, "reason": null, "workerPid": 4242 }]
 }
 ```
@@ -381,7 +381,7 @@ Meeting transcription has no "Same as dictation" choice. Decision 10 makes it Or
 | `detail` | The English error behind `runtimeFailed` and `modelDamaged`, for Error details; else `null`. |
 | `missing` | With `cpu`, the missing features in lower case, such as `["bmi2"]` or `["dotprod"]`; else `[]`. |
 | `cpu` | This processor's features. Windows reports the x86-64 build's four (`avx2`, `fma`, `f16c`, `bmi2`) and macOS the arm64 build's three (`neon`, `dotprod`, `fp16`); the features of the other platform are `false`. |
-| `runtime` | The NeMo runtime Nemotron would use, while it can run: `location` `voice` (Voice's own copy: next to the exe, or in its bundle's `Contents/Resources` on macOS), `ownkey` (Ownkey's copy, read only, Windows only) or `dev` (`RUKOO_VOICE_NEMO_DIR` in a development copy), and `commit`, the NeMo-Speech.cpp commit's first seven characters. `null` otherwise. |
+| `runtime` | The NeMo runtime Nemotron would use, while it can run: `location` `voice` (Voice's own copy: next to the exe, or in its bundle's `Contents/Resources` on macOS), `ownkey` (Ownkey's copy, read only, Windows only) or `dev` (`RUKOO_VOICE_NEMO_DIR` in a development copy), `commit`, the NeMo-Speech.cpp commit's first seven characters, and `gpu`, whether that runtime folder includes a GPU backend library. `null` otherwise. |
 | `live` | One entry per meeting that is transcribing: `mode` `nemotron`, `mistral` or `off`; `state` `off`, `starting`, `matching`, `listening`, `catchingUp`, `restarting`, `finished` or `failed`; `speakers`, the voices labelled so far; `reason`, the code a meeting in mode `off` labels without (the codes above, `stream`, `noCall` for a meeting that records no call track, or `upgrade` for a meeting that a Voice without speaker labels started); `workerPid`, the worker's process id in a development copy, else `null`. `failed` means labels stopped for that meeting while its recording and transcription go on. |
 
 A meeting keeps the labels it started with: a change of the switch, the model or the meeting provider applies to the next meeting.

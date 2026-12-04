@@ -1258,11 +1258,15 @@
   },
   "settings.speakers.gpu": {
     "message": "GPU acceleration",
-    "description": "Checkbox in Settings > Speaker labels for local Nemotron processing."
+    "description": "Settings > Speaker labels: checkbox for local Nemotron GPU acceleration. voice/ui/settings.js (speakersPage)."
   },
   "settings.speakers.gpuHelp": {
-    "message": "Use your graphics processor for local speaker labels. Voice uses the CPU when GPU acceleration is unavailable.",
-    "description": "Explains the speaker GPU preference and CPU fallback."
+    "message": "Use your graphics processor for local speaker labels in new meetings. Falls back to the CPU when unavailable.",
+    "description": "Settings > Speaker labels: description under the GPU acceleration checkbox; a meeting keeps the choice it started with. voice/ui/settings.js (speakersPage)."
+  },
+  "settings.speakers.gpuCpuOnly": {
+    "message": "This installation includes the CPU runtime only, so new meetings will still use the CPU.",
+    "description": "Settings > Speaker labels: note shown under the GPU acceleration checkbox when enabled on a CPU-only speaker runtime. voice/ui/settings.js (speakersPage)."
   },
   "settings.speakers.liveHelp": {
     "message": "Applies to meetings you start from now on.",

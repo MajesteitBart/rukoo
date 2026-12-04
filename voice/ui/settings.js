@@ -885,6 +885,19 @@ function speakersPage() {
   // A platform whose runtime isn't published can't use the model yet, so neither its files nor a download
   // are offered there: the row would ask for 107 MB the Mac can't run.
   const usable = s.reason !== 'notPublished';
+  const canLocal = usable && s.reason !== 'platform' && s.reason !== 'cpu';
+  const gpuOn = Boolean(state.config.meetings.speakersGpu);
+  const gpuCpuOnly = gpuOn && Boolean(s.runtime) && s.runtime.gpu === false;
+  const gpuRow = canLocal
+    ? `<label class="row check-row"><input type="checkbox" data-field="meetings.speakersGpu"
+        aria-labelledby="speakers-gpu-title" aria-describedby="speakers-gpu-help${gpuCpuOnly ? ' speakers-gpu-note' : ''}" ${gpuOn ? 'checked' : ''}>
+        <span class="text"><span class="title" id="speakers-gpu-title">${esc(t('settings.speakers.gpu'))}</span>
+        <span class="desc" id="speakers-gpu-help">${esc(t('settings.speakers.gpuHelp'))}</span>${
+          gpuCpuOnly
+            ? `<span class="desc note" id="speakers-gpu-note">${icons.info}<span>${esc(t('settings.speakers.gpuCpuOnly'))}</span></span>`
+            : ''
+        }</span></label>`
+    : '';
   const pill = ready
     ? status('ok', t('common.on'))
     : on
@@ -920,10 +933,7 @@ function speakersPage() {
           card(
             `<p class="settings-text card-text">${esc(t('settings.speakers.about'))}</p>${usable ? modelRows(m) : ''}` +
               row({ title: t('settings.speakers.live'), desc: t('settings.speakers.liveHelp'), toggle: on, action: 'toggle:meetings.liveSpeakers' }) +
-              `<label class="row check-row"><input type="checkbox" data-field="meetings.speakersGpu"
-                aria-labelledby="speakers-gpu-title" aria-describedby="speakers-gpu-help" ${state.config.meetings.speakersGpu ? 'checked' : ''}>
-                <span class="text"><span class="title" id="speakers-gpu-title">${esc(t('settings.speakers.gpu'))}</span>
-                <span class="desc" id="speakers-gpu-help">${esc(t('settings.speakers.gpuHelp'))}</span></span></label>` +
+              gpuRow +
               `<div class="card-foot">${esc(t('settings.speakers.licence'))} <button class="link-btn" data-a="link:nemotron">${icons.link}${esc(t('settings.model.page'))}</button></div>`
           )
       )

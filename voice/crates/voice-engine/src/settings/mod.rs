@@ -321,6 +321,7 @@ fn speakers_state(core: &Core, cfg: &Config) -> Value {
         "runtime": availability.ok().map(|info| json!({
             "location": info.location,
             "commit": info.commit.chars().take(7).collect::<String>(),
+            "gpu": info.has_gpu_backend(),
         })),
         "live": live,
     })

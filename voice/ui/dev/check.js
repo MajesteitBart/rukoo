@@ -432,14 +432,23 @@ check('a Mac mock shows Mac folders and no Ownkey', async ({ open, page }) => {
   assert.doesNotMatch(await page.locator('body').innerText(), /Ownkey/);
 });
 
-check('speaker GPU acceleration saves by keyboard in both languages', async ({ open, page, mockState }) => {
-  for (const [lang, label] of [['en', 'GPU acceleration'], ['nl', 'GPU-versnelling']]) {
-    await open(`settings.html?mock=1&lang=${lang}&page=speakers`);
+check('speaker GPU acceleration saves by keyboard, notes CPU-only runtime, and hides where unsupported', async ({ open, page, mockState }) => {
+  for (const [lang, label, cpuNote] of [
+    ['en', 'GPU acceleration', /CPU runtime only/],
+    ['nl', 'GPU-versnelling', /alleen de CPU-runtime/]
+  ]) {
+    await open(`settings.html?mock=1&lang=${lang}&page=speakers&speakers=ready`);
     const checkbox = page.getByRole('checkbox', { name: label, exact: true });
     assert.equal(await checkbox.isChecked(), false);
+    assert.equal(await page.locator('#speakers-gpu-note').count(), 0);
     await checkbox.press('Space');
     assert.equal((await mockState()).config.meetings.speakersGpu, true);
     assert.equal(await checkbox.isChecked(), true);
+    assert.match(await page.locator('#speakers-gpu-note').innerText(), cpuNote);
+  }
+  for (const reason of ['notPublished', 'platform', 'cpu']) {
+    await open(`settings.html?mock=1&lang=en&page=speakers&speakers=${reason}`);
+    assert.equal(await page.locator('[data-field="meetings.speakersGpu"]').count(), 0, reason);
   }
 });
 
@@ -1262,14 +1271,26 @@ check('the meeting clock ticks from atMs and shows hours from an hour on', async
   assert.notEqual(await page.locator('.time').innerText(), first);
 });
 
-check('recording and processing indicators stay still at normal refresh rates', async ({ open, page }) => {
-  for (const state of ['meeting-recording', 'meeting-saving', 'transcribing', 'rewriting']) {
+check('recording indicators stay still while brief working states step at 4 Hz without infinite CSS animations', async ({ open, page }) => {
+  for (const state of ['meeting-recording', 'meeting-compact']) {
+    await open('pill.html?mock=' + state + '&lang=en');
+    await page.waitForSelector('.pill');
+    const looping = await page.locator('.pill').evaluate((pill) =>
+      pill.getAnimations({ subtree: true }).filter((a) => a.effect?.getTiming().iterations === Infinity).length
+    );
+    assert.equal(looping, 0, state);
+  }
+  for (const state of ['transcribing', 'rewriting', 'meeting-saving']) {
     await open('pill.html?mock=' + state + '&lang=en');
     await page.waitForSelector('.label:not(.out)');
     const looping = await page.locator('.pill').evaluate((pill) =>
       pill.getAnimations({ subtree: true }).filter((a) => a.effect?.getTiming().iterations === Infinity).length
     );
-    assert.equal(looping, 0, state);
+    assert.equal(looping, 0, `${state} should not run a display-rate CSS loop`);
+    const first = await page.$$eval('.bar', (bars) => bars.map((bar) => bar.style.transform).join(','));
+    await page.waitForTimeout(350);
+    const second = await page.$$eval('.bar', (bars) => bars.map((bar) => bar.style.transform).join(','));
+    assert.notEqual(second, first, `${state} should step for liveness`);
   }
 });
 

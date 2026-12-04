@@ -739,7 +739,7 @@ kbd {
   height: 16px;
   margin: 1px 0 0;
   border-radius: 4px;
-  border: 1.5px solid var(--border-strong);
+  border: 1.5px solid var(--text-3);
   background: var(--panel);
   display: grid;
   place-items: center;
@@ -754,7 +754,7 @@ kbd {
   content: '';
   width: 8px;
   height: 4px;
-  border: 2px solid #fff;
+  border: 2px solid var(--on-primary);
   border-top: 0;
   border-right: 0;
   transform: translateY(-1px) rotate(-45deg);

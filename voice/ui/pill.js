@@ -61,12 +61,12 @@ const SCREENS = new Set(['off', 'frames', 'video']);
 const LABEL_MAX = /^Mac/.test(navigator.platform) ? 260 : 220;
 const EXIT_MS = 140;
 const LABEL_OUT_MS = 140;
-
 const STOP_PADDING = 20;
 
 // Ownkey's waveform (overlay-ui brand-waveform.tsx): rest heights, phase offsets and the level filter.
 const BAR_REST = [0.4, 0.75, 1, 0.65, 0.45];
 const BAR_PHASES = [0.0, 2.1, 4.4, 1.3, 3.2];
+const WORK_SCALES = [0.38, 0.62, 0.96, 0.62, 0.38];
 const SOUND_LEVEL = 0.05;
 const ATTACK_MS = 90;
 const RELEASE_MS = 160;
@@ -174,11 +174,11 @@ function viewOf(s) {
       view.label = text(t(notice && !ERROR_NOTICES.has(notice) ? notice : 'pill.selectTextBox'));
       break;
     case 'transcribing':
-      view.indicator = bars('rest', 'orange');
+      view.indicator = bars('work', 'orange');
       view.label = text(t(notice === 'pill.loadingModel' ? 'pill.loadingModel' : 'pill.transcribing'));
       break;
     case 'rewriting':
-      view.indicator = bars('rest', 'orange');
+      view.indicator = bars('work', 'orange');
       view.label = text(t('pill.rewriting'));
       break;
     case 'inserted':
@@ -207,7 +207,7 @@ function viewOf(s) {
 
 function meetingView(m, notice, view, args) {
   if (m.state === 'processing') {
-    view.indicator = bars('rest', 'muted');
+    view.indicator = bars('work', 'muted');
     view.label = text(t('pill.meeting.saving'));
     return;
   }
@@ -478,6 +478,8 @@ function setTime(time) {
 
 let loop = 0;
 let stepTimer = 0;
+let stepKind = '';
+let workPhase = 0;
 let values = BAR_REST.map(() => 0.35);
 let lastFrame = 0;
 let quietSince = 0;
@@ -486,32 +488,59 @@ function listeningBars() {
   return pill && !pill.leaving ? pill.ind.querySelector('.bars.listen') : null;
 }
 
+function workingBars() {
+  return pill && !pill.leaving ? pill.ind.querySelector('.bars.work') : null;
+}
+
 function resetBars() {
   values = BAR_REST.map(() => 0.35);
   lastFrame = 0;
+  workPhase = 0;
   for (const bar of pill.ind.querySelectorAll('.bar')) bar.style.transform = '';
   pill.ind.querySelector('.bars')?.classList.remove('sound');
 }
 
+function stopStepTimer() {
+  clearInterval(stepTimer);
+  stepTimer = 0;
+  stepKind = '';
+}
+
 function syncLevelLoop() {
   const live = !!listeningBars();
-  if (!live) {
+  const working = !live && !!workingBars();
+  if (!live && !working) {
     cancelAnimationFrame(loop);
-    clearInterval(stepTimer);
+    stopStepTimer();
     loop = 0;
-    stepTimer = 0;
+    return;
+  }
+  if (working) {
+    cancelAnimationFrame(loop);
+    loop = 0;
+    if (reduced.matches) {
+      stopStepTimer();
+      return;
+    }
+    if (stepKind !== 'work') {
+      stopStepTimer();
+      stepKind = 'work';
+      stepTimer = setInterval(stepWork, REDUCED_STEP_MS);
+      stepWork();
+    }
     return;
   }
   if (reduced.matches) {
     cancelAnimationFrame(loop);
     loop = 0;
-    if (!stepTimer) {
+    if (stepKind !== 'listen') {
+      stopStepTimer();
+      stepKind = 'listen';
       stepTimer = setInterval(step, REDUCED_STEP_MS);
       step();
     }
   } else {
-    clearInterval(stepTimer);
-    stepTimer = 0;
+    stopStepTimer();
     if (!loop) loop = requestAnimationFrame(frame);
   }
 }
@@ -555,6 +584,18 @@ function step() {
   group.classList.add('sound');
   const scale = level < SOUND_LEVEL ? 0.35 : level < 0.4 ? 0.6 : 1;
   for (const bar of group.children) bar.style.transform = `scaleY(${scale})`;
+}
+
+// Brief working states (transcribing, loading model, rewriting, saving): stepped at 4 Hz instead of display refresh
+// rate so liveness stays clear without waking the compositor on every frame.
+function stepWork() {
+  const group = workingBars();
+  if (!group) return;
+  const n = WORK_SCALES.length;
+  [...group.children].forEach((bar, i) => {
+    bar.style.transform = `scaleY(${WORK_SCALES[(i + workPhase) % n]})`;
+  });
+  workPhase = (workPhase + 1) % n;
 }
 
 reduced.addEventListener('change', () => {

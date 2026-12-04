@@ -705,7 +705,7 @@ fn settings_name_the_runtime_nemotron_runs_from() {
     assert_eq!(state["speakers"]["detail"], Value::Null);
     assert_eq!(
         state["speakers"]["runtime"],
-        json!({"location": "voice", "commit": "97a15af"})
+        json!({"location": "voice", "commit": "97a15af", "gpu": false})
     );
     // A worker that failed since Voice started: Settings says so and has the error.
     speech.unavailable(Unavailable::RuntimeFailed {
