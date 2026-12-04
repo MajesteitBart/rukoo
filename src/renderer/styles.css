@@ -2949,9 +2949,35 @@ body.dragging-mail .nav-item * {
   background: transparent;
 }
 .loading-bar {
+  position: relative;
   height: 2px;
   margin: 22px 0 0;
+  overflow: hidden;
+  background: var(--border);
+}
+.loading-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: shimmer 1.2s ease-in-out infinite;
+  will-change: transform;
+}
+@keyframes shimmer {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(350%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-bar::after {
+    width: 100%;
+    animation: none;
+    transform: none;
+  }
 }
 .reader .error {
   margin-top: 20px;

@@ -132,6 +132,15 @@
 
 /* ---------- keyframes ---------- */
 
+@keyframes bui-shimmer-pulse {
+  0%,
+  100% {
+    opacity: 0.48;
+  }
+  50% {
+    opacity: 1;
+  }
+}
 @keyframes bui-fade-up {
   from {
     opacity: 0;
@@ -202,6 +211,7 @@
 .bui-shimmer {
   display: inline-block;
   color: var(--ink-2);
+  animation: bui-shimmer-pulse 1.8s ease-in-out infinite;
 }
 
 .bui-spin {
@@ -466,9 +476,10 @@
 .bui-entity--attached .bui-entity__sub {
   flex-shrink: 0;
 }
-/* A pending attachment uses the same supporting text as other work in progress. */
+/* A pending attachment pulses gently on the compositor while upload or conversion runs. */
 .bui-entity--attached.is-pending .bui-entity__name {
   color: var(--ink-2);
+  animation: bui-shimmer-pulse 1.8s ease-in-out infinite;
 }
 /* The add chip: dashed and empty, a place to put the context (back) into. */
 .bui-entity--add {
@@ -2535,7 +2546,9 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .bui-stream__caret {
+  .bui-stream__caret,
+  .bui-shimmer,
+  .bui-entity--attached.is-pending .bui-entity__name {
     animation: none;
   }
   .bui-stream__tail {

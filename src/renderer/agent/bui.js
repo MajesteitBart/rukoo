@@ -439,6 +439,7 @@ export function streamText({ interim = false } = {}) {
   // Text up to `settled` sits in finished blocks that are never drawn again; the rest is redrawn.
   let settled = 0;
   let live = [];
+  let lastRender = 0;
   let lastCount = 0;
   let final = false;
   const check = autoStop(el, () => {
@@ -470,6 +471,7 @@ export function streamText({ interim = false } = {}) {
   }
 
   function render() {
+    lastRender = performance.now();
     const streaming = count < text.length;
     if (done && !streaming) {
       // The finished text, drawn once from the start so the structure is right everywhere.
@@ -501,7 +503,11 @@ export function streamText({ interim = false } = {}) {
     el.append(...live);
   }
 
+  let delayTimer = null;
+
   function stop() {
+    clearTimeout(delayTimer);
+    delayTimer = null;
     clearInterval(timer);
     timer = null;
   }
@@ -522,7 +528,18 @@ export function streamText({ interim = false } = {}) {
   }
 
   function start() {
-    if (!timer) timer = setInterval(tick, RENDER_MS);
+    if (timer || delayTimer) return;
+    const wait = Math.max(0, RENDER_MS - (performance.now() - lastRender));
+    if (wait === 0) {
+      tick();
+      if (count < text.length && !timer) timer = setInterval(tick, RENDER_MS);
+    } else {
+      delayTimer = setTimeout(() => {
+        delayTimer = null;
+        tick();
+        if (count < text.length && !timer) timer = setInterval(tick, RENDER_MS);
+      }, wait);
+    }
   }
 
   render();
