@@ -106,7 +106,7 @@ What the page shows:
 
 ### Command `pill_snapshot`
 
-`invoke('pill_snapshot')` → the current snapshot. The page calls it on load and then every 1000 ms as a safety net, and applies it only when `seq` is newer.
+`invoke('pill_snapshot')` → the current snapshot. The page reads it on load, on focus, and when the page becomes visible. Between reads it receives `pill://snapshot` events and applies newer sequence numbers.
 
 ### Command `pill_ack`
 
@@ -177,7 +177,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
     "dictionary": { "vocabulary": ["Rukoo"], "corrections": [{ "from": "rocco", "to": "Rukoo" }] },
     "fillers": { "enabled": true, "languages": ["en", "nl"], "custom": "" },
     "rewriting": { "provider": "mistral", "endpoint": "https://api.mistral.ai/v1/chat/completions", "model": "mistral-small-latest", "keySaved": true, "auto": false, "tone": "auto", "formatting": true, "instructions": "" },
-    "meetings": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "keySaved": false, "consent": null, "retention": "days7", "stopKey": "off", "screen": "frames", "liveSpeakers": true },
+    "meetings": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "keySaved": false, "consent": null, "retention": "days7", "stopKey": "off", "screen": "frames", "liveSpeakers": true, "speakersGpu": false },
     "ui": { "language": "system", "theme": "system", "pillEdge": "bottom", "hidePillFromCapture": true },
     "updates": { "check": false },
     "storage": { "sync": { "enabled": false, "service": "upcloud", "endpoint": "", "region": "", "bucket": "", "prefix": "", "accessKeyId": "", "retention": "keep", "cache": "gb5", "secretSaved": false, "tested": false, "secret": "" } }
