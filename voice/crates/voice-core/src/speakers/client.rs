@@ -150,7 +150,7 @@ impl Diarizer for WorkerDiarizer {
                     None
                 };
                 let Some(runtime) = fallback else {
-                    return Err(self.load_failed(error));
+                    return Err(self.load_failed(&initial_runtime, error));
                 };
                 self.labels.remember_gpu_failure();
                 eprintln!(
@@ -159,11 +159,11 @@ impl Diarizer for WorkerDiarizer {
                 );
                 drop(slot.take());
                 slot = spawn(true)?;
-                let loaded =
-                    load(&mut slot, &runtime, false).map_err(|error| self.load_failed(error))?;
+                let loaded = load(&mut slot, &runtime, false)
+                    .map_err(|error| self.load_failed(&runtime, error))?;
                 (loaded, false)
             }
-            Err(error) => return Err(self.load_failed(error)),
+            Err(error) => return Err(self.load_failed(&initial_runtime, error)),
         };
         let mut speakers = loaded.get("speakers").and_then(Value::as_u64).unwrap_or(0) as usize;
         let mut seconds_per_frame = loaded
@@ -178,7 +178,10 @@ impl Diarizer for WorkerDiarizer {
             if using_gpu
                 && matches!(
                     error.kind,
-                    DiarErrorKind::Crashed | DiarErrorKind::Timeout | DiarErrorKind::Runtime
+                    DiarErrorKind::Crashed
+                        | DiarErrorKind::Timeout
+                        | DiarErrorKind::Runtime
+                        | DiarErrorKind::Failed
                 )
             {
                 self.labels.remember_gpu_failure();
@@ -189,8 +192,8 @@ impl Diarizer for WorkerDiarizer {
                 drop(slot.take());
                 let runtime = cpu_runtime();
                 slot = spawn(true)?;
-                let loaded =
-                    load(&mut slot, &runtime, false).map_err(|error| self.load_failed(error))?;
+                let loaded = load(&mut slot, &runtime, false)
+                    .map_err(|error| self.load_failed(&runtime, error))?;
                 speakers = loaded.get("speakers").and_then(Value::as_u64).unwrap_or(0) as usize;
                 seconds_per_frame = loaded
                     .get("secondsPerFrame")
@@ -224,13 +227,13 @@ impl Diarizer for WorkerDiarizer {
 impl WorkerDiarizer {
     /// A load that can never work here is remembered until Voice restarts: the runtime or model
     /// refused, the processor lacks a feature, or the worker died while loading.
-    fn load_failed(&self, error: DiarError) -> DiarError {
+    fn load_failed(&self, runtime: &RuntimeInfo, error: DiarError) -> DiarError {
         let message = match error.kind {
             // Both already say what happened: the missing feature, or the worker's last words.
             DiarErrorKind::Cpu | DiarErrorKind::Crashed => error.message.clone(),
             DiarErrorKind::Runtime => format!(
                 "Couldn't load the speaker label runtime from {}: {}",
-                self.runtime.dir.display(),
+                runtime.dir.display(),
                 error.message
             ),
             DiarErrorKind::Model => {
@@ -334,7 +337,10 @@ impl WorkerStream {
         if self.using_gpu
             && matches!(
                 err.kind,
-                DiarErrorKind::Crashed | DiarErrorKind::Timeout | DiarErrorKind::Runtime
+                DiarErrorKind::Crashed
+                    | DiarErrorKind::Timeout
+                    | DiarErrorKind::Runtime
+                    | DiarErrorKind::Failed
             )
         {
             self.labels.remember_gpu_failure();

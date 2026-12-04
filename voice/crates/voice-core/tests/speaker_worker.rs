@@ -154,6 +154,16 @@ fn fake_worker() {
                     eprintln!("fake speakers: GPU inference crashed");
                     std::process::exit(5);
                 }
+                if loaded_gpu
+                    && loaded_runtime
+                        .as_ref()
+                        .is_some_and(|rt| rt.join("fail-on-gpu-push").exists())
+                {
+                    let reply = refuse("failed", "vkQueueSubmit failed: VK_ERROR_DEVICE_LOST");
+                    writeln!(output, "{reply}").unwrap();
+                    output.flush().unwrap();
+                    continue;
+                }
                 let first = audio
                     .get(..2)
                     .map(|b| i16::from_le_bytes([b[0], b[1]]))
@@ -466,6 +476,26 @@ fn gpu_push_crash_falls_back_to_cpu_on_next_open() {
     assert_eq!(error.kind, DiarErrorKind::Crashed);
     assert_eq!(s.labels.failure(), None);
     // The follower's next epoch opens a fresh stream and gets CPU without re-entering GPU.
+    let mut retry = s.open();
+    check_frames(&retry.push(&pcm(1600)).unwrap(), 0, 10);
+    let loads = s.loads();
+    assert_eq!(loads.len(), 2);
+    assert_eq!(loads[0]["gpu"], true);
+    assert_eq!(loads[1]["gpu"], false);
+    assert_eq!(loads[1]["vkDisabled"], "*");
+    assert_eq!(loads[1]["vkVisible"], "");
+    assert_eq!(s.labels.failure(), None);
+}
+
+fn gpu_push_error_falls_back_to_cpu_on_next_open() {
+    let s = setup("gpu-push-error", |_| {});
+    s.labels.set_gpu(true);
+    s.mark("fail-on-gpu-push");
+    let mut first = s.open();
+    let error = first.push(&pcm(1600)).unwrap_err();
+    assert_eq!(error.kind, DiarErrorKind::Failed);
+    assert_eq!(s.labels.failure(), None);
+    // The worker stayed alive and reported a native GPU error; the next epoch opens on CPU.
     let mut retry = s.open();
     check_frames(&retry.push(&pcm(1600)).unwrap(), 0, 10);
     let loads = s.loads();
@@ -887,6 +917,10 @@ fn run_tests() {
         (
             "gpu_push_crash_falls_back_to_cpu_on_next_open",
             gpu_push_crash_falls_back_to_cpu_on_next_open,
+        ),
+        (
+            "gpu_push_error_falls_back_to_cpu_on_next_open",
+            gpu_push_error_falls_back_to_cpu_on_next_open,
         ),
         (
             "each_stream_gets_its_own_worker",
