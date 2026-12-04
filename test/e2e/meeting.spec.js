@@ -648,6 +648,25 @@ test('splitting an open folded frame strip keeps keyboard focus on the focused t
   frameAt(id, 8500, 'Launch milestones\nChecklist\nOwners');
   await expect(win.locator('.mt-transcript > .mt-frame')).toHaveCount(5);
   await expect(frame(9000).locator('.mt-shot')).toBeFocused();
+  // Focusing Show text stays on Show text when its frame row redraws, instead of jumping to the thumbnail.
+  const showText = frame(6000).locator('.mt-frame-toggle');
+  await showText.focus();
+  await expect(showText).toBeFocused();
+  await win.evaluate(() => {
+    const row = document.querySelector('.meeting .mt-frame[data-id="f-000006000"]');
+    if (row) row.dataset.redrawProbe = '1';
+  });
+  // Trigger a redraw of frame 6000 via an adjacent frame folding onto 6000's predecessor / row update.
+  frameAt(id, 5500, 'Quarterly budget\nTargets\nHiring plan');
+  // Frame 6000 now folds into frame 5500's CLOSED strip: focus must move to 5500's visible +1 toggle, not body.
+  await expect(frame(5500).locator('.mt-frame-count')).toHaveText('+1');
+  await expect(frame(5500).locator('.mt-frame-count')).toBeFocused();
+  // Focus Show text on 5500, and force a full renderTranscript redraw via speaker update.
+  const toggle5500 = frame(5500).locator('.mt-frame-toggle').first();
+  await toggle5500.focus();
+  await expect(toggle5500).toBeFocused();
+  voice.append('speaker', id, { id: 'call-1', track: 'call', label: 'Speaker 1' });
+  await expect(toggle5500).toBeFocused();
 });
 
 test('notes share composer formatting, save Markdown and survive a restart, with full width notes and layout captures', async () => {

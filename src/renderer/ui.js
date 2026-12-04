@@ -51,18 +51,17 @@ const dateOptions = {
   monthYear: { month: 'long', year: 'numeric' },
   fullDate: { day: 'numeric', month: 'long', year: 'numeric' },
   numeric: { day: '2-digit', month: '2-digit', year: 'numeric' },
+  reader: { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' },
   seconds: { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }
 };
 const formatters = new Map();
-const ZONE_JAN = new Date(Date.UTC(2026, 0, 1));
-const ZONE_JUL = new Date(Date.UTC(2026, 6, 1));
 let formatterZone = '';
 
 export function dateFormat(ts, style) {
   if (ts === null || ts === undefined || ts === '') return '';
   const d = new Date(ts);
   if (!Number.isFinite(d.getTime())) return '';
-  const zone = `${ZONE_JAN.getTimezoneOffset()}/${ZONE_JUL.getTimezoneOffset()}`;
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
   if (zone !== formatterZone) {
     formatters.clear();
     formatterZone = zone;
@@ -147,7 +146,7 @@ export function readerDate(ts, now = Date.now()) {
   const diff = Math.round((startOfDay(now) - startOfDay(ts)) / 86400000);
   if (diff === 0) return `${t('common.dates.today')} ${hhmm(ts)}`;
   if (diff === 1) return `${t('common.dates.yesterday')} ${hhmm(ts)}`;
-  return `${dateFormat(ts, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}, ${hhmm(ts)}`;
+  return `${dateFormat(ts, 'reader')}, ${hhmm(ts)}`;
 }
 
 // ---------- previews ----------

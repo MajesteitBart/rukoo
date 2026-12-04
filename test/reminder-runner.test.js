@@ -239,6 +239,51 @@ test('a sync outside or partly covering the imminent window refreshes only the u
   assert.deepEqual(shown.flat().map((d) => d.id), ['soon', 'gap']);
 });
 
+test('a slow periodic read running beside a gap refresh does not erase the freshly fetched reminder', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
+  const imminent = event({
+    id: 'race-soon',
+    uid: 'race-soon',
+    title: 'Concurrent sync',
+    start: BASE + READ_EVERY + MINUTE,
+    end: BASE + READ_EVERY + 31 * MINUTE,
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }
+  });
+  const calendar = fakeCalendars([]);
+  let releasePeriodic;
+  const origRead = calendar.read;
+  calendar.read = async (o) => {
+    if (!o.calendars && o.lastKnown && releasePeriodic) {
+      // Capture an older empty snapshot for a1 while waiting on another slow account.
+      const stale = { events: [], failed: [] };
+      await new Promise((resolve) => { releasePeriodic = resolve; });
+      return stale;
+    }
+    return origRead(o);
+  };
+  const { r, shown } = runner(t, calendar);
+  r.start();
+  await settle(r);
+  // Advance to just before the 15-minute periodic read.
+  await advance(t, r, READ_EVERY - 1000);
+  calendar.syncedEvents = () => null;
+  calendar.events = [imminent];
+  // Queue a gap refresh (2s timer), then let the periodic read start 1s later and stay in flight.
+  calendar.emit('synced', { accountId: 'a1' });
+  releasePeriodic = () => {};
+  t.mock.timers.tick(1000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(r.running, 'periodic read is in flight');
+  // Now the 2s gap refresh timer fires while the periodic read is still waiting on its slow account.
+  t.mock.timers.tick(1500);
+  await new Promise((resolve) => setImmediate(resolve));
+  releasePeriodic();
+  releasePeriodic = null;
+  await settle(r);
+  await advance(t, r, TICK);
+  assert.deepEqual(shown.flat().map((d) => d.id), ['race-soon']);
+});
+
 test('a moved event reminds at its new time, and its account is read again fresh', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
   const before = event();

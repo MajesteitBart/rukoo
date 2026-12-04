@@ -504,6 +504,7 @@ export function streamText({ interim = false } = {}) {
   }
 
   let delayTimer = null;
+  let lastArrival = 0;
 
   function stop() {
     clearTimeout(delayTimer);
@@ -549,14 +550,20 @@ export function streamText({ interim = false } = {}) {
     append(delta) {
       if (!delta) return;
       const str = String(delta);
+      const now = performance.now();
+      const slowArrival = !lastArrival || now - lastArrival >= 25;
+      lastArrival = now;
       const caughtUp = count === text.length;
       text += str;
-      start(caughtUp && str.length <= 18);
+      start(slowArrival && caughtUp && str.length <= 18);
     },
     set(next) {
       next = String(next ?? '');
+      const now = performance.now();
+      const slowArrival = !lastArrival || now - lastArrival >= 25;
+      lastArrival = now;
       const caughtUp = count === text.length;
-      const small = next.startsWith(text) && caughtUp && next.length > text.length && next.length - text.length <= 18;
+      const small = slowArrival && next.startsWith(text) && caughtUp && next.length > text.length && next.length - text.length <= 18;
       if (!next.startsWith(text)) {
         count = 0;
         reset();

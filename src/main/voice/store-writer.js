@@ -14,18 +14,28 @@ let nextId = 0;
 const jobs = new Map();
 const states = new Map();
 
-async function writeBatch(writes) {
+async function writeBatch(id, writes, state) {
   let failure = null;
   for (const { file, data, required, fallbackCursor } of writes) {
+    if (Atomics.load(state, 0) !== WRITING) return;
+    const tmp = `${file}.w${id}.tmp`;
     try {
-      if (data === null) await fs.rm(file, { force: true });
-      else {
+      if (data === null) {
+        if (Atomics.load(state, 0) !== WRITING) return;
+        await fs.rm(file, { force: true });
+      } else {
         const snapshot = failure && fallbackCursor ? { ...data, ...fallbackCursor } : data;
         await fs.mkdir(path.dirname(file), { recursive: true });
-        await fs.writeFile(file + '.tmp', JSON.stringify(snapshot));
-        await fs.rename(file + '.tmp', file);
+        if (Atomics.load(state, 0) !== WRITING) return;
+        await fs.writeFile(tmp, JSON.stringify(snapshot));
+        if (Atomics.load(state, 0) !== WRITING) {
+          await fs.rm(tmp, { force: true }).catch(() => {});
+          return;
+        }
+        await fs.rename(tmp, file);
       }
     } catch (err) {
+      await fs.rm(tmp, { force: true }).catch(() => {});
       // The unsent marker must precede all changes. A locked meeting file can wait while other meetings save.
       if (required) throw err;
       failure ??= err;
@@ -47,14 +57,14 @@ if (workerData === 'voice-store-writer') {
     activeState = state;
     let error = null;
     try {
-      await writeBatch(writes);
+      await writeBatch(id, writes, state);
     } catch (err) {
       error = err.message;
     } finally {
       activeState = null;
-      Atomics.store(state, 0, FINISHED);
+      const ended = Atomics.compareExchange(state, 0, WRITING, FINISHED);
       Atomics.notify(state, 0);
-      parentPort.postMessage({ id, error });
+      if (ended === WRITING) parentPort.postMessage({ id, error });
     }
   });
 }
@@ -76,7 +86,7 @@ function failActive(active, reason) {
   clearTimeout(idleTimer);
   writer = null;
   for (const state of states.values()) {
-    Atomics.store(state, 0, FINISHED);
+    Atomics.store(state, 0, ABORTED);
     Atomics.notify(state, 0);
   }
   states.clear();
@@ -108,20 +118,25 @@ function submit(writes, done) {
   states.set(id, state);
   active.postMessage({ id, writes, state });
   // A synchronous flush takes ownership of all dirty files. Cancel a queued batch, or wait until its last
-  // filesystem operation completes. Bound the wait so a dead worker cannot hang quit or deletion, and report
-  // whether the worker cleanly released the files before the synchronous fallback runs.
+  // filesystem operation completes. Bound the wait so a dead worker cannot hang quit or deletion, mark an
+  // unfinished batch ABORTED so it stops publishing files before termination finishes, and report whether
+  // the worker cleanly released the files before the synchronous fallback runs.
   return () => {
     jobs.delete(id);
     states.delete(id);
     let settled = true;
-    if (Atomics.compareExchange(state, 0, QUEUED, CANCELLED) === WRITING) {
+    const prev = Atomics.compareExchange(state, 0, QUEUED, CANCELLED);
+    if (prev === WRITING) {
       Atomics.wait(state, 0, WRITING, FLUSH_WAIT_MS);
-      const finalState = Atomics.load(state, 0);
-      if (finalState !== FINISHED) {
+      const after = Atomics.compareExchange(state, 0, WRITING, ABORTED);
+      if (after !== FINISHED) {
         settled = false;
-        failActive(active, finalState === ABORTED ? 'store writer exited during flush' : 'store writer timed out');
-        if (finalState === WRITING) active.terminate().catch(() => {});
+        failActive(active, after === ABORTED ? 'store writer exited during flush' : 'store writer timed out');
+        if (after === WRITING) active.terminate().catch(() => {});
       }
+    } else if (prev !== QUEUED && prev !== FINISHED) {
+      settled = false;
+      failActive(active, 'store writer exited before flush');
     }
     releaseWhenIdle();
     return settled;

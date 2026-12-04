@@ -1320,25 +1320,47 @@ const atBottom = (el) => !el || el.scrollHeight - el.scrollTop - el.clientHeight
 function captureFocus(list) {
   const active = list.contains(document.activeElement) ? document.activeElement : null;
   if (!active) return null;
+  let control = null;
+  if (active.classList.contains('mt-frame-toggle')) control = ':scope > .mt-main > .mt-frame-body > .mt-frame-toggle';
+  else if (active.classList.contains('mt-shot')) control = ':scope > .mt-main > .mt-shot';
+  else if (active.dataset.mt === 'frame-group') control = ':scope > .mt-main > .mt-frame-body > [data-mt="frame-group"]';
+  else if (active.dataset.mt) control = '[data-mt="' + CSS.escape(active.dataset.mt) + '"]';
   return {
     active,
     focusKey: active.closest('[data-key]')?.dataset.key || null,
     focusFrame: active.closest('.mt-frame')?.dataset.id || null,
-    action: active.dataset.mt || null
+    control
   };
 }
 
+function visibleFocusTarget(el) {
+  if (!el || !el.isConnected) return null;
+  const hiddenStrip = el.closest('.mt-frame-strip[hidden]');
+  if (hiddenStrip) {
+    const owner = hiddenStrip.closest('.mt-frame');
+    return owner?.querySelector(':scope > .mt-main > .mt-frame-body > [data-mt="frame-group"]')
+      || owner?.querySelector(':scope > .mt-main > .mt-shot')
+      || owner;
+  }
+  return el.closest('[hidden]') ? null : el;
+}
+
 function restoreFocus(list, saved) {
-  if (!saved || document.activeElement === saved.active) return;
+  if (!saved) return;
+  if (document.activeElement === saved.active && !saved.active.closest('[hidden]')) return;
   if (saved.active.isConnected) {
-    saved.active.focus({ preventScroll: true });
+    visibleFocusTarget(saved.active)?.focus({ preventScroll: true });
     return;
   }
-  const { focusFrame, focusKey, action } = saved;
+  const { focusFrame, focusKey, control } = saved;
   if (!focusFrame && !focusKey) return;
   const target = (focusFrame && list.querySelector('[data-id="' + CSS.escape(focusFrame) + '"]'))
     || (focusKey && list.querySelector('[data-key="' + CSS.escape(focusKey) + '"]'));
-  (action ? target?.querySelector('[data-mt="' + CSS.escape(action) + '"]') : target)?.focus({ preventScroll: true });
+  if (!target) return;
+  const candidate = control
+    ? (target.querySelector(control) || (control.includes('mt-frame-toggle') ? target.querySelector(':scope > .mt-main > .mt-shot') : null))
+    : target;
+  visibleFocusTarget(candidate || target)?.focus({ preventScroll: true });
 }
 
 // The whole transcript, drawn again: when the meeting opens and when names change.

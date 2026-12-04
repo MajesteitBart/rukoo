@@ -142,11 +142,14 @@ class ReminderRunner {
   }
 
   async readAccountRanges(accountId, ranges) {
+    while (this.running) await this.running.catch(() => {});
     const acc = this.calendars.list().find((a) => a.id === accountId);
-    if (!acc || !acc.calendars.length || !this.range) return;
+    if (!acc || !acc.calendars.length || !this.timer || !this.range) return;
     const calendars = acc.calendars.map((c) => calendarKey(acc.id, c.id));
     for (const r of ranges) {
       const { events, failed } = await this.calendars.read({ start: r.start, end: r.end, calendars, maxAgeMs: 0 });
+      // If a periodic read ran concurrently, wait for it so its older snapshot cannot erase this fresher slice.
+      while (this.running) await this.running.catch(() => {});
       if (!this.timer || !this.range) return;
       if (failed.length) continue;
       const ids = new Set(events.map((e) => e.id));
@@ -168,11 +171,13 @@ class ReminderRunner {
   }
 
   async readAccount(accountId) {
+    while (this.running) await this.running.catch(() => {});
     const acc = this.calendars.list().find((a) => a.id === accountId);
-    if (!acc || !acc.calendars.length || !this.range) return;
+    if (!acc || !acc.calendars.length || !this.timer || !this.range) return;
     const range = readRange({ to: this.now() + READ_EVERY, now: this.now() });
     const { events, failed } = await this.calendars.read({ start: range.start, end: range.end, calendars: acc.calendars.map((c) => calendarKey(acc.id, c.id)), maxAgeMs: 0 });
-    if (failed.length) return;
+    while (this.running) await this.running.catch(() => {});
+    if (!this.timer || !this.range || failed.length) return;
     this.events = [...this.events.filter((e) => e.accountId !== accountId), ...events];
   }
 
