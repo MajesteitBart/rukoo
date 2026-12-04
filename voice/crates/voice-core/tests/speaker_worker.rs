@@ -90,6 +90,8 @@ fn fake_worker() {
     let mut line = String::new();
     let mut open = false;
     let mut frame = 0u64;
+    let mut loaded_gpu = false;
+    let mut loaded_runtime: Option<PathBuf> = None;
     loop {
         line.clear();
         if input.read_line(&mut line).unwrap_or(0) == 0 {
@@ -110,12 +112,15 @@ fn fake_worker() {
             "load" => {
                 let runtime = PathBuf::from(request["runtime"].as_str().unwrap_or_default());
                 let model = PathBuf::from(request["model"].as_str().unwrap_or_default());
+                let mut logged = request.clone();
+                logged["vkDisabled"] = json!(std::env::var("VK_LOADER_DRIVERS_DISABLE").ok());
+                logged["vkVisible"] = json!(std::env::var("GGML_VK_VISIBLE_DEVICES").ok());
                 let mut log = fs::OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(runtime.join("loads.log"))
                     .unwrap();
-                writeln!(log, "{request}").unwrap();
+                writeln!(log, "{logged}").unwrap();
                 if runtime.join("refuse-runtime").exists() {
                     refuse("runtime", "nemo_speech_asr_c.dll is missing.")
                 } else if runtime.join("refuse-model").exists() {
@@ -128,7 +133,9 @@ fn fake_worker() {
                 } else if !model.is_file() {
                     refuse("model", "The model file is missing.")
                 } else {
-                    json!({"id": id, "ok": true, "speakers": SPEAKERS, "secondsPerFrame": 0.01, "loadMs": 1, "runtimeVersion": "fake"})
+                    loaded_gpu = request["gpu"] == true;
+                    loaded_runtime = Some(runtime);
+                    json!({"id": id, "ok": true, "speakers": SPEAKERS, "secondsPerFrame": 0.01, "gpu": loaded_gpu, "loadMs": 1, "runtimeVersion": "fake"})
                 }
             }
             "open" => {
@@ -139,6 +146,14 @@ fn fake_worker() {
             "push" => {
                 let mut audio = vec![0u8; request["bytes"].as_u64().unwrap_or(0) as usize];
                 input.read_exact(&mut audio).expect("the audio bytes");
+                if loaded_gpu
+                    && loaded_runtime
+                        .as_ref()
+                        .is_some_and(|rt| rt.join("crash-on-gpu-push").exists())
+                {
+                    eprintln!("fake speakers: GPU inference crashed");
+                    std::process::exit(5);
+                }
                 let first = audio
                     .get(..2)
                     .map(|b| i16::from_le_bytes([b[0], b[1]]))
@@ -437,6 +452,28 @@ fn gpu_driver_crash_opens_a_cpu_worker() {
     assert_eq!(loads.len(), 2);
     assert_eq!(loads[0]["gpu"], true);
     assert_eq!(loads[1]["gpu"], false);
+    assert_eq!(loads[1]["vkDisabled"], "*");
+    assert_eq!(loads[1]["vkVisible"], "");
+    assert_eq!(s.labels.failure(), None);
+}
+
+fn gpu_push_crash_falls_back_to_cpu_on_next_open() {
+    let s = setup("gpu-push-fallback", |_| {});
+    s.labels.set_gpu(true);
+    s.mark("crash-on-gpu-push");
+    let mut first = s.open();
+    let error = first.push(&pcm(1600)).unwrap_err();
+    assert_eq!(error.kind, DiarErrorKind::Crashed);
+    assert_eq!(s.labels.failure(), None);
+    // The follower's next epoch opens a fresh stream and gets CPU without re-entering GPU.
+    let mut retry = s.open();
+    check_frames(&retry.push(&pcm(1600)).unwrap(), 0, 10);
+    let loads = s.loads();
+    assert_eq!(loads.len(), 2);
+    assert_eq!(loads[0]["gpu"], true);
+    assert_eq!(loads[1]["gpu"], false);
+    assert_eq!(loads[1]["vkDisabled"], "*");
+    assert_eq!(loads[1]["vkVisible"], "");
     assert_eq!(s.labels.failure(), None);
 }
 
@@ -846,6 +883,10 @@ fn run_tests() {
         (
             "gpu_driver_crash_opens_a_cpu_worker",
             gpu_driver_crash_opens_a_cpu_worker,
+        ),
+        (
+            "gpu_push_crash_falls_back_to_cpu_on_next_open",
+            gpu_push_crash_falls_back_to_cpu_on_next_open,
         ),
         (
             "each_stream_gets_its_own_worker",

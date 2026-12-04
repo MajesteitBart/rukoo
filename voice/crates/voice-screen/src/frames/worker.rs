@@ -510,6 +510,7 @@ fn write_atomic(path: &Path, bytes: &[u8], fault: bool) -> io::Result<()> {
         }
         let mut f = File::create(&tmp)?;
         f.write_all(bytes)?;
+        f.sync_all()?;
         drop(f);
         fs::rename(&tmp, path)
     })();

@@ -701,12 +701,26 @@ fn settings_name_the_runtime_nemotron_runs_from() {
     let state = engine.settings_state();
     assert_eq!(state["speakers"]["engine"], "nemotron");
     assert_eq!(state["speakers"]["ready"], true);
+    assert_eq!(state["speakers"]["localSupported"], true);
     assert_eq!(state["speakers"]["reason"], Value::Null);
     assert_eq!(state["speakers"]["detail"], Value::Null);
     assert_eq!(
         state["speakers"]["runtime"],
         json!({"location": "voice", "commit": "97a15af", "gpu": false})
     );
+    // An unsupported CPU still reports localSupported = false even when the live switch is off.
+    speech.unavailable(Unavailable::Cpu {
+        missing: vec!["bmi2".into()],
+    });
+    engine
+        .settings_set("meetings.liveSpeakers", json!(false))
+        .unwrap();
+    let off_cpu = h.sink.last_settings();
+    assert_eq!(off_cpu["speakers"]["reason"], "off");
+    assert_eq!(off_cpu["speakers"]["localSupported"], false);
+    engine
+        .settings_set("meetings.liveSpeakers", json!(true))
+        .unwrap();
     // A worker that failed since Voice started: Settings says so and has the error.
     speech.unavailable(Unavailable::RuntimeFailed {
         detail: "nemo_speech_asr_c.dll couldn't be loaded.".into(),

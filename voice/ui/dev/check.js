@@ -450,6 +450,11 @@ check('speaker GPU acceleration saves by keyboard, notes CPU-only runtime, and h
     await open(`settings.html?mock=1&lang=en&page=speakers&speakers=${reason}`);
     assert.equal(await page.locator('[data-field="meetings.speakersGpu"]').count(), 0, reason);
   }
+  // Turning live labels off on an unsupported CPU keeps the GPU checkbox hidden.
+  await open('settings.html?mock=1&lang=en&page=speakers&speakers=cpu');
+  await page.click('[data-a="toggle:meetings.liveSpeakers"]');
+  await page.waitForSelector('[data-section="status"] :text("Off. Meetings label the whole call as one speaker.")');
+  assert.equal(await page.locator('[data-field="meetings.speakersGpu"]').count(), 0);
 });
 
 check('the switch stays usable without the model and applies to new meetings', async ({ open, page, mockState }) => {

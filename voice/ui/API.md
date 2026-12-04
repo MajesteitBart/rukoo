@@ -364,6 +364,7 @@ Meeting transcription has no "Same as dictation" choice. Decision 10 makes it Or
 {
   "engine": "nemotron",
   "ready": true,
+  "localSupported": true,
   "reason": null,
   "detail": null,
   "missing": [],
@@ -377,6 +378,7 @@ Meeting transcription has no "Same as dictation" choice. Decision 10 makes it Or
 |---|---|
 | `engine` | Who labels new meetings: `mistral` when the meeting model is a realtime model (it labels in the same stream it transcribes), else `nemotron` on this computer. Nemotron never stands in for Mistral or the other way round. |
 | `ready` | New meetings get speaker labels. Otherwise the whole call is one speaker, `call-1`. |
+| `localSupported` | `true` when this computer's platform, processor and published runtime support local Nemotron processing, independent of the live switch or Mistral selection. |
 | `reason` | Why not, or `null`: `off` (the switch), `platform` (not Windows on x86-64 or macOS on Apple Silicon), `cpu` (the processor lacks AVX2, FMA, F16C or BMI2 on Windows, NEON, dot-product or FP16 arithmetic on macOS), `runtime` (no NeMo runtime verifies for this platform), `notPublished` (this platform's runtime isn't published yet, so there is nothing to install), `runtimeFailed` (a speaker worker failed to load since Voice started; it tries again after a restart), `model` (the Nemotron model isn't there), `modelDamaged` (the model failed its check since Voice started), `key` (a realtime model without a meeting API key: the stream can't start, and the page points to Meeting transcription; it comes before `consent`), `consent` (a realtime model without a `stream` agreement for its provider and host). |
 | `detail` | The English error behind `runtimeFailed` and `modelDamaged`, for Error details; else `null`. |
 | `missing` | With `cpu`, the missing features in lower case, such as `["bmi2"]` or `["dotprod"]`; else `[]`. |

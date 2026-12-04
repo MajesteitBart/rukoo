@@ -477,6 +477,7 @@ function speakersState(state, forced) {
   return {
     engine: mistral ? 'mistral' : 'nemotron',
     ready: reason === null,
+    localSupported: !['platform', 'cpu', 'notPublished'].includes(forced.reason),
     reason,
     detail: reason && reason === forced.reason ? forced.detail || null : null,
     missing: reason === 'cpu' ? forced.missing || [] : [],

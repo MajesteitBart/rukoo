@@ -268,6 +268,10 @@ fn speakers_state(core: &Core, cfg: &Config) -> Value {
     let audio = cfg.meeting_audio();
     let mistral = streams(&audio);
     let availability = core.svc.speech.speaker_availability();
+    let local_supported = !matches!(
+        availability,
+        Err(Unavailable::Platform | Unavailable::Cpu { .. } | Unavailable::NotPublished)
+    );
     let mut detail = None;
     let mut missing: Vec<String> = Vec::new();
     let reason: Option<&str> = if !cfg.meetings_live_speakers {
@@ -314,6 +318,7 @@ fn speakers_state(core: &Core, cfg: &Config) -> Value {
     json!({
         "engine": if mistral { "mistral" } else { "nemotron" },
         "ready": reason.is_none(),
+        "localSupported": local_supported,
         "reason": reason,
         "detail": detail,
         "missing": missing,

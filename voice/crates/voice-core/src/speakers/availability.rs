@@ -178,6 +178,7 @@ struct Inner {
 struct Memory {
     runtime_failed: Option<String>,
     damaged: Option<Damaged>,
+    gpu_failed: bool,
 }
 
 /// A model that failed its check, as long as its files stay as they were.
@@ -304,6 +305,16 @@ impl SpeakerLabels {
 
     fn memory(&self) -> MutexGuard<'_, Memory> {
         lock(&self.inner.memory)
+    }
+
+    /// Remembers that GPU acceleration failed or crashed since Voice started, so retries and new
+    /// streams fall back to CPU without exhausting the follower's retry budget.
+    pub(super) fn remember_gpu_failure(&self) {
+        self.memory().gpu_failed = true;
+    }
+
+    pub(super) fn gpu_failed(&self) -> bool {
+        self.memory().gpu_failed
     }
 
     /// Remembers that the runtime can't run here, until Voice restarts. The first reason stays.

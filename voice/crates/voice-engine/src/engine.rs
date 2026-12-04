@@ -994,6 +994,8 @@ pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
         if core.shutting_down() {
             return;
         }
+        // Keep connection and handshake-refusal status responsive even when idle.
+        core.rukoo_changed();
         let active = core.meetings.following()
             || core
                 .meetings
@@ -1004,7 +1006,6 @@ pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
             || was_active
             || last_status.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(10))
         {
-            core.rukoo_changed();
             core.labels_changed();
             last_status = Some(Instant::now());
         }

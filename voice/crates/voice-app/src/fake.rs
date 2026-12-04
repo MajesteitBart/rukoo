@@ -570,6 +570,7 @@ impl State {
         json!({
             "engine": if mistral { "mistral" } else { "nemotron" },
             "ready": ready,
+            "localSupported": true,
             "reason": reason,
             "detail": null,
             "missing": [],

@@ -885,7 +885,9 @@ function speakersPage() {
   // A platform whose runtime isn't published can't use the model yet, so neither its files nor a download
   // are offered there: the row would ask for 107 MB the Mac can't run.
   const usable = s.reason !== 'notPublished';
-  const canLocal = usable && s.reason !== 'platform' && s.reason !== 'cpu';
+  const canLocal = s.localSupported !== undefined
+    ? Boolean(s.localSupported)
+    : usable && s.reason !== 'platform' && s.reason !== 'cpu';
   const gpuOn = Boolean(state.config.meetings.speakersGpu);
   const gpuCpuOnly = gpuOn && Boolean(s.runtime) && s.runtime.gpu === false;
   const gpuRow = canLocal
