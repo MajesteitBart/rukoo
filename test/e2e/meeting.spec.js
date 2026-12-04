@@ -262,7 +262,7 @@ async function setLanguage(language) {
 
 async function shot(name) {
   fs.mkdirSync(SHOTS, { recursive: true });
-  // The shimmer and the clock keep moving; a moment lets the last change paint.
+  // Let the last change paint before capturing the view.
   await win.waitForTimeout(400);
   await win.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 }
@@ -589,9 +589,13 @@ test('similar screen frames fold across speech, open as a strip, and the Frames 
   await expect(frame(2000).locator('.mt-frame-strip')).toBeVisible();
   await expect(frame(5000)).toHaveClass(/has-image/);
   await expect(frame(8000)).toHaveClass(/has-image/);
+  const existing = await frame(5000).locator('.mt-shot img').elementHandle();
+  const otherGroup = await frame(10000).elementHandle();
   frameAt(id, 9000, 'Google Meet\nLaunch review\nSanne Joris Bart');
   await expect(frame(2000).locator('.mt-frame-count')).toHaveText('+3');
   await expect(frame(2000).locator('.mt-frame-count')).toBeFocused();
+  expect(await existing.evaluate((img) => img.isConnected && img.hasAttribute('src'))).toBe(true);
+  expect(await otherGroup.evaluate((row) => row.isConnected)).toBe(true);
   await shot('folded-frames-strip');
   // The transcript's switch is Frames with the image icon; the header's Screen recording menu is another control.
   const frames = view().locator('[data-mt="show-frames"]');

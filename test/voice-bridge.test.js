@@ -57,6 +57,21 @@ function service(t, dir, file, extra = {}) {
   return s;
 }
 
+test('a connected bridge skips discovery polling until its watcher is unavailable', async (t) => {
+  const { file, voice } = await setup(t);
+  voice.writeDiscovery();
+  const bridge = new VoiceBridge({ file, ...FAST }).start();
+  t.after(() => bridge.close());
+  await until(() => bridge.connected, 'the connection');
+  assert.ok(bridge.watcher);
+  const read = t.mock.method(bridge, 'readDiscovery');
+  await new Promise((resolve) => setTimeout(resolve, FAST.pollMs * 3));
+  assert.equal(read.mock.callCount(), 0);
+  bridge.watcher.close();
+  bridge.watcher = null;
+  await until(() => read.mock.callCount() > 0, 'the fallback check');
+});
+
 // A process id that was in use a moment ago and is free now.
 function deadPid() {
   return new Promise((resolve) => {
@@ -1047,6 +1062,11 @@ test('the pieces a correction hides reach an open meeting view when a split arri
   // The correction shows once, whole, and the piece only under it.
   assert.deepEqual(s.get(M1).passages.map((p) => [p.id, p.text]), [['mic-000005000', 'I can do that. Thanks, Pieter!']]);
   assert.ok(deltas.every((d) => !(d.passages || []).some((p) => p.id === 'mic-000006500')));
+  voice.append('passage', M1, passage('mic', 12000, 'Outside the split'));
+  await until(() => deltas.some((d) => d.passages?.some((p) => p.start === 12000)), 'the unrelated passage');
+  assert.equal(deltas.at(-1).pieces, undefined);
+  voice.append('passage.removed', M1, { id: 'mic-000006500' });
+  await until(() => deltas.some((d) => d.pieces?.length === 0), 'clearing the final hidden piece');
   // The People card learns that the microphone is split, so it stops offering the split.
   await until(() => deltas.some((d) => d.mic && d.mic.split), 'a delta with the split microphone');
 });

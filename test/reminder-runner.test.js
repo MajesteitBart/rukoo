@@ -174,6 +174,26 @@ test('after sleep, a reminder of a meeting that started less than 5 minutes ago 
   assert.equal(reminderNotice(shown[0], Date.now()).body, 'Started 3 minutes ago');
 });
 
+test('a sync reads the refreshed cache, and a pending local confirmation still runs fresh', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
+  const far = event({ id: 'later', start: BASE + 10 * DAY, end: BASE + 11 * DAY });
+  const calendar = fakeCalendars([far]);
+  const { r } = runner(t, calendar);
+  r.start();
+  await settle(r);
+  calendar.events = [event(), far];
+  calendar.syncedEvents = () => ({ start: BASE, end: BASE + DAY, events: [event()] });
+  const reads = calendar.reads.length;
+  calendar.emit('synced', { accountId: 'a1' });
+  await advance(t, r, 3000);
+  assert.deepEqual(r.events, [far, event()]);
+  assert.equal(calendar.reads.length, reads);
+  calendar.emit('changed', { accountId: 'a1', kind: 'update', event: event() });
+  calendar.emit('synced', { accountId: 'a1' });
+  await advance(t, r, 3000);
+  assert.equal(calendar.reads.at(-1).maxAgeMs, 0);
+});
+
 test('a moved event reminds at its new time, and its account is read again fresh', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
   const before = event();

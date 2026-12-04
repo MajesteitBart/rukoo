@@ -205,7 +205,7 @@ test('a: a file attached with Attach uploads in the tray, goes with the message 
   await expect(item).toHaveClass(/is-unmeasured/, { timeout: LIVE_MS });
   await expect(item.locator('.ch-tray-sub')).toContainText(tr('en', 'chat.files.webUploading'));
   await expect(item.locator('.ch-tray-sub')).not.toContainText('%');
-  assert.equal(await item.locator('.ch-tray-bar i').evaluate((el) => getComputedStyle(el).animationName), 'shimmer');
+  assert.equal(await item.locator('.ch-tray-bar i').evaluate((el) => getComputedStyle(el).animationName), 'none');
   await shot(p, 'rich-a0-uploading');
   release();
   await passed;

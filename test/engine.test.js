@@ -39,6 +39,36 @@ test('demo account syncs folders and inbox', async () => {
   await engine.close();
 });
 
+test('counts match the listed views across Gmail labels without materializing messages', async (t) => {
+  const { engine, acc } = await freshEngine();
+  t.after(() => engine.close());
+  const cache = engine.caches.get(acc.id);
+  const msg = { ...cache.boxes.INBOX.messages[0], unread: true, starred: true };
+  cache.boxes.INBOX.messages = [msg];
+  cache.boxes.INBOX.olderUnseen = 4;
+  const label = { ...msg, uid: 3, messageId: '<label@example.com>' };
+  const onlyAll = { ...msg, uid: 4, messageId: '<archive@example.com>' };
+  cache.folders.push({ path: 'Label' }, { path: 'All Mail', role: 'all' });
+  cache.boxes.Label = { messages: [label] };
+  cache.boxes['All Mail'] = { messages: [msg, label, onlyAll] };
+  const dedup = t.mock.method(engine, 'messageIdsOutside');
+  engine.listMessages({ scope: acc.id, view: 'inbox' });
+  assert.equal(dedup.mock.callCount(), 0, 'All Mail cannot match Inbox');
+  const expected = {};
+  for (const view of ['inbox', 'unread', 'vip', 'starred', 'drafts', 'sent', 'trash', 'junk', 'archive']) {
+    const rows = engine.listMessages({ scope: acc.id, view });
+    expected[view] = ['inbox', 'unread', 'vip', 'archive', 'junk'].includes(view) ? rows.filter((m) => m.unread).length : rows.length;
+  }
+  expected.inbox += 4;
+  expected.unread += 4;
+  const messages = t.mock.method(engine, 'publicMessage');
+  const result = engine.counts(acc.id);
+  assert.deepEqual(result.views, { ...expected, saved: 0 });
+  assert.equal(result.folders['All Mail'], 3);
+  assert.equal(result.accounts[acc.id], engine.unreadCount());
+  assert.equal(messages.mock.callCount(), 0);
+});
+
 test('the window coming forward syncs an account whose last sync started over the given time ago, once', async () => {
   const { engine, acc } = await freshEngine();
   // It just synced: nothing to do.

@@ -30,6 +30,7 @@ const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
 const { validate, isMeetingId, STATES, SCREENS } = require('./protocol');
+const writer = require('./store-writer');
 const { screenAt } = require('./screen');
 
 const VERSION = 1;
@@ -402,6 +403,56 @@ class VoiceStore {
   // and Voice's replay applies the same events again. A meeting that fails to save keeps the cursor on disk where it
   // was: otherwise a restart would ask Voice only for what came after events that never reached the meeting's file.
   save() {
+    if (this.closed || this.pending || (!this.indexDirty && !this.dirty.size && !this.unsentDirty)) return;
+    const ids = [...this.dirty];
+    const unsent = this.unsentDirty;
+    const indexDirty = this.indexDirty;
+    const cursor = { instance: this.index.instance, lastSeq: this.index.lastSeq };
+    const cutoff = this.index.catchUp;
+    const caughtUp = cutoff > 0 && cursor.lastSeq >= cutoff;
+    const writes = [];
+    if (unsent) writes.push({ file: this.file, required: true, data: { ...this.index, ...this.savedCursor } });
+    for (const id of ids) writes.push({ file: this.meetingFile(id), data: this.cache.get(id) || null });
+    if (indexDirty) writes.push({
+      file: this.file,
+      data: { ...this.index, ...(caughtUp ? { catchUp: 0 } : {}) },
+      fallbackCursor: { ...this.savedCursor, catchUp: cutoff }
+    });
+
+    // Subsequent events accumulate separately while this snapshot is written.
+    const restore = () => {
+      for (const id of ids) this.dirty.add(id);
+      this.indexDirty ||= indexDirty;
+      this.unsentDirty ||= unsent;
+    };
+    this.dirty.clear();
+    this.unsentDirty = this.indexDirty = false;
+    const finished = (error) => {
+      this.pending = null;
+      if (error) {
+        this.log('store', 'saving meetings failed: ' + error);
+        restore();
+        this.retrySave();
+        return;
+      }
+      if (indexDirty) {
+        this.savedCursor = cursor;
+        if (caughtUp && this.index.instance === cursor.instance && this.index.catchUp === cutoff) this.index.catchUp = 0;
+      }
+      if (this.dirty.size || this.indexDirty || this.unsentDirty) this.scheduleSave();
+    };
+    try {
+      const settle = writer.submit(writes, finished);
+      this.pending = () => {
+        settle();
+        restore();
+      };
+    } catch (err) {
+      finished(err.message);
+    }
+  }
+
+  saveSync() {
     let failed = false;
     // Changes Voice hasn't taken go into voice.json before the meeting files that hold them, with the cursor as it was,
     // so a crash in between never leaves one that no connection sends.
@@ -462,12 +513,14 @@ class VoiceStore {
     this.timer = null;
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
-    this.save();
+    this.pending?.();
+    this.pending = null;
+    this.saveSync();
   }
 
   close() {
-    this.flush();
     this.closed = true;
+    this.flush();
   }
 
   touchIndex() {

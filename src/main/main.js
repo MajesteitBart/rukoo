@@ -380,7 +380,9 @@ function updateTray() {
 // The tooltip counts unread mail, while Mail shows. The icon gets a dot while the taskbar badge has a count, because
 // the badge isn't visible while the window is hidden.
 function refreshTray(badge = badgeCount()) {
-  if (tray) tray.update({ unread: modeOff('mail') ? 0 : engine.unreadCount(), dot: badge > 0 });
+  if (!tray) return;
+  const unread = engine.settings.badge === 'unread' ? badge : modeOff('mail') ? 0 : engine.unreadCount();
+  tray.update({ unread, dot: badge > 0 });
 }
 
 // Removed before Rukoo exits; an icon left behind stays in the notification area until the mouse passes over it.

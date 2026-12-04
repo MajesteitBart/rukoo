@@ -2952,16 +2952,6 @@ body.dragging-mail .nav-item * {
   height: 2px;
   margin: 22px 0 0;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  background-size: 200% 100%;
-  animation: shimmer 1s linear infinite;
-}
-@keyframes shimmer {
-  from {
-    background-position: 200% 0;
-  }
-  to {
-    background-position: -200% 0;
-  }
 }
 .reader .error {
   margin-top: 20px;
@@ -11332,7 +11322,9 @@ body.meeting-mode .titlebar-search {
   display: flex;
   flex-direction: column;
 }
+/* The pane supplies both dimensions. Appending a row need not remeasure the transcript for the outer grid. */
 .mt-scroll {
+  contain: strict;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -11677,29 +11669,8 @@ body.meeting-mode .titlebar-search {
   height: 13px;
   margin: 0;
 }
-/* While Voice records the line shimmers: the transcript is still coming. */
 .mt-listening {
-  background: linear-gradient(90deg, var(--text-3) 35%, var(--text) 50%, var(--text-3) 65%);
-  background-size: 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: mt-shimmer 2.4s linear infinite;
-}
-@keyframes mt-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: 0 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mt-listening {
-    animation: none;
-    background: none;
-    color: var(--text-3);
-  }
+  color: var(--text-2);
 }
 .mt-jump {
   position: absolute;

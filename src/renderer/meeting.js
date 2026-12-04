@@ -549,7 +549,7 @@ function applyDelta(p) {
     }
   }
   if (Array.isArray(p.frames)) {
-    d.frames = d.frames || [];
+    d.frames = (d.frames || []).slice();
     for (const f of p.frames) {
       const i = d.frames.findIndex((y) => y.id === f.id);
       if (i >= 0) d.frames[i] = f;
@@ -568,7 +568,7 @@ function applyDelta(p) {
     renderPeople();
     renderTranscript(true);
   } else {
-    updateRows(changed, removed.map((id) => `p:${id}`));
+    updateRows(changed);
     // A split's progress shows under the user's row; new passages can give a voice its first clip, or the open
     // player another one.
     if (p.mic || P.open || stateChanged || ((Array.isArray(p.pieces) || changed.some((k) => k.startsWith('p:'))) && hearableSig() !== P.sig)) renderPeople();
@@ -1257,6 +1257,10 @@ function passageHtml(p) {
   </li>`;
 }
 
+function groupButton(f, count) {
+  return `<button class="mt-frame-count" data-mt="frame-group" aria-expanded="${M.groupOpen.has(f.id)}" aria-label="${esc(t('meeting.frame.group', { count }))}">+${count}</button>`;
+}
+
 // A moment the screen changed: a thumbnail, filled in from Voice once the row comes into view (fillFrames), and the
 // first line of the text Voice read on the screen. A click on the thumbnail or the toggle, or Enter on the row,
 // opens it: the image at the row's width and all of its text. The text is whatever was on the screen: esc() only.
@@ -1283,10 +1287,17 @@ function frameHtml(f, group = [f]) {
     <time class="mt-at">${esc(clock(f.at))}</time>
     <div class="mt-main">
       <button class="mt-shot" data-mt="frame" aria-expanded="${open}" aria-label="${label}" style="--ar: ${ratio}"${fetching ? ' aria-busy="true"' : ''}>${fetching ? '<span class="spinner" aria-hidden="true"></span>' : icons.monitor}<img alt="${label}" loading="lazy" decoding="async" hidden></button>
-      <div class="mt-frame-body">${first}${note ? `<div class="mt-frame-note">${esc(note)}</div>` : ''}${rest}${group.length > 1 ? `<button class="mt-frame-count" data-mt="frame-group" aria-expanded="${M.groupOpen.has(f.id)}" aria-label="${esc(t('meeting.frame.group', { count: group.length - 1 }))}">+${group.length - 1}</button>` : ''}</div>
+      <div class="mt-frame-body">${first}${note ? `<div class="mt-frame-note">${esc(note)}</div>` : ''}${rest}${group.length > 1 ? groupButton(f, group.length - 1) : ''}</div>
       ${group.length > 1 ? `<ol class="mt-frame-strip" ${M.groupOpen.has(f.id) ? '' : 'hidden'}>${group.slice(1).map((x) => frameHtml(x)).join('')}</ol>` : ''}
     </div>
   </li>`;
+}
+
+// Deltas replace the frame array only when frames change. Passage and image updates reuse its groups.
+const groupCache = new WeakMap();
+function frameGroups(frames) {
+  if (!groupCache.has(frames)) groupCache.set(frames, foldFrames(frames));
+  return groupCache.get(frames);
 }
 
 // Marks before a passage that starts at the same moment. A dictation stretch whose words are in the transcript
@@ -1296,16 +1307,13 @@ function items(d) {
   const dictated = (k) => d.passages.some((p) => p.dictation && p.start < (Number.isFinite(k.until) ? k.until : Infinity) && p.end > k.at);
   for (const k of d.marks) if (!(k.kind === 'dictation' && dictated(k))) out.push({ key: `k:${k.id}`, at: k.at, order: 0, html: () => markHtml(k) });
   // A frame sits at the moment the screen changed, after a mark and before a passage that start then.
-  if (M.showFrames) for (const group of foldFrames(d.frames || [])) {
+  if (M.showFrames) for (const group of frameGroups(d.frames)) {
     const f = group[0];
-    out.push({ key: `f:${f.id}`, at: f.at, order: 0.5, html: () => frameHtml(f, group) });
+    out.push({ key: `f:${f.id}`, at: f.at, order: 0.5, group, html: () => frameHtml(f, group) });
   }
   for (const p of d.passages) out.push({ key: `p:${p.id}`, at: p.start, order: 1, html: () => passageHtml(p) });
   return out.sort((a, b) => a.at - b.at || a.order - b.order || (a.key < b.key ? -1 : 1));
 }
-const rowKey = (el) => [Number(el.dataset.at), el.classList.contains('mt-mark') ? 0 : el.classList.contains('mt-frame') ? 0.5 : 1, el.dataset.key];
-const before = (a, b) => a[0] - b[0] || a[1] - b[1] || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0);
-
 const scroller = () => $('.meeting .mt-scroll');
 const atBottom = (el) => !el || el.scrollHeight - el.scrollTop - el.clientHeight < 48;
 
@@ -1321,7 +1329,9 @@ function renderTranscript(full, { bottom = false } = {}) {
   const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
   const draft = list.querySelector('.mt-edit');
   const draftText = draft ? draft.value : null;
-  list.innerHTML = items(d)
+  const entries = items(d);
+  groupsByList.set(list, new Map(entries.filter((item) => item.group).map((item) => [item.key, item.group])));
+  list.innerHTML = entries
     .map((x) => x.html())
     .join('');
   continuations();
@@ -1348,51 +1358,120 @@ function renderTranscript(full, { bottom = false } = {}) {
   markClip();
 }
 
-// Rows that changed or arrived go in their place by time; the rest stay, so focus and selection survive.
-function updateRows(keys, removedKeys) {
+const groupsByList = new WeakMap();
+
+// Release only detached rows. Other thumbnails keep their image and observer registration.
+function removeRow(row) {
+  if (row.matches('.mt-frame')) {
+    F.io?.unobserve(row);
+    for (const member of row.querySelectorAll('.mt-frame')) F.io?.unobserve(member);
+  }
+  row.remove();
+}
+
+function makeRow(html) {
+  const tmp = document.createElement('template');
+  tmp.innerHTML = html.trim();
+  return tmp.content.firstElementChild;
+}
+
+// Only the frame count and strip change when another capture matches the slide on screen.
+function updateGroup(row, group, changed, fresh) {
+  const body = row.querySelector('.mt-frame-body');
+  let button = body.querySelector('.mt-frame-count');
+  let strip = row.querySelector('.mt-frame-strip');
+  if (group.length === 1) {
+    button?.remove();
+    if (strip) {
+      for (const member of [...strip.children]) removeRow(member);
+      strip.remove();
+    }
+    return;
+  }
+  if (!button) {
+    body.insertAdjacentHTML('beforeend', groupButton(group[0], group.length - 1));
+    strip = document.createElement('ol');
+    strip.className = 'mt-frame-strip';
+    strip.hidden = !M.groupOpen.has(group[0].id);
+    body.after(strip);
+  } else {
+    const count = group.length - 1;
+    button.textContent = '+' + count;
+    button.setAttribute('aria-label', t('meeting.frame.group', { count }));
+  }
+  const old = new Map([...strip.children].map((el) => [el.dataset.id, el]));
+  let next = null;
+  for (let i = group.length - 1; i > 0; i--) {
+    const f = group[i];
+    let member = old.get(f.id);
+    old.delete(f.id);
+    if (!member || changed.has('f:' + f.id)) {
+      if (member) removeRow(member);
+      member = makeRow(frameHtml(f));
+      fresh.push(member);
+    }
+    if (member.parentNode !== strip || member.nextElementSibling !== next) strip.insertBefore(member, next);
+    next = member;
+  }
+  for (const member of old.values()) removeRow(member);
+}
+
+// Walk the sorted timeline backwards once. The next row is already in place, even for an out-of-order delta.
+function updateRows(keys) {
   const list = $('.meeting .mt-transcript');
   const d = M.data;
   if (!list || !d) return;
   forgetFrames(d.meeting.id);
   const sc = scroller();
   const stick = atBottom(sc);
-  for (const key of removedKeys) list.querySelector(`[data-key="${CSS.escape(key)}"]`)?.remove();
-  const byKey = new Map(items(d).map((x) => [x.key, x]));
-  // A new frame can change an earlier group's count or split it after OCR arrives.
-  if (keys.some((key) => key.startsWith('f:'))) keys = [...keys, ...[...byKey.keys()].filter((key) => key.startsWith('f:'))];
-  // A row whose item is gone, such as a dictation mark once its words arrived.
-  for (const row of [...list.children]) if (!byKey.has(row.dataset.key)) row.remove();
-  let added = false;
-  for (const key of new Set(keys)) {
-    const item = byKey.get(key);
-    if (!item) continue;
-    if (key === `p:${M.editing}`) continue;
-    const tmp = document.createElement('template');
-    tmp.innerHTML = item.html().trim();
-    const row = tmp.content.firstElementChild;
-    const old = list.querySelector(`[data-key="${CSS.escape(key)}"]`);
-    const hadFocus = old && old === document.activeElement;
-    const active = old?.contains(document.activeElement) ? document.activeElement : null;
-    const activeFrame = active?.closest('.mt-frame')?.dataset.id;
-    const activeAction = active?.dataset.mt;
-    if (old) old.remove();
-    else added = true;
-    const k = rowKey(row);
-    // Passages mostly arrive in order: look from the end.
-    let next = null;
-    for (let el = list.lastElementChild; el; el = el.previousElementSibling) {
-      if (before(rowKey(el), k) <= 0) break;
-      next = el;
-    }
-    list.insertBefore(row, next);
-    if (hadFocus) row.focus({ preventScroll: true });
-    else if (activeFrame && activeAction) {
-      const frame = row.dataset.id === activeFrame ? row : row.querySelector(`[data-id="${CSS.escape(activeFrame)}"]`);
-      frame?.querySelector(`[data-mt="${CSS.escape(activeAction)}"]`)?.focus({ preventScroll: true });
+  const changed = new Set(keys);
+  const frameChanged = keys.some((key) => key.startsWith('f:'));
+  const displayedGroups = groupsByList.get(list) || new Map();
+  groupsByList.set(list, displayedGroups);
+  const entries = items(d);
+  const old = new Map([...list.children].map((row) => [row.dataset.key, row]));
+  const wanted = new Set(entries.map((x) => x.key));
+  const active = list.contains(document.activeElement) ? document.activeElement : null;
+  const focusKey = active?.closest('[data-key]')?.dataset.key;
+  const action = active?.dataset.mt;
+  for (const [key, row] of old) {
+    if (!wanted.has(key)) {
+      removeRow(row);
+      old.delete(key);
+      displayedGroups.delete(key);
+    } else if (changed.has(key) && key !== 'p:' + M.editing) {
+      // Detach a retimed row before placing its neighbours so their selection and focus survive.
+      removeRow(row);
     }
   }
+  const fresh = [];
+  let added = false;
+  let next = null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i];
+    const { key, group } = item;
+    let row = old.get(key);
+    if (!row?.parentNode) {
+      if (!row) added = true;
+      row = makeRow(item.html());
+      if (group) fresh.push(row, ...row.querySelectorAll('.mt-frame'));
+    } else if (group && frameChanged) {
+      const previous = displayedGroups.get(key);
+      if (previous !== group || group.length > 1) {
+        const resized = previous?.length !== group.length;
+        if (resized || group.some((f, j) => previous[j] !== f || changed.has('f:' + f.id))) updateGroup(row, group, changed, fresh);
+      }
+    }
+    if (group) displayedGroups.set(key, group);
+    if (row.parentNode !== list || row.nextElementSibling !== next) list.insertBefore(row, next);
+    next = row;
+  }
+  if (active && !active.isConnected && focusKey) {
+    const row = list.querySelector('[data-key="' + CSS.escape(focusKey) + '"]');
+    (action ? row?.querySelector('[data-mt="' + CSS.escape(action) + '"]') : row)?.focus({ preventScroll: true });
+  }
   continuations();
-  fillFrames();
+  if (fresh.length) fillFrames(fresh);
   if (sc && stick) sc.scrollTop = sc.scrollHeight;
   else if (added) $('.meeting .mt-jump')?.removeAttribute('hidden');
   markClip();
@@ -1548,17 +1627,17 @@ function showImage(row, url) {
 }
 
 // After the transcript drew: rows whose image Rukoo has get it, the others are watched until they come into view.
-function fillFrames() {
+function fillFrames(rows = null) {
   const list = $('.meeting .mt-transcript');
   if (!list || !M.data) return;
   const sc = scroller();
-  if (F.io) F.io.disconnect();
+  if (!rows || F.root !== sc) F.io?.disconnect();
   if (F.root !== sc) F.io = null;
   if (!F.io && sc && typeof IntersectionObserver === 'function') {
     F.root = sc;
     F.io = new IntersectionObserver(framesSeen, { root: sc, rootMargin: FRAME_MARGIN });
   }
-  for (const row of list.querySelectorAll('.mt-frame:not(.has-image)')) {
+  for (const row of rows || list.querySelectorAll('.mt-frame:not(.has-image)')) {
     const entry = F.cache.get(row.dataset.id);
     if (entry && entry.url) {
       remember(F.meeting, row.dataset.id, entry);
@@ -1570,8 +1649,8 @@ function fillFrames() {
 
 function framesSeen(seen) {
   for (const e of seen) {
-    if (!e.isIntersecting) continue;
-    F.io.unobserve(e.target);
+    if (!e.isIntersecting || !e.target.isConnected) continue;
+    F.io?.unobserve(e.target);
     loadFrame(e.target.dataset.id);
   }
 }
@@ -1597,7 +1676,7 @@ async function loadFrame(frameId, tries = 0) {
     // Stays in F.loading meanwhile, so the observer doesn't ask a second time.
     const first = !F.pending.has(frameId);
     F.pending.add(frameId);
-    if (first && row()) updateRows([`f:${frameId}`], []);
+    if (first && row()) updateRows([`f:${frameId}`]);
     // Away from the meetings nothing is asked: the image stays pending, and show() asks again.
     if (!M.open) {
       F.loading.delete(frameId);
@@ -1625,7 +1704,7 @@ async function loadFrame(frameId, tries = 0) {
   if (!el || !M.data || M.data.meeting.id !== meetingId) return;
   // The image goes in place; a note or text that just arrived, or the end of a fetch, draws the row again.
   if (entry.url && frameText(f, null) !== null && !was && !el.querySelector('.mt-frame-note')) showImage(el, entry.url);
-  else updateRows([`f:${frameId}`], []);
+  else updateRows([`f:${frameId}`]);
 }
 
 // Voice came or went: rows that couldn't ask it try again, and the notes follow.
@@ -1712,7 +1791,7 @@ async function closeEditor(save) {
 }
 
 function redrawRow(id) {
-  updateRows([`p:${id}`], []);
+  updateRows([`p:${id}`]);
   $('.meeting .mt-transcript')?.querySelector(`[data-key="p:${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -2611,7 +2690,6 @@ async function onClick(e) {
       else M.groupOpen.add(id);
       row.querySelector('.mt-frame-strip').hidden = !M.groupOpen.has(id);
       b.setAttribute('aria-expanded', String(M.groupOpen.has(id)));
-      fillFrames();
       return;
     }
     case 'frame':

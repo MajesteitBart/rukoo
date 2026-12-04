@@ -17,7 +17,7 @@ const READ_EVERY = 15 * MINUTE;
 // A read that brings an event after its reminder time still reminds of it: a check looks back this far before the
 // last one. Fired keys keep that from showing anything twice.
 const LOOK_BACK = 15 * MINUTE;
-// How long a change or a sync waits before its account is read again, so a burst of changes reads once.
+// How long a local change waits before its account is read again, so a burst of changes reads once.
 const REREAD_AFTER = 2000;
 // The most events one combined notification names.
 const MAX_LINES = 4;
@@ -63,7 +63,12 @@ class ReminderRunner {
     on(this.powerMonitor, 'resume', wake);
     on(this.powerMonitor, 'unlock-screen', wake);
     on(this.calendars, 'changed', (c) => this.changed(c));
-    on(this.calendars, 'synced', (s) => s && this.reread(s.accountId));
+    on(this.calendars, 'synced', (s) => {
+      if (!s) return;
+      // A read of several accounts may still be waiting on another provider. Apply the newer cache after it.
+      if (this.running) this.running.then(() => this.timer && this.synced(s.accountId)).catch(() => {});
+      else this.synced(s.accountId);
+    });
     this.tick().catch(() => {});
   }
 
@@ -100,7 +105,18 @@ class ReminderRunner {
     this.range = range;
   }
 
-  // One account read again, fresh from its provider: after a change or a sync, so a moved event re-arms.
+  // The sync covered the calendar view, which may be narrower than the reminder horizon.
+  // Refresh only that stretch. The regular read still covers reminders outside it.
+  synced(accountId) {
+    if (!this.range) return;
+    const fresh = this.calendars.syncedEvents(accountId, this.range);
+    if (!fresh) return;
+    const ids = new Set(fresh.events.map((e) => e.id));
+    this.events = this.events.filter((e) => e.accountId !== accountId ||
+      (!ids.has(e.id) && (e.end <= fresh.start || e.start >= fresh.end)));
+    this.events = this.events.concat(fresh.events);
+  }
+
   reread(accountId) {
     if (!accountId || !this.timer) return;
     clearTimeout(this.rereads.get(accountId));

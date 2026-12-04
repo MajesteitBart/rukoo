@@ -178,6 +178,7 @@ class VoiceService extends EventEmitter {
     this.protectedNow = null;
     this.lastRecording = null;
     this.deltas = new Map();
+    this.pieceVersions = new Map();
     this.deltaTimer = null;
     // The meetings whose meeting.get is on its way, each with the events for it applied meanwhile (refetch()).
     this.waiting = new Set();
@@ -448,19 +449,32 @@ class VoiceService extends EventEmitter {
     for (const [id, d] of list) {
       const full = this.store.meeting(id);
       if (!full) {
+        this.pieceVersions.delete(id);
         this.emit('meeting', { kind: 'removed', id, purge: this.isDeleted(id) });
         continue;
       }
       const payload = { kind: 'meeting', id, from: d.from, rev: full.rev, meeting: summary(full.meeting, this.now()) };
       if (d.all) {
         // A snapshot replaced the lists: the renderer fetches the meeting again.
+        this.rememberPieces(id, full.pieces);
         payload.refetch = true;
       } else {
+        if (d.passages.size || d.removed.size) {
+          const previous = this.pieceVersions.get(id);
+          const pieces = full.pieces;
+          if ((previous?.size || 0) !== pieces.length || pieces.some((p) => {
+            const old = previous?.get(p.id);
+            return !old || old.changed !== p.changed || old.under !== p.under || old.speaker !== p.speaker;
+          })) {
+            payload.pieces = pieces;
+            // A changed correction boundary can hide or reveal an otherwise unchanged passage.
+            const current = this.rememberPieces(id, pieces);
+            for (const pid of previous?.keys() || []) if (!current.has(pid)) d.passages.add(pid);
+            for (const pid of current.keys()) if (!previous?.has(pid)) d.removed.add(pid);
+          }
+        }
         if (d.passages.size) payload.passages = full.passages.filter((p) => d.passages.has(p.id));
         if (d.removed.size) payload.removedPassages = [...d.removed];
-        // A split's pieces can arrive as passages, from another client or the start's catch-up: a correction may hide
-        // them, and the player still plays them.
-        if (d.passages.size || d.removed.size) payload.pieces = full.pieces;
         if (d.marks.size) payload.marks = full.marks.filter((k) => d.marks.has(k.id));
         if (d.frames.size) payload.frames = full.frames.filter((f) => d.frames.has(f.id));
         // With the guests of the linked event to pick from, as meetingGet gives them.
@@ -476,6 +490,12 @@ class VoiceService extends EventEmitter {
     }
   }
 
+  rememberPieces(id, pieces) {
+    const versions = new Map(pieces.map(({ id, changed, under, speaker }) => [id, { changed, under, speaker }]));
+    this.pieceVersions.set(id, versions);
+    return versions;
+  }
+
   // ---------- the API for main and the tools ----------
 
   list() {
@@ -486,6 +506,7 @@ class VoiceService extends EventEmitter {
   get(id) {
     const full = this.store.meeting(id);
     if (!full) return null;
+    if (!this.pieceVersions.has(id)) this.rememberPieces(id, full.pieces);
     this.finishSplit(id, full);
     return {
       meeting: summary(full.meeting, this.now()),

@@ -1180,7 +1180,7 @@ class Engine extends EventEmitter {
     if (info.role !== 'inbox' || !prev) return [];
     return res.messages
       .filter((m) => m.uid > maxKnown && m.unread && !this.isSpam(m.from))
-      .map((m) => this.publicMessage(acc, folderPath, m));
+      .map((m) => this.publicMessage(acc, folderPath, m, info));
   }
 
   async openFolder(accountId, folderPath) {
@@ -1208,8 +1208,7 @@ class Engine extends EventEmitter {
     return this.settings.vips.includes(lowerAddr(from));
   }
 
-  publicMessage(acc, folderPath, m) {
-    const info = this.folderInfo(acc.id, folderPath);
+  publicMessage(acc, folderPath, m, info = this.folderInfo(acc.id, folderPath)) {
     return {
       id: encodeId(acc.id, folderPath, m.uid),
       accountId: acc.id,
@@ -1252,10 +1251,15 @@ class Engine extends EventEmitter {
         // Gmail's All Mail also holds every message of the other folders. Normally its copies of those
         // are hidden; the archive view only drops what is still in a system folder, so archived mail
         // with a label stays visible there.
-        const elsewhere = info.role === 'all' ? this.messageIdsOutside(cache, folderPath, predicate.archive ? SYSTEM_ROLES : null, hits) : null;
-        const shown = (m) => !(elsewhere && m.messageId && elsewhere.has(m.messageId)) && predicate(info, m);
-        for (const m of box.messages) if (shown(m)) out.push(this.publicMessage(acc, folderPath, m));
-        if (hits) for (const m of hits(folderPath)) if (shown(m)) out.push({ ...this.publicMessage(acc, folderPath, m), older: true });
+        let elsewhere;
+        const shown = (m) => {
+          if (!predicate(info, m)) return false;
+          if (info.role !== 'all' || !m.messageId) return true;
+          elsewhere ??= this.messageIdsOutside(cache, folderPath, predicate.archive ? SYSTEM_ROLES : null, hits);
+          return !elsewhere.has(m.messageId);
+        };
+        for (const m of box.messages) if (shown(m)) out.push(this.publicMessage(acc, folderPath, m, info));
+        if (hits) for (const m of hits(folderPath)) if (shown(m)) out.push({ ...this.publicMessage(acc, folderPath, m, info), older: true });
       }
     }
     return out;
@@ -1345,7 +1349,23 @@ class Engine extends EventEmitter {
   // Unread mail in Inbox: without the inbox categories Inbox doesn't show (set by main, categories/), with the older
   // unread mail, which has no category.
   inboxUnread(scope, hidden = this.hiddenCategories ? this.hiddenCategories() : new Set()) {
-    return this.collect(scope, this.viewPredicate('unread')).filter((m) => !hidden.has(m.category)).length + this.olderUnread(scope);
+    let count = 0;
+    for (const acc of this.scopeAccounts(scope)) {
+      const cache = this.caches.get(acc.id);
+      for (const folder of cache?.folders || []) {
+        const box = cache.boxes[folder.path];
+        if (folder.role !== 'inbox' || !box) continue;
+        count += Number.isInteger(box.olderUnseen) ? box.olderUnseen : 0;
+        for (const m of box.messages) {
+          if (m.unread && !this.isSpam(m.from) && this.inboxCategoryShown(acc, m, hidden)) count++;
+        }
+      }
+    }
+    return count;
+  }
+
+  inboxCategoryShown(acc, m, hidden) {
+    return !hidden.size || !hidden.has(this.categoryOf ? this.categoryOf(acc, m) : null);
   }
 
   // Unread mail in the inboxes of all accounts: the taskbar badge's "unread" count and the tray's tooltip.
@@ -1376,37 +1396,50 @@ class Engine extends EventEmitter {
   }
 
   counts(scope = 'all') {
-    const res = { accounts: {}, views: {} };
+    const views = { inbox: 0, unread: 0, vip: 0, starred: 0, saved: this.saved.filter((s) => scope === 'all' || s.accountId === scope).length, drafts: 0, sent: 0, trash: 0, junk: 0, archive: 0 };
+    const res = { accounts: {}, views, folders: {}, all: 0, olderUnread: 0, inboxLimit: this.limits.inbox };
     const hidden = this.hiddenCategories ? this.hiddenCategories() : new Set();
     for (const acc of this.accounts) {
-      res.accounts[acc.id] = this.inboxUnread(acc.id, hidden);
-    }
-    res.all = Object.values(res.accounts).reduce((a, b) => a + b, 0);
-    // The list only holds the newest inboxLimit messages of each inbox, so its header names the older unread mail apart.
-    res.olderUnread = this.olderUnread(scope);
-    res.inboxLimit = this.limits.inbox;
-    const count = (view, onlyUnread) =>
-      this.collect(scope, this.viewPredicate(view)).filter((m) => !onlyUnread || m.unread).length;
-    // Only the inbox and Unread add the older mail: VIP picks its mail by sender, and other folders count their cache.
-    // Unread and VIP still count the categories Inbox doesn't show.
-    res.views = {
-      inbox: this.inboxUnread(scope, hidden),
-      unread: count('unread', true) + res.olderUnread,
-      vip: count('vip', true),
-      starred: count('starred'),
-      saved: this.saved.filter((s) => scope === 'all' || s.accountId === scope).length,
-      drafts: count('drafts'),
-      sent: count('sent'),
-      trash: count('trash'),
-      junk: count('junk', true),
-      archive: count('archive', true)
-    };
-    res.folders = {};
-    if (scope !== 'all') {
-      const cache = this.caches.get(scope);
-      for (const [p, box] of Object.entries((cache && cache.boxes) || {})) {
-        res.folders[p] = box.messages.filter((m) => m.unread).length + this.olderUnread(scope, p);
+      const selected = !scope || scope === 'all' || scope === acc.id;
+      const cache = this.caches.get(acc.id);
+      let inbox = 0;
+      for (const [path, box] of Object.entries(cache?.boxes || {})) {
+        const role = cache.folders.find((f) => f.path === path)?.role;
+        if (!selected && role !== 'inbox') continue;
+        const older = role === 'inbox' && Number.isInteger(box.olderUnseen) ? box.olderUnseen : 0;
+        inbox += older;
+        let unread = 0;
+        let elsewhere, system;
+        for (const m of box.messages) {
+          if (m.unread) unread++;
+          if (role === 'inbox' && m.unread && !this.isSpam(m.from)) {
+            if (this.inboxCategoryShown(acc, m, hidden)) inbox++;
+            if (selected) {
+              views.unread++;
+              if (this.isVip(m.from)) views.vip++;
+            }
+          }
+          if (!selected) continue;
+          if (m.starred && role !== 'trash' && role !== 'junk') {
+            if (role === 'all' && m.messageId) elsewhere ??= this.messageIdsOutside(cache, path);
+            if (!elsewhere?.has(m.messageId)) views.starred++;
+          }
+          // Archived mail can have labels. Only copies still in a system folder leave this view.
+          if (role === 'all' && m.unread) {
+            if (m.messageId) system ??= this.messageIdsOutside(cache, path, SYSTEM_ROLES);
+            if (!system?.has(m.messageId)) views.archive++;
+          }
+        }
+        if (!selected) continue;
+        views.unread += older;
+        res.olderUnread += older;
+        if (role === 'drafts' || role === 'sent' || role === 'trash') views[role] += box.messages.length;
+        if (role === 'archive' || role === 'junk') views[role] += unread;
+        if (scope === acc.id) res.folders[path] = unread + older;
       }
+      res.accounts[acc.id] = inbox;
+      res.all += inbox;
+      if (selected) views.inbox += inbox;
     }
     return res;
   }

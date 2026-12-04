@@ -175,12 +175,12 @@ export function shimmer(text) {
   return h('span', { class: 'bui-shimmer', text });
 }
 
-// Stops a timer once the element has been attached and then removed, so forgotten components do not tick forever.
+// Allow a tick to mount the component. A discarded component also stops if it never reached the page.
 function autoStop(el, stop) {
-  let seen = false;
+  let grace = true;
   return () => {
-    if (el.isConnected) seen = true;
-    else if (seen) stop();
+    if (!el.isConnected && !grace) stop();
+    grace = false;
   };
 }
 
@@ -439,7 +439,6 @@ export function streamText({ interim = false } = {}) {
   // Text up to `settled` sits in finished blocks that are never drawn again; the rest is redrawn.
   let settled = 0;
   let live = [];
-  let lastRender = 0;
   let lastCount = 0;
   let final = false;
   const check = autoStop(el, () => {
@@ -471,7 +470,6 @@ export function streamText({ interim = false } = {}) {
   }
 
   function render() {
-    lastRender = performance.now();
     const streaming = count < text.length;
     if (done && !streaming) {
       // The finished text, drawn once from the start so the structure is right everywhere.
@@ -515,15 +513,16 @@ export function streamText({ interim = false } = {}) {
       render();
       return;
     }
-    // Catch up quickly when a big chunk arrived, otherwise 2 chars per 9 ms like the original.
+    // Reveal roughly 220 characters per second, catching up faster on a large chunk.
     const backlog = text.length - count;
-    count = Math.min(text.length, count + Math.max(2, Math.ceil(backlog / 40)));
+    count = Math.min(text.length, count + Math.max(18, Math.ceil(backlog / 5)));
     if (count < text.length && /[\uD800-\uDBFF]/.test(text[count - 1])) count++;
-    if (count >= text.length || performance.now() - lastRender >= RENDER_MS) render();
+    if (count >= text.length) stop();
+    render();
   }
 
   function start() {
-    if (!timer) timer = setInterval(tick, 9);
+    if (!timer) timer = setInterval(tick, RENDER_MS);
   }
 
   render();

@@ -207,8 +207,66 @@ test('saves wait a moment, and closing writes everything at once', async () => {
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'meetings', `${M}.json`), 'utf8')).passages['call-000065320']);
   const quick = store(tempDir('rukoo-voice-store-'), { saveMs: 10 });
   quick.apply(started());
-  await new Promise((r) => setTimeout(r, 60));
+  for (let i = 0; i < 200 && !fs.existsSync(quick.file); i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(fs.existsSync(quick.file));
+  quick.close();
+});
+
+test('events arriving during a periodic save reach disk with their matching cursor', async () => {
+  const s = store(tempDir('rukoo-voice-periodic-'), { saveMs: 10 });
+  try {
+    s.apply(started());
+    s.apply(passage('mic', 1000, 'First revision'));
+    s.save();
+    const later = passage('mic', 1000, 'Second revision', 2);
+    s.apply(later);
+    s.save();
+    for (let i = 0; i < 200 && s.savedCursor.lastSeq !== later.seq; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(JSON.parse(fs.readFileSync(s.file)).lastSeq, later.seq);
+    assert.equal(JSON.parse(fs.readFileSync(s.meetingFile(M))).passages['mic-000001000'].text, 'Second revision');
+  } finally { s.close(); }
+});
+
+test('a failed periodic write saves other meetings but holds back the replay cursor', async () => {
+  const s = store(tempDir('rukoo-voice-retry-'), { saveMs: 60000 });
+  try {
+    s.apply(started());
+    s.flush();
+    const cursor = s.savedCursor.lastSeq;
+    fs.rmSync(s.meetingFile(M), { force: true });
+    fs.mkdirSync(s.meetingFile(M), { recursive: true });
+    s.apply(passage('mic', 1000, 'Locked'));
+    s.apply(started(OTHER));
+    s.apply(ev('mark', OTHER, { id: 'm1', kind: 'note', at: 1000 }));
+    let failed = false;
+    s.log = () => { failed = true; };
+    s.save();
+    for (let i = 0; i < 200 && !failed; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(failed, true);
+    assert.ok(JSON.parse(fs.readFileSync(s.meetingFile(OTHER))).marks.m1);
+    assert.equal(JSON.parse(fs.readFileSync(s.file)).lastSeq, cursor);
+    fs.rmdirSync(s.meetingFile(M));
+    s.flush();
+    assert.equal(JSON.parse(fs.readFileSync(s.file)).lastSeq, s.cursor().after);
+  } finally { s.close(); }
+});
+
+test('a shutdown flush supersedes an in-flight save, including a removed meeting', async () => {
+  const s = store(tempDir('rukoo-voice-flush-'), { saveMs: 60000 });
+  s.apply(started());
+  s.apply(passage('mic', 1000, 'First revision'));
+  s.save();
+  s.apply(passage('mic', 1000, 'Last revision', 2));
+  s.save();
+  s.flush();
+  assert.equal(JSON.parse(fs.readFileSync(s.meetingFile(M))).passages['mic-000001000'].text, 'Last revision');
+  s.apply(passage('mic', 2000, 'Another passage'));
+  s.save();
+  s.remove(M, { purge: true });
+  s.close();
+  await new Promise((resolve) => setTimeout(resolve, 75));
+  assert.equal(fs.existsSync(s.meetingFile(M)), false);
+  assert.equal(JSON.parse(fs.readFileSync(s.file)).deleted[M], true);
 });
 
 test("a replay of an older meeting's states leaves the meeting the welcome says records alone", () => {

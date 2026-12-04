@@ -129,6 +129,7 @@ class VoiceBridge extends EventEmitter {
     this.watch();
     this.pollTimer = setInterval(() => {
       // The folder may only now exist; fs.watch also misses changes on some setups, so the poll checks the file too.
+      if (this.watcher && this.connected) return;
       if (!this.watcher) this.watch();
       this.check();
     }, this.pollMs);
