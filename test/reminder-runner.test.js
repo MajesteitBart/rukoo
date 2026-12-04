@@ -182,7 +182,7 @@ test('a sync reads the refreshed cache, and a pending local confirmation still r
   r.start();
   await settle(r);
   calendar.events = [event(), far];
-  calendar.syncedEvents = () => ({ start: BASE, end: BASE + DAY, events: [event()] });
+  calendar.syncedEvents = () => ({ start: BASE - DAY, end: BASE + DAY, events: [event()] });
   const reads = calendar.reads.length;
   calendar.emit('synced', { accountId: 'a1' });
   await advance(t, r, 3000);
@@ -192,6 +192,51 @@ test('a sync reads the refreshed cache, and a pending local confirmation still r
   calendar.emit('synced', { accountId: 'a1' });
   await advance(t, r, 3000);
   assert.equal(calendar.reads.at(-1).maxAgeMs, 0);
+});
+
+test('a sync outside or partly covering the imminent window refreshes only the uncovered gap and fires imminent reminders', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
+  const imminent = event({
+    id: 'soon',
+    uid: 'soon',
+    title: 'Urgent call',
+    start: BASE + MINUTE,
+    end: BASE + 31 * MINUTE,
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }
+  });
+  const calendar = fakeCalendars([]);
+  const { r, shown } = runner(t, calendar);
+  r.start();
+  await settle(r);
+  // Zero overlap (e.g. calendar view is looking at next month): only the imminent window is refreshed.
+  calendar.events = [imminent];
+  calendar.syncedEvents = () => null;
+  const before = calendar.reads.length;
+  calendar.emit('synced', { accountId: 'a1' });
+  await advance(t, r, 3000);
+  assert.equal(calendar.reads.length, before + 1);
+  assert.ok(calendar.reads.at(-1).end - calendar.reads.at(-1).start < 3 * HOUR, 'only refreshes the imminent slice, not the full 32-day horizon');
+  await advance(t, r, TICK);
+  assert.deepEqual(shown.flat().map((d) => d.id), ['soon']);
+
+  // Partial overlap: synced starts at BASE + 30m, leaving only [now - 15m, BASE + 30m] to refresh.
+  const partial = event({
+    id: 'gap',
+    uid: 'gap',
+    title: 'Quick sync',
+    start: BASE + 2 * MINUTE,
+    end: BASE + 20 * MINUTE,
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }
+  });
+  calendar.events = [imminent, partial];
+  calendar.syncedEvents = () => ({ start: BASE + 30 * MINUTE, end: BASE + DAY, events: [] });
+  const beforePartial = calendar.reads.length;
+  calendar.emit('synced', { accountId: 'a1' });
+  await advance(t, r, 3000);
+  assert.equal(calendar.reads.length, beforePartial + 1);
+  assert.equal(calendar.reads.at(-1).end, BASE + 30 * MINUTE);
+  await advance(t, r, TICK);
+  assert.deepEqual(shown.flat().map((d) => d.id), ['soon', 'gap']);
 });
 
 test('a moved event reminds at its new time, and its account is read again fresh', async (t) => {

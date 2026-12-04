@@ -6,11 +6,13 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { Worker, parentPort, workerData } = require('node:worker_threads');
 
-const QUEUED = 0, WRITING = 1, FINISHED = 2, CANCELLED = 3;
+const QUEUED = 0, WRITING = 1, FINISHED = 2, CANCELLED = 3, ABORTED = 4;
+const FLUSH_WAIT_MS = 2000;
 let writer;
 let idleTimer;
 let nextId = 0;
 const jobs = new Map();
+const states = new Map();
 
 async function writeBatch(writes) {
   let failure = null;
@@ -33,14 +35,23 @@ async function writeBatch(writes) {
 }
 
 if (workerData === 'voice-store-writer') {
+  let activeState = null;
+  process.on('exit', () => {
+    if (!activeState) return;
+    Atomics.store(activeState, 0, ABORTED);
+    Atomics.notify(activeState, 0);
+    activeState = null;
+  });
   parentPort.on('message', async ({ id, writes, state }) => {
     if (Atomics.compareExchange(state, 0, QUEUED, WRITING) !== QUEUED) return;
+    activeState = state;
     let error = null;
     try {
       await writeBatch(writes);
     } catch (err) {
       error = err.message;
     } finally {
+      activeState = null;
       Atomics.store(state, 0, FINISHED);
       Atomics.notify(state, 0);
       parentPort.postMessage({ id, error });
@@ -60,6 +71,20 @@ function releaseWhenIdle() {
   idleTimer.unref();
 }
 
+function failActive(active, reason) {
+  if (writer !== active) return;
+  clearTimeout(idleTimer);
+  writer = null;
+  for (const state of states.values()) {
+    Atomics.store(state, 0, FINISHED);
+    Atomics.notify(state, 0);
+  }
+  states.clear();
+  const pending = [...jobs.values()];
+  jobs.clear();
+  for (const finish of pending) finish(reason);
+}
+
 function submit(writes, done) {
   clearTimeout(idleTimer);
   if (!writer) {
@@ -68,29 +93,38 @@ function submit(writes, done) {
     writer.on('message', ({ id, error }) => {
       const job = jobs.get(id);
       jobs.delete(id);
+      states.delete(id);
       job?.(error);
       releaseWhenIdle();
     });
-    writer.on('error', (err) => {
-      if (writer !== active) return;
-      clearTimeout(idleTimer);
-      writer = null;
-      const pending = [...jobs.values()];
-      jobs.clear();
-      for (const finish of pending) finish(err.message);
-    });
+    writer.on('error', (err) => failActive(active, err.message));
+    writer.on('exit', (code) => failActive(active, `store writer exited (${code})`));
     writer.unref();
   }
+  const active = writer;
   const id = ++nextId;
   const state = new Int32Array(new SharedArrayBuffer(4));
-  writer.postMessage({ id, writes, state });
   jobs.set(id, done);
+  states.set(id, state);
+  active.postMessage({ id, writes, state });
   // A synchronous flush takes ownership of all dirty files. Cancel a queued batch, or wait until its last
-  // filesystem operation completes. The main thread never waits here during normal recording.
+  // filesystem operation completes. Bound the wait so a dead worker cannot hang quit or deletion, and report
+  // whether the worker cleanly released the files before the synchronous fallback runs.
   return () => {
     jobs.delete(id);
-    if (Atomics.compareExchange(state, 0, QUEUED, CANCELLED) === WRITING) Atomics.wait(state, 0, WRITING);
+    states.delete(id);
+    let settled = true;
+    if (Atomics.compareExchange(state, 0, QUEUED, CANCELLED) === WRITING) {
+      Atomics.wait(state, 0, WRITING, FLUSH_WAIT_MS);
+      const finalState = Atomics.load(state, 0);
+      if (finalState !== FINISHED) {
+        settled = false;
+        failActive(active, finalState === ABORTED ? 'store writer exited during flush' : 'store writer timed out');
+        if (finalState === WRITING) active.terminate().catch(() => {});
+      }
+    }
     releaseWhenIdle();
+    return settled;
   };
 }
 

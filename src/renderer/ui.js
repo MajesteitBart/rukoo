@@ -54,13 +54,23 @@ const dateOptions = {
   seconds: { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }
 };
 const formatters = new Map();
+const ZONE_JAN = new Date(Date.UTC(2026, 0, 1));
+const ZONE_JUL = new Date(Date.UTC(2026, 6, 1));
+let formatterZone = '';
 
 export function dateFormat(ts, style) {
-  if (!isDate(ts)) return '';
+  if (ts === null || ts === undefined || ts === '') return '';
+  const d = new Date(ts);
+  if (!Number.isFinite(d.getTime())) return '';
+  const zone = `${ZONE_JAN.getTimezoneOffset()}/${ZONE_JUL.getTimezoneOffset()}`;
+  if (zone !== formatterZone) {
+    formatters.clear();
+    formatterZone = zone;
+  }
   const locale = getLocale();
-  const key = locale + '/' + style;
+  const key = `${locale}/${style}`;
   if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat(locale, dateOptions[style]));
-  return formatters.get(key).format(new Date(ts));
+  return formatters.get(key).format(d);
 }
 
 const pad = (n) => String(n).padStart(2, '0');

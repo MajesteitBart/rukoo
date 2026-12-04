@@ -106,15 +106,54 @@ class ReminderRunner {
   }
 
   // The sync covered the calendar view, which may be narrower than the reminder horizon.
-  // Refresh only that stretch. The regular read still covers reminders outside it.
+  // Merge what it covered; if the imminent window (where a new reminder could expire before the next
+  // 15-minute read) wasn't covered, refresh only those uncovered slices.
   synced(accountId) {
     if (!this.range) return;
-    const fresh = this.calendars.syncedEvents(accountId, this.range);
-    if (!fresh) return;
-    const ids = new Set(fresh.events.map((e) => e.id));
-    this.events = this.events.filter((e) => e.accountId !== accountId ||
-      (!ids.has(e.id) && (e.end <= fresh.start || e.start >= fresh.end)));
-    this.events = this.events.concat(fresh.events);
+    const fresh = typeof this.calendars.syncedEvents === 'function' ? this.calendars.syncedEvents(accountId, this.range) : null;
+    if (fresh) {
+      const ids = new Set(fresh.events.map((e) => e.id));
+      this.events = this.events.filter((e) => e.accountId !== accountId ||
+        (!ids.has(e.id) && (e.end <= fresh.start || e.start >= fresh.end)));
+      this.events = this.events.concat(fresh.events);
+    }
+    const now = this.now();
+    const nearStart = Math.max(this.range.start, now - LOOK_BACK);
+    const nearEnd = Math.min(this.range.end, now + READ_EVERY + 60 * MINUTE);
+    if (nearStart >= nearEnd) return;
+    const gaps = [];
+    if (!fresh || fresh.end <= nearStart || fresh.start >= nearEnd) {
+      gaps.push({ start: nearStart, end: nearEnd });
+    } else {
+      if (fresh.start > nearStart) gaps.push({ start: nearStart, end: fresh.start });
+      if (fresh.end < nearEnd) gaps.push({ start: fresh.end, end: nearEnd });
+    }
+    if (gaps.length && !this.rereads.has(accountId)) this.rereadGaps(accountId, gaps);
+  }
+
+  rereadGaps(accountId, gaps) {
+    if (!accountId || !this.timer || !gaps.length) return;
+    const timer = setTimeout(() => {
+      this.rereads.delete(accountId);
+      this.readAccountRanges(accountId, gaps).catch(() => {});
+    }, REREAD_AFTER);
+    if (timer.unref) timer.unref();
+    this.rereads.set(accountId, timer);
+  }
+
+  async readAccountRanges(accountId, ranges) {
+    const acc = this.calendars.list().find((a) => a.id === accountId);
+    if (!acc || !acc.calendars.length || !this.range) return;
+    const calendars = acc.calendars.map((c) => calendarKey(acc.id, c.id));
+    for (const r of ranges) {
+      const { events, failed } = await this.calendars.read({ start: r.start, end: r.end, calendars, maxAgeMs: 0 });
+      if (!this.timer || !this.range) return;
+      if (failed.length) continue;
+      const ids = new Set(events.map((e) => e.id));
+      this.events = this.events.filter((e) => e.accountId !== accountId ||
+        (!ids.has(e.id) && (e.end <= r.start || e.start >= r.end)));
+      this.events = this.events.concat(events);
+    }
   }
 
   reread(accountId) {

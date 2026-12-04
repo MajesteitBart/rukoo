@@ -618,6 +618,38 @@ test('similar screen frames fold across speech, open as a strip, and the Frames 
   await expect(win.locator('.mt-transcript > .mt-frame')).toHaveCount(2);
 });
 
+test('splitting an open folded frame strip keeps keyboard focus on the focused thumbnail', async () => {
+  const id = voiceStarts({ title: 'Focus split', screen: 'frames' });
+  frameAt(id, 2000, 'Google Meet\nFocus split\nSanne Joris Bart');
+  frameAt(id, 5000, 'Google Meet\nFocus split\nSanne Joris Bart');
+  frameAt(id, 8000, 'Google Meet\nFocus split\nSanne Joris Bart');
+  frameAt(id, 9000, 'Google Meet\nFocus split\nSanne Joris Bart');
+  await openMeetings();
+  await expect(frame(2000).locator('.mt-frame-count')).toHaveText('+3');
+  await frame(2000).locator('.mt-frame-count').click();
+  await expect(frame(2000).locator('.mt-frame-strip')).toBeVisible();
+  await expect(frame(5000)).toHaveClass(/has-image/);
+  // Settle any pending initial delta batch so the split goes through incremental updateRows().
+  await win.waitForTimeout(250);
+  const existing = await frame(5000).locator('.mt-shot img').elementHandle();
+  const retainedThumb = frame(5000).locator('.mt-shot');
+  await retainedThumb.focus();
+  await expect(retainedThumb).toBeFocused();
+  // An out-of-order frame between 5000 and 8000 splits 8000 and 9000 out of the open strip.
+  frameAt(id, 6000, 'Quarterly budget\nTargets\nHiring plan');
+  await expect(frame(2000).locator('.mt-frame-count')).toHaveText('+1');
+  await expect(retainedThumb).toBeFocused();
+  expect(await existing.evaluate((img) => img.isConnected && img.hasAttribute('src'))).toBe(true);
+  // Focusing a thumbnail that itself splits into a new row restores focus on that frame's button.
+  await frame(8000).locator('.mt-frame-count').click();
+  await expect(frame(8000).locator('.mt-frame-strip')).toBeVisible();
+  await frame(9000).locator('.mt-shot').focus();
+  await expect(frame(9000).locator('.mt-shot')).toBeFocused();
+  frameAt(id, 8500, 'Launch milestones\nChecklist\nOwners');
+  await expect(win.locator('.mt-transcript > .mt-frame')).toHaveCount(5);
+  await expect(frame(9000).locator('.mt-shot')).toBeFocused();
+});
+
 test('notes share composer formatting, save Markdown and survive a restart, with full width notes and layout captures', async () => {
   test.setTimeout(120000);
   // The mail editor sets Chromium's document-wide CSS formatting flag; notes must reset it.

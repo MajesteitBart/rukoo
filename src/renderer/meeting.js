@@ -1317,6 +1317,30 @@ function items(d) {
 const scroller = () => $('.meeting .mt-scroll');
 const atBottom = (el) => !el || el.scrollHeight - el.scrollTop - el.clientHeight < 48;
 
+function captureFocus(list) {
+  const active = list.contains(document.activeElement) ? document.activeElement : null;
+  if (!active) return null;
+  return {
+    active,
+    focusKey: active.closest('[data-key]')?.dataset.key || null,
+    focusFrame: active.closest('.mt-frame')?.dataset.id || null,
+    action: active.dataset.mt || null
+  };
+}
+
+function restoreFocus(list, saved) {
+  if (!saved || document.activeElement === saved.active) return;
+  if (saved.active.isConnected) {
+    saved.active.focus({ preventScroll: true });
+    return;
+  }
+  const { focusFrame, focusKey, action } = saved;
+  if (!focusFrame && !focusKey) return;
+  const target = (focusFrame && list.querySelector('[data-id="' + CSS.escape(focusFrame) + '"]'))
+    || (focusKey && list.querySelector('[data-key="' + CSS.escape(focusKey) + '"]'));
+  (action ? target?.querySelector('[data-mt="' + CSS.escape(action) + '"]') : target)?.focus({ preventScroll: true });
+}
+
 // The whole transcript, drawn again: when the meeting opens and when names change.
 function renderTranscript(full, { bottom = false } = {}) {
   const list = $('.meeting .mt-transcript');
@@ -1326,7 +1350,7 @@ function renderTranscript(full, { bottom = false } = {}) {
   const sc = scroller();
   const stick = bottom || atBottom(sc);
   const top = sc ? sc.scrollTop : 0;
-  const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const savedFocus = captureFocus(list);
   const draft = list.querySelector('.mt-edit');
   const draftText = draft ? draft.value : null;
   const entries = items(d);
@@ -1349,7 +1373,7 @@ function renderTranscript(full, { bottom = false } = {}) {
       }
     } else M.editing = null;
   }
-  if (focusKey) list.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  restoreFocus(list, savedFocus);
   if (sc) {
     if (stick) sc.scrollTop = sc.scrollHeight;
     else sc.scrollTop = top;
@@ -1400,6 +1424,14 @@ function updateGroup(row, group, changed, fresh) {
     button.setAttribute('aria-label', t('meeting.frame.group', { count }));
   }
   const old = new Map([...strip.children].map((el) => [el.dataset.id, el]));
+  const wantedIds = new Set(group.slice(1).map((f) => f.id));
+  // Drop obsolete members first so retained siblings stay in place and keep keyboard focus.
+  for (const [id, member] of old) {
+    if (!wantedIds.has(id)) {
+      removeRow(member);
+      old.delete(id);
+    }
+  }
   let next = null;
   for (let i = group.length - 1; i > 0; i--) {
     const f = group[i];
@@ -1413,7 +1445,6 @@ function updateGroup(row, group, changed, fresh) {
     if (member.parentNode !== strip || member.nextElementSibling !== next) strip.insertBefore(member, next);
     next = member;
   }
-  for (const member of old.values()) removeRow(member);
 }
 
 // Walk the sorted timeline backwards once. The next row is already in place, even for an out-of-order delta.
@@ -1431,9 +1462,7 @@ function updateRows(keys) {
   const entries = items(d);
   const old = new Map([...list.children].map((row) => [row.dataset.key, row]));
   const wanted = new Set(entries.map((x) => x.key));
-  const active = list.contains(document.activeElement) ? document.activeElement : null;
-  const focusKey = active?.closest('[data-key]')?.dataset.key;
-  const action = active?.dataset.mt;
+  const savedFocus = captureFocus(list);
   for (const [key, row] of old) {
     if (!wanted.has(key)) {
       removeRow(row);
@@ -1466,10 +1495,7 @@ function updateRows(keys) {
     if (row.parentNode !== list || row.nextElementSibling !== next) list.insertBefore(row, next);
     next = row;
   }
-  if (active && !active.isConnected && focusKey) {
-    const row = list.querySelector('[data-key="' + CSS.escape(focusKey) + '"]');
-    (action ? row?.querySelector('[data-mt="' + CSS.escape(action) + '"]') : row)?.focus({ preventScroll: true });
-  }
+  restoreFocus(list, savedFocus);
   continuations();
   if (fresh.length) fillFrames(fresh);
   if (sc && stick) sc.scrollTop = sc.scrollHeight;

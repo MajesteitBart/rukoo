@@ -444,15 +444,16 @@ class VoiceStore {
     try {
       const settle = writer.submit(writes, finished);
       this.pending = () => {
-        settle();
+        const settled = settle();
         restore();
+        return settled;
       };
     } catch (err) {
       finished(err.message);
     }
   }
 
-  saveSync() {
+  saveSync({ holdCursor = false } = {}) {
     let failed = false;
     // Changes Voice hasn't taken go into voice.json before the meeting files that hold them, with the cursor as it was,
     // so a crash in between never leaves one that no connection sends.
@@ -478,10 +479,11 @@ class VoiceStore {
         failed = true;
       }
     }
-    if (failed) this.indexDirty = true;
+    const keepCursor = failed || holdCursor;
+    if (keepCursor) this.indexDirty = true;
     if (this.indexDirty) {
       this.indexDirty = false;
-      const cursor = failed ? this.savedCursor : { instance: this.index.instance, lastSeq: this.index.lastSeq };
+      const cursor = keepCursor ? this.savedCursor : { instance: this.index.instance, lastSeq: this.index.lastSeq };
       // The catch-up's cutoff goes once the cursor on disk is past it, never before: a restart replays from there.
       const caughtUp = this.index.catchUp && cursor.instance === this.index.instance && cursor.lastSeq >= this.index.catchUp;
       try {
@@ -493,9 +495,9 @@ class VoiceStore {
         this.indexDirty = true;
         failed = true;
       }
-      if (failed) this.indexDirty = true;
+      if (keepCursor || failed) this.indexDirty = true;
     }
-    if (failed) this.retrySave();
+    if (keepCursor || failed) this.retrySave();
   }
 
   // A failed save tries again a little later, so a file another program held open is written once it lets go.
@@ -513,9 +515,9 @@ class VoiceStore {
     this.timer = null;
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
-    this.pending?.();
+    const settled = this.pending ? this.pending() : true;
     this.pending = null;
-    this.saveSync();
+    this.saveSync({ holdCursor: !settled });
   }
 
   close() {

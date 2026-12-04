@@ -2712,9 +2712,9 @@ test('nothing goes while a dropped file is still being added: Enter keeps the te
   // On its way: a chip at once, still busy, and Send off with the reason.
   await expect(pendingChips()).toHaveCount(1);
   await expect(pendingChips()).toHaveAttribute('aria-label', 'Adding notes.txt');
-  // Pending files keep a readable label throughout the upload.
+  // Pending files pulse gently on the compositor throughout the upload, and stay still under reduced motion.
   const shimmer = () => pendingChips().locator('.bui-entity__name').evaluate((el) => ({ name: getComputedStyle(el).animationName, running: el.getAnimations().length }));
-  expect((await shimmer()).name).toBe('none');
+  expect((await shimmer()).name).toBe('bui-shimmer-pulse');
   await win.emulateMedia({ reducedMotion: 'reduce' });
   // Polled: reduced motion gives every transition 0.01 ms, and the name's colour change starts one that getAnimations()
   // lists until the next frame.

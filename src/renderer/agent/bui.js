@@ -527,9 +527,10 @@ export function streamText({ interim = false } = {}) {
     render();
   }
 
-  function start() {
+  function start(smallTrickle = false) {
     if (timer || delayTimer) return;
-    const wait = Math.max(0, RENDER_MS - (performance.now() - lastRender));
+    const step = smallTrickle ? 16 : RENDER_MS;
+    const wait = Math.max(0, step - (performance.now() - lastRender));
     if (wait === 0) {
       tick();
       if (count < text.length && !timer) timer = setInterval(tick, RENDER_MS);
@@ -547,18 +548,22 @@ export function streamText({ interim = false } = {}) {
     el,
     append(delta) {
       if (!delta) return;
-      text += String(delta);
-      start();
+      const str = String(delta);
+      const caughtUp = count === text.length;
+      text += str;
+      start(caughtUp && str.length <= 18);
     },
     set(next) {
       next = String(next ?? '');
+      const caughtUp = count === text.length;
+      const small = next.startsWith(text) && caughtUp && next.length > text.length && next.length - text.length <= 18;
       if (!next.startsWith(text)) {
         count = 0;
         reset();
       }
       text = next;
       final = false;
-      start();
+      start(small);
     },
     finish() {
       done = true;
