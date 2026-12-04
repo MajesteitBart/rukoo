@@ -920,6 +920,10 @@ function speakersPage() {
           card(
             `<p class="settings-text card-text">${esc(t('settings.speakers.about'))}</p>${usable ? modelRows(m) : ''}` +
               row({ title: t('settings.speakers.live'), desc: t('settings.speakers.liveHelp'), toggle: on, action: 'toggle:meetings.liveSpeakers' }) +
+              `<label class="row check-row"><input type="checkbox" data-field="meetings.speakersGpu"
+                aria-labelledby="speakers-gpu-title" aria-describedby="speakers-gpu-help" ${state.config.meetings.speakersGpu ? 'checked' : ''}>
+                <span class="text"><span class="title" id="speakers-gpu-title">${esc(t('settings.speakers.gpu'))}</span>
+                <span class="desc" id="speakers-gpu-help">${esc(t('settings.speakers.gpuHelp'))}</span></span></label>` +
               `<div class="card-foot">${esc(t('settings.speakers.licence'))} <button class="link-btn" data-a="link:nemotron">${icons.link}${esc(t('settings.model.page'))}</button></div>`
           )
       )
@@ -2229,6 +2233,7 @@ page.addEventListener('change', (e) => {
   if (!field) return;
   const [form, ...rest] = field.split('.');
   const name = rest.join('.');
+  if (field === 'meetings.speakersGpu') return setValue(field, e.target.checked);
   if (field === 'meetings.consent') {
     const d = draft('meetings');
     d.consent = e.target.checked;

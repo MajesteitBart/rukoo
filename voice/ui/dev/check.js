@@ -432,6 +432,17 @@ check('a Mac mock shows Mac folders and no Ownkey', async ({ open, page }) => {
   assert.doesNotMatch(await page.locator('body').innerText(), /Ownkey/);
 });
 
+check('speaker GPU acceleration saves by keyboard in both languages', async ({ open, page, mockState }) => {
+  for (const [lang, label] of [['en', 'GPU acceleration'], ['nl', 'GPU-versnelling']]) {
+    await open(`settings.html?mock=1&lang=${lang}&page=speakers`);
+    const checkbox = page.getByRole('checkbox', { name: label, exact: true });
+    assert.equal(await checkbox.isChecked(), false);
+    await checkbox.press('Space');
+    assert.equal((await mockState()).config.meetings.speakersGpu, true);
+    assert.equal(await checkbox.isChecked(), true);
+  }
+});
+
 check('the switch stays usable without the model and applies to new meetings', async ({ open, page, mockState }) => {
   await open('settings.html?mock=1&lang=en&page=speakers&speakers=model');
   const toggle = page.locator('[data-a="toggle:meetings.liveSpeakers"]');
@@ -1251,6 +1262,17 @@ check('the meeting clock ticks from atMs and shows hours from an hour on', async
   assert.notEqual(await page.locator('.time').innerText(), first);
 });
 
+check('recording and processing indicators stay still at normal refresh rates', async ({ open, page }) => {
+  for (const state of ['meeting-recording', 'meeting-saving', 'transcribing', 'rewriting']) {
+    await open('pill.html?mock=' + state + '&lang=en');
+    await page.waitForSelector('.label:not(.out)');
+    const looping = await page.locator('.pill').evaluate((pill) =>
+      pill.getAnimations({ subtree: true }).filter((a) => a.effect?.getTiming().iterations === Infinity).length
+    );
+    assert.equal(looping, 0, state);
+  }
+});
+
 check('with reduced motion the level still shows, in three steps', async ({ open, page }) => {
   await page.emulateMedia({ reducedMotion: 'reduce' });
   try {
@@ -1265,8 +1287,6 @@ check('with reduced motion the level still shows, in three steps', async ({ open
       const names = await page.$$eval('.bar', (bars) => bars.map((bar) => getComputedStyle(bar).animationName));
       assert.deepEqual([...new Set(names)], ['none'], `${state} still animates`);
     }
-    await open('pill.html?mock=transcribing&lang=en');
-    assert.equal(await page.$eval('.label', (label) => getComputedStyle(label).backgroundImage), 'none', 'the shimmer stops');
   } finally {
     await page.emulateMedia({ reducedMotion: null });
   }

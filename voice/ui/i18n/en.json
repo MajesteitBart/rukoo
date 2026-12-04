@@ -81,7 +81,7 @@
   },
   "pill.transcribing": {
     "message": "Transcribing",
-    "description": "Pill: key released, the speech is being turned into text. Shown with a moving shimmer. voice/ui/pill.js (viewOf)."
+    "description": "Pill: key released, the speech is being turned into text. voice/ui/pill.js (viewOf)."
   },
   "pill.rewriting": {
     "message": "Rewriting",
@@ -1255,6 +1255,14 @@
   "settings.speakers.engineMistral": {
     "message": "Mistral, with meeting transcription",
     "description": "Settings > Speaker labels: value of Labels from when meetings stream to Mistral; the row opens Meeting transcription. voice/ui/settings.js (speakersPage)."
+  },
+  "settings.speakers.gpu": {
+    "message": "GPU acceleration",
+    "description": "Checkbox in Settings > Speaker labels for local Nemotron processing."
+  },
+  "settings.speakers.gpuHelp": {
+    "message": "Use your graphics processor for local speaker labels. Voice uses the CPU when GPU acceleration is unavailable.",
+    "description": "Explains the speaker GPU preference and CPU fallback."
   },
   "settings.speakers.liveHelp": {
     "message": "Applies to meetings you start from now on.",

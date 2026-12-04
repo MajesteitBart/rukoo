@@ -780,7 +780,7 @@ fn base_settings(data_dir: &Path, dev_mode: bool, version: &str) -> Value {
             "dictionary": { "vocabulary": ["Rukoo", "Orukeet"], "corrections": [{ "from": "rocco", "to": "Rukoo" }] },
             "fillers": { "enabled": true, "languages": ["en", "nl"], "custom": "" },
             "rewriting": { "provider": "mistral", "endpoint": "https://api.mistral.ai/v1/chat/completions", "model": "mistral-small-latest", "keySaved": false, "auto": false, "tone": "auto", "formatting": true, "instructions": "" },
-            "meetings": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "keySaved": false, "consent": null, "retention": "days7", "stopKey": "off", "screen": "off", "liveSpeakers": true },
+            "meetings": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "keySaved": false, "consent": null, "retention": "days7", "stopKey": "off", "screen": "off", "liveSpeakers": true, "speakersGpu": false },
             "ui": { "language": "system", "theme": "system", "pillEdge": "bottom", "hidePillFromCapture": true },
             "updates": { "check": false },
             "storage": { "sync": { "enabled": false, "service": "upcloud", "endpoint": "", "region": "", "bucket": "", "prefix": "", "accessKeyId": "", "retention": "keep", "secretSaved": false, "tested": false, "secret": "" } }
@@ -1044,6 +1044,7 @@ impl EngineApi for FakeEngine {
                 | "fillers.enabled"
                 | "rewriting.auto"
                 | "rewriting.formatting"
+                | "meetings.speakersGpu"
                 | "meetings.liveSpeakers"
                 | "updates.check" => boolean()?,
                 "storage.sync.enabled" => {

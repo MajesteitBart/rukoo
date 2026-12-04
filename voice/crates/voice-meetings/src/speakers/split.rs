@@ -494,7 +494,8 @@ fn call_sound(call: &TrackReader) -> io::Result<Vec<(u64, u64)>> {
     }
     let frame_ms = FRAME as u64 / PER_MS;
     let mut sound: Vec<(u64, u64)> = Vec::new();
-    for i in (0..energy.len()).filter(|&i| !quiet_frame(&energy, i)) {
+    let mut scratch = Vec::new();
+    for i in (0..energy.len()).filter(|&i| !quiet_frame(&energy, i, &mut scratch)) {
         let start = i as u64 * frame_ms;
         match sound.last_mut() {
             Some(last) if last.1 == start => last.1 = start + frame_ms,

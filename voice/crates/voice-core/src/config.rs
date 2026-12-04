@@ -250,6 +250,8 @@ pub struct Config {
     /// Speaker labels while a meeting records. `meetings_auto_speakers` is Ownkey's "label after
     /// Stop", which the import keeps filling but nothing reads.
     pub meetings_live_speakers: bool,
+    #[serde(default)]
+    pub meetings_speakers_gpu: bool,
 
     // General
     pub ui_language: UiLanguage,
@@ -343,6 +345,7 @@ impl Config {
             meetings_stop_key: "off".into(),
             meetings_auto_speakers: false,
             meetings_live_speakers: true,
+            meetings_speakers_gpu: false,
             ui_language: UiLanguage::System,
             ui_theme: Theme::System,
             updates_check: false,
@@ -880,6 +883,7 @@ pub(crate) fn normalize(value: &Value, dev_mode: bool) -> Map<String, Value> {
         "auto_rewrite",
         "rewrite_formatting",
         "meetings_auto_speakers",
+        "meetings_speakers_gpu",
         "updates_check",
     ] {
         let flag = truthy(cfg.get(key));

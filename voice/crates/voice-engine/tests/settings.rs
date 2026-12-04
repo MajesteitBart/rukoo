@@ -314,7 +314,18 @@ fn the_speaker_switch_is_voice_s_own_setting() {
     engine
         .settings_set("meetings.liveSpeakers", json!(false))
         .unwrap();
+    assert_eq!(
+        engine.settings_state()["config"]["meetings"]["speakersGpu"],
+        false
+    );
+    engine
+        .settings_set("meetings.speakersGpu", json!(true))
+        .unwrap();
+    assert!(engine
+        .settings_set("meetings.speakersGpu", json!("yes"))
+        .is_err());
     let cfg = h.saved_config();
+    assert!(cfg.meetings_speakers_gpu);
     assert!(!cfg.meetings_live_speakers);
     assert!(cfg.meetings_auto_speakers, "Ownkey's value stays as it was");
     let state = h.sink.last_settings();

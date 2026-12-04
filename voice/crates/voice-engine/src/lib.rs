@@ -297,6 +297,7 @@ pub fn start_with(
 
     let cfg = core.config();
     sync::configure_sync(&core, &cfg);
+    core.svc.speech.set_speaker_gpu(cfg.meetings_speakers_gpu);
     core.svc
         .speech
         .local_configure(core.registry(&cfg), cfg.idle_timeout());

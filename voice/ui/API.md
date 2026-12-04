@@ -78,20 +78,20 @@ What the page shows:
 | `listening` | none | orange bars following `pill://level`, "Listening" or "Say the edit" |
 | `listening` | `pill.noAudio` | breathing bars, "No audio detected" |
 | `warning` | `pill.selectTextBox` | info icon, "Select a text box" |
-| `transcribing` | none or `pill.loadingModel` | bouncing bars, shimmering "Transcribing" or "Loading model" |
-| `rewriting` | | bouncing bars, shimmering "Rewriting" |
+| `transcribing` | none or `pill.loadingModel` | static waveform, "Transcribing" or "Loading model" |
+| `rewriting` | | static waveform, "Rewriting" |
 | `inserted` | | green check, "Inserted {words} words" |
 | `rewrote` | | green check, "Rewrote the selection" |
 | `nothingHeard` | | no icon, "Nothing heard" |
 | `error` | `pill.error.offline`, `.noKey`, `.auth`, `.timeout`, `.mic`, `.model`, `.modelMissing`, `.blocked`, `.accessibility`, `.selectText`, `.selectionTooLong`, `.generic` | red x on a red tint, the short error. The full text goes to a tray notification. |
-| `meeting`, `recording` | none | pulsing dot, "Recording" (or nothing when `compact`), time, the monitor button when `screenSwitch`, stop button |
+| `meeting`, `recording` | none | orange dot, "Recording" (or nothing when `compact`), time, the monitor button when `screenSwitch`, stop button |
 | `meeting`, `recording` or `paused` | `pill.micLost`, `pill.micBack` | microphone icon in orange or green, the notice, time, stop button |
 | `meeting`, `recording` or `paused` | `pill.videoDropped.disk`, `pill.videoDropped.encoder`, `pill.videoDropped.device`, `pill.framesDropped.disk`, `pill.screenFailed`, `pill.screenPermission` | screen icon in orange, the notice: the video, or the whole screen recording, stopped, macOS doesn't let Voice record the screen, or the user stopped it from macOS' screen sharing control; the audio goes on. The app holds each for 4000 ms, and `pill.screenPermission` for 15 000 ms when the meeting never recorded a screen. |
 | `meeting`, `recording` or `paused` | `pill.screenPermission`, `pill.screenStopped` | screen icon in orange: macOS doesn't let Voice record the screen, or the user stopped it from macOS' screen sharing control, in a meeting that had recorded the screen. It stands for the rest of the meeting, until the screen records again or the meeting ends, and comes after `pill.callSilent` and before `pill.micLost` when those apply; a passing notice shows over it for its own time. `meeting.screen` is `off` with no screen button while it shows. The app sends `app.notify.screenPermission` or `app.notify.screenStopped` once. |
 | `meeting`, `recording` or `paused` | `pill.callSilent` | info icon in orange, "No sound from the call": the call track recorded only exact silence while another app played sound, so macOS may not let Voice record system audio; the recording goes on. It stands while the call is silent, until the call has sound or the meeting ends, and comes before `pill.micLost` when both apply; a passing notice shows over it for its own time. The app sends `app.notify.callSilent` once. |
 | `meeting`, `recording` or `paused` | `pill.screenMoved` with `args.name` | screen icon in grey, "Screen: {name}": Voice records another monitor now. The app holds it for 2200 ms. |
 | `meeting`, `paused` | | pause glyph, "Paused", grey time, stop button |
-| `meeting`, `processing` | | spinner, "Saving" |
+| `meeting`, `processing` | | static grey waveform, "Saving" |
 | `meeting`, `failed` | `pill.meetingFailed` | red x on a red tint, "Couldn't save the meeting" |
 
 `ProviderError` kinds map to error notices like this: `auth` → `pill.error.auth`, `network` → `pill.error.offline`, `timeout` → `pill.error.timeout`, `config` for a missing key → `pill.error.noKey`, `local_missing_model` → `pill.error.modelMissing`, anything else → `pill.error.generic`. Decision 7's `SendInput` shortfall → `pill.error.blocked`, and macOS's missing Accessibility grant, which stops both typing and reading the selection, → `pill.error.accessibility`.
@@ -282,6 +282,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
 | `meetings.retention` | `days7`, `keep`, `after_transcription` | `days7` | `meetings_retention` |
 | `meetings.stopKey` | `off` or a key | `off` | new |
 | `meetings.screen` | `off`, `frames`, `video`: what a new meeting records of the screen when Rukoo doesn't choose for it. Voice tells Rukoo in `status.screenDefault` (PROTOCOL.md). | `off` | new |
+| `meetings.speakersGpu` | bool, stored as `meetings_speakers_gpu`. Request GPU acceleration for new local speaker workers. Falls back to CPU. | `false` | Voice only |
 | `meetings.liveSpeakers` | bool, default `true`, stored as `meetings_live_speakers`: speaker labels for meetings started from then on | `true` | new; Ownkey's `meetings_auto_speakers` ("label after Stop") is kept but not read |
 | `ui.language` | `system`, `en`, `nl` | `system` | new |
 | `ui.theme` | `system`, `light`, `dark` | `system` | new |
@@ -387,7 +388,7 @@ A meeting keeps the labels it started with: a change of the switch, the model or
 
 ### Command `settings_set`
 
-`invoke('settings_set', { key, value })` → nothing. Saves one value from the table above, applies it at once and emits `settings://state`. A key change restarts the hotkey poller; `ui.language` and `ui.theme` re-resolve the language and theme for Settings and the pill at once; `ui.pillEdge` and `ui.hidePillFromCapture` take effect at the pill's next show; `startAtLogin` writes or removes the Run value.
+`invoke('settings_set', { key, value })` → nothing. Saves one value from the table above, applies it at once and emits `settings://state`. A key change updates the keys sampled by the hotkey poller; `ui.language` and `ui.theme` re-resolve the language and theme for Settings and the pill at once; `ui.pillEdge` and `ui.hidePillFromCapture` take effect at the pill's next show; `startAtLogin` writes or removes the Run value.
 
 Errors: `same_key` when the key is already the dictation, rewrite or stop key (the page greys those out, the app checks again), `dev_mode` for `startAtLogin` in dev mode, `invalid_value` for a value outside the table.
 

@@ -106,6 +106,7 @@ impl<B: Backend> Worker<B> {
             speakers: Some(loaded.speakers),
             seconds_per_frame: Some(loaded.seconds_per_frame),
             load_ms: Some(load_ms),
+            gpu: Some(loaded.gpu),
             runtime_version: loaded.runtime_version.clone(),
             ..Response::ok()
         };
@@ -242,6 +243,11 @@ fn load_request(request: &Request) -> Result<LoadRequest, Failure> {
         dll_dirs,
         model,
         preset,
+        gpu: match request.field("gpu") {
+            None => false,
+            Some(Value::Bool(gpu)) => *gpu,
+            Some(_) => return Err(Failure::bad_request("gpu must be a boolean.")),
+        },
         chunk_frames: geometry(request, "chunkFrames", CHUNK_FRAMES)?,
         right_context_frames: geometry(request, "rightContextFrames", RIGHT_CONTEXT_FRAMES)?,
     })
@@ -339,6 +345,7 @@ mod tests {
             Ok(Loaded {
                 speakers: 2,
                 seconds_per_frame: 0.01,
+                gpu: request.gpu,
                 runtime_version: Some("test".into()),
             })
         }
@@ -435,7 +442,7 @@ mod tests {
         assert_eq!(
             responses[0],
             json!({"id": 2, "ok": true, "speakers": 2, "secondsPerFrame": 0.01,
-                   "loadMs": responses[0]["loadMs"], "runtimeVersion": "test"})
+                   "gpu": false, "loadMs": responses[0]["loadMs"], "runtimeVersion": "test"})
         );
         assert!(responses[0]["loadMs"].is_u64());
         assert_failure(&responses[1], "bad_request");
@@ -446,7 +453,8 @@ mod tests {
                 dll_dirs: Vec::new(),
                 model: "C:\\m.gguf".into(),
                 preset: "v3-streaming".into(),
-                chunk_frames: 38,
+                gpu: false,
+                chunk_frames: 124,
                 right_context_frames: 1,
             }]
         );

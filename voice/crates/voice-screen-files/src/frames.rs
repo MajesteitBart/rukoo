@@ -19,17 +19,17 @@ use crate::journal::{self, Line};
 /// A luma change above this many levels counts a pixel as changed.
 pub const PIXEL_DELTA: u8 = 16;
 /// The fraction of changed pixels that makes a frame worth saving.
-pub const CHANGE: f32 = 0.01;
+pub const CHANGE: f32 = 0.04;
 /// Below this fraction of changed pixels between two captures the screen counts as still.
 pub const STILL: f32 = 0.002;
 pub const SETTLE_MS: u64 = 700;
 pub const MAX_PENDING_MS: u64 = 3_000;
-pub const MIN_GAP_MS: u64 = 2_000;
-pub const BUSY_GAP_MS: u64 = 10_000;
+pub const MIN_GAP_MS: u64 = 3_000;
+pub const BUSY_GAP_MS: u64 = 15_000;
 pub const BUSY_AFTER: u32 = 10;
 /// Dirty regions covering less than this fraction of the screen, added up since the last
 /// thumbnail, skip the thumbnail.
-pub const DIRTY_SKIP: f32 = 0.0025;
+pub const DIRTY_SKIP: f32 = 0.01;
 /// The most characters of text kept with a frame; `voice_protocol::MAX_FRAME_TEXT_CHARS`.
 pub const MAX_TEXT_CHARS: usize = 8_000;
 pub const JPEG_QUALITY: f32 = 0.75;
@@ -60,6 +60,34 @@ pub fn changed_fraction(a: &Thumb, b: &Thumb) -> f32 {
         .filter(|(x, y)| x.abs_diff(**y) > PIXEL_DELTA)
         .count();
     changed as f32 / n as f32
+}
+
+/// A small webcam tile may change continuously. Keep the lower threshold for edits
+/// spread across a slide or document, such as a line of typing.
+fn worth_saving(saved: &Thumb, current: &Thumb) -> bool {
+    let fraction = changed_fraction(saved, current);
+    if fraction >= CHANGE {
+        return true;
+    }
+    if fraction < 0.01 || current.width == 0 {
+        return false;
+    }
+    let width = current.width as usize;
+    let (mut left, mut right, mut top, mut bottom) = (width, 0, current.height as usize, 0);
+    for (i, (a, b)) in saved.luma.iter().zip(&current.luma).enumerate() {
+        if a.abs_diff(*b) > PIXEL_DELTA {
+            let (x, y) = (i % width, i / width);
+            left = left.min(x);
+            right = right.max(x);
+            top = top.min(y);
+            bottom = bottom.max(y);
+            if (right - left + 1) * 2 >= width || (bottom - top + 1) * 2 >= current.height as usize
+            {
+                return true;
+            }
+        }
+    }
+    false
 }
 
 /// The thumbnail of a frame's own picture: `read` when one was read for it, else the last
@@ -168,7 +196,7 @@ impl Saver {
         let Some(current) = self.previous.as_ref() else {
             return Decision::Skip;
         };
-        if changed_fraction(saved, current) < CHANGE {
+        if !worth_saving(saved, current) {
             // Back to what was saved: nothing to save, and a later change starts afresh.
             self.pending_since = None;
             return Decision::Skip;
@@ -447,14 +475,30 @@ mod tests {
     }
 
     #[test]
-    fn saves_are_at_least_2_s_apart() {
+    fn saves_are_at_least_3_s_apart() {
         let mut saver = Saver::new();
         // A slide at 0.5 s settles at 1.2 s, but the first save was at 0.
         let saves = run(
             &mut saver,
             every_100ms(0, 5_000, |t| if t < 500 { 1 } else { 2 }),
         );
-        assert_eq!(saves, vec![0, 2_000]);
+        assert_eq!(saves, vec![0, MIN_GAP_MS]);
+    }
+
+    #[test]
+    fn small_webcam_tile_is_ignored_but_a_slide_change_is_saved() {
+        let blank = Thumb {
+            width: 100,
+            height: 100,
+            luma: vec![0; 10_000],
+        };
+        let mut frame = blank.clone();
+        for row in frame.luma.chunks_mut(100).take(15) {
+            row[..20].fill(200);
+        }
+        assert!(!worth_saving(&blank, &frame));
+        frame.luma[..100].fill(200);
+        assert!(worth_saving(&blank, &frame));
     }
 
     #[test]
@@ -482,12 +526,12 @@ mod tests {
     }
 
     #[test]
-    fn a_busy_screen_backs_off_to_one_frame_in_10_s() {
+    fn a_busy_screen_backs_off_to_one_frame_in_15_s() {
         let mut saver = Saver::new();
         // Shared video: a new picture every 100 ms for two minutes.
         let saves = run(&mut saver, every_100ms(0, 120_000, |t| t as u32 + 1));
         let gaps: Vec<u64> = saves.windows(2).map(|w| w[1] - w[0]).collect();
-        // The 3 s rule saves, BUSY_AFTER times in a row at the short pace, then every 10 s.
+        // The 3 s rule saves, BUSY_AFTER times in a row at the short pace, then every 15 s.
         assert!(gaps[..BUSY_AFTER as usize]
             .iter()
             .all(|&g| (MIN_GAP_MS..=MAX_PENDING_MS + 100).contains(&g)));
@@ -512,8 +556,8 @@ mod tests {
             3_000_000
         }));
         let more = run(&mut saver, tail);
-        // The change still pending from the video, once the 10 s pace allows it; then after the
-        // quiet minute both slides, 2 s apart.
+        // The change still pending from the video, once the 15 s pace allows it; then after the
+        // quiet minute both slides, 3 s apart.
         assert_eq!(more.len(), 3, "{more:?}");
         assert_eq!(more[0], saves.last().unwrap() + BUSY_GAP_MS);
         assert_eq!(more[1], slide_at + SETTLE_MS);
@@ -610,8 +654,8 @@ mod tests {
             furthest < CHANGE * 2.0,
             "the screen moved {furthest} from the last saved frame"
         );
-        // About one thumbnail per twenty keystrokes, as their dirty regions add up to DIRTY_SKIP.
-        assert!(thumbs <= 200 / 15, "{thumbs} thumbnails read");
+        // About one thumbnail per eighty keystrokes, as their dirty regions add up to DIRTY_SKIP.
+        assert!(thumbs <= 200 / 70, "{thumbs} thumbnails read");
     }
 
     /// A frame keeps the last thumbnail only when nothing changed on the screen. A slide comes

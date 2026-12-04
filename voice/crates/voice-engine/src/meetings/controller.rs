@@ -12,8 +12,8 @@ use std::fs::{self, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread::{self, JoinHandle, ThreadId};
 use std::time::{Duration, Instant};
 
@@ -230,8 +230,7 @@ pub struct Controller {
     logs: PathBuf,
     sources: Vec<(String, String)>,
     timing: ControllerTiming,
-    inner: Mutex<Option<Live>>,
-    changed: Condvar,
+    watch: Arc<super::WatchSlot<Live>>,
     on_change: Box<dyn Fn(Change) + Send + Sync>,
     /// Changes waiting for `on_change`, oldest first. A change to the live meeting is queued
     /// while `inner` is locked, so this is the order in which the meeting changed.
@@ -240,7 +239,6 @@ pub struct Controller {
     delivering: Mutex<()>,
     /// That thread, so a change `on_change` itself causes waits for it instead of for itself.
     deliverer: Mutex<Option<ThreadId>>,
-    stopped: AtomicBool,
     watchdog: Mutex<Option<JoinHandle<()>>>,
     /// Settings' screen mode for a meeting that doesn't say, and whether this computer can
     /// record the screen at all.
@@ -268,13 +266,11 @@ impl Controller {
             logs: voice_core::paths::logs_dir(&options.data_dir),
             sources: options.sources,
             timing: options.timing,
-            inner: Mutex::new(None),
-            changed: Condvar::new(),
+            watch: super::WatchSlot::new(),
             on_change: Box::new(on_change),
             pending: Mutex::new(VecDeque::new()),
             delivering: Mutex::new(()),
             deliverer: Mutex::new(None),
-            stopped: AtomicBool::new(false),
             watchdog: Mutex::new(None),
             screen: Mutex::new((ScreenMode::Off, false)),
         });
@@ -312,7 +308,7 @@ impl Controller {
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<Live>> {
-        lock(&self.inner)
+        lock(&self.watch.live)
     }
 
     /// Reports a change that no lock orders, such as a meeting finished at start.
@@ -444,6 +440,7 @@ impl Controller {
             alive_since: Instant::now(),
             failed_pings: 0,
         });
+        self.watch.changed.notify_all();
         self.queue(Change::Reattached { id, paused, at_ms });
         drop(inner);
         self.deliver();
@@ -512,6 +509,7 @@ impl Controller {
                     alive_since: now,
                     failed_pings: 0,
                 });
+                self.watch.changed.notify_all();
                 // Queued before the watchdog can see the meeting, so its first clock follows.
                 self.queue(Change::Started {
                     id: id.clone(),
@@ -543,6 +541,7 @@ impl Controller {
         let deadline = Instant::now() + self.timing.start_timeout + Duration::from_secs(10);
         while inner.as_ref().is_some_and(|l| l.restarting) && Instant::now() < deadline {
             inner = self
+                .watch
                 .changed
                 .wait_timeout(inner, Duration::from_millis(200))
                 .unwrap_or_else(PoisonError::into_inner)
@@ -617,7 +616,7 @@ impl Controller {
             at_ms,
         });
         drop(inner);
-        self.changed.notify_all();
+        self.watch.changed.notify_all();
         self.deliver();
         Ok(())
     }
@@ -703,8 +702,7 @@ impl Controller {
 
     /// Stops watching. The recorder keeps recording; the next start reattaches to it.
     pub fn shutdown(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.changed.notify_all();
+        self.watch.stop();
         let thread = lock(&self.watchdog).take();
         if let Some(thread) = thread {
             if thread.thread().id() != thread::current().id() {
@@ -839,7 +837,7 @@ impl Controller {
                 at_ms: t,
             });
             drop(inner);
-            self.changed.notify_all();
+            self.watch.changed.notify_all();
             self.deliver();
             return;
         }
@@ -867,7 +865,7 @@ impl Controller {
                 at_ms,
             });
             drop(inner);
-            self.changed.notify_all();
+            self.watch.changed.notify_all();
             self.deliver();
             return;
         }
@@ -879,10 +877,10 @@ impl Controller {
         drop(inner);
 
         let deadline = Instant::now() + delay;
-        while Instant::now() < deadline && !self.stopped.load(Ordering::SeqCst) {
+        while Instant::now() < deadline && !self.watch.stopped.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(20).min(delay));
         }
-        let result = if self.stopped.load(Ordering::SeqCst) {
+        let result = if self.watch.stopped.load(Ordering::SeqCst) {
             Err(LaunchError {
                 code: None,
                 message: "Voice is quitting".into(),
@@ -904,7 +902,7 @@ impl Controller {
                 live.failed_pings = 0;
                 self.queue(Change::Restarted { id, attempt });
                 drop(inner);
-                self.changed.notify_all();
+                self.watch.changed.notify_all();
                 self.deliver();
             }
             Err(e) if e.code == Some(EXIT_BUSY) => {
@@ -918,17 +916,17 @@ impl Controller {
                     live.file = file;
                 }
                 drop(inner);
-                self.changed.notify_all();
+                self.watch.changed.notify_all();
             }
             Err(e) if e.code == Some(EXIT_CONFLICT) => {
                 // The timeline has `stop`: the next check ends the meeting.
                 drop(inner);
-                self.changed.notify_all();
+                self.watch.changed.notify_all();
             }
             Err(_) => {
                 // The next check sees the dead process again and tries once more.
                 drop(inner);
-                self.changed.notify_all();
+                self.watch.changed.notify_all();
             }
         }
     }
@@ -936,14 +934,20 @@ impl Controller {
 
 pub const NOTIFY_MEETING: &str = "app.notify.meeting";
 
+impl Drop for Controller {
+    fn drop(&mut self) {
+        self.watch.stop();
+    }
+}
+
 fn watch(controller: Weak<Controller>) {
-    loop {
+    let Some(watch) = controller.upgrade().map(|this| Arc::clone(&this.watch)) else {
+        return;
+    };
+    while watch.wait_for_live() {
         let Some(this) = controller.upgrade() else {
             return;
         };
-        if this.stopped.load(Ordering::SeqCst) {
-            return;
-        }
         this.check();
         let poll = this.timing.poll;
         drop(this);

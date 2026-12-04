@@ -87,6 +87,8 @@ impl fmt::Display for Unavailable {
 /// How [`SpeakerLabels`] finds and runs the worker.
 #[derive(Clone, Debug)]
 pub struct SpeakerOptions {
+    /// Request GPU acceleration for newly opened worker streams.
+    pub gpu: bool,
     /// None: `RUKOO_VOICE_SPEAKERS_EXE`, then `rukoo-voice-speakers` next to the running exe.
     pub worker_exe: Option<PathBuf>,
     /// The folder the runtime is looked for in, as `nemo_speech\`.
@@ -113,6 +115,7 @@ pub struct SpeakerOptions {
 impl SpeakerOptions {
     pub fn new(exe_dir: impl Into<PathBuf>, registry: ModelRegistry) -> SpeakerOptions {
         SpeakerOptions {
+            gpu: false,
             worker_exe: None,
             exe_dir: exe_dir.into(),
             registry,
@@ -284,6 +287,10 @@ impl SpeakerLabels {
         let dir = self.memory().damaged.as_ref().map(|d| d.dir.clone())?;
         self.damaged(&self.options().model, &dir)
             .map(|detail| Unavailable::ModelDamaged { detail })
+    }
+
+    pub fn set_gpu(&self, enabled: bool) {
+        lock(&self.inner.opts).gpu = enabled;
     }
 
     /// Where the model is looked for, after a Settings change.

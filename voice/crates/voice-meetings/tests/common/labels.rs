@@ -101,9 +101,9 @@ pub struct Script {
 }
 
 impl Script {
-    /// The runtime's commits: 3.04 s chunks with 80 ms of right context, in 10 ms frames.
+    /// The runtime's commits: 9.92 s chunks with 80 ms of right context, in 10 ms frames.
     pub fn like_the_runtime(&mut self) {
-        self.chunk_frames = 304;
+        self.chunk_frames = voice_core::speakers::CHUNK_FRAMES as usize * 8;
         self.right_frames = 8;
     }
 }

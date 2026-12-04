@@ -199,6 +199,7 @@ impl Core {
     }
 
     fn apply(&self, old: &Config, new: &Config) {
+        self.svc.speech.set_speaker_gpu(new.meetings_speakers_gpu);
         self.dictation.apply(new, self.opts.dev_mode);
         self.svc
             .speech
@@ -983,6 +984,8 @@ pub(crate) fn meeting_labels(cfg: &Config, speech: &dyn Speech) -> MeetingLabels
 pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
     let mut swept = Instant::now();
     let mut minute = Instant::now();
+    let mut last_status = None;
+    let mut was_active = false;
     loop {
         thread::sleep(WATCH_POLL);
         let Some(core) = core.upgrade() else {
@@ -991,8 +994,21 @@ pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
         if core.shutting_down() {
             return;
         }
-        core.rukoo_changed();
-        core.labels_changed();
+        let active = core.meetings.following()
+            || core
+                .meetings
+                .bridge
+                .as_ref()
+                .is_some_and(|bridge| bridge.rukoo_clients() > 0);
+        if active
+            || was_active
+            || last_status.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(10))
+        {
+            core.rukoo_changed();
+            core.labels_changed();
+            last_status = Some(Instant::now());
+        }
+        was_active = active;
         if swept.elapsed() >= SWEEP_EVERY
             || (swept.elapsed() >= RESWEEP_AFTER && core.sync_rt.take_resweep())
         {
@@ -1009,6 +1025,9 @@ pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
         let Some(log) = core.meetings.log.as_ref() else {
             return;
         };
+        if seq == log.head() {
+            continue;
+        }
         for stored in log.after(seq).unwrap_or_default() {
             seq = stored.seq;
             if stored.event != voice_protocol::events::MEETING_STATE {

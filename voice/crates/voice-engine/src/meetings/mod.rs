@@ -35,6 +35,40 @@ use self::split::{Diarizers, SplitService};
 use crate::media::MediaService;
 use crate::services::{AudioSink, MicStream};
 
+/// The watchdog can sleep here without keeping its owning service alive.
+struct WatchSlot<T> {
+    live: Mutex<Option<T>>,
+    changed: std::sync::Condvar,
+    stopped: AtomicBool,
+}
+
+impl<T> WatchSlot<T> {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            live: Mutex::new(None),
+            changed: Default::default(),
+            stopped: AtomicBool::new(false),
+        })
+    }
+
+    fn wait_for_live(&self) -> bool {
+        let slot = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let _slot = self
+            .changed
+            .wait_while(slot, |slot| {
+                slot.is_none() && !self.stopped.load(Ordering::SeqCst)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        !self.stopped.load(Ordering::SeqCst)
+    }
+
+    fn stop(&self) {
+        let _slot = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stopped.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+}
+
 pub struct Meetings {
     pub controller: Arc<Controller>,
     pub screen: Arc<ScreenSupervisor>,
@@ -390,6 +424,10 @@ impl Meetings {
             .filter(|m| matches!(m.state, MeetingState::Processing | MeetingState::Failed))
             .map(|m| m.id.into_string())
             .collect()
+    }
+
+    pub(crate) fn following(&self) -> bool {
+        self.lock().iter().any(|p| !p.state().is_final())
     }
 
     /// The meetings a pipeline follows now, with what each is doing.

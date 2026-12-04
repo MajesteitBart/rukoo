@@ -129,6 +129,7 @@ function baseState() {
         retention: 'days7',
         stopKey: 'off',
         screen: 'off',
+        speakersGpu: false,
         liveSpeakers: true
       },
       ui: { language: 'system', theme: 'system', pillEdge: 'bottom', hidePillFromCapture: true },

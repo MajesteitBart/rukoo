@@ -758,7 +758,17 @@ fn parse_taken(value: Option<String>) -> (u64, u64) {
         .unwrap_or((0, 0))
 }
 
+#[derive(PartialEq)]
+struct PendingWindow {
+    cursor: u64,
+    read_end: u64,
+    owned_end: u64,
+    last: bool,
+    cuts: Vec<usize>,
+}
+
 struct Worker {
+    pending_windows: HashMap<Track, PendingWindow>,
     dir: MeetingDir,
     id: String,
     file: MeetingFile,
@@ -834,6 +844,7 @@ impl Worker {
             hints: opts.hints.clone(),
             allowed: opts.transcription_allowed.clone(),
             timing: opts.timing.clone(),
+            pending_windows: HashMap::new(),
             lengths: HashMap::new(),
             stretches: Vec::new(),
             failure: None,
@@ -1584,13 +1595,24 @@ impl Worker {
         let read_end = (cursor + (CORE_LIMIT + RIGHT_CONTEXT) as u64).min(limit);
         // The window ends by the gate; the audio after it still gives recognition its context.
         let owned_end = gate.map_or(read_end, |g| g.min(read_end));
-        let data = reader.read(left, read_end)?;
         let from = (cursor - left) as usize;
         let last = read_end == limit && owned_end == read_end && (stopped || gap_ahead);
         let cuts = self.speaker_cuts(track, cursor, owned_end)?;
+        let window = PendingWindow {
+            cursor,
+            read_end,
+            owned_end,
+            last,
+            cuts,
+        };
+        if self.pending_windows.get(&track) == Some(&window) {
+            return Ok(Advance::Waiting);
+        }
+        let data = reader.read(left, read_end)?;
         let Some(boundary) =
-            next_boundary_with(&data[from..(owned_end - left) as usize], last, &cuts)
+            next_boundary_with(&data[from..(owned_end - left) as usize], last, &window.cuts)
         else {
+            self.pending_windows.insert(track, window);
             return Ok(Advance::Waiting);
         };
         let until = from + boundary.end;

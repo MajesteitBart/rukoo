@@ -120,7 +120,9 @@ fn fake_worker() {
                     refuse("runtime", "nemo_speech_asr_c.dll is missing.")
                 } else if runtime.join("refuse-model").exists() {
                     refuse("model", "nemo_speech_diar_create failed.")
-                } else if runtime.join("crash-on-load").exists() {
+                } else if runtime.join("crash-on-load").exists()
+                    || (request["gpu"] == true && runtime.join("crash-on-gpu").exists())
+                {
                     eprintln!("fake speakers: ggml-cpu.dll crashed");
                     std::process::exit(4);
                 } else if !model.is_file() {
@@ -417,10 +419,24 @@ fn probabilities_decode() {
         s.model.dir.join("model.gguf").display().to_string()
     );
     assert_eq!(load["preset"], "v3-streaming");
-    assert_eq!(load["chunkFrames"], 38);
+    assert_eq!(load["chunkFrames"], 124);
+    assert_eq!(load["gpu"], false);
     assert_eq!(load["rightContextFrames"], 1);
     // A development folder needs no other folder for its imports.
     assert_eq!(load["dllDirs"], serde_json::json!([]));
+    assert_eq!(s.labels.failure(), None);
+}
+
+fn gpu_driver_crash_opens_a_cpu_worker() {
+    let s = setup("gpu-fallback", |_| {});
+    s.labels.set_gpu(true);
+    s.mark("crash-on-gpu");
+    let mut stream = s.open();
+    check_frames(&stream.push(&pcm(1600)).unwrap(), 0, 10);
+    let loads = s.loads();
+    assert_eq!(loads.len(), 2);
+    assert_eq!(loads[0]["gpu"], true);
+    assert_eq!(loads[1]["gpu"], false);
     assert_eq!(s.labels.failure(), None);
 }
 
@@ -827,6 +843,10 @@ fn platform_tests() -> Vec<(&'static str, fn())> {
 fn run_tests() {
     let mut tests: Vec<(&str, fn())> = vec![
         ("probabilities_decode", probabilities_decode),
+        (
+            "gpu_driver_crash_opens_a_cpu_worker",
+            gpu_driver_crash_opens_a_cpu_worker,
+        ),
         (
             "each_stream_gets_its_own_worker",
             each_stream_gets_its_own_worker,

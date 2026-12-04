@@ -729,6 +729,9 @@ kbd {
   font-size: 13px !important;
   line-height: 1.45;
 }
+.check-row .desc {
+  display: block;
+}
 .check-row input {
   appearance: none;
   flex: none;

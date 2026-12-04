@@ -136,6 +136,12 @@ Publishing needs the maintainer's approval. It makes the runtime a prerelease of
 
 A new runtime, for a new NeMo-Speech.cpp commit or a new toolset, gets a new name: change `name` and the pins in `manifest.json`, set `archive` back to `null` and `files` to `[]`, update `NEMO_COMMIT` and `RUNTIME_NAME` in the workflow, and publish under the new name. A published release is never replaced: `package.ps1` on older commits downloads it and checks it against the hashes those commits pinned.
 
+### Optional Windows Vulkan build
+
+With the LunarG Vulkan SDK installed, pass `-Backend vulkan` to `build.ps1` and choose a separate output folder. The default backend is CPU. The Vulkan build includes `ggml-vulkan.dll` and requires the Vulkan loader from System32. Point a development copy's `RUKOO_VOICE_NEMO_DIR` at the staged folder and enable GPU acceleration under Speaker labels. The worker's `load` reply reports whether a GPU actually initialized.
+
+To prepare a binary, dispatch the Windows runtime workflow with `backend=vulkan`. It produces a separate `nemo-runtime-97a15af-1-vulkan` artifact. Before shipping, test the packed runtime on a Vulkan-capable PC and retain the verified CPU distribution for systems without the Vulkan loader. Publishing needs maintainer approval, a separate prerelease for the Vulkan archive, and a separate installer manifest and selection path. Keep the published CPU manifest and archive pinned.
+
 ### The macOS runtime
 
 The macOS zip is one more asset of the same prerelease, published the same way and with the same approval:

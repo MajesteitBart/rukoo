@@ -75,6 +75,7 @@ pub fn view(cfg: &Config, start_at_login: bool, secret_saved: bool) -> Value {
             "stopKey": cfg.meetings_stop_key,
             "screen": enum_text(json!(cfg.meetings_screen)),
             "liveSpeakers": cfg.meetings_live_speakers,
+            "speakersGpu": cfg.meetings_speakers_gpu,
         },
         "ui": {
             "language": enum_text(json!(cfg.ui_language)),
@@ -308,6 +309,7 @@ pub fn set(cfg: &mut Config, key: &str, value: Value) -> Result<(), ApiError> {
         "meetings.screen" => cfg.meetings_screen = choice::<ScreenMode>(key, &value)?,
         // Ownkey's `meetings_auto_speakers` meant "label after Stop"; Voice labels while a
         // meeting records, under its own key, and leaves Ownkey's unread.
+        "meetings.speakersGpu" => cfg.meetings_speakers_gpu = boolean(key, &value)?,
         "meetings.liveSpeakers" => cfg.meetings_live_speakers = boolean(key, &value)?,
         "ui.language" => cfg.ui_language = choice::<UiLanguage>(key, &value)?,
         "ui.theme" => cfg.ui_theme = choice::<Theme>(key, &value)?,

@@ -61,13 +61,12 @@ const SCREENS = new Set(['off', 'frames', 'video']);
 const LABEL_MAX = /^Mac/.test(navigator.platform) ? 260 : 220;
 const EXIT_MS = 140;
 const LABEL_OUT_MS = 140;
-const POLL_MS = 1000;
+
 const STOP_PADDING = 20;
 
 // Ownkey's waveform (overlay-ui brand-waveform.tsx): rest heights, phase offsets and the level filter.
 const BAR_REST = [0.4, 0.75, 1, 0.65, 0.45];
 const BAR_PHASES = [0.0, 2.1, 4.4, 1.3, 3.2];
-const BOUNCE_DELAYS = [0.05, 0.2, 0, 0.3, 0.12];
 const SOUND_LEVEL = 0.05;
 const ATTACK_MS = 90;
 const RELEASE_MS = 160;
@@ -140,7 +139,7 @@ function applyTheme(theme) {
 
 const bars = (motion, tone) => ({ kind: 'bars', motion, tone });
 const glyph = (name, size, tone) => ({ kind: 'icon', name, size, tone });
-const text = (value, tone = 'text', shimmer = false) => ({ text: value, tone, shimmer });
+const text = (value, tone = 'text') => ({ text: value, tone });
 
 function noticeOf(s) {
   const key = s.notice?.key;
@@ -175,12 +174,12 @@ function viewOf(s) {
       view.label = text(t(notice && !ERROR_NOTICES.has(notice) ? notice : 'pill.selectTextBox'));
       break;
     case 'transcribing':
-      view.indicator = bars('bounce', 'orange');
-      view.label = text(t(notice === 'pill.loadingModel' ? 'pill.loadingModel' : 'pill.transcribing'), 'text', true);
+      view.indicator = bars('rest', 'orange');
+      view.label = text(t(notice === 'pill.loadingModel' ? 'pill.loadingModel' : 'pill.transcribing'));
       break;
     case 'rewriting':
-      view.indicator = bars('bounce', 'orange');
-      view.label = text(t('pill.rewriting'), 'text', true);
+      view.indicator = bars('rest', 'orange');
+      view.label = text(t('pill.rewriting'));
       break;
     case 'inserted':
       view.indicator = glyph('check', 16, 'green');
@@ -208,7 +207,7 @@ function viewOf(s) {
 
 function meetingView(m, notice, view, args) {
   if (m.state === 'processing') {
-    view.indicator = { kind: 'spinner' };
+    view.indicator = bars('rest', 'muted');
     view.label = text(t('pill.meeting.saving'));
     return;
   }
@@ -355,7 +354,6 @@ function setIndicator(ind) {
       bar.style.setProperty('--rest', String(rest));
       bar.style.setProperty('--i', String(i));
       bar.style.setProperty('--phase', String(BAR_PHASES[i]));
-      bar.style.setProperty('--bounce', `${BOUNCE_DELAYS[i]}s`);
       group.append(bar);
     });
     node.replaceChildren(group);
@@ -364,8 +362,6 @@ function setIndicator(ind) {
     if (ind.name === 'check') node.firstElementChild.classList.add('check');
   } else if (ind.kind === 'dot') {
     node.replaceChildren(el('span', 'rec-dot'));
-  } else if (ind.kind === 'spinner') {
-    node.replaceChildren(el('span', 'spin'));
   } else {
     node.replaceChildren();
   }
@@ -377,7 +373,7 @@ function measure(value) {
 }
 
 function setLabel(label, first) {
-  const key = label ? `${label.tone}|${label.shimmer}|${label.text}` : '';
+  const key = label ? `${label.tone}|${label.text}` : '';
   if (key === pill.labelKey) return;
   pill.labelKey = key;
   const slot = pill.slot;
@@ -392,7 +388,7 @@ function setLabel(label, first) {
   }
   const width = label ? measure(label.text) : 0;
   if (label) {
-    const span = el('span', `label ${label.tone === 'text' ? '' : label.tone} ${label.shimmer ? 'shimmer' : ''} ${first ? '' : 'in'}`);
+    const span = el('span', `label ${label.tone === 'text' ? '' : label.tone} ${first ? '' : 'in'}`);
     span.textContent = label.text;
     span.style.width = `${width}px`;
     slot.append(span);
@@ -619,8 +615,12 @@ async function start() {
     node.classList.toggle('pressed', payload.pressed === true);
   });
   apply(await invoke('pill_snapshot'));
-  // A safety net for a missed event; the app's ack watchdog covers the paint itself.
-  setInterval(() => invoke('pill_snapshot').then(apply, () => {}), POLL_MS);
+  // Push events drive the hidden pill. Recover a missed transition when the native window returns.
+  const recover = () => invoke('pill_snapshot').then(apply, () => {});
+  window.addEventListener('focus', recover);
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) recover();
+  });
 }
 
 start().catch((error) => console.error('pill: failed to start', error));

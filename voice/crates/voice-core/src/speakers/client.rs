@@ -33,7 +33,7 @@ const QUIT_GRACE: Duration = Duration::from_secs(2);
 /// The worker takes at most 10 s of audio (320,000 bytes) per request; longer pushes are split.
 const MAX_PUSH_SAMPLES: usize = 160_000;
 const SAMPLE_RATE: u32 = 16_000;
-/// Nemotron 3 Diarization's streaming setup, as Ownkey runs it live: [`CHUNK_FRAMES`] frames of
+/// Nemotron 3 Diarization's live streaming geometry: [`CHUNK_FRAMES`] frames of
 /// 80 ms per chunk and [`RIGHT_CONTEXT_FRAMES`] of right context.
 const PRESET: &str = "v3-streaming";
 
@@ -82,23 +82,55 @@ impl Diarizer for WorkerDiarizer {
             return Err(DiarError::new(DiarErrorKind::Runtime, message));
         }
 
-        let mut slot = Some(Worker::spawn(&exe, &self.labels)?);
-        call(&mut slot, "ping", json!({}), &[], opts.start_timeout)?;
-        let load = json!({
-            "runtime": self.runtime.dir.display().to_string(),
-            "dllDirs": self
-                .runtime
-                .dll_dirs()
-                .iter()
-                .map(|dir| dir.display().to_string())
-                .collect::<Vec<_>>(),
-            "model": self.model.dir.join(gguf_name(&opts.model)).display().to_string(),
-            "preset": PRESET,
-            "chunkFrames": CHUNK_FRAMES,
-            "rightContextFrames": RIGHT_CONTEXT_FRAMES,
-        });
-        let loaded = match call(&mut slot, "load", load, &[], opts.load_timeout) {
-            Ok(reply) => reply,
+        let spawn = || -> Result<_, DiarError> {
+            let mut slot = Some(Worker::spawn(&exe, &self.labels)?);
+            call(&mut slot, "ping", json!({}), &[], opts.start_timeout)?;
+            Ok(slot)
+        };
+        let load = |slot: &mut Option<Worker>, runtime: &RuntimeInfo, gpu: bool| {
+            let request = json!({
+                "runtime": runtime.dir.display().to_string(),
+                "dllDirs": runtime.dll_dirs().iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>(),
+                "model": self.model.dir.join(gguf_name(&opts.model)).display().to_string(),
+                "gpu": gpu,
+                "preset": PRESET,
+                "chunkFrames": CHUNK_FRAMES,
+                "rightContextFrames": RIGHT_CONTEXT_FRAMES,
+            });
+            call(slot, "load", request, &[], opts.load_timeout)
+        };
+        let mut slot = spawn()?;
+        let loaded = match load(&mut slot, &self.runtime, opts.gpu) {
+            Ok(loaded) => loaded,
+            Err(error) if opts.gpu => {
+                // A failed model creation already retried inside the worker. A missing
+                // Vulkan loader, or a driver that killed the worker, needs a fresh process.
+                let fallback = if error.kind == DiarErrorKind::Runtime
+                    && self.runtime.location == super::runtime::RuntimeLocation::Dev
+                {
+                    super::runtime::locate_in(
+                        &opts.exe_dir,
+                        None,
+                        opts.ownkey_runtime.as_deref(),
+                        super::runtime::manifest(),
+                    )
+                    .filter(|rt| rt.dir != self.runtime.dir)
+                } else if matches!(error.kind, DiarErrorKind::Crashed | DiarErrorKind::Timeout) {
+                    Some(self.runtime.clone())
+                } else {
+                    None
+                };
+                let Some(runtime) = fallback else {
+                    return Err(self.load_failed(error));
+                };
+                eprintln!(
+                    "voice: GPU speaker worker unavailable ({}), restarting on CPU",
+                    error.message
+                );
+                drop(slot.take());
+                slot = spawn()?;
+                load(&mut slot, &runtime, false).map_err(|error| self.load_failed(error))?
+            }
             Err(error) => return Err(self.load_failed(error)),
         };
         let speakers = loaded.get("speakers").and_then(Value::as_u64).unwrap_or(0) as usize;

@@ -1206,8 +1206,8 @@ mod tests {
     }
 
     /// Typing on one slide: every keystroke's dirty regions cover 0.03% of the screen, far under
-    /// the 0.25% that makes the screen process read a thumbnail, but together they change more
-    /// than the 1% that saves a frame. Their dirty regions add up, so the change against the last
+    /// the 1% that makes the screen process read a thumbnail, but together they change more
+    /// than 1% across the document, which saves a frame. Their dirty regions add up, so the change against the last
     /// saved frame is seen and saved. Before, each keystroke counted as no change on its own and
     /// the first frame stayed the only one.
     pub fn typing_adds_up_to_a_saved_frame() {

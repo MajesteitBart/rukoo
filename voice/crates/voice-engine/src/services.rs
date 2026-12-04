@@ -153,6 +153,7 @@ pub trait Speech: Send + Sync {
         cancel: &AtomicBool,
     ) -> Result<Located, ModelError>;
     fn shutdown(&self);
+    fn set_speaker_gpu(&self, _enabled: bool) {}
     /// Nemotron on this computer, for one meeting. Never a cloud provider.
     fn diarizer(&self) -> Result<Arc<dyn Diarizer>, Unavailable> {
         Err(Unavailable::Platform)
@@ -431,6 +432,10 @@ impl Speech for SystemSpeech {
 
     fn diarizer(&self) -> Result<Arc<dyn Diarizer>, Unavailable> {
         self.speakers.diarizer()
+    }
+
+    fn set_speaker_gpu(&self, enabled: bool) {
+        self.speakers.set_gpu(enabled);
     }
 
     fn speaker_availability(&self) -> Result<RuntimeInfo, Unavailable> {

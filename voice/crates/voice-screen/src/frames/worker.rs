@@ -1,5 +1,5 @@
 //! The JPEG and OCR threads. The main thread queues the frames it decided to keep. The JPEG
-//! thread writes each one (`.jpg.tmp`, synced, renamed) and hands it to the OCR thread, which
+//! thread writes each one (`.jpg.tmp`, closed, renamed) and hands it to the OCR thread, which
 //! reads its text and hands the `frame` line back for the journal. OCR can fall behind, or hang
 //! in the platform's recognition call, without slowing capture and without holding more than a
 //! few frames' pixels: with `QUEUE` frames waiting for OCR, the oldest is journaled with its JPEG and
@@ -486,7 +486,7 @@ fn write_jpeg(
     };
     let jpeg_ms = started.elapsed().as_millis();
     let fault = write_fail_at.is_some_and(|at| t >= at);
-    if let Err(e) = write_synced(&path, &bytes, fault) {
+    if let Err(e) = write_atomic(&path, &bytes, fault) {
         return Err(failed(disk.is_disk_full(&e), e.to_string()));
     }
     Ok(Written {
@@ -500,8 +500,8 @@ fn write_jpeg(
     })
 }
 
-/// `<path>.tmp`, synced, then renamed to `path`; nothing stays on failure.
-fn write_synced(path: &Path, bytes: &[u8], fault: bool) -> io::Result<()> {
+/// `<path>.tmp`, closed, then renamed to `path`; nothing stays on failure.
+fn write_atomic(path: &Path, bytes: &[u8], fault: bool) -> io::Result<()> {
     let tmp = path.with_extension("jpg.tmp");
     let result = (|| {
         if fault {
@@ -510,7 +510,6 @@ fn write_synced(path: &Path, bytes: &[u8], fault: bool) -> io::Result<()> {
         }
         let mut f = File::create(&tmp)?;
         f.write_all(bytes)?;
-        f.sync_all()?;
         drop(f);
         fs::rename(&tmp, path)
     })();
@@ -545,10 +544,10 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("voice-screen-worker-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let path = dir.join("f-000001000.jpg");
-        let e = write_synced(&path, b"jpeg", true).unwrap_err();
+        let e = write_atomic(&path, b"jpeg", true).unwrap_err();
         assert!(crate::disk::is_disk_full(&e));
         assert!(!path.exists() && !path.with_extension("jpg.tmp").exists());
-        write_synced(&path, b"jpeg", false).unwrap();
+        write_atomic(&path, b"jpeg", false).unwrap();
         assert_eq!(fs::read(&path).unwrap(), b"jpeg");
         assert!(!path.with_extension("jpg.tmp").exists());
         fs::remove_dir_all(&dir).unwrap();
