@@ -12125,15 +12125,18 @@ button.mt-person:disabled {
   color: var(--danger);
 }
 /* Under the user's row: Split into voices, how a split goes, or why it can't. The dashed circle says there may be
-   more people here than the one row shows. */
-.mt-split {
+   more people here than the one row shows. Under the call's voices the same row offers Identify speakers
+   (.mt-callrow), so the two read as one family. */
+.mt-split,
+.mt-callrow {
   display: flex;
   align-items: center;
   gap: 10px;
   min-height: 40px;
   padding: 4px 8px;
 }
-.mt-split:has(> .mt-split-btn) {
+.mt-split:has(> .mt-split-btn),
+.mt-callrow:has(> .mt-split-btn) {
   padding: 0;
 }
 .mt-split-btn {
@@ -12176,7 +12179,8 @@ button.mt-person:disabled {
   border-color: var(--border-strong);
   border-top-color: var(--text-2);
 }
-.mt-split.is-error .mt-split-ic {
+.mt-split.is-error .mt-split-ic,
+.mt-callrow.is-error .mt-split-ic {
   color: var(--danger);
 }
 .mt-split-text {
@@ -12193,7 +12197,9 @@ button.mt-person:disabled {
   text-wrap: pretty;
 }
 .mt-split.is-off .mt-split-label,
-.mt-split.is-quiet .mt-split-label {
+.mt-split.is-quiet .mt-split-label,
+.mt-callrow.is-off .mt-split-label,
+.mt-callrow.is-quiet .mt-split-label {
   font-weight: 400;
   color: var(--text-3);
 }
@@ -12201,6 +12207,24 @@ button.mt-person:disabled {
   font-size: 12px;
   color: var(--text-3);
   text-wrap: pretty;
+}
+/* The call's row takes the keyboard when its button gives way to the labelling's progress, so it rounds its focus
+   ring like the button. */
+.mt-callrow {
+  border-radius: var(--radius);
+}
+.mt-callrow:focus-visible {
+  outline-offset: -2px;
+}
+.mt-split .link-btn,
+.mt-callrow .link-btn {
+  flex: none;
+}
+.mt-split .link-btn:disabled,
+.mt-callrow .link-btn:disabled {
+  color: var(--text-3);
+  text-decoration: none;
+  cursor: default;
 }
 /* The passage a player plays, marked in the transcript; three bars move in place of its time while it plays. */
 .mt-passage.is-clip {

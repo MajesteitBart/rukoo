@@ -5,7 +5,8 @@
 // close, keeps an event log with sequence numbers, plans the replay like Voice does and answers commands. Tests
 // script it: append events, remove old ones for a gap, change the instance, keep a command unanswered, cut a
 // connection halfway through a message, or leave a stale discovery file behind. media.open and media.read serve
-// synthetic media (syntheticMedia below), byte for byte what Voice's serve example serves.
+// synthetic media (syntheticMedia below), byte for byte what Voice's serve example serves. speakers.diarize follows a
+// script a test sets in `diarize`.
 
 const http = require('http');
 const crypto = require('crypto');
@@ -15,6 +16,10 @@ const { validate, replayPlan, PROTOCOL } = require('../../src/main/voice/protoco
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const b64u = (bytes) => crypto.randomBytes(bytes).toString('base64url');
+// The speaker labelling a fake Voice's Settings chose (status.diarization), unless a test picks another or none.
+const DIARIZATION = { provider: 'nemotron', model: 'nemotron-3-diarization', ready: true };
+// How much meeting time a labelling's progress counts through (speakers.diarize's running answers).
+const DIARIZE_SPAN_MS = 60000;
 
 function frame(opcode, payload) {
   const len = payload.length;
@@ -117,8 +122,9 @@ class Peer {
 }
 
 class FakeVoice {
-  // file: where the discovery file goes. instance and token: fixed values, or fresh ones.
-  constructor({ file, instance = b64u(16), token = b64u(32), protocol = PROTOCOL, minProtocol = 1, helloTimeoutMs = 5000 } = {}) {
+  // file: where the discovery file goes. instance and token: fixed values, or fresh ones. diarization: the speaker
+  // labelling the status names, or null for an older Voice's status without it.
+  constructor({ file, instance = b64u(16), token = b64u(32), protocol = PROTOCOL, minProtocol = 1, helloTimeoutMs = 5000, diarization = DIARIZATION } = {}) {
     this.file = file;
     this.instance = instance;
     this.token = token;
@@ -127,7 +133,7 @@ class FakeVoice {
     this.helloTimeoutMs = helloTimeoutMs;
     this.events = [];
     this.head = 0;
-    this.status = { recording: null, dictating: false };
+    this.status = { recording: null, dictating: false, ...(diarization ? { diarization: { ...diarization } } : {}) };
     this.peers = new Set();
     this.hellos = [];
     this.commands = [];
@@ -154,6 +160,13 @@ class FakeVoice {
     // Where the recorded audio ends, in meeting ms: media.open cuts an audio range to it, as Voice does, and answers
     // not_found from there on. null: the audio runs on past every range.
     this.audioEndMs = null;
+    // speakers.diarize's script: {steps, voices, engine, model, events, error}. steps: how many answers say running
+    // before done (a test can lower it while one runs). events(meeting, track): what Voice sends before it answers done,
+    // such as speaker, passage and speaker.removed events, called once per run with the fake as this. error: the error
+    // every answer gives, {code, reason?, message?}. Left out: done with one voice after one running answer.
+    this.diarize = null;
+    // The runs by meeting and track: {polls, done}.
+    this.diarizeJobs = new Map();
   }
 
   async listen(port = 0) {
@@ -467,6 +480,30 @@ const DEFAULTS = {
     if (!prepared) return { error: { code: 'not_found', message: 'There is no media with that id.' } };
     if (!prepared.ready) return { error: { code: 'bad_request', message: "The media isn't ready yet." } };
     return { offset: args.offset, data: prepared.file.bytes(args.offset, args.length).toString('base64') };
+  },
+  // Labels a finished meeting's track as the script in this.diarize says: running answers while it works, then the
+  // script's events, then done. Asked again after done it answers done at once, as Voice does; force starts a new run.
+  'speakers.diarize'(args) {
+    const plan = { steps: 1, voices: 1, engine: null, model: null, events: null, error: null, ...(this.diarize || {}) };
+    if (plan.error) return { error: { message: "Voice can't label the voices.", ...plan.error } };
+    const snap = this.snapshot(args.meeting);
+    if (!snap) return { error: { code: 'not_found', message: 'No such meeting.' } };
+    if (!['done', 'failed'].includes(snap.meeting.state)) return { error: { code: 'busy', message: 'The meeting is still recording or processing.', meeting: args.meeting } };
+    const key = `${args.meeting}:${args.track}`;
+    let job = this.diarizeJobs.get(key);
+    if (!job || (args.force === true && job.done)) {
+      job = { polls: 0, done: false };
+      this.diarizeJobs.set(key, job);
+    }
+    if (!job.done && job.polls < plan.steps) {
+      job.polls += 1;
+      return { state: 'running', at: Math.floor(((job.polls - 1) / plan.steps) * DIARIZE_SPAN_MS), end: DIARIZE_SPAN_MS };
+    }
+    if (!job.done) {
+      job.done = true;
+      if (plan.events) plan.events.call(this, args.meeting, args.track);
+    }
+    return { state: 'done', voices: plan.voices, ...(plan.engine ? { engine: plan.engine } : {}), ...(plan.model ? { model: plan.model } : {}) };
   }
 };
 
@@ -537,4 +574,4 @@ async function startVoiceServer(options) {
 }
 
 // DEFAULTS: what each command does unless a test sets its own handler, for a handler that changes some answers only.
-module.exports = { FakeVoice, startVoiceServer, syntheticMedia, DEFAULTS };
+module.exports = { FakeVoice, startVoiceServer, syntheticMedia, DEFAULTS, DIARIZATION };

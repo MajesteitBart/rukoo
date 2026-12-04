@@ -49,8 +49,9 @@ const KEEP_POLL_MS = 1000;
 const M = {
   open: false,
   // What main says about Rukoo Voice (voiceState in main.js). screenDefault: the screen a meeting records when
-  // Rukoo doesn't choose, from Voice's Settings, or null when Voice didn't say.
-  voice: { status: 'absent', reason: 'none', voiceVersion: null, older: null, recording: null, dictating: false, hidden: false, canHide: false, screenDefault: null },
+  // Rukoo doesn't choose, from Voice's Settings, or null when Voice didn't say. diarization: the speaker labelling
+  // Voice's Settings chose, {provider, model, ready}, or null from a Voice that doesn't say.
+  voice: { status: 'absent', reason: 'none', voiceVersion: null, older: null, recording: null, dictating: false, hidden: false, canHide: false, screenDefault: null, diarization: null },
   // Whether main said how Voice is yet: until then the sidebar doesn't say why Record is off.
   voiceKnown: false,
   // While Check again waits for main, and while Check for updates asks GitHub.
@@ -497,8 +498,9 @@ function setVoice(state) {
       // Frame images come from Voice: rows that waited for it load now, and the others say why they can't.
       if (before.status !== M.voice.status) redrawFrames();
       if (before.status !== M.voice.status) openedMedia(M.id);
-      // Clips and the split come from Voice too, and no clip plays while a meeting records.
-      if (before.status !== M.voice.status || before.recording !== M.voice.recording) renderPeople();
+      // Clips and the split come from Voice too, and no clip plays while a meeting records. The call's row names the
+      // model Voice's Settings chose, so a change there shows here at once.
+      if (before.status !== M.voice.status || before.recording !== M.voice.recording || diarizerKey(before) !== diarizerKey(M.voice)) renderPeople();
     } else renderView();
   }
 }
@@ -560,6 +562,7 @@ function applyDelta(p) {
   }
   if (Array.isArray(p.speakers)) d.speakers = p.speakers;
   if (p.mic) d.mic = p.mic;
+  if (p.call) d.call = p.call;
   if (p.notes) notesArrived(p.notes, p.notesOther);
   if (!M.open) return;
   renderHead();
@@ -569,9 +572,9 @@ function applyDelta(p) {
     renderTranscript(true);
   } else {
     updateRows(changed);
-    // A split's progress shows under the user's row; new passages can give a voice its first clip, or the open
-    // player another one.
-    if (p.mic || P.open || stateChanged || ((Array.isArray(p.pieces) || changed.some((k) => k.startsWith('p:'))) && hearableSig() !== P.sig)) renderPeople();
+    // A split's progress shows under the user's row, a labelling's under the call's voices; new passages can give a
+    // voice its first clip, or the open player another one.
+    if (p.mic || p.call || P.open || stateChanged || ((Array.isArray(p.pieces) || changed.some((k) => k.startsWith('p:'))) && hearableSig() !== P.sig)) renderPeople();
   }
   renderLive();
   if (listChanged) ctx.agentSync?.();
@@ -1970,20 +1973,25 @@ function renderPeople() {
     P.open = null;
   }
   if (head) head.innerHTML = hearEachHtml();
-  if (!speakers.length) {
+  const active = box.contains(document.activeElement) ? document.activeElement : null;
+  // The call's row itself holds the keyboard while a labelling runs: its button takes it back once it is done.
+  const focus = active ? (active.classList.contains('mt-callrow') ? ['diarize-call', null] : ['data-mt', 'data-speaker'].map((a) => active.getAttribute(a))) : null;
+  // A finished call that Voice didn't label while it recorded can still have its voices told apart.
+  const labelRow = diarizeCallHtml();
+  if (!speakers.length && !labelRow) {
     box.innerHTML = d.meeting.removed ? '' : `<p class="mt-quiet">${esc(t('meeting.speakers.none'))}</p>`;
     return;
   }
-  const active = box.contains(document.activeElement) ? document.activeElement : null;
-  const focus = active ? ['data-mt', 'data-speaker'].map((a) => active.getAttribute(a)) : null;
   P.sig = hearableSig();
   const mic = speakers.filter((s) => s.track === 'mic');
   const call = speakers.filter((s) => s.track !== 'mic');
   const group = (key) => `<div class="mt-group">${esc(t(key))}</div>`;
-  box.innerHTML = [mic.length ? group('meeting.speakers.atMic') : '', ...mic.map(personHtml), splitHtml(), call.length ? group('meeting.speakers.onCall') : '', ...call.map(personHtml)].join('');
+  box.innerHTML = [mic.length ? group('meeting.speakers.atMic') : '', ...mic.map(personHtml), splitHtml(), call.length || labelRow ? group('meeting.speakers.onCall') : '', ...call.map(personHtml), labelRow].join('');
   if (focus && focus[0]) {
     const sel = `[data-mt="${CSS.escape(focus[0])}"]${focus[1] ? `[data-speaker="${CSS.escape(focus[1])}"]` : ''}`;
-    (box.querySelector(sel) || (focus[1] && box.querySelector(`[data-speaker="${CSS.escape(focus[1])}"]`)))?.focus({ preventScroll: true });
+    // Identify speakers gives way to its progress: the keyboard stays on that row.
+    const row = focus[0] === 'diarize-call' ? box.querySelector('.mt-callrow') : null;
+    (box.querySelector(sel) || (focus[1] && box.querySelector(`[data-speaker="${CSS.escape(focus[1])}"]`)) || row)?.focus({ preventScroll: true });
   }
   clipProgress();
   markClip();
@@ -2082,12 +2090,80 @@ function splitHtml() {
   return `<div class="mt-split"><button class="mt-split-btn" data-mt="split" ${off}><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.action'))}</span><span class="mt-split-hint">${esc(t('meeting.split.hint'))}</span></span></button></div>`;
 }
 
+// The service Voice's Settings chose for speaker labels can lack an API key, the user's consent to send it audio, or
+// settings that work: Voice says which (not_available's reason), and the fix is in Voice's Settings.
+const SETUP_REASONS = { key: 'meeting.diarize.needsKey', consent: 'meeting.diarize.needsConsent', config: 'meeting.diarize.needsConfig' };
+
 function splitError(m) {
   if (m.code === 'unknown_command') return t('meeting.split.update');
   if (m.code === 'busy') return t('meeting.split.later');
+  if (m.code === 'not_available' && SETUP_REASONS[m.reason]) return t(SETUP_REASONS[m.reason]);
   if (m.code === 'not_available') return m.reason === 'audio' ? t('meeting.split.noAudio') : t('meeting.split.cantRun');
   if (m.code === 'offline' || m.code === 'timeout') return t('meeting.split.offline');
   return t('meeting.split.failed');
+}
+
+// Brand names of the speaker labelling services Voice offers, as their makers write them.
+const DIARIZERS = { pyannoteai: 'pyannoteAI', pyannote: 'pyannote', nemotron: 'Nemotron', sortformer: 'Sortformer' };
+
+// The speaker labelling Voice's Settings chose, in a few words for the People card: "pyannoteAI · precision-3", or
+// only the service when its model name just repeats it ("Nemotron" for nemotron-3-diarization). null when Voice
+// didn't say.
+function diarizerName(dz = M.voice.diarization) {
+  if (!dz || typeof dz.provider !== 'string' || !dz.provider.trim()) return null;
+  const provider = dz.provider.trim();
+  const brand = DIARIZERS[provider.toLowerCase()] || provider;
+  const model = typeof dz.model === 'string' ? dz.model.trim() : '';
+  if (!model || model.toLowerCase().startsWith(provider.toLowerCase())) return brand;
+  return `${brand} · ${model}`;
+}
+const diarizerKey = (v) => (v && v.diarization ? `${v.diarization.provider}|${v.diarization.model}|${v.diarization.ready}` : '');
+
+// Under the call's voices once the meeting ended: Identify speakers, or Re-identify speakers with the model Voice's
+// Settings chose now, how a labelling goes, or why it can't. Absent for a meeting that recorded no call.
+function diarizeCallHtml() {
+  const d = M.data;
+  if (!d || d.meeting.removed || !(d.meeting.tracks || []).includes('call')) return '';
+  const c = d.call || { state: 'none', voices: null };
+  // Without Voice nothing can run: the buttons wait for it and say why.
+  const off = M.voice.status !== 'connected' ? ` disabled title="${esc(notReadyText() || '')}"` : '';
+  const row = (ic, label, hint = '', extra = '', cls = '') =>
+    `<div class="mt-callrow ${cls}" tabindex="-1"><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${label}</span>${hint ? `<span class="mt-split-hint">${hint}</span>` : ''}</span>${extra}</div>`;
+  const button = (ic, label, hint) =>
+    `<div class="mt-callrow" tabindex="-1"><button class="mt-split-btn" data-mt="diarize-call"${off}><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${esc(label)}</span><span class="mt-split-hint">${esc(hint)}</span></span></button></div>`;
+  if (c.state === 'running') {
+    const pct = c.end > 0 ? Math.min(99, Math.floor((c.at / c.end) * 100)) : null;
+    return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(pct === null ? t('meeting.diarize.starting') : t('meeting.diarize.running', { percent: pct }))}</span>`, '', '', 'is-busy');
+  }
+  if (c.state === 'error') {
+    // After an update of Voice, a change in its Settings, a fixed connection or a failed worker, the user can ask again.
+    const again = c.code !== 'busy' ? `<button class="link-btn" data-mt="diarize-call"${off}>${esc(t('meeting.diarize.again'))}</button>` : '';
+    return row(icons.warning, esc(diarizeError(c)), '', again, 'is-error');
+  }
+  if (!['done', 'failed'].includes(d.meeting.state)) return row(icons.people, esc(t('meeting.diarize.action')), esc(t('meeting.diarize.later')), '', 'is-off');
+  const call = d.speakers.filter((s) => s.track !== 'mic');
+  const model = diarizerName();
+  const setUp = model && M.voice.diarization.ready === false;
+  if (call.length > 1 || (c.voices || 0) > 1) {
+    const hint = setUp ? t('meeting.diarize.setUp', { model }) : model ? t('meeting.diarize.againWith', { model }) : t('meeting.diarize.againHint');
+    return button(icons.sync, t('meeting.diarize.reidentify'), hint);
+  }
+  if (c.voices === 1) {
+    const title = model ? ` title="${esc(t('meeting.diarize.againWith', { model }))}"` : '';
+    return row(icons.people, esc(t('meeting.diarize.one')), '', `<button class="link-btn" data-mt="diarize-call"${off || title}>${esc(t('meeting.diarize.runAgain'))}</button>`, 'is-quiet');
+  }
+  const hint = setUp ? t('meeting.diarize.setUp', { model }) : model ? t('meeting.diarize.uses', { model }) : t('meeting.diarize.hint');
+  return button(icons.people, t('meeting.diarize.action'), hint);
+}
+
+function diarizeError(c) {
+  if (c.code === 'unknown_command') return t('meeting.diarize.update');
+  if (c.code === 'busy') return t('meeting.diarize.busy');
+  if (c.code === 'not_found') return t('meeting.diarize.notFound');
+  if (c.code === 'not_available' && SETUP_REASONS[c.reason]) return t(SETUP_REASONS[c.reason]);
+  if (c.code === 'not_available') return c.reason === 'audio' ? t('meeting.diarize.noAudio') : t('meeting.diarize.cantRun');
+  if (c.code === 'offline' || c.code === 'timeout') return t('meeting.diarize.offline');
+  return t('meeting.diarize.failed');
 }
 
 // ---------- the player ----------
@@ -2446,6 +2522,23 @@ async function splitMic() {
   }
 }
 
+// Identify speakers, Re-identify speakers and Run again: Voice labels the call's voices with the model its Settings
+// chose now, also over labels the call already has (force). Main answers with the call's state at once; the voices and
+// passages Voice changes come as deltas.
+async function diarizeCall() {
+  if (!M.data) return;
+  const id = M.data.meeting.id;
+  try {
+    const call = await api('meetingDiarize', id, 'call', true);
+    if (call && M.data && M.data.meeting.id === id) {
+      M.data.call = call;
+      renderPeople();
+    }
+  } catch (err) {
+    toast(voiceError(err), 6000);
+  }
+}
+
 // Main answers with the microphone's state; the meeting comes again with its voices and passages (micView).
 async function micCall(method, ...args) {
   if (!M.data) return;
@@ -2766,6 +2859,8 @@ async function onClick(e) {
       return speakerMenu(b, { advance: true });
     case 'split':
       return splitMic();
+    case 'diarize-call':
+      return diarizeCall();
     case 'unjoin':
       return joinMic(false);
     case 'event':

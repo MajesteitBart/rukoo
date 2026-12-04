@@ -9,7 +9,7 @@ const zlib = require('zlib');
 const { tempDir, removeDir } = require('../tmp');
 const { closeApp } = require('./close');
 const { END_OF_LINE, END_OF_TEXT } = require('./keys');
-const { FakeVoice, startVoiceServer, syntheticMedia, DEFAULTS } = require('../fixtures/voice-server');
+const { FakeVoice, startVoiceServer, syntheticMedia, DEFAULTS, DIARIZATION } = require('../fixtures/voice-server');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SHOTS = path.join(ROOT, 'tmp', 'e2e-shots', 'meeting');
@@ -191,7 +191,8 @@ function voiceStarts({ title = '', startedAt = Date.now(), context = null, scree
   const id = voice.meetingId();
   voice.append('meeting.started', id, { title, startedAt, tracks: ['mic', 'call'], screen, startedBy: 'voice', context });
   voice.append('meeting.state', id, { state: 'recording', at: 0 });
-  voice.append('status', null, { recording: id, dictating: false });
+  // A status keeps the fields it had, the speaker labelling among them, as Voice's does.
+  voice.append('status', null, { ...voice.status, recording: id, dictating: false });
   for (const s of speakers) voice.append('speaker', id, s);
   return id;
 }
@@ -1622,6 +1623,242 @@ test('a voice whose words a correction hides after a split can still be heard, a
   await expect(player()).toContainText('Then the launch checklist.');
   await expect(playButton()).toHaveAttribute('aria-label', 'Pause', { timeout: 10000 });
   expect(audioAsked()).toContainEqual([6000, 9000]);
+});
+
+// ---------- identifying the speakers on the call after the meeting (speakers.diarize) ----------
+
+const callRow = () => view().locator('.mt-people .mt-callrow');
+const identify = () => callRow().locator('[data-mt="diarize-call"]');
+// The speakers.diarize commands Rukoo sent, as their arguments.
+const diarizeAsked = () => voice.commands.filter((c) => c.command === 'speakers.diarize').map((c) => c.args);
+// A passage as Voice sends it again after labelling the call: the next revision, with the voice it found.
+const relabel = (id, start, end, text, speaker, revision = 2) => voice.append('passage', id, { id: pid('call', start), track: 'call', speaker, start, end, text, revision, dictation: false, language: 'en' });
+// Voice finished the meeting: its state, and its status without a recording, which keeps the speaker labelling.
+function finish(id, at = 20000) {
+  voice.append('meeting.state', id, { state: 'done', at, endedAt: Date.now() });
+  voice.append('status', null, { ...voice.status, recording: null, dictating: false });
+}
+
+test('Identify speakers on a finished call names the model, shows its progress, then the new voices in the People card and the transcript, and offers to run it again', async () => {
+  test.setTimeout(240000);
+  await openMeetings();
+  const id = voiceStarts({ title: 'Roadmap sync' });
+  say(id, 'call', 1000, 'Shall we look at the roadmap?');
+  say(id, 'mic', 4500, 'Yes, I have it open.');
+  say(id, 'call', 8000, 'I think the third quarter is too full.');
+  say(id, 'call', 12000, 'Agreed, move the export to the fourth. That works for me.', { end: 16000 });
+  await expect(rows()).toHaveCount(4);
+
+  // While Voice records, the row says when it can run, quietly and without a button.
+  await expect(view().locator('.mt-people .mt-group')).toHaveText(['At your microphone', 'On the call']);
+  await expect(callRow()).toContainText('Identify speakers');
+  await expect(callRow()).toContainText('Available once the meeting finishes');
+  await expect(identify()).toHaveCount(0);
+
+  finish(id);
+  await expect(identify()).toBeEnabled({ timeout: 10000 });
+  await expect(identify()).toContainText('Identify speakers');
+  await expect(identify()).toContainText('Uses Nemotron');
+  // Another model chosen in Voice's Settings shows at once.
+  voice.append('status', null, { ...voice.status, diarization: { provider: 'pyannoteai', model: 'precision-3', ready: true } });
+  await expect(identify()).toContainText('Uses pyannoteAI · precision-3');
+  await shot('diarize-identify-en');
+
+  // Voice labels the call: running three times, then the new voice, the passages that moved and one it cut, then done.
+  voice.diarize = {
+    steps: 3,
+    voices: 2,
+    engine: 'pyannoteai',
+    model: 'precision-3',
+    events(meeting) {
+      this.append('speaker', meeting, callVoice(2));
+      relabel(meeting, 8000, 11000, 'I think the third quarter is too full.', 'call-2');
+      relabel(meeting, 12000, 14000, 'Agreed, move the export to the fourth.', 'call-1');
+      this.append('passage', meeting, { id: pid('call', 14000), track: 'call', speaker: 'call-2', start: 14000, end: 16000, text: 'That works for me.', revision: 1, dictation: false, language: 'en' });
+    }
+  };
+  // By keyboard: the row keeps the focus while its button gives way to the progress.
+  await identify().focus();
+  await win.keyboard.press('Enter');
+  await expect(callRow().locator('[aria-live="polite"]')).toHaveText(/^Identifying speakers…( \d+%)?$/);
+  await expect(callRow()).toBeFocused();
+  await expect(callRow().locator('[aria-live="polite"]')).toHaveText(/Identifying speakers… \d+%/, { timeout: 5000 });
+  await shot('diarize-running-en');
+
+  await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2'], { timeout: 15000 });
+  await expect(rows()).toHaveCount(5);
+  await expect(rows().nth(2).locator('.mt-name')).toHaveText('Speaker 2');
+  await expect(rows().nth(3).locator('.mt-name')).toHaveText('Speaker 1');
+  await expect(rows().nth(3).locator('.mt-text')).toHaveText('Agreed, move the export to the fourth.');
+  await expect(rows().nth(4).locator('.mt-name')).toHaveText('Speaker 2');
+  await expect(rows().nth(4).locator('.mt-text')).toHaveText('That works for me.');
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 10000 });
+  await expect(identify()).toContainText('Run again with pyannoteAI · precision-3');
+  // force goes with the first command only; the polls ask how it goes.
+  const asked = diarizeAsked();
+  expect(asked[0]).toEqual({ meeting: id, track: 'call', force: true });
+  expect(asked.length).toBe(4);
+  expect(asked.slice(1).every((a) => a.meeting === id && a.track === 'call' && !('force' in a))).toBe(true);
+
+  // Wide and narrow, in both themes and languages.
+  for (const [width, height, size] of [[1500, 950, 'wide'], [760, 900, 'narrow']]) {
+    await resizeTo(width, height);
+    for (const language of ['en', 'nl']) {
+      await setLanguage(language);
+      for (const theme of ['dark', 'light']) {
+        await setTheme(theme);
+        if (size === 'narrow') await view().locator('[data-mt-tab="people"]').click();
+        await expect(identify()).toContainText(language === 'nl' ? 'Sprekers opnieuw herkennen' : 'Re-identify speakers');
+        await expect(identify()).toContainText(language === 'nl' ? 'Opnieuw met pyannoteAI · precision-3' : 'Run again with pyannoteAI · precision-3');
+        // Nothing in the row runs past the card.
+        const fits = await callRow().evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && [...el.querySelectorAll('.mt-split-label, .mt-split-hint')].every((x) => x.scrollWidth <= x.clientWidth + 1));
+        expect(fits).toBe(true);
+        await shot(`diarize-done-${size}-${theme}-${language}`);
+      }
+    }
+  }
+  await resizeTo(1500, 950);
+  await setLanguage('en');
+  await setTheme('dark');
+
+  // What the labelling found stays across a restart.
+  await closeApp(app);
+  await launch();
+  await expect.poll(connected, { timeout: 10000 }).toBe(true);
+  await openMeetings();
+  await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2'], { timeout: 20000 });
+  await expect(identify()).toContainText('Re-identify speakers');
+});
+
+test("Re-identify speakers runs the model Voice's Settings chose now over the call's voices, drops a voice it no longer hears, and keeps the user's names, corrections and notes", async () => {
+  test.setTimeout(180000);
+  await openMeetings();
+  const id = voiceStarts({ startedAt: standupAt() + 60 * 1000, speakers: [MIC] });
+  await linkTo('Stand-up');
+  voice.append('speaker', id, callVoice(1));
+  say(id, 'call', 1000, 'Shall we start with the numbers?');
+  say(id, 'mic', 4500, 'Yes, go ahead.');
+  voice.append('speaker', id, callVoice(2));
+  say(id, 'call', 8000, 'The numbers are in.', { speaker: 'call-2' });
+  voice.append('speaker', id, callVoice(3));
+  say(id, 'call', 12000, 'And churn is down again.', { speaker: 'call-3' });
+  finish(id);
+  await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2', 'Speaker 3']);
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 10000 });
+  await expect(identify()).toContainText('Run again with Nemotron');
+
+  // The user names two voices, corrects a passage and writes notes.
+  await person('call-1').click();
+  await menu().locator('button', { hasText: 'Sanne de Vries' }).click();
+  await expect(person('call-1').locator('.mt-person-name')).toHaveText('Sanne de Vries');
+  await person('call-3').click();
+  await menu().locator('button', { hasText: 'Joris Bakker' }).click();
+  await expect(person('call-3').locator('.mt-person-name')).toHaveText('Joris Bakker');
+  await rows().first().locator('.mt-text').dblclick();
+  await view().locator('.mt-edit').fill('Shall we start with the numbers? Joris is late.');
+  await view().locator('.mt-edit').press('Enter');
+  await expect(rows().first().locator('.mt-corrected')).toHaveText('Corrected by you');
+  await view().locator('.mt-notes-input').fill('Numbers first, churn second.');
+  await view().locator('.mt-notes-input').blur();
+  await expect(view().locator('.mt-notes-status')).toHaveText('Saved');
+  await shot('diarize-reidentify-before-en');
+
+  // Another model hears Speaker 3's words as Speaker 2's: Voice moves the passage, then says call-3 is gone.
+  voice.append('status', null, { ...voice.status, diarization: { provider: 'pyannoteai', model: 'precision-3', ready: true } });
+  await expect(identify()).toContainText('Run again with pyannoteAI · precision-3');
+  voice.diarize = {
+    steps: 1,
+    voices: 2,
+    engine: 'pyannoteai',
+    model: 'precision-3',
+    events(meeting) {
+      relabel(meeting, 12000, 15000, 'And churn is down again.', 'call-2');
+      this.append('speaker.removed', meeting, { id: 'call-3' });
+    }
+  };
+  await identify().click();
+  await expect(peopleNames()).toHaveText(['You', 'Sanne de Vries', 'Speaker 2'], { timeout: 15000 });
+  await expect(person('call-3')).toHaveCount(0);
+  await expect(rows().nth(3).locator('.mt-name')).toHaveText('Speaker 2');
+  await expect(rows().first().locator('.mt-text')).toHaveText('Shall we start with the numbers? Joris is late.');
+  await expect(rows().first().locator('.mt-corrected')).toHaveText('Corrected by you');
+  await expect(rows().first().locator('.mt-name')).toHaveText('Sanne de Vries');
+  await expect(view().locator('.mt-notes-input')).toContainText('Numbers first, churn second.');
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 10000 });
+  expect(diarizeAsked()[0]).toEqual({ meeting: id, track: 'call', force: true });
+  await shot('diarize-reidentify-after-en');
+});
+
+test("when Voice can't identify the speakers the row says why and Try again works; one voice offers Run again", async () => {
+  test.setTimeout(180000);
+  await openMeetings();
+  const id = voiceStarts({ title: 'Vendor call' });
+  say(id, 'call', 1000, 'Thanks for having us.');
+  say(id, 'mic', 4500, 'Welcome, shall we start?');
+  say(id, 'call', 8000, 'Sure, here is the proposal.');
+  finish(id);
+  // A service that isn't set up yet says so before the user asks.
+  voice.append('status', null, { ...voice.status, diarization: { provider: 'pyannoteai', model: 'precision-3', ready: false } });
+  await expect(identify()).toContainText("Set up pyannoteAI · precision-3 in Rukoo Voice's Settings first", { timeout: 10000 });
+
+  // No API key, then no consent to send the audio: each says where to fix it, in both languages.
+  voice.diarize = { error: { code: 'not_available', reason: 'key' } };
+  await identify().click();
+  await expect(callRow()).toContainText("Add the API key for speaker labels in Rukoo Voice's Settings.");
+  await expect(callRow().locator('.link-btn[data-mt="diarize-call"]')).toHaveText('Try again');
+  await shot('diarize-error-key-en');
+  await setLanguage('nl');
+  await expect(callRow()).toContainText('Vul de API-sleutel voor sprekerlabels in bij de instellingen van Rukoo Voice.');
+  await expect(callRow().locator('.link-btn[data-mt="diarize-call"]')).toHaveText('Opnieuw proberen');
+  await shot('diarize-error-key-nl');
+  await setLanguage('en');
+  voice.diarize = { error: { code: 'not_available', reason: 'consent' } };
+  await callRow().locator('.link-btn[data-mt="diarize-call"]').click();
+  await expect(callRow()).toContainText('Allow Rukoo Voice to send audio for speaker labels in its Settings.');
+  for (const theme of ['dark', 'light']) {
+    await setTheme(theme);
+    await shot(`diarize-error-consent-${theme}-en`);
+  }
+  await setTheme('dark');
+  // An older Voice doesn't know the command.
+  voice.diarize = { error: { code: 'unknown_command' } };
+  await callRow().locator('.link-btn[data-mt="diarize-call"]').click();
+  await expect(callRow()).toContainText('Update Rukoo Voice to identify the speakers on the call.');
+  // The microphone's split names the same fixes.
+  voice.handlers['speakers.split'] = () => ({ error: { code: 'not_available', message: 'No API key.', reason: 'key' } });
+  await view().locator('.mt-split [data-mt="split"]').click();
+  await expect(view().locator('.mt-split')).toContainText("Add the API key for speaker labels in Rukoo Voice's Settings.");
+
+  // Set up now: Try again finds one voice, and Run again stays at hand.
+  voice.append('status', null, { ...voice.status, diarization: { provider: 'pyannoteai', model: 'precision-3', ready: true } });
+  voice.diarize = { steps: 1, voices: 1, engine: 'pyannoteai', model: 'precision-3' };
+  await callRow().locator('.link-btn[data-mt="diarize-call"]').click();
+  await expect(callRow()).toContainText('Only one voice heard on the call', { timeout: 10000 });
+  await expect(callRow().locator('.link-btn[data-mt="diarize-call"]')).toHaveText('Run again');
+  await expect(callRow().locator('.link-btn[data-mt="diarize-call"]')).toHaveAttribute('title', 'Run again with pyannoteAI · precision-3');
+  await shot('diarize-one-voice-en');
+  await setLanguage('nl');
+  await expect(callRow()).toContainText('Maar één stem gehoord in het gesprek');
+  await shot('diarize-one-voice-nl');
+  await setLanguage('en');
+
+  // Run again with a model that hears two.
+  voice.diarize = {
+    steps: 1,
+    voices: 2,
+    events(meeting) {
+      this.append('speaker', meeting, callVoice(2));
+      relabel(meeting, 8000, 11000, 'Sure, here is the proposal.', 'call-2', 3);
+    }
+  };
+  await callRow().locator('.link-btn[data-mt="diarize-call"]').click();
+  await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2'], { timeout: 15000 });
+  await expect(identify()).toContainText('Re-identify speakers');
+  expect(diarizeAsked().filter((a) => a.force === true).length).toBe(5);
+
+  // Without Voice the button waits for it.
+  await voice.close();
+  await expect(identify()).toBeDisabled({ timeout: 15000 });
 });
 
 test("a 1:1's guessed name stays when a second voice joins, and the People card asks to check it", async () => {
