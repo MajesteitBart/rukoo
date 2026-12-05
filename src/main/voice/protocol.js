@@ -404,6 +404,28 @@ function validate(from, message) {
   }
 }
 
+// A speakers.split or speakers.diarize reply's result, which a reply doesn't name, so the side that sent the command
+// checks it: {ok: true, result} with optional null fields omitted, or {ok: false, reason}.
+function validateSplitResult(result) {
+  try {
+    check(isObj(result), 'result');
+    const state = oneOf(result, 'state', ['running', 'done']);
+    if (state === 'running') {
+      const at = int(result, 'at', 0);
+      const end = int(result, 'end', 0);
+      return { ok: true, result: { state, at, end } };
+    }
+    const voices = int(result, 'voices', 1);
+    const out = { state, voices };
+    if (given(result, 'engine')) out.engine = str(result, 'engine');
+    if (given(result, 'model')) out.model = str(result, 'model');
+    return { ok: true, result: out };
+  } catch (err) {
+    if (err instanceof Invalid) return { ok: false, reason: err.reason };
+    throw err;
+  }
+}
+
 // A media.open reply's result, which a reply doesn't name, so the side that sent the command checks it: {ok: true,
 // result} with more false when left out, or {ok: false, reason}. more is true when Voice ended a piece at a segment
 // boundary and audio follows; an older Voice never sends it.
@@ -487,6 +509,7 @@ module.exports = {
   diarizationOf,
   syncSettingsResult,
   validate,
+  validateSplitResult,
   validateMediaOpen,
   validateDiscovery,
   negotiate,

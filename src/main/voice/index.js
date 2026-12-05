@@ -17,7 +17,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { VoiceStore } = require('./store');
 const { VoiceBridge, VoiceError } = require('./bridge');
-const { isMeetingId, TITLE_MAX, LABEL_MAX, SCREENS, MEDIA_READ_MAX, RUKOO_MESSAGE_MAX, validateMediaOpen } = require('./protocol');
+const { isMeetingId, TITLE_MAX, LABEL_MAX, SCREENS, MEDIA_READ_MAX, RUKOO_MESSAGE_MAX, validateMediaOpen, validateSplitResult } = require('./protocol');
 const { candidateEvents, suggest, compareSpeakers, WINDOW_MS } = require('./speakers');
 const { bridgePathHere } = require('./paths');
 
@@ -117,9 +117,11 @@ const labelName = (v) => (typeof v === 'string' && v.trim() ? Array.from(v.trim(
 // speakers.diarize's answer, checked: {state: 'running', at, end} or {state: 'done', voices, engine, model}, with engine
 // and model null when Voice left them out.
 function checkDiarize(r) {
-  if (r && r.state === 'running' && count(r.at) && count(r.end)) return { state: 'running', at: r.at, end: Math.max(r.at, r.end) };
-  if (r && r.state === 'done' && Number.isInteger(r.voices) && r.voices >= 1) return { state: 'done', voices: r.voices, engine: labelName(r.engine), model: labelName(r.model) };
-  throw badReply('a speaker labelling');
+  const checked = validateSplitResult(r);
+  if (!checked.ok) throw badReply('a speaker labelling');
+  const res = checked.result;
+  if (res.state === 'running') return { state: 'running', at: res.at, end: Math.max(res.at, res.end) };
+  return { state: 'done', voices: res.voices, engine: labelName(res.engine), model: labelName(res.model) };
 }
 
 // Why a split or labelling stopped, for the People card: {state: 'error', code, reason}.

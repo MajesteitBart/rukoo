@@ -815,6 +815,7 @@ impl MeetingControl for ScriptedVoice {
                     Some(known) => known.1 = event.data,
                     None => speakers.push((key, event.data)),
                 },
+                events::SPEAKER_REMOVED => speakers.retain(|(id, _)| *id != key),
                 events::PASSAGE => {
                     passages.insert(key, event.data);
                 }

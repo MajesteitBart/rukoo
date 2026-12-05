@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { validate, validateMediaOpen, validateDiscovery, negotiate, replayPlan, syncSettingsResult, Invalid, PROTOCOL, MEDIA_KINDS, MEDIA_ID, MEDIA_SPAN_MAX, MEDIA_READ_MAX } = require('../src/main/voice/protocol');
+const { validate, validateSplitResult, validateMediaOpen, validateDiscovery, negotiate, replayPlan, syncSettingsResult, Invalid, PROTOCOL, MEDIA_KINDS, MEDIA_ID, MEDIA_SPAN_MAX, MEDIA_READ_MAX } = require('../src/main/voice/protocol');
 const { bridgePath, bridgePathHere } = require('../src/main/voice/paths');
 
 const VECTORS = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice', 'fixtures', 'protocol-vectors.json'), 'utf8'));
@@ -26,6 +26,18 @@ test('every valid message is accepted from its sender', () => {
 test('every invalid message is refused for the reason the vector gives', () => {
   for (const v of VECTORS.invalid) {
     const res = validate(v.from, v.message);
+    assert.deepEqual({ ok: res.ok, reason: res.reason }, { ok: false, reason: v.reason }, v.name);
+  }
+});
+
+test('speakers.split and speakers.diarize results match the shared splitResults vectors', () => {
+  for (const v of VECTORS.splitResults.valid) {
+    const res = validateSplitResult(v.result);
+    assert.equal(res.ok, true, `${v.name}: ${res.reason}`);
+    assert.equal(Object.values(res.result).includes(null), false, `${v.name} omits nulls`);
+  }
+  for (const v of VECTORS.splitResults.invalid) {
+    const res = validateSplitResult(v.result);
     assert.deepEqual({ ok: res.ok, reason: res.reason }, { ok: false, reason: v.reason }, v.name);
   }
 });

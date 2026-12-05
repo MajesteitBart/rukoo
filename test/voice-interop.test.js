@@ -397,6 +397,37 @@ test('Rukoo talks to the real Voice bridge server', { skip: ENABLED ? false : 's
     assert.deepEqual(r.invalid, []);
   });
 
+  await t.test('status.diarization and speakers.diarize run on the call and re-diarization removes stale voices', async () => {
+    const b = r.bridge;
+    const updated = await voice.send({ op: 'diarization', provider: 'pyannote', model: 'precision-3', ready: true });
+    await until(() => r.events.some((e) => e.seq === updated.seq), 'status with diarization');
+    assert.deepEqual(store.status().diarization, { provider: 'pyannote', model: 'precision-3', ready: true });
+    assert.deepEqual((await b.command('status.get', {})).diarization, { provider: 'pyannote', model: 'precision-3', ready: true });
+
+    await voice.send({ op: 'diarize', reason: 'consent' });
+    const refused = await refusal(b.command('speakers.diarize', { meeting: A, track: 'call' }));
+    assert.deepEqual([refused.code, refused.reason], ['not_available', 'consent']);
+
+    const running = await b.command('speakers.diarize', { meeting: A, track: 'call' });
+    assert.equal(running.state, 'running');
+    const done = await b.command('speakers.diarize', { meeting: A, track: 'call' });
+    assert.equal(done.state, 'done');
+    assert.equal(done.voices, 2);
+    await until(() => store.meeting(A).speakers.some((s) => s.id === 'call-2'), 'call-2 from speakers.diarize');
+    assert.ok(store.meeting(A).passages.some((p) => p.track === 'call' && p.speaker === 'call-2'));
+
+    // Forced re-diarization moves back to one voice and removes call-2 through speaker.removed.
+    const rerun = await b.command('speakers.diarize', { meeting: A, track: 'call', force: true });
+    assert.equal(rerun.state, 'running');
+    const doneAgain = await b.command('speakers.diarize', { meeting: A, track: 'call' });
+    assert.equal(doneAgain.state, 'done');
+    assert.equal(doneAgain.voices, 1);
+    await until(() => !store.meeting(A).speakers.some((s) => s.id === 'call-2'), 'call-2 removed');
+    const snap = await b.command('meeting.get', { meeting: A });
+    assert.equal(snap.speakers.some((s) => s.id === 'call-2'), false);
+    assert.deepEqual(r.invalid, []);
+  });
+
   let B;
   await t.test('a reconnect replays only what Rukoo missed', async () => {
     B = store.list().find((m) => m.title === 'From Rukoo').id;
