@@ -192,6 +192,9 @@ pub struct TrackDiarization {
     /// `nemotron` or `pyannote`; `None` for a split stored before Voice named engines.
     pub engine: Option<String>,
     pub model: Option<String>,
+    /// The track's stored diarizations, 1 for the first and one more for each run after, also
+    /// one that changed nothing; `None` for a split stored before Voice counted them.
+    pub generation: Option<u64>,
 }
 
 impl From<TrackDiarized> for TrackDiarization {
@@ -200,6 +203,8 @@ impl From<TrackDiarized> for TrackDiarization {
             voices: stored.voices,
             engine: stored.engine,
             model: stored.model,
+            // 0 is a split from before generations: the protocol's generation is 1 or more.
+            generation: (stored.generation >= 1).then_some(stored.generation),
         }
     }
 }

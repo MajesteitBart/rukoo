@@ -593,13 +593,18 @@ check('Meeting transcription says whether the meeting model labels speakers itse
   assert.match(post, /Post-meeting diarization[\s\S]*never runs by itself[\s\S]*Diarization provider/);
   assert.equal(await page.locator(`${DIARIZATION_PROVIDER} [data-a="toggle:meetings.liveSpeakers"]`).count(), 0, 'one live switch');
   assert.match(await page.locator('.diarization-status').innerText(), /Ready to diarize finished meetings/);
-  // A batch model and Orukeet don't, so the provider labels during meetings too.
-  for (const model of ['batch', 'orukeet']) {
+  // A batch model and Orukeet don't, so the provider labels during meetings too. Under Mistral's batch model the route
+  // right above the switch already says where the audio goes, so the switch says only what it does and when; with
+  // Orukeet nothing leaves the computer, no route shows, and the switch names Nemotron and where it runs.
+  for (const [model, help] of [
+    ['batch', /^Identify speakers during meetings\s+Labels the voices while a meeting records\. Applies to meetings you start from now on\.$/],
+    ['orukeet', /Nemotron labels the voices on this computer while a meeting records\./]
+  ]) {
     await open(`settings.html?mock=1&lang=en&page=meetingTranscription&meetingModel=${model}&diarization=nemotron`);
     assert.match(await page.locator(DIARIZATION).innerText(), /No built-in speaker diarization[\s\S]*doesn't tell voices apart/, model);
     assert.doesNotMatch(await page.locator(DIARIZATION_PROVIDER).innerText(), /Post-meeting diarization/, model);
     const toggle = page.locator(`${DIARIZATION_PROVIDER} [data-a="toggle:meetings.liveSpeakers"]`);
-    assert.match(await toggle.innerText(), /Nemotron labels the voices on this computer while a meeting records\./, model);
+    assert.match((await toggle.innerText()).trim(), help, model);
     assert.match(await page.locator(DIARIZATION_PROVIDER).innerText(), /Nemotron \(on this computer\)/);
   }
 });
@@ -644,10 +649,12 @@ check('each local promise covers its own operation, and the audio route shows at
   assert.match(await page.locator(`${DIARIZATION_PROVIDER} .field-help`).first().innerText(), /^Nemotron herkent sprekers op deze computer\./);
 });
 
-check('the built-in callout follows the meeting model while it is typed, before Save', async ({ open, page, mockState }) => {
+check('the line under Model follows the model while it is typed; speaker diarization keeps to the saved transcription', async ({ open, page, mockState }) => {
   await open('settings.html?mock=1&lang=en&page=meetingTranscription&meetingModel=batch&diarization=nemotron');
   const model = page.locator('[data-field="meetings.model"]');
-  // The answer also shows right under the Model field, which it follows.
+  const callout = () => page.locator(`${DIARIZATION} .diarization-callout`).innerText();
+  const pending = /Speaker labels follow the saved transcription\. Save the meeting transcription above to apply its changes\./;
+  // The answer shows right under the Model field, which it follows.
   const line = page.locator('[data-form="meetings"] .builtin-line');
   assert.equal(await line.innerText(), 'No built-in speaker diarization');
   assert.equal(
@@ -655,36 +662,56 @@ check('the built-in callout follows the meeting model while it is typed, before 
     true,
     'the line follows the Model field directly'
   );
+  assert.doesNotMatch(await callout(), pending);
   await model.click();
   await model.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
   await page.keyboard.type('voxtral-mini-transcribe-realtime-3');
-  await page.waitForSelector(`${DIARIZATION} :text("Built-in speaker diarization")`);
+  await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="true"]');
   assert.equal(await line.innerText(), 'Built-in speaker diarization');
-  assert.equal(await line.getAttribute('data-built-in'), 'true');
   assert.equal(await page.evaluate(() => document.activeElement?.dataset.field), 'meetings.model', 'typing goes on in the field');
   assert.equal(await model.inputValue(), 'voxtral-mini-transcribe-realtime-3');
-  assert.match(await page.locator(DIARIZATION).innerText(), /Save the meeting transcription above to apply this\./);
+  // Below, the saved batch model still decides: no built-in callout or switch, and a note that Save applies the change.
+  // Its help names the saved model, so it isn't read as the one just typed.
+  assert.match(await callout(), /^No built-in speaker diarization\s+The saved transcription model doesn't tell voices apart\./);
+  assert.match(await callout(), pending);
+  assert.equal(await page.locator(`${DIARIZATION} [data-a="toggle:meetings.liveSpeakers"]`).count(), 0, 'no built-in switch before Save');
+  assert.equal(await page.locator(LIVE).count(), 1, "the saved provider's switch stays");
   assert.equal((await mockState()).config.meetings.model, 'voxtral-mini-latest', 'nothing saved');
   await page.keyboard.press('Backspace');
   await page.keyboard.press('Backspace');
   await page.keyboard.type('x');
-  assert.match(await page.locator(DIARIZATION).innerText(), /Built-in speaker diarization/, 'still the realtime prefix');
+  assert.equal(await line.innerText(), 'Built-in speaker diarization', 'still the realtime prefix');
+  // The saved model typed again: nothing waits, and the note goes.
   await model.fill('voxtral-mini-latest');
-  await page.waitForSelector(`${DIARIZATION} :text("No built-in speaker diarization")`);
-  assert.equal(await line.innerText(), 'No built-in speaker diarization');
-  // Another provider in the form: Orukeet never labels speakers itself.
-  await model.fill('voxtral-mini-transcribe-realtime-3');
-  await page.waitForSelector(`${DIARIZATION} :text("Built-in speaker diarization")`);
+  await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="false"]');
+  assert.doesNotMatch(await callout(), pending);
+  assert.match(await callout(), /This transcription model doesn't tell voices apart\./);
+  // Orukeet picked and not saved: it never labels speakers itself and transcribes here, yet the route below still
+  // names the saved Mistral until the form is saved.
   await page.selectOption('[data-field="meetings.provider"]', 'orukeet');
-  await page.waitForSelector(`${DIARIZATION} :text("No built-in speaker diarization")`);
-  // Saved, the state agrees and the note goes.
+  await page.waitForSelector(`${DIARIZATION} .note:has-text("Speaker labels follow the saved transcription.")`);
+  assert.equal(await line.count(), 0, 'Orukeet has no Model field');
+  assert.equal(await page.locator(`${DIARIZATION_PROVIDER} .route`).innerText(), 'Transcription goes to Mistral. Speaker labels stay on this computer.');
+  // Saved, the state agrees: the built-in callout with its switch, and the note goes.
   await page.selectOption('[data-field="meetings.provider"]', 'mistral');
   await page.fill('[data-field="meetings.model"]', 'voxtral-mini-transcribe-realtime-3');
+  assert.match(await callout(), /^No built-in speaker diarization[\s\S]*Speaker labels follow the saved transcription/);
   await page.locator('[data-field="meetings.consent"]').check();
   await page.click('[data-a="save:meetings"]');
   await page.waitForSelector('[data-form="meetings"] .form-status.ok');
   assert.equal((await mockState()).speakers.builtIn, true);
-  assert.doesNotMatch(await page.locator(DIARIZATION).innerText(), /Save the meeting transcription above/);
+  await page.waitForSelector(`${DIARIZATION} [data-a="toggle:meetings.liveSpeakers"]`);
+  assert.match(await callout(), /^Built-in speaker diarization/);
+  assert.doesNotMatch(await page.locator(DIARIZATION).innerText(), pending);
+  // Dutch.
+  await open('settings.html?mock=1&lang=nl&page=meetingTranscription&meetingModel=batch&diarization=nemotron');
+  await page.fill('[data-field="meetings.model"]', 'voxtral-mini-transcribe-realtime-3');
+  await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="true"]');
+  assert.equal(await page.locator('[data-form="meetings"] .builtin-line').innerText(), 'Ingebouwde sprekerherkenning');
+  assert.match(
+    await callout(),
+    /^Geen ingebouwde sprekerherkenning[\s\S]*Sprekerlabels volgen de opgeslagen transcriptie\. Sla de vergadertranscriptie hierboven op om de wijzigingen toe te passen\./
+  );
 });
 
 check('the diarization provider switches between Nemotron and pyannoteAI, saved with Save', async ({ open, page, mockState }) => {
@@ -700,7 +727,11 @@ check('the diarization provider switches between Nemotron and pyannoteAI, saved 
   assert.match(await card.locator('[data-field="diarization.model"]').innerText(), /Precision-3 \(recommended\)[\s\S]*Precision-2[\s\S]*Community-1/);
   assert.match(await card.innerText(), /Live-1 model/);
   assert.match(await card.locator('.diarization-status').innerText(), /Save to use pyannoteAI and identify speakers during meetings\.[\s\S]*Not saved/);
-  assert.match(await card.locator(`[data-a="toggle:meetings.liveSpeakers"]`).innerText(), /Streams the call audio to pyannoteAI while a meeting records\./);
+  // The route says where the audio goes, once: the switch right under it says what it does and when.
+  assert.equal(await card.locator('.route').innerText(), 'Transcription goes to Mistral. Speaker labels stream call audio to pyannoteAI.');
+  const liveHelp = await card.locator(`[data-a="toggle:meetings.liveSpeakers"]`).innerText();
+  assert.match(liveHelp, /Labels the voices while a meeting records\. Applies to meetings you start from now on\./);
+  assert.doesNotMatch(liveHelp, /pyannoteAI/, 'the destination shows once, in the route');
   assert.equal((await mockState()).config.meetings.diarizationProvider, 'nemotron', 'nothing saved yet');
   // Back to the saved provider shows its settings again.
   await page.selectOption('[data-field="diarization.provider"]', 'nemotron');
@@ -1147,6 +1178,149 @@ check('Back asks before it discards unsaved speaker settings', async ({ open, pa
   assert.equal(await page.locator('[data-a="remove-key:diarization"]').count(), 0, 'Nemotron chosen: no pyannoteAI key in the form');
   await page.selectOption('[data-field="diarization.provider"]', 'pyannote');
   assert.equal(await page.locator('[data-a="remove-key:diarization"]').innerText(), 'Opgeslagen sleutel verwijderen');
+});
+
+check('an unsaved transcription choice never reaches the speaker route, also after the speaker form saves', async ({ open, page, mockState }) => {
+  const cases = [
+    {
+      lang: 'en',
+      mistral: 'Transcription goes to Mistral. Speaker labels stream call audio to pyannoteAI.',
+      local: 'Transcription stays on this computer. Speaker labels stream call audio to pyannoteAI.',
+      note: 'Speaker labels follow the saved transcription. Save the meeting transcription above to apply its changes.'
+    },
+    {
+      lang: 'nl',
+      mistral: 'De transcriptie gaat naar Mistral. Voor sprekerlabels gaat de gespreksaudio als stream naar pyannoteAI.',
+      local: 'De transcriptie blijft op deze computer. Voor sprekerlabels gaat de gespreksaudio als stream naar pyannoteAI.',
+      note: 'Sprekerlabels volgen de opgeslagen transcriptie. Sla de vergadertranscriptie hierboven op om de wijzigingen toe te passen.'
+    }
+  ];
+  for (const { lang, mistral, local, note } of cases) {
+    // Mistral's batch model and pyannoteAI labelling live, saved.
+    await open(`settings.html?mock=1&lang=${lang}&page=meetingTranscription&meetingModel=batch&diarization=pyannote`);
+    const route = page.locator(`${DIARIZATION_PROVIDER} .route`);
+    assert.equal(await route.innerText(), mistral, lang);
+    // Orukeet picked in the Meeting transcription form, not saved.
+    await page.selectOption('[data-field="meetings.provider"]', 'orukeet');
+    await page.waitForSelector(`${DIARIZATION} .note`);
+    assert.ok((await page.locator(DIARIZATION).innerText()).includes(note), lang);
+    assert.equal(await route.innerText(), mistral, `${lang}: the unsaved Orukeet changes nothing below`);
+    // Another speaker model, saved with the speaker form's own Save.
+    await page.selectOption('[data-field="diarization.model"]', 'precision-2');
+    const save = await savedDiarization(page);
+    assert.equal(save.model, 'precision-2');
+    const state = await mockState();
+    assert.deepEqual(
+      [state.config.meetings.provider, state.config.meetings.model, state.config.meetings.diarizationModel],
+      ['mistral', 'voxtral-mini-latest', 'precision-2'],
+      `${lang}: only the speaker model was saved`
+    );
+    assert.equal(await route.innerText(), mistral, `${lang}: the route still names the saved Mistral after the speaker Save`);
+    assert.doesNotMatch(await route.innerText(), /stays on this computer|blijft op deze computer/);
+    assert.ok((await page.locator(DIARIZATION).innerText()).includes(note), `${lang}: the note stays until the transcription is saved`);
+    assert.equal(await page.inputValue('[data-field="meetings.provider"]'), 'orukeet', 'the transcription draft waits for its own Save');
+    // Saving the transcription applies Orukeet, and only then does the route say transcription stays here.
+    await page.click('[data-a="save:meetings"]');
+    await page.waitForSelector('[data-form="meetings"] .form-status.ok');
+    await page.waitForFunction((text) => document.querySelector('[data-section="diarization-provider"] .route')?.innerText === text, local);
+    assert.equal(await page.locator(`${DIARIZATION} .note`).count(), 0, `${lang}: nothing waits any more`);
+  }
+});
+
+check('an unsaved realtime model shows Built-in under Model, while the live switch keeps to the saved pyannoteAI it turns on', async ({ open, page, mockState, calls }) => {
+  // Mistral's batch model and pyannoteAI with a streaming agreement, live labels off, saved.
+  await open('settings.html?mock=1&lang=en&page=meetingTranscription&meetingModel=batch&diarization=pyannote');
+  await page.click(LIVE);
+  await page.waitForFunction(() => window.__settingsMockState().config.meetings.liveSpeakers === false);
+  assert.deepEqual((await mockState()).config.meetings.diarizationConsent, { provider: 'pyannote', host: 'api.pyannote.ai', mode: 'stream' });
+  // A Mistral Realtime model typed above, not saved.
+  const before = (await calls()).length;
+  const model = page.locator('[data-field="meetings.model"]');
+  await model.click();
+  await model.press(process.platform === 'darwin' ? 'Meta+A' : 'Control+A');
+  await page.keyboard.type('voxtral-mini-transcribe-realtime-latest');
+  await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="true"]');
+  assert.equal(await page.locator('[data-form="meetings"] .builtin-line').innerText(), 'Built-in speaker diarization', 'the line under Model answers at once');
+  // Below, the saved transcription decides: pyannoteAI labels, and its switch, off as saved, says what it does.
+  assert.match(await page.locator(`${DIARIZATION} .diarization-callout`).innerText(), /^No built-in speaker diarization[\s\S]*Speaker labels follow the saved transcription\./);
+  assert.equal(await page.locator(`${DIARIZATION} [data-a="toggle:meetings.liveSpeakers"]`).count(), 0, 'no Mistral switch before Save');
+  const live = page.locator(LIVE);
+  const route = page.locator(`${DIARIZATION_PROVIDER} .route`);
+  const status = page.locator(`${DIARIZATION_PROVIDER} .diarization-status`);
+  assert.equal(await live.getAttribute('aria-checked'), 'false');
+  assert.doesNotMatch(await live.innerText(), /Mistral/);
+  assert.match(await live.innerText(), /Labels the voices while a meeting records\./);
+  assert.equal(await route.innerText(), 'Transcription goes to Mistral. Manual speaker labeling uploads the chosen track to pyannoteAI.');
+  assert.match(await status.innerText(), /Off during meetings\.[\s\S]*Manual/);
+  assert.equal(await page.locator(PYANNOTE_CONSENT).getAttribute('data-mode'), 'batch');
+  assert.ok(!(await calls()).slice(before).some(([command]) => ['settings_set', 'settings_save_provider'].includes(command)), 'typing saves nothing');
+  // The switch turns on what it describes: live labels from the saved pyannoteAI, which the route and status then name.
+  await live.click();
+  await page.waitForSelector(`${LIVE}[aria-checked="true"]`);
+  assert.deepEqual(
+    (await calls())
+      .slice(before)
+      .filter(([command]) => ['settings_set', 'settings_save_provider'].includes(command))
+      .map(([command, args]) => [command, args.key, args.value]),
+    [['settings_set', 'meetings.liveSpeakers', true]]
+  );
+  let state = await mockState();
+  assert.deepEqual(
+    { model: state.config.meetings.model, live: state.config.meetings.liveSpeakers, engine: state.speakers.engine, builtIn: state.speakers.builtIn, ready: state.speakers.ready },
+    { model: 'voxtral-mini-latest', live: true, engine: 'pyannote', builtIn: false, ready: true },
+    'the engine the switch described is the one that labels'
+  );
+  await page.waitForSelector(`${DIARIZATION_PROVIDER} .route:has-text("Speaker labels stream call audio to pyannoteAI.")`);
+  assert.equal(await route.innerText(), 'Transcription goes to Mistral. Speaker labels stream call audio to pyannoteAI.');
+  assert.match(await status.innerText(), /Ready\. New meetings get speaker labels from pyannoteAI\./);
+  assert.doesNotMatch(await live.innerText(), /Mistral/);
+  assert.equal(await model.inputValue(), 'voxtral-mini-transcribe-realtime-latest', 'the typed model waits for its own Save');
+  // Saved, Mistral labels in its own stream: its switch, on, and pyannoteAI only for finished meetings.
+  await page.locator('[data-field="meetings.consent"]').check();
+  await page.click('[data-a="save:meetings"]');
+  await page.waitForSelector('[data-form="meetings"] .form-status.ok');
+  await page.waitForSelector(`${DIARIZATION} [data-a="toggle:meetings.liveSpeakers"][aria-checked="true"]`);
+  state = await mockState();
+  assert.deepEqual([state.speakers.engine, state.speakers.builtIn], ['mistral', true]);
+  assert.match(await page.locator(DIARIZATION).innerText(), /Mistral labels the voices while it transcribes\./);
+  assert.doesNotMatch(await page.locator(DIARIZATION).innerText(), /Speaker labels follow the saved transcription/);
+  assert.equal(await page.locator(LIVE).count(), 0, 'one live switch');
+  // Dutch: the same split.
+  await open('settings.html?mock=1&lang=nl&page=meetingTranscription&meetingModel=batch&diarization=pyannote');
+  await page.click(LIVE);
+  await page.waitForFunction(() => window.__settingsMockState().config.meetings.liveSpeakers === false);
+  await page.fill('[data-field="meetings.model"]', 'voxtral-mini-transcribe-realtime-latest');
+  await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="true"]');
+  assert.equal(await page.locator('[data-form="meetings"] .builtin-line').innerText(), 'Ingebouwde sprekerherkenning');
+  assert.equal(await page.locator(LIVE).getAttribute('aria-checked'), 'false');
+  assert.doesNotMatch(await page.locator(LIVE).innerText(), /Mistral/);
+  assert.match(await page.locator(LIVE).innerText(), /Labelt de stemmen terwijl een vergadering wordt opgenomen\./);
+  assert.match(await page.locator(DIARIZATION).innerText(), /Sprekerlabels volgen de opgeslagen transcriptie\./);
+});
+
+check("pyannoteAI's agreement names the one track a manual action uploads, apart from the live stream", async ({ open, page }) => {
+  const sent = () => page.locator(`${PYANNOTE_CONSENT} .facts dd`).nth(2).innerText();
+  const cases = [
+    {
+      lang: 'en',
+      stream: 'Call audio streams while a meeting records. Manual speaker labeling uploads the call or microphone track you choose.',
+      batch: 'The call or microphone track of the finished meeting you choose to diarize'
+    },
+    {
+      lang: 'nl',
+      stream: 'Gespreksaudio wordt gestreamd terwijl een vergadering wordt opgenomen. Sprekerherkenning die je zelf start, uploadt het gespreks- of microfoonspoor dat je kiest.',
+      batch: 'Het gespreks- of microfoonspoor van een afgelopen vergadering dat je kiest voor sprekerherkenning'
+    }
+  ];
+  for (const { lang, stream, batch } of cases) {
+    await open(`settings.html?mock=1&lang=${lang}&page=meetingTranscription&meetingModel=batch&diarization=pyannote-noconsent`);
+    assert.equal(await page.locator(PYANNOTE_CONSENT).getAttribute('data-mode'), 'stream');
+    assert.equal(await sent(), stream, lang);
+    await page.click(LIVE);
+    await page.waitForSelector(`${PYANNOTE_CONSENT}[data-mode="batch"]`);
+    assert.equal(await sent(), batch, lang);
+    assert.doesNotMatch(await page.locator(PYANNOTE_CONSENT).innerText(), /call and microphone|gespreks- en microfoon/);
+  }
 });
 
 check('speaker diarization reads complete in English and Dutch, in every state', async ({ open, page }) => {

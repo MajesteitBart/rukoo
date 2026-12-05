@@ -2908,7 +2908,7 @@
   "meeting.split.join": "Als één stem tonen",
   "meeting.split.unjoin": "Toon de stemmen bij je microfoon",
   "meeting.split.thisIsMe": "Dit ben ik",
-  "meeting.split.again": "Opnieuw",
+  "meeting.split.again": "Opnieuw proberen",
   "meeting.split.update": "Werk Rukoo Voice bij om je microfoon op te splitsen in stemmen.",
   "meeting.split.cantRun": "Sprekerlabels werken niet op deze computer, dus Rukoo Voice kan je microfoon niet opsplitsen.",
   "meeting.split.noAudio": "De opname van je microfoon staat niet meer op deze computer, dus Rukoo Voice kan hem niet opsplitsen in stemmen.",

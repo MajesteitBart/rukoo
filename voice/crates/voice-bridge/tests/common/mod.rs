@@ -99,6 +99,8 @@ pub struct FakeControl {
     pub diarize_refusal: Mutex<Option<ControlError>>,
     /// `speakers.diarize`s that reached the fake: the first is running, later ones are done.
     pub diarizations: AtomicUsize,
+    /// What `speakers.status` answers for a known meeting; `None` answers `{ state: "none" }`.
+    pub speakers_status: Mutex<Option<SplitResult>>,
     /// The `diarization` of the fake's status.
     pub diarization: Mutex<Option<StatusDiarization>>,
     /// `meeting.protected` waits until the test sends on this gate's other end. The server
@@ -435,9 +437,23 @@ impl MeetingControl for FakeControl {
                 voices: 4,
                 engine: Some("pyannote".into()),
                 model: Some("precision-3".into()),
+                generation: None,
             },
         }
         .to_value())
+    }
+
+    /// What the test set, for a meeting the fake knows; it never counts as a diarization.
+    fn speakers_status(&self, id: &str, track: Track) -> Result<Value, ControlError> {
+        self.call(format!("speakers.status {id} {track}"));
+        self.known(id)?;
+        Ok(self
+            .speakers_status
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(SplitResult::None)
+            .to_value())
     }
 
     fn media_read(&self, media: &str, offset: u64, length: u64) -> Result<Value, ControlError> {

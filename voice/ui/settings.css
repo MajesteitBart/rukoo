@@ -995,7 +995,8 @@ kbd {
 .route,
 .consent p,
 .consent .facts,
-.consent .field-help {
+.consent .field-help,
+.settings-text.intro {
   font-size: 14px;
   line-height: 1.5;
 }
@@ -1190,9 +1191,12 @@ kbd {
   font-weight: 650;
   text-wrap: balance;
 }
+/* A dialog's consequence copy, such as what removing a key or discarding changes does: 14px, and 16px in a narrow
+   window, like the decision copy that leads to it. */
 .dialog p {
   color: var(--text-2);
   margin: 0 0 10px;
+  font-size: 14px;
   line-height: 1.5;
   user-select: text;
   text-wrap: pretty;
@@ -1334,7 +1338,9 @@ kbd {
   .consent h3,
   .consent p,
   .consent .facts,
-  .consent .field-help {
+  .consent .field-help,
+  .settings-text.intro,
+  .dialog p {
     font-size: 16px;
   }
   .builtin-line svg,
@@ -1366,6 +1372,17 @@ kbd {
   }
   .consent .check-row input {
     margin-top: 4px;
+  }
+  /* A dialog's buttons, the final confirmation included, are touch-sized too; a long label wraps the row instead of
+     pushing the dialog wider. */
+  .dialog .buttons {
+    flex-wrap: wrap;
+  }
+  .dialog .buttons .btn {
+    height: auto;
+    min-height: 44px;
+    max-width: 100%;
+    white-space: normal;
   }
 }
 

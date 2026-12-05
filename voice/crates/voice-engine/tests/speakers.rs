@@ -1751,7 +1751,12 @@ fn the_diarizer_settings_choose_applies_from_the_next_command() {
     assert_eq!(split_until_done(control.as_ref(), &id), 2);
     assert_eq!(
         control.diarize_speakers(&id, Track::Mic, false).unwrap(),
-        json!({"state": "done", "voices": 2, "engine": "nemotron"})
+        json!({"state": "done", "voices": 2, "engine": "nemotron", "generation": 1})
+    );
+    // `speakers.status` reads the same stored result without running anything.
+    assert_eq!(
+        control.speakers_status(&id, Track::Mic).unwrap(),
+        json!({"state": "done", "voices": 2, "engine": "nemotron", "generation": 1})
     );
     assert_eq!(loud.0.opens.load(Ordering::SeqCst), 1);
 
@@ -1766,6 +1771,7 @@ fn the_diarizer_settings_choose_applies_from_the_next_command() {
     let done = diarize_until_done(control.as_ref(), &id, Track::Mic);
     assert_eq!(done["engine"], "pyannote");
     assert_eq!(done["model"], "precision-3");
+    assert_eq!(done["generation"], 2);
     assert_eq!(speech.cloud.uploads.load(Ordering::SeqCst), 1);
     assert_eq!(
         loud.0.opens.load(Ordering::SeqCst),
@@ -1789,9 +1795,10 @@ fn the_diarizer_settings_choose_applies_from_the_next_command() {
         "running"
     );
     let done = diarize_until_done(control.as_ref(), &id, Track::Mic);
+    // The third stored diarization of the microphone: the split, pyannoteAI's, this one.
     assert_eq!(
         done,
-        json!({"state": "done", "voices": 2, "engine": "nemotron"})
+        json!({"state": "done", "voices": 2, "engine": "nemotron", "generation": 3})
     );
     assert_eq!(loud.0.opens.load(Ordering::SeqCst), 2);
     assert_eq!(speech.cloud.uploads.load(Ordering::SeqCst), 1);

@@ -49,12 +49,16 @@
 //! events. Every later split of that meeting answers `done` with the same `voices`.
 //!
 //! `speakers.diarize` does the same on either track, as Nemotron: its `done` adds
-//! `"engine": "nemotron"`. On the call the passage goes to `call-2` "Speaker 2". It shares its
-//! result with `speakers.split`, as Voice does, so a split of a diarized microphone answers
-//! `done` at once. `force` on a track that is done starts it over, and that second run hears
-//! one voice: it moves the passage back to `mic` or `call-1` at a higher revision and sends
-//! `speaker.removed` for `mic-2` or `call-2`, so `voices` is 1. A third run hears two voices
-//! again, and so on.
+//! `"engine": "nemotron"` and the track's `generation`, the runs that finished on it. On the call
+//! the passage goes to `call-2` "Speaker 2". It shares its result with `speakers.split`, as Voice
+//! does, so a split of a diarized microphone answers `done` at once. `force` on a track that is
+//! done starts it over, and that second run hears one voice: it moves the passage back to `mic`
+//! or `call-1` at a higher revision and sends `speaker.removed` for `mic-2` or `call-2`, so
+//! `voices` is 1. A third run hears two voices again, and so on.
+//!
+//! `speakers.status` answers how a track stands without moving it on: `none` before any run,
+//! `running` while one waits for the next `speakers.diarize`, and the `done` of
+//! `speakers.diarize` after.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufRead, Write};
@@ -381,14 +385,7 @@ impl ScriptedVoice {
     /// answers `running` and the next one finishes it. `force` starts a track that is done over;
     /// while it runs, a forced command is answered like any other.
     fn diarize(&self, id: &str, track: Track, force: bool) -> Result<SplitResult, ControlError> {
-        let (state, length) = {
-            let meetings = self.meetings.lock().unwrap();
-            let Some(meeting) = meetings.get(id) else {
-                return Err(ControlError::not_found(format!("No meeting {id}.")));
-            };
-            let end = meeting.ended_at.unwrap_or_else(now_ms);
-            (meeting.state, end.saturating_sub(meeting.started_at))
-        };
+        let (state, length) = self.meeting_length(id)?;
         if !matches!(state, MeetingState::Done | MeetingState::Failed) {
             return Err(ControlError::busy(id, "The meeting is still recording."));
         }
@@ -407,6 +404,27 @@ impl ScriptedVoice {
                 splits.tracks.insert(key, None);
                 Ok(SplitResult::running(0, length))
             }
+        }
+    }
+
+    /// The meeting's state and its length in ms, up to now while it records.
+    fn meeting_length(&self, id: &str) -> Result<(MeetingState, u64), ControlError> {
+        let meetings = self.meetings.lock().unwrap();
+        let Some(meeting) = meetings.get(id) else {
+            return Err(ControlError::not_found(format!("No meeting {id}.")));
+        };
+        let end = meeting.ended_at.unwrap_or_else(now_ms);
+        Ok((meeting.state, end.saturating_sub(meeting.started_at)))
+    }
+
+    /// The `done` of `speakers.diarize`, as Nemotron, with the runs that finished on the track as
+    /// its generation.
+    fn diarized(splits: &Splits, key: &(String, Track), voices: u64) -> SplitResult {
+        SplitResult::Done {
+            voices,
+            engine: Some("nemotron".into()),
+            model: None,
+            generation: splits.runs.get(key).copied().filter(|runs| *runs >= 1),
         }
     }
 
@@ -970,12 +988,24 @@ impl MeetingControl for ScriptedVoice {
             return Err(error);
         }
         let result = match self.diarize(id, track, force)? {
-            SplitResult::Done { voices, .. } => SplitResult::Done {
-                voices,
-                engine: Some("nemotron".into()),
-                model: None,
-            },
+            SplitResult::Done { voices, .. } => {
+                let splits = self.splits.lock().unwrap();
+                Self::diarized(&splits, &(id.to_owned(), track), voices)
+            }
             running => running,
+        };
+        Ok(result.to_value())
+    }
+
+    /// How the track stands, without moving a run on or starting one.
+    fn speakers_status(&self, id: &str, track: Track) -> Result<Value, ControlError> {
+        let (_, length) = self.meeting_length(id)?;
+        let key = (id.to_owned(), track);
+        let splits = self.splits.lock().unwrap();
+        let result = match splits.tracks.get(&key).copied() {
+            None => SplitResult::None,
+            Some(None) => SplitResult::running(0, length),
+            Some(Some(voices)) => Self::diarized(&splits, &key, voices),
         };
         Ok(result.to_value())
     }

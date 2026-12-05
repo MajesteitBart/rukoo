@@ -194,13 +194,15 @@ fn the_replies_to_a_split_hold_split_results() {
     let (results, _) = split_replies("speakers.split");
     assert!(results.contains(&SplitResult::running(412_000, 3_605_120)));
     assert!(results.contains(&SplitResult::done(3)));
-    // `speakers.split` never names an engine, so an older Rukoo reads what it always did.
+    // `speakers.split` never names an engine or a generation, so an older Rukoo reads what it
+    // always did, and it never answers `none`.
     assert!(results.iter().all(|r| matches!(
         r,
         SplitResult::Running { .. }
             | SplitResult::Done {
                 engine: None,
                 model: None,
+                generation: None,
                 ..
             }
     )));
@@ -218,13 +220,24 @@ fn the_replies_to_a_diarize_hold_split_results() {
         voices: 4,
         engine: Some("pyannote".into()),
         model: Some("precision-3".into()),
+        generation: None,
     }));
     assert!(results.contains(&SplitResult::Done {
         voices: 2,
         engine: Some("nemotron".into()),
         model: None,
+        generation: None,
+    }));
+    // A rerun names its generation, so Rukoo sees it finished even when nothing changed.
+    assert!(results.contains(&SplitResult::Done {
+        voices: 4,
+        engine: Some("pyannote".into()),
+        model: Some("precision-3".into()),
+        generation: Some(2),
     }));
     assert!(results.contains(&SplitResult::done(1)));
+    // Only `speakers.status` answers `none`.
+    assert!(!results.contains(&SplitResult::None));
     for reason in [
         split_reasons::KEY,
         split_reasons::CONSENT,
@@ -246,6 +259,23 @@ fn the_replies_to_a_diarize_hold_split_results() {
         reasons.iter().all(|r| known.contains(&r.as_str())),
         "{reasons:?}"
     );
+}
+
+/// The replies to `speakers.status` hold split results: `running`, `done` with its generation, and
+/// `none` for a track that has neither a run nor a stored result.
+#[test]
+fn the_replies_to_a_status_hold_split_results() {
+    let (results, reasons) = split_replies("speakers.status");
+    assert!(results.contains(&SplitResult::None));
+    assert!(results.contains(&SplitResult::staged(SplitStage::Running)));
+    assert!(results.contains(&SplitResult::Done {
+        voices: 3,
+        engine: Some("pyannote".into()),
+        model: Some("precision-3".into()),
+        generation: Some(1),
+    }));
+    // It never starts a run, so it has no refusal reason of a diarizer.
+    assert!(reasons.is_empty(), "{reasons:?}");
 }
 
 #[test]
@@ -286,6 +316,7 @@ fn the_vectors_cover_diarization() {
             .any(|v| test(&v["message"]))
     };
     let diarize = |m: &Value| m["command"] == "speakers.diarize";
+    let status = |m: &Value| m["command"] == "speakers.status";
     let removed = |m: &Value| m["event"] == "speaker.removed";
     let diarization = |m: &Value| {
         m["data"].get("diarization").is_some() || m["status"].get("diarization").is_some()
@@ -297,6 +328,8 @@ fn the_vectors_cover_diarization() {
             &diarize as &dyn Fn(&Value) -> bool,
         ),
         ("invalid", "speakers.diarize", &diarize),
+        ("valid", "speakers.status", &status),
+        ("invalid", "speakers.status", &status),
         ("valid", "speaker.removed", &removed),
         ("invalid", "speaker.removed", &removed),
         ("valid", "status diarization", &diarization),
@@ -307,6 +340,14 @@ fn the_vectors_cover_diarization() {
     let welcome_diarization = |m: &Value| m["type"] == "welcome" && diarization(m);
     assert!(has("valid", &welcome_diarization));
     assert!(has("invalid", &welcome_diarization));
+    // The split results cover `generation` and `none` both ways.
+    let results = |list: &str| section(&vectors, &["splitResults", list]).to_vec();
+    let generation = |v: &Value| v["result"].get("generation").is_some();
+    assert!(results("valid").iter().any(generation));
+    assert!(results("invalid").iter().any(generation));
+    assert!(results("valid")
+        .iter()
+        .any(|v| v["result"]["state"] == "none"));
 }
 
 /// The replies with the id of a `media.open` command hold `media.open` results, as Rukoo checks

@@ -603,8 +603,7 @@ fn save_diarization(core: &Arc<Core>, save: &Value) -> Result<(), ApiError> {
     })
 }
 
-/// A checked Save of the speaker diarization form.
-#[derive(Debug)]
+/// A checked Save of the speaker diarization form. `Debug` leaves out the API key.
 struct DiarizationSave {
     provider: String,
     /// `None` keeps the stored key, for the same provider and host only.
@@ -615,6 +614,22 @@ struct DiarizationSave {
     live_speakers: Option<bool>,
     endpoint: String,
     model: String,
+}
+
+impl std::fmt::Debug for DiarizationSave {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DiarizationSave")
+            .field("provider", &self.provider)
+            .field(
+                "api_key",
+                &self.api_key.as_deref().map(voice_core::providers::redacted),
+            )
+            .field("consent", &self.consent)
+            .field("live_speakers", &self.live_speakers)
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .finish()
+    }
 }
 
 impl DiarizationSave {
@@ -1797,6 +1812,29 @@ mod tests {
             );
             assert_eq!(cfg.meetings_live_speakers, live);
         }
+    }
+
+    /// A parsed Save never prints its API key, so a log line or a failed assertion can't leak it.
+    #[test]
+    fn a_diarization_save_s_debug_hides_the_key() {
+        let save = DiarizationSave::parse(&pyannote_form(json!(false), json!(true))).unwrap();
+        let text = format!("{save:?}");
+        assert!(!text.contains(PYANNOTE_KEY), "{text}");
+        assert!(text.contains("<redacted>"), "{text}");
+        assert!(text.contains("pyannote"), "{text}");
+        let pretty = format!("{save:#?}");
+        assert!(!pretty.contains(PYANNOTE_KEY), "{pretty}");
+
+        // `null` keeps the stored key, and an empty key shows as empty.
+        let kept = DiarizationSave::parse(&json!({"target": "diarization", "provider": "nemotron",
+            "apiKey": null, "consent": null}))
+        .unwrap();
+        assert!(format!("{kept:?}").contains("api_key: None"));
+        let empty =
+            DiarizationSave::parse(&json!({"target": "diarization", "provider": "nemotron",
+            "apiKey": "  ", "consent": null}))
+            .unwrap();
+        assert!(format!("{empty:?}").contains("api_key: Some(\"\")"));
     }
 
     #[test]

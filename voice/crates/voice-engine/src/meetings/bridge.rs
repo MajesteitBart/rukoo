@@ -37,7 +37,7 @@ pub struct Control {
     frames: Mutex<HashMap<String, (u64, Arc<FrameIndex>)>>,
     /// `media.open` and `media.read`.
     pub media: Arc<MediaService>,
-    /// `speakers.split` and `speakers.diarize`.
+    /// `speakers.split`, `speakers.diarize` and `speakers.status`.
     pub split: Arc<SplitService>,
     deleting: Mutex<()>,
     /// The engine, for the commands that change Settings: set once it exists.
@@ -447,6 +447,10 @@ impl MeetingControl for Control {
 
     fn diarize_speakers(&self, id: &str, track: Track, force: bool) -> Result<Value, ControlError> {
         self.split.diarize(id, track, force)
+    }
+
+    fn speakers_status(&self, id: &str, track: Track) -> Result<Value, ControlError> {
+        self.split.status(id, track)
     }
 
     fn prefetch_frames(&self, id: &str) -> Result<Value, ControlError> {

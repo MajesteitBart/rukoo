@@ -171,8 +171,22 @@ class FakeVoice {
     // speakers.split's script, the same shape, for a Voice that splits the microphone; null: an older Voice that
     // doesn't know speakers.split, unless a test sets a handler.
     this.split = null;
-    // The runs by command, meeting and track: {polls, done}.
+    // The runs by command, meeting and track: {polls, done, answer}. Voice keeps them in memory: restart() drops them.
     this.diarizeJobs = new Map();
+    // The stored result of each command's track, by the same key, as Voice keeps it on disk across a restart:
+    // {voices, engine, model, generation}.
+    this.labels = new Map();
+    // Each track's completed labellings so far, by `${meeting}:${track}`: a done answer names the count as its
+    // generation, unless namesGeneration is false for an older Voice that names none.
+    this.generations = new Map();
+    this.namesGeneration = true;
+  }
+
+  // Voice quits and starts again: the runs it held in memory are gone, the stored results stay, and the connections
+  // drop. The discovery file stays, so Rukoo connects again at once unless the test removes it first.
+  restart() {
+    this.diarizeJobs.clear();
+    this.drop();
   }
 
   async listen(port = 0) {
@@ -492,6 +506,11 @@ const DEFAULTS = {
   'speakers.diarize'(args) {
     return scripted.call(this, 'diarize', this.diarize, args);
   },
+  // How the track's labelling stands, read only: the run Voice holds goes on (each answer counts as a poll, as time
+  // would move it), and without one the stored result, or none. Never starts a run.
+  'speakers.status'(args) {
+    return scripted.call(this, 'diarize', this.diarize, args, { status: true });
+  },
   // Splits the microphone as the script in this.split says, the same way, without force. Without a script, an older
   // Voice that doesn't know the command.
   'speakers.split'(args) {
@@ -508,15 +527,20 @@ function planOf(script) {
 }
 
 // One answer of a speakers.diarize or speakers.split run, with the fake as this. command: which of the two, whose
-// done leaves out engine and model for speakers.split.
-function scripted(command, script, args) {
+// done leaves out engine and model for speakers.split. status: speakers.status, which follows a run but never starts
+// one. Without a run in memory, as after restart(), a command without force answers with the stored result.
+function scripted(command, script, args, { status = false } = {}) {
   const plan = planOf(script);
-  if (plan.error) return { error: { message: "Voice can't label the voices.", ...plan.error } };
+  if (plan.error && !status) return { error: { message: "Voice can't label the voices.", ...plan.error } };
   const snap = this.snapshot(args.meeting);
   if (!snap) return { error: { code: 'not_found', message: 'No such meeting.' } };
   if (!['done', 'failed'].includes(snap.meeting.state)) return { error: { code: 'busy', message: 'The meeting is still recording or processing.', meeting: args.meeting } };
   const key = `${command}:${args.meeting}:${args.track}`;
   let job = this.diarizeJobs.get(key);
+  const stored = this.labels.get(key);
+  if (status && !job) return stored ? doneAnswer.call(this, command, stored) : { state: 'none' };
+  if (status && plan.error) return { error: { message: "Voice can't label the voices.", ...plan.error } };
+  if (!job && stored && args.force !== true) return doneAnswer.call(this, command, stored);
   if (!job || (args.force === true && job.done)) {
     job = { polls: 0, done: false };
     this.diarizeJobs.set(key, job);
@@ -526,16 +550,25 @@ function scripted(command, script, args) {
     if (plan.stages) return { state: 'running', at: 0, end: 0, stage: plan.stages[Math.min(job.polls - 1, plan.stages.length - 1)] };
     return { state: 'running', at: Math.floor(((job.polls - 1) / plan.steps) * DIARIZE_SPAN_MS), end: DIARIZE_SPAN_MS };
   }
-  if (!job.done) finishRun.call(this, job, plan, args.meeting, args.track);
+  if (!job.done) finishRun.call(this, job, plan, args.meeting, args.track, key);
   // The stored result: what the run found, also when a test changed the script since.
-  const { voices, engine, model } = job.answer;
-  if (command === 'split') return { state: 'done', voices };
-  return { state: 'done', voices, ...(engine ? { engine } : {}), ...(model ? { model } : {}) };
+  return doneAnswer.call(this, command, job.answer);
 }
 
-function finishRun(job, plan, meeting, track) {
+// A done answer with a stored result; the generation unless this fake plays an older Voice.
+function doneAnswer(command, { voices, engine, model, generation }) {
+  const gen = this.namesGeneration ? { generation } : {};
+  if (command === 'split') return { state: 'done', voices, ...gen };
+  return { state: 'done', voices, ...(engine ? { engine } : {}), ...(model ? { model } : {}), ...gen };
+}
+
+function finishRun(job, plan, meeting, track, key) {
+  const counted = `${meeting}:${track}`;
+  const generation = (this.generations.get(counted) || 0) + 1;
+  this.generations.set(counted, generation);
   job.done = true;
-  job.answer = { voices: plan.voices, engine: plan.engine, model: plan.model };
+  job.answer = { voices: plan.voices, engine: plan.engine, model: plan.model, generation };
+  this.labels.set(key, job.answer);
   if (plan.events) plan.events.call(this, meeting, track);
 }
 
@@ -544,7 +577,7 @@ function finishRun(job, plan, meeting, track) {
 FakeVoice.prototype.finishDiarize = function (meeting, track) {
   const job = this.diarizeJobs.get(`diarize:${meeting}:${track}`);
   if (!job || job.done) throw new Error('no speakers.diarize run to finish');
-  finishRun.call(this, job, planOf(this.diarize), meeting, track);
+  finishRun.call(this, job, planOf(this.diarize), meeting, track, `diarize:${meeting}:${track}`);
 };
 
 // ---------- synthetic media ----------

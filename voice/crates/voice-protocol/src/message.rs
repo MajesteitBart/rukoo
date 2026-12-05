@@ -66,6 +66,7 @@ pub mod commands {
     pub const MEDIA_READ: &str = "media.read";
     pub const SPEAKERS_SPLIT: &str = "speakers.split";
     pub const SPEAKERS_DIARIZE: &str = "speakers.diarize";
+    pub const SPEAKERS_STATUS: &str = "speakers.status";
     pub const SYNC_PULL: &str = "sync.pull";
     pub const SYNC_SETTINGS_GET: &str = "sync.settings.get";
     pub const SYNC_SETTINGS_SET: &str = "sync.settings.set";
@@ -772,6 +773,12 @@ pub enum CommandBody {
         track: Track,
         force: bool,
     },
+    /// How a track's diarization stands, read only: a run that goes on, the stored result, or
+    /// none. It never starts a run.
+    SpeakersStatus {
+        meeting: MeetingId,
+        track: Track,
+    },
     /// What Rukoo owns of the meeting, for Voice to keep and upload to the user's bucket.
     MeetingDataSet {
         meeting: MeetingId,
@@ -821,6 +828,7 @@ impl CommandBody {
             CommandBody::MediaRead { .. } => commands::MEDIA_READ,
             CommandBody::SpeakersSplit { .. } => commands::SPEAKERS_SPLIT,
             CommandBody::SpeakersDiarize { .. } => commands::SPEAKERS_DIARIZE,
+            CommandBody::SpeakersStatus { .. } => commands::SPEAKERS_STATUS,
             CommandBody::MeetingDataSet { .. } => commands::MEETING_DATA_SET,
             CommandBody::MediaPrefetch { .. } => commands::MEDIA_PREFETCH,
             CommandBody::MediaKeep { .. } => commands::MEDIA_KEEP,
@@ -910,7 +918,8 @@ impl CommandBody {
                 args.insert("offset".into(), (*offset).into());
                 args.insert("length".into(), (*length).into());
             }
-            CommandBody::SpeakersSplit { meeting, track } => {
+            CommandBody::SpeakersSplit { meeting, track }
+            | CommandBody::SpeakersStatus { meeting, track } => {
                 args.insert("meeting".into(), meeting.as_str().into());
                 args.insert("track".into(), track.as_str().into());
             }
@@ -1184,7 +1193,7 @@ impl SplitStage {
     }
 }
 
-/// The result of `speakers.split` and `speakers.diarize`.
+/// The result of `speakers.split`, `speakers.diarize` and `speakers.status`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SplitResult {
     /// Voice has labelled the track up to meeting time `at` of `end`, both in ms. A cloud
@@ -1197,13 +1206,17 @@ pub enum SplitResult {
     },
     /// Done: `voices` voices are left on the track, 1 or more. `engine` names the diarizer that
     /// made the stored result, `nemotron` or `pyannote`, and `model` its model when it has one.
-    /// Each is written only when it is there, so `speakers.split`, which leaves both out,
-    /// answers what it always did.
+    /// `generation` counts the track's stored diarizations, 1 for the first, so Rukoo can tell a
+    /// rerun that came out the same from the result it had. Each is written only when it is
+    /// there, so `speakers.split`, which leaves all three out, answers what it always did.
     Done {
         voices: u64,
         engine: Option<String>,
         model: Option<String>,
+        generation: Option<u64>,
     },
+    /// `speakers.status` only: no run of the track goes on and none was stored.
+    None,
 }
 
 impl SplitResult {
@@ -1213,6 +1226,7 @@ impl SplitResult {
             voices,
             engine: None,
             model: None,
+            generation: None,
         }
     }
 
@@ -1247,6 +1261,7 @@ impl SplitResult {
                 voices,
                 engine,
                 model,
+                generation,
             } => {
                 let mut value = json!({ "state": "done", "voices": voices });
                 if let Some(engine) = engine {
@@ -1255,8 +1270,12 @@ impl SplitResult {
                 if let Some(model) = model {
                     value["model"] = model.as_str().into();
                 }
+                if let Some(generation) = generation {
+                    value["generation"] = (*generation).into();
+                }
                 value
             }
+            SplitResult::None => json!({ "state": "none" }),
         }
     }
 }
@@ -1513,6 +1532,7 @@ mod tests {
             voices: 4,
             engine: Some("pyannote".into()),
             model: Some("precision-3".into()),
+            generation: None,
         };
         assert_eq!(
             pyannote.to_value(),
@@ -1522,10 +1542,41 @@ mod tests {
             voices: 1,
             engine: Some("nemotron".into()),
             model: None,
+            generation: None,
         };
         assert_eq!(
             nemotron.to_value(),
             json!({ "state": "done", "voices": 1, "engine": "nemotron" })
+        );
+    }
+
+    #[test]
+    fn a_done_names_its_generation_only_when_it_has_one_and_none_is_bare() {
+        let rerun = SplitResult::Done {
+            voices: 2,
+            engine: Some("pyannote".into()),
+            model: Some("precision-3".into()),
+            generation: Some(2),
+        };
+        assert_eq!(
+            rerun.to_value(),
+            json!({ "state": "done", "voices": 2, "engine": "pyannote", "model": "precision-3", "generation": 2 })
+        );
+        assert!(SplitResult::done(2).to_value().get("generation").is_none());
+        assert_eq!(SplitResult::None.to_value(), json!({ "state": "none" }));
+    }
+
+    #[test]
+    fn a_status_names_a_meeting_and_a_track() {
+        let meeting = MeetingId::parse("m-20261030-171203-4f2a").unwrap();
+        let body = CommandBody::SpeakersStatus {
+            meeting,
+            track: Track::Call,
+        };
+        assert_eq!(body.name(), "speakers.status");
+        assert_eq!(
+            body.args(),
+            json!({ "meeting": "m-20261030-171203-4f2a", "track": "call" })
         );
     }
 

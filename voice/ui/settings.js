@@ -283,7 +283,8 @@ function row({ title, desc, descHtml, value, valueClass = '', action, toggle, le
 
 const groupTitle = (title, id = '') => `<div class="settings-group-title" ${id ? `id="group-${id}"` : ''}>${esc(title || '')}</div>`;
 const card = (body, cls = '') => `<div class="card ${cls}">${body}</div>`;
-const paragraph = (text) => `<p class="settings-text">${esc(text)}</p>`;
+// `cls` adds a class, such as `intro` for privacy copy that reads at the decision size (settings.css).
+const paragraph = (text, cls = '') => `<p class="settings-text${cls ? ` ${cls}` : ''}">${esc(text)}</p>`;
 const section = (id, html) => ({ id, html });
 
 // ---------- derived values ----------
@@ -465,12 +466,31 @@ function savedDiarization(name) {
 }
 
 // Whether the meeting transcription labels speakers itself: Mistral's realtime models do, in the stream they
-// transcribe. It follows the Meeting transcription form while it is edited, before Save, and the saved settings
-// elsewhere.
-const builtInDiarization = () => streams(formValue('meetings', 'provider'), String(formValue('meetings', 'model')).trim());
-// The same for the saved settings, which state.speakers describes.
+// transcribe. formBuiltIn follows the Meeting transcription form as it is typed, for the line under its Model field
+// only. Everything in the speaker diarization section follows the saved settings, which state.speakers describes:
+// the live switch saves at once onto the saved engine, so a model typed and not saved must never change what the
+// switch, the audio route, the status or the agreement say (transcriptionPending says so instead).
+const formBuiltIn = () => streams(formValue('meetings', 'provider'), String(formValue('meetings', 'model')).trim());
 const savedBuiltIn = () =>
   typeof state.speakers?.builtIn === 'boolean' ? state.speakers.builtIn : streams(state.config.meetings.provider, state.config.meetings.model);
+
+// Whether meeting transcription with this provider and endpoint stays on this computer: Orukeet, or a server at
+// localhost.
+const transcriptionLocal = (provider, endpoint) => !consentNeeded(provider, provider === 'orukeet' ? '' : String(endpoint || '').trim());
+
+// Whether the Meeting transcription form holds a change Save hasn't applied that the speaker diarization section
+// depends on: another provider (the audio route names it), whether transcription stays on this computer, or whether
+// the model labels speakers itself. The section keeps showing the saved settings, with a note to save the form.
+function transcriptionPending() {
+  if (!drafts.meetings) return false;
+  const m = state.config.meetings;
+  const provider = formValue('meetings', 'provider');
+  return (
+    provider !== m.provider ||
+    transcriptionLocal(provider, formValue('meetings', 'endpoint')) !== transcriptionLocal(m.provider, m.endpoint) ||
+    formBuiltIn() !== streams(m.provider, m.model)
+  );
+}
 
 function diarizationConsentNeeded(provider, endpoint) {
   if (provider !== 'pyannote') return false;
@@ -546,18 +566,19 @@ function diarizationDirty() {
   return change !== null && change !== savedDiarizationConsent(endpoint, mode);
 }
 
-// Where each operation sends the audio, as the forms stand: transcription by the meeting provider; speaker labels by
-// the transcription itself (built in), or by the diarization provider during meetings or when the user starts it.
-// Shown at the provider choice whenever any audio leaves this computer, so a local promise for one operation is never
-// read as covering the other.
+// Where each operation sends the audio: transcription by the saved meeting provider; speaker labels by the saved
+// transcription itself (built in), or by the diarization provider during meetings or when the user starts it, as this
+// card's form and its Save would leave it. An unsaved Meeting transcription form changes nothing here until its own
+// Save (transcriptionPending). Shown at the provider choice whenever any audio leaves this computer, so a local promise
+// for one operation is never read as covering the other.
 function audioRoute() {
-  const provider = formValue('meetings', 'provider');
-  const localText = !consentNeeded(provider, provider === 'orukeet' ? '' : String(formValue('meetings', 'endpoint')).trim());
+  const m = state.config.meetings;
+  const localText = transcriptionLocal(m.provider, m.endpoint);
   const localLabels = formValue('diarization', 'provider') !== 'pyannote' || !diarizationConsentNeeded('pyannote', pyannoteEndpoint());
   if (localText && localLabels) return '';
-  const builtIn = builtInDiarization();
+  const builtIn = savedBuiltIn();
   const live = formLive();
-  const name = providerLabel(provider, 'meetings');
+  const name = providerLabel(m.provider, 'meetings');
   const text = localText
     ? t('settings.diarization.route.textLocal')
     : builtIn && live
@@ -569,44 +590,47 @@ function audioRoute() {
   return `<p class="route">${icons.info}<span>${esc(text)} ${esc(labels)}</span></p>`;
 }
 
-// Settings > Meeting transcription and Settings > Speaker labels: whether the transcription labels speakers itself,
-// then the provider that labels them otherwise, or after a meeting. Two sections, so a status change redraws its own
-// card and never the form someone types in.
+// Settings > Meeting transcription and Settings > Speaker labels: whether the saved transcription labels speakers
+// itself, then the provider that labels them otherwise, or after a meeting. Two sections, so a status change redraws
+// its own card and never the form someone types in.
 function diarizationSections() {
-  const builtIn = builtInDiarization();
-  // The form above was changed and not saved: the state describes the saved settings, so the status waits.
-  const unsaved = builtIn !== savedBuiltIn();
-  const callout = builtIn ? builtInCard(unsaved) : card(noBuiltInRow(unsaved), 'decision');
+  const builtIn = savedBuiltIn();
+  const pending = transcriptionPending();
+  const callout = builtIn ? builtInCard(pending) : card(noBuiltInRow(pending), 'decision');
   const provider = builtIn
-    ? groupTitle(t('settings.diarization.post')) + paragraph(t('settings.diarization.postIntro')) + card(diarizationCard({ live: false, unsaved }), 'diarization-card decision')
-    : groupTitle('') + card(diarizationCard({ live: true, unsaved }), 'diarization-card decision');
+    ? groupTitle(t('settings.diarization.post')) + paragraph(t('settings.diarization.postIntro')) + card(diarizationCard({ live: false }), 'diarization-card decision')
+    : groupTitle('') + card(diarizationCard({ live: true }), 'diarization-card decision');
   return [section('diarization', groupTitle(t('settings.diarization.title')) + callout), section('diarization-provider', provider)];
 }
 
+// The note under a callout: the speaker settings follow the saved transcription until the form above is saved.
+const notes = (...texts) => texts.filter(Boolean).map((text) => `<div class="desc note">${icons.info}<span>${esc(text)}</span></div>`).join('');
+
 // Mistral's realtime model labels the call itself; its switch is the live switch, and its status says whether new
 // meetings get labels: the meeting key and the stream agreement come from Meeting transcription. A switch staged with
-// an unsaved diarization provider waits for that form's Save (toggleLive).
-function builtInCard(unsaved) {
+// an unsaved diarization provider waits for that form's Save (toggleLive). `pending`: the Meeting transcription form
+// above has a change Save hasn't applied (transcriptionPending).
+function builtInCard(pending) {
   const s = state.speakers || {};
   const on = formLive();
   const staged = liveUnsaved();
   const pill = staged
     ? status('off', t('settings.diarization.notSaved'))
-    : unsaved
-      ? ''
-      : !on
-        ? status('off', t('common.off'))
-        : s.ready
-          ? status('ok', t('common.on'))
-          : status('bad', t('settings.meetings.speakersUnavailable'));
-  const why = staged ? t('settings.diarization.notSavedBuiltIn') : unsaved ? t('settings.diarization.unsaved') : on && !s.ready ? speakersReason() : '';
-  const stopped = !unsaved && !staged && (s.live || []).some((entry) => entry.state === 'failed');
+    : !on
+      ? status('off', t('common.off'))
+      : s.ready
+        ? status('ok', t('common.on'))
+        : status('bad', t('settings.meetings.speakersUnavailable'));
+  const stopped = !staged && (s.live || []).some((entry) => entry.state === 'failed');
   return card(
     row({
       lead: `<span class="lead ok top">${icons.check}</span>`,
       title: t('settings.diarization.builtIn'),
       desc: t('settings.diarization.builtInHelp'),
-      below: why ? `<div class="desc note">${icons.info}<span>${esc(why)}</span></div>` : '',
+      below: notes(
+        pending && t('settings.diarization.unsaved'),
+        staged ? t('settings.diarization.notSavedBuiltIn') : on && !s.ready ? speakersReason() : ''
+      ),
       side: pill,
       cls: 'diarization-callout'
     }) +
@@ -616,40 +640,42 @@ function builtInCard(unsaved) {
   );
 }
 
-function noBuiltInRow(unsaved) {
+function noBuiltInRow(pending) {
   return row({
     lead: `<span class="lead top">${icons.info}</span>`,
     title: t('settings.diarization.none'),
-    desc: t('settings.diarization.noneHelp'),
-    below: unsaved ? `<div class="desc note">${icons.info}<span>${esc(t('settings.diarization.unsaved'))}</span></div>` : '',
+    desc: t(pending ? 'settings.diarization.noneHelpSaved' : 'settings.diarization.noneHelp'),
+    below: notes(pending && t('settings.diarization.unsaved')),
     cls: 'diarization-callout'
   });
 }
 
-// The diarization provider's card. With `live`, the transcription has no diarization of its own, so this provider
-// also labels new meetings while they record when the switch is on; otherwise it only diarizes finished meetings,
-// which the user starts in Rukoo Mail.
-function diarizationCard({ live, unsaved }) {
+// The diarization provider's card. With `live`, the saved transcription has no diarization of its own, so this
+// provider also labels new meetings while they record when the switch is on; otherwise it only diarizes finished
+// meetings, which the user starts in Rukoo Mail. The route right above the switch already says where the audio goes,
+// so the switch's help then says only what it does and when; without a route, it names the provider and where.
+function diarizationCard({ live }) {
   const provider = formValue('diarization', 'provider');
   const saved = savedDiarization('provider');
   const cloud = provider === 'pyannote';
   const on = formLive();
+  const route = audioRoute();
   const options = diarizationIds()
     .map((id) => `<option value="${esc(id)}" ${id === provider ? 'selected' : ''}>${esc(DIARIZATION_LABELS[id] ? t(DIARIZATION_LABELS[id]) : id)}</option>`)
     .join('');
   const select = `<div class="form" data-form="diarization-provider"><label>${esc(t('settings.diarization.provider'))}<select data-field="diarization.provider">${options}</select>
-    <span class="field-help">${esc(t(cloud ? 'settings.diarization.pyannoteHelp' : 'settings.diarization.nemotronHelp'))}</span></label>${audioRoute()}</div>`;
+    <span class="field-help">${esc(t(cloud ? 'settings.diarization.pyannoteHelp' : 'settings.diarization.nemotronHelp'))}</span></label>${route}</div>`;
   const liveRow = live
     ? row({
         title: t('settings.diarization.live'),
-        desc: t(cloud ? 'settings.diarization.liveHelpPyannote' : 'settings.diarization.liveHelpNemotron'),
+        desc: route ? t('settings.diarization.liveHelpRoute') : t(cloud ? 'settings.diarization.liveHelpPyannote' : 'settings.diarization.liveHelpNemotron'),
         toggle: on,
         action: 'toggle:meetings.liveSpeakers'
       })
     : '';
   const pending = provider !== saved;
   const body = cloud ? pyannoteSettings() : nemotronSettings(pending);
-  return select + liveRow + diarizationStatus({ live: live && !unsaved, pending: pending || liveUnsaved(), provider, providerPending: pending, card: live }) + body;
+  return select + liveRow + diarizationStatus({ live, pending: pending || liveUnsaved(), provider, providerPending: pending, card: live }) + body;
 }
 
 // The status of the chosen provider. A provider or switch chosen and not saved has none yet: the row says what Save
@@ -1008,7 +1034,7 @@ function segmented(key, options, value, label, { disabled = false } = {}) {
 function transcriptionPage() {
   const provider = formValue('transcription', 'provider');
   const sections = [
-    section('intro', paragraph(t('settings.transcription.intro'))),
+    section('intro', paragraph(t('settings.transcription.intro'), 'intro')),
     section('form', groupTitle(t('settings.transcription.speechToText')) + card(providerForm('transcription')))
   ];
   if (provider === 'orukeet') sections.push(section('orukeet', groupTitle(t('settings.orukeet.title')) + orukeetCard()));
@@ -1084,10 +1110,10 @@ function providerForm(target) {
 }
 
 // Whether the model typed above labels speakers itself, right under the model field, so the answer stays beside what
-// changes it. It follows the field as it is typed (the input handler redraws), and the provider's settings stay in the
-// Speaker diarization section below.
+// changes it. It follows the field as it is typed (the input handler redraws), before Save. The Speaker diarization
+// section below keeps to the saved settings until then (transcriptionPending).
 function builtInLine() {
-  const builtIn = builtInDiarization();
+  const builtIn = formBuiltIn();
   return `<p class="builtin-line" data-built-in="${builtIn}" role="status">${builtIn ? icons.check : icons.info}<span>${esc(
     t(builtIn ? 'settings.diarization.builtIn' : 'settings.diarization.none')
   )}</span></p>`;
@@ -1328,7 +1354,7 @@ function meetingTranscriptionPage() {
   return {
     title: t('settings.meetingTranscription.title'),
     sections: [
-      section('intro', paragraph(t('settings.meetingTranscription.intro'))),
+      section('intro', paragraph(t('settings.meetingTranscription.intro'), 'intro')),
       section('form', groupTitle('') + card(providerForm('meetings'))),
       ...(feature('speakers') ? diarizationSections() : [])
     ]
@@ -2021,7 +2047,8 @@ function diarizationProviderChanged(provider) {
 // The live switch, from either card. With an unsaved provider in the diarization form, or another pyannoteAI server
 // (where the audio would go changed), or a switch staged already, it waits in the draft for that form's Save
 // (stagedLive). Otherwise it saves at once, as other switches do; turning it on with a saved pyannoteAI that has an
-// agreement for uploads only then shows the agreement it needs.
+// agreement for uploads only then shows the agreement it needs. An unsaved Meeting transcription form stages nothing:
+// the switch, its help and the route describe the saved transcription's engine, which is the one it turns on.
 function toggleLive() {
   const otherServer = formValue('diarization', 'provider') === 'pyannote' && hostOf(pyannoteEndpoint()) !== hostOf(savedDiarization('endpoint'));
   if (diarizationProviderPending() || otherServer || stagedLive() !== null) {

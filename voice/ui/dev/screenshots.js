@@ -341,6 +341,40 @@ async function main() {
         await page.waitForSelector('[data-form="meetings"] .builtin-line');
         await page.waitForTimeout(300);
         await shot(path.join(dir, 'meeting-transcription-batch-viewport.png'));
+        // An unsaved Meeting transcription form: Orukeet chosen and not saved, then another speaker model saved with the
+        // speaker form's own Save. The route keeps naming the saved Mistral, and the note says what applies the change.
+        await page.selectOption('[data-field="meetings.provider"]', 'orukeet');
+        await page.selectOption('[data-field="diarization.model"]', 'precision-2');
+        await page.click('[data-a="save:diarization"]');
+        await page.waitForSelector(`${diarization} .form-status.ok`);
+        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
+        await shot(path.join(dir, 'diarization-transcription-draft.png'));
+        // A Mistral Realtime model typed and not saved, with pyannoteAI's live labels off: Built-in under the Model field,
+        // while the switch below still describes the saved pyannoteAI it would turn on.
+        await size(760, 680);
+        await page.goto(`${base}settings.html?mock=1&page=meetingTranscription&meetingModel=batch&diarization=pyannote&theme=${theme}&lang=${lang}`);
+        await page.waitForSelector(`${diarization} [data-a="toggle:meetings.liveSpeakers"]`);
+        await page.click(`${diarization} [data-a="toggle:meetings.liveSpeakers"]`);
+        await page.waitForFunction(() => window.__settingsMockState().config.meetings.liveSpeakers === false);
+        await page.fill('[data-field="meetings.model"]', 'voxtral-mini-transcribe-realtime-latest');
+        await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="true"]');
+        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
+        await shot(path.join(dir, 'diarization-realtime-draft.png'));
+        // The two confirmations in a narrow window: 16px consequence copy and 44px buttons.
+        await size(480, 680);
+        await page.goto(`${base}settings.html?mock=1&page=speakers&meetingModel=batch&diarization=pyannote&theme=${theme}&lang=${lang}`);
+        await page.waitForSelector('[data-a="remove-key:diarization"]');
+        await page.click('[data-a="remove-key:diarization"]');
+        await page.waitForSelector('.dialog');
+        await page.waitForTimeout(300);
+        await shot(path.join(dir, 'diarization-remove-key-narrow.png'));
+        await page.keyboard.press('Escape');
+        await page.selectOption('[data-field="diarization.provider"]', 'nemotron');
+        await page.click('[data-a="back"]');
+        await page.waitForSelector('.dialog');
+        await page.waitForTimeout(300);
+        await shot(path.join(dir, 'diarization-leave-narrow.png'));
+        await page.keyboard.press('Escape');
       }
       // Bucket sync's dialogs and Test connection, in both themes and languages: the recovery code (zeros in the
       // mock), copied; a refused key; a failed test with its Error details; a test that found another key.

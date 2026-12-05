@@ -1272,9 +1272,13 @@
     "message": "This transcription model doesn't tell voices apart. The provider below labels the speakers, during the meeting or afterwards when you start it.",
     "description": "Settings > Meeting transcription: text under No built-in speaker diarization. voice/ui/settings.js (noBuiltInRow)."
   },
+  "settings.diarization.noneHelpSaved": {
+    "message": "The saved transcription model doesn't tell voices apart. The provider below labels the speakers, during the meeting or afterwards when you start it.",
+    "description": "Settings > Meeting transcription: text under No built-in speaker diarization while the transcription form above has an unsaved change, such as a realtime model typed and not saved; it names the saved model so it isn't read as the one in the form. voice/ui/settings.js (noBuiltInRow)."
+  },
   "settings.diarization.unsaved": {
-    "message": "Save the meeting transcription above to apply this.",
-    "description": "Settings > Meeting transcription: note in the diarization callout while the transcription form above has an unsaved model that changes whether speakers come built in. voice/ui/settings.js (builtInCard, noBuiltInRow)."
+    "message": "Speaker labels follow the saved transcription. Save the meeting transcription above to apply its changes.",
+    "description": "Settings > Meeting transcription: note in the diarization callout while the transcription form above has an unsaved provider, server or model that would change whether speakers come built in or where the audio goes. The callout, audio route, live switch and status below keep describing the saved transcription until that form is saved. voice/ui/settings.js (builtInCard, noBuiltInRow)."
   },
   "settings.diarization.live": {
     "message": "Identify speakers during meetings",
@@ -1286,11 +1290,15 @@
   },
   "settings.diarization.liveHelpNemotron": {
     "message": "Nemotron labels the voices on this computer while a meeting records. Applies to meetings you start from now on.",
-    "description": "Settings > Meeting transcription: description of Identify speakers during meetings with Nemotron chosen. voice/ui/settings.js (diarizationCard)."
+    "description": "Settings > Meeting transcription: description of Identify speakers during meetings with Nemotron chosen, when no audio route line shows above it because no audio leaves the computer. voice/ui/settings.js (diarizationCard)."
   },
   "settings.diarization.liveHelpPyannote": {
     "message": "Streams the call audio to pyannoteAI while a meeting records. Applies to meetings you start from now on.",
-    "description": "Settings > Meeting transcription: description of Identify speakers during meetings with pyannoteAI chosen. voice/ui/settings.js (diarizationCard)."
+    "description": "Settings > Meeting transcription: description of Identify speakers during meetings with pyannoteAI chosen, when no audio route line shows above it (a pyannoteAI server at localhost with local transcription). voice/ui/settings.js (diarizationCard)."
+  },
+  "settings.diarization.liveHelpRoute": {
+    "message": "Labels the voices while a meeting records. Applies to meetings you start from now on.",
+    "description": "Settings > Meeting transcription and Speaker labels: description of Identify speakers during meetings when the audio route line right above it already says where speaker labels send the audio, so it says only what the switch does and when. voice/ui/settings.js (diarizationCard)."
   },
   "settings.diarization.provider": {
     "message": "Diarization provider",
@@ -1513,12 +1521,12 @@
     "description": "Settings > Meeting transcription: first paragraph of the pyannoteAI disclosure while pyannoteAI only diarizes finished meetings. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.sentValue": {
-    "message": "The call and microphone audio of the meetings you diarize",
-    "description": "Settings > Meeting transcription: what goes to pyannoteAI when it only diarizes finished meetings. voice/ui/settings.js (pyannoteConsentBlock)."
+    "message": "The call or microphone track of the finished meeting you choose to diarize",
+    "description": "Settings > Meeting transcription: what goes to pyannoteAI when it only diarizes finished meetings. Rukoo Mail uploads one track per action, the call or the microphone, whichever the user starts. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.sentValueStream": {
-    "message": "The call audio as a stream while a meeting records, and the call and microphone audio of the meetings you diarize",
-    "description": "Settings > Meeting transcription: what goes to pyannoteAI while live labels are on. voice/ui/settings.js (pyannoteConsentBlock)."
+    "message": "Call audio streams while a meeting records. Manual speaker labeling uploads the call or microphone track you choose.",
+    "description": "Settings > Meeting transcription: what goes to pyannoteAI while live labels are on. Two sentences: the live stream of the call audio, and the one track (call or microphone) a manual action in Rukoo Mail uploads. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.notSentValue": {
     "message": "Transcripts, your notes and agent chats in Rukoo",

@@ -404,6 +404,8 @@ test('Rukoo talks to the real Voice bridge server', { skip: ENABLED ? false : 's
     assert.deepEqual(store.status().diarization, { provider: 'pyannote', model: 'precision-3', ready: true });
     assert.deepEqual((await b.command('status.get', {})).diarization, { provider: 'pyannote', model: 'precision-3', ready: true });
 
+    assert.deepEqual(await b.command('speakers.status', { meeting: A, track: 'call' }), { state: 'none' });
+
     await voice.send({ op: 'diarize', reason: 'consent' });
     const refused = await refusal(b.command('speakers.diarize', { meeting: A, track: 'call' }));
     assert.deepEqual([refused.code, refused.reason], ['not_available', 'consent']);
@@ -413,6 +415,8 @@ test('Rukoo talks to the real Voice bridge server', { skip: ENABLED ? false : 's
     const done = await b.command('speakers.diarize', { meeting: A, track: 'call' });
     assert.equal(done.state, 'done');
     assert.equal(done.voices, 2);
+    assert.equal(done.generation, 1);
+    assert.deepEqual(await b.command('speakers.status', { meeting: A, track: 'call' }), done);
     await until(() => store.meeting(A).speakers.some((s) => s.id === 'call-2'), 'call-2 from speakers.diarize');
     assert.ok(store.meeting(A).passages.some((p) => p.track === 'call' && p.speaker === 'call-2'));
 
@@ -422,6 +426,8 @@ test('Rukoo talks to the real Voice bridge server', { skip: ENABLED ? false : 's
     const doneAgain = await b.command('speakers.diarize', { meeting: A, track: 'call' });
     assert.equal(doneAgain.state, 'done');
     assert.equal(doneAgain.voices, 1);
+    assert.equal(doneAgain.generation, 2);
+    assert.deepEqual(await b.command('speakers.status', { meeting: A, track: 'call' }), doneAgain);
     await until(() => !store.meeting(A).speakers.some((s) => s.id === 'call-2'), 'call-2 removed');
     const snap = await b.command('meeting.get', { meeting: A });
     assert.equal(snap.speakers.some((s) => s.id === 'call-2'), false);

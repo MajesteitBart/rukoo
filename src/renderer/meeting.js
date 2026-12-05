@@ -2114,14 +2114,18 @@ const PROGRESS = {
 const STAGES = ['uploading', 'queued', 'running'];
 
 // A labelling's or split's progress (kind: diarize or split): a cloud service's stage without a percentage, which it
-// can't measure, or Nemotron's measured percentage. An older Voice with a cloud service reports the end of the track
-// as soon as its job waits in the queue, which would read as 99%: that shows as the service working too.
+// can't measure, or Nemotron's measured percentage. An older Voice with a cloud service names no stage, and its at and
+// end measure nothing: at 0 of a known end while it uploads the track (which would read as 0%), the end of the track
+// as soon as its job waits in the queue (99%). A cloud service never shows a percentage: at 0 reads as uploading, the
+// rest as the service working. At 0 of no end is Rukoo's own wait for Voice's first answer, as for Nemotron.
 function progressText(kind, job) {
   const words = PROGRESS[kind];
   const cloud = isCloudDiarizer();
   let stage = STAGES.includes(job.stage) ? job.stage : null;
-  if (!stage && cloud && job.end > 0 && job.at >= job.end) stage = 'running';
+  if (!stage && cloud && job.end > 0) stage = job.at > 0 ? 'running' : 'uploading';
+  else if (!stage && cloud && job.at > 0) stage = 'running';
   if (stage) return words[stage](cloud ? diarizerBrand() : null);
+  if (cloud) return words.starting();
   return job.end > 0 ? words.percent(Math.min(99, Math.floor((job.at / job.end) * 100))) : words.starting();
 }
 

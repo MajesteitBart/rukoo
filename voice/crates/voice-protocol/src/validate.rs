@@ -497,6 +497,11 @@ fn command(f: &Fields) -> Checked<Command> {
                 .transpose()?
                 .unwrap_or(false),
         },
+        // Either track; read only, so it takes nothing else.
+        commands::SPEAKERS_STATUS => CommandBody::SpeakersStatus {
+            meeting: a.meeting("meeting")?,
+            track: a.named("track", Track::parse)?,
+        },
         commands::MEETING_DATA_SET => CommandBody::MeetingDataSet {
             meeting: a.meeting("meeting")?,
             data: a.object("data")?.clone(),
@@ -615,11 +620,13 @@ fn reply_error(error: &Object) -> Option<ReplyError> {
     })
 }
 
-/// Checks the result of a `speakers.split` or `speakers.diarize` reply: `running` with `at` and
-/// `end`, and `stage`, which may be left out and is `uploading`, `queued` or `running` when
-/// present, or `done` with `voices` of 1 or more, and `engine` and `model`, which may be left out
-/// and are text when present. A reply doesn't say which command it answers, so the side that sent
-/// the command checks its result with this.
+/// Checks the result of a `speakers.split`, `speakers.diarize` or `speakers.status` reply:
+/// `running` with `at` and `end`, and `stage`, which may be left out and is `uploading`, `queued`
+/// or `running` when present, `done` with `voices` of 1 or more, `engine` and `model`, which may
+/// be left out and are text when present, and `generation`, which may be left out and is an
+/// integer of 1 or more when present, or `none`, which only `speakers.status` answers. A reply
+/// doesn't say which command it answers, so the side that sent the command checks its result
+/// with this.
 pub fn validate_split_result(result: &Object) -> Result<SplitResult, Invalid> {
     let f = Fields(result);
     match f.string("state")? {
@@ -640,7 +647,9 @@ pub fn validate_split_result(result: &Object) -> Result<SplitResult, Invalid> {
             voices: f.positive("voices")?,
             engine: f.optional_string("engine")?,
             model: f.optional_string("model")?,
+            generation: f.optional_positive("generation")?,
         }),
+        "none" => Ok(SplitResult::None),
         _ => invalid("state"),
     }
 }
@@ -719,6 +728,14 @@ impl<'a> Fields<'a> {
         match self.u32(key)? {
             0 => invalid(key),
             version => Ok(version),
+        }
+    }
+
+    /// An integer of 1 or more, or left out; `null` counts as left out.
+    fn optional_positive(&self, key: &str) -> Checked<Option<u64>> {
+        match self.optional_uint(key)? {
+            Some(0) => invalid(key),
+            value => Ok(value),
         }
     }
 
@@ -1310,6 +1327,7 @@ mod tests {
                 voices: 2,
                 engine: Some("pyannote".into()),
                 model: Some("precision-3".into()),
+                generation: None,
             })
         );
         assert_eq!(
@@ -1318,6 +1336,7 @@ mod tests {
                 voices: 2,
                 engine: Some("nemotron".into()),
                 model: None,
+                generation: None,
             })
         );
         let reason = |value: Value| check(value).unwrap_err().reason;
@@ -1356,7 +1375,15 @@ mod tests {
                 voices: 3,
                 engine: Some("pyannote".into()),
                 model: Some("community-1".into()),
+                generation: None,
             },
+            SplitResult::Done {
+                voices: 3,
+                engine: Some("pyannote".into()),
+                model: Some("community-1".into()),
+                generation: Some(7),
+            },
+            SplitResult::None,
         ] {
             assert_eq!(
                 check(result.to_value()),
@@ -1364,6 +1391,95 @@ mod tests {
                 "{result:?} round trips"
             );
         }
+    }
+
+    #[test]
+    fn a_done_s_generation_is_1_or_more_and_none_is_a_state() {
+        let check = |value: Value| validate_split_result(value.as_object().unwrap());
+        let done = |generation| SplitResult::Done {
+            voices: 2,
+            engine: Some("pyannote".into()),
+            model: Some("precision-3".into()),
+            generation,
+        };
+        let with = |generation: Value| json!({ "state": "done", "voices": 2, "engine": "pyannote", "model": "precision-3", "generation": generation });
+        assert_eq!(check(with(json!(1))), Ok(done(Some(1))));
+        assert_eq!(check(with(json!(u64::MAX))), Ok(done(Some(u64::MAX))));
+        // Null counts as left out.
+        assert_eq!(check(with(Value::Null)), Ok(done(None)));
+        assert_eq!(
+            check(
+                json!({ "state": "done", "voices": 2, "engine": "pyannote", "model": "precision-3" })
+            ),
+            Ok(done(None))
+        );
+        for generation in [
+            json!(0),
+            json!(-1),
+            json!(1.5),
+            json!(1.0),
+            json!("1"),
+            json!(true),
+            json!([1]),
+        ] {
+            assert_eq!(
+                check(with(generation.clone())).unwrap_err().reason,
+                "generation",
+                "{generation}"
+            );
+        }
+        // The voices come first.
+        assert_eq!(
+            check(json!({ "state": "done", "voices": 0, "generation": 0 }))
+                .unwrap_err()
+                .reason,
+            "voices"
+        );
+        assert_eq!(check(json!({ "state": "none" })), Ok(SplitResult::None));
+        assert_eq!(
+            check(json!({ "state": "None" })).unwrap_err().reason,
+            "state"
+        );
+    }
+
+    #[test]
+    fn a_status_names_a_meeting_and_either_track() {
+        let meeting = "m-20261030-171203-4f2a";
+        let status = |args: Value| command_body("speakers.status", args);
+        for (text, track) in [("mic", Track::Mic), ("call", Track::Call)] {
+            let body = status(json!({ "meeting": meeting, "track": text })).unwrap();
+            assert_eq!(
+                body,
+                CommandBody::SpeakersStatus {
+                    meeting: MeetingId::parse(meeting).unwrap(),
+                    track,
+                }
+            );
+            assert_eq!(body.name(), "speakers.status");
+            assert_eq!(body.args(), json!({ "meeting": meeting, "track": text }));
+        }
+        // It takes no `force`: it never starts a run, so one is ignored like any unknown field.
+        assert_eq!(
+            status(json!({ "meeting": meeting, "track": "call", "force": true }))
+                .unwrap()
+                .args(),
+            json!({ "meeting": meeting, "track": "call" })
+        );
+        let reason = |args: Value| status(args).unwrap_err();
+        assert_eq!(
+            reason(json!({ "meeting": meeting, "track": "room" })),
+            "track"
+        );
+        assert_eq!(
+            reason(json!({ "meeting": meeting, "track": null })),
+            "track"
+        );
+        assert_eq!(reason(json!({ "meeting": meeting })), "track");
+        assert_eq!(reason(json!({ "track": "call" })), "meeting");
+        assert_eq!(
+            reason(json!({ "meeting": "m-1", "track": "room" })),
+            "meeting"
+        );
     }
 
     #[test]

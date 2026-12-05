@@ -170,19 +170,21 @@ impl Http {
     ) -> Result<Reply, ProviderError> {
         let mut response = result.map_err(|error| self.transport_error(error, url))?;
         let status = response.status();
+        // Refused before its body is read: a redirect whose body stalls or breaks off would
+        // otherwise end as a timeout or a network error, which a caller may try again. The answer
+        // and its Location are left out: they can quote a signed address.
+        if status.is_redirection() && !self.redirects {
+            return Err(ProviderError::provider(format!(
+                "{} answered with a redirect (HTTP {}). Voice doesn't follow redirects, so it sent nothing to the other address.",
+                self.label,
+                status.as_u16()
+            )));
+        }
         let body = response
             .body_mut()
             .read_to_vec()
             .map_err(|error| self.transport_error(error, url))?;
         if !status.is_success() {
-            // The answer and its Location are left out: they can quote a signed address.
-            if status.is_redirection() && !self.redirects {
-                return Err(ProviderError::provider(format!(
-                    "{} answered with a redirect (HTTP {}). Voice doesn't follow redirects, so it sent nothing to the other address.",
-                    self.label,
-                    status.as_u16()
-                )));
-            }
             let text = scrub_secrets(&String::from_utf8_lossy(&body), &self.secrets);
             if let Some(error) = self
                 .status_errors
@@ -280,7 +282,9 @@ pub(crate) fn seconds_text(timeout: Duration) -> String {
 mod tests {
     use std::io::{BufRead, BufReader, Write};
     use std::net::TcpListener;
+    use std::sync::mpsc;
     use std::thread;
+    use std::time::Instant;
 
     use super::*;
     use crate::speakers::tests::TempDir;
@@ -472,6 +476,59 @@ mod tests {
             .unwrap();
         server.join().unwrap();
         assert!(follower.join().unwrap().starts_with("GET /elsewhere"));
+    }
+
+    /// A redirect is refused as soon as its status arrives. A body that never comes, or breaks
+    /// off, never turns it into a timeout or a network error that a poll would try again.
+    #[test]
+    fn a_refused_redirect_never_waits_for_its_body() {
+        let head =
+            "HTTP/1.1 302 Found\r\nLocation: http://127.0.0.1:1/x\r\nContent-Length: 10000\r\n\r\n";
+        let timeout = Duration::from_secs(10);
+
+        // The server sends the head and holds the connection without the body until the client
+        // is done.
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/test", listener.local_addr().unwrap());
+        let (done, held) = mpsc::channel::<()>();
+        let server = thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            loop {
+                let mut line = String::new();
+                reader.read_line(&mut line).unwrap();
+                if line.trim_end().is_empty() {
+                    break;
+                }
+            }
+            stream.write_all(head.as_bytes()).unwrap();
+            stream.flush().unwrap();
+            let _ = held.recv_timeout(Duration::from_secs(30));
+        });
+        let started = Instant::now();
+        let error = Http::no_redirects(timeout, "Test")
+            .get(&url, &[], &[])
+            .err()
+            .expect("a redirect fails");
+        let took = started.elapsed();
+        done.send(()).unwrap();
+        server.join().unwrap();
+        assert_eq!(error.kind, ErrorKind::Provider, "{error:?}");
+        assert!(error.message.contains("HTTP 302"), "{error:?}");
+        assert!(
+            took < Duration::from_secs(3),
+            "waited {took:?} for a body that never came"
+        );
+
+        // The server closes the connection after the head, short of the promised body.
+        let (url, server) = answer_once(head.to_string());
+        let error = Http::no_redirects(timeout, "Test")
+            .get(&url, &[], &[])
+            .err()
+            .expect("a redirect fails");
+        server.join().unwrap();
+        assert_eq!(error.kind, ErrorKind::Provider, "{error:?}");
+        assert!(error.message.contains("HTTP 302"), "{error:?}");
     }
 
     #[test]

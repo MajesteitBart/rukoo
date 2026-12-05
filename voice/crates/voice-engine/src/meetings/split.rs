@@ -1,7 +1,10 @@
-//! `speakers.split` and `speakers.diarize` for the bridge (voice/PROTOCOL.md): tells apart the
-//! voices on a track of a stopped meeting, the microphone or the call, with the diarizer Settings
-//! choose when the command comes: Nemotron on this computer or pyannoteAI's post-meeting jobs
-//! ([`super::diarization`]). Switching between them in Settings applies to the next command.
+//! `speakers.split`, `speakers.diarize` and `speakers.status` for the bridge (voice/PROTOCOL.md):
+//! tells apart the voices on a track of a stopped meeting, the microphone or the call, with the
+//! diarizer Settings choose when the command comes: Nemotron on this computer or pyannoteAI's
+//! post-meeting jobs ([`super::diarization`]). Switching between them in Settings applies to the
+//! next command.
+//! `speakers.status` only reads: a Rukoo that connects again, also to a Voice that restarted and
+//! lost its jobs, learns how a track stands without starting a run or uploading audio.
 //!
 //! A command runs on the bridge's command thread, so it only checks and looks up and answers
 //! within milliseconds. pyannoteAI's key, settings and the user's agreement to upload are checked
@@ -49,7 +52,8 @@ const NO_MEETING: &str = "There is no meeting with that id.";
 enum Ask {
     /// `speakers.split`: `{ state: "done", voices }`, as before `speakers.diarize` existed.
     Split,
-    /// `speakers.diarize`: `done` also names the engine and its model.
+    /// `speakers.diarize` and `speakers.status`: `done` also names the engine, its model and the
+    /// stored result's generation.
     Diarize,
 }
 
@@ -61,6 +65,7 @@ impl Ask {
                 voices: stored.voices,
                 engine: stored.engine.clone(),
                 model: stored.model.clone(),
+                generation: stored.generation,
             },
         }
         .to_value()
@@ -208,10 +213,42 @@ impl SplitService {
     }
 
     /// `speakers.diarize`: `{ state: "running", at, end }` while the track's diarization runs,
-    /// with `stage` for pyannoteAI, then `{ state: "done", voices, engine, model }`. Without `force` a track diarized before
-    /// answers its stored result; with it a run starts again, unless one runs now.
+    /// with `stage` for pyannoteAI, then `{ state: "done", voices, engine, model, generation }`.
+    /// Without `force` a track diarized before answers its stored result; with it a run starts
+    /// again, unless one runs now.
     pub fn diarize(&self, id: &str, track: Track, force: bool) -> Result<Value, ControlError> {
         self.ask(id, track, force, Ask::Diarize)
+    }
+
+    /// `speakers.status`: how the track's diarization stands, read only. `running` while a run
+    /// of either command goes on, the `done` of `speakers.diarize` once one is stored, after the
+    /// events it still owes went out, and `{ state: "none" }` otherwise. A run that failed answers
+    /// its error once, as `speakers.diarize` would. It never chooses a diarizer, starts a run or
+    /// reads audio, and doesn't create a `transcript.db` the meeting lacks. Unlike the other two
+    /// it answers for a meeting that records or processes too: nothing is stored for it then.
+    pub fn status(&self, id: &str, track: Track) -> Result<Value, ControlError> {
+        let dir = self
+            .controller
+            .library()
+            .dir(id)
+            .ok_or_else(|| ControlError::not_found(NO_MEETING))?;
+        let key = (id.to_owned(), track);
+        // One look under the jobs lock, which a run takes to store its result and a replacement
+        // to begin: the answer is never a run's stale state or a transcript half replaced.
+        let mut jobs = self.lock();
+        if let Some(answer) = answer_from(&mut jobs, &key, false, Ask::Diarize) {
+            return answer;
+        }
+        self.not_replacing(id)?;
+        // Read without creating the file: a meeting never diarized stays as it was.
+        if voice_meetings::transcript::stored_diarized(dir.path(), track).is_none() {
+            return Ok(SplitResult::None.to_value());
+        }
+        let stored = voice_meetings::send_track_diarization(&dir, &self.log, track)
+            .map_err(|e| split_error(id, track, e))?;
+        let answer = Ask::Diarize.done(&stored);
+        jobs.insert(key, Job::Done(stored));
+        Ok(answer)
     }
 
     fn ask(&self, id: &str, track: Track, force: bool, ask: Ask) -> Result<Value, ControlError> {
@@ -744,6 +781,20 @@ mod tests {
             self.service.diarize(&self.id, Track::Call, force).unwrap()
         }
 
+        fn status(&self) -> Value {
+            self.service.status(&self.id, Track::Call).unwrap()
+        }
+
+        fn transcript_db(&self) -> PathBuf {
+            let dir = self.service.controller.library().dir(&self.id).unwrap();
+            dir.path().join("transcript.db")
+        }
+
+        /// Holds the next pyannoteAI job at the gate until the test opens it again.
+        fn close_gate(&self) {
+            *self.gate.open.lock().unwrap() = false;
+        }
+
         fn job_is_running(&self) -> bool {
             matches!(
                 self.service.lock().get(&(self.id.clone(), Track::Call)),
@@ -839,9 +890,10 @@ mod tests {
 
         fx.gate.open();
         wait_until("the forced run to finish", || !fx.job_is_running());
+        // The forced run is the track's second diarization.
         assert_eq!(
             fx.diarize(false),
-            json!({"state": "done", "voices": 1, "engine": "pyannote", "model": "precision-3"})
+            json!({"state": "done", "voices": 1, "engine": "pyannote", "model": "precision-3", "generation": 2})
         );
         assert_eq!(fx.gate.runs(), 1, "one job, the forced one");
     }
@@ -870,7 +922,7 @@ mod tests {
         let answer = fx.diarize(false);
         assert_eq!(
             answer,
-            json!({"state": "done", "voices": 1, "engine": "pyannote", "model": "precision-3"})
+            json!({"state": "done", "voices": 1, "engine": "pyannote", "model": "precision-3", "generation": 1})
         );
         assert_eq!(fx.gate.runs(), 1, "no second job");
         assert!(!fx.job_is_running());
@@ -933,25 +985,142 @@ mod tests {
         );
     }
 
+    fn stored(generation: u64) -> Value {
+        json!({"state": "done", "voices": 1, "engine": "pyannote", "model": "precision-3", "generation": generation})
+    }
+
+    /// `speakers.status` of a track never diarized answers `none`, and only looks: it never
+    /// chooses a diarizer, starts a job, caches one or creates the meeting's `transcript.db`.
+    #[test]
+    fn a_status_of_a_track_never_diarized_is_none_and_starts_nothing() {
+        let fx = Fixture::new("status-none", false);
+        // Nothing transcribed or diarized the meeting, so it has no `transcript.db` yet.
+        assert!(!fx.transcript_db().exists());
+        for _ in 0..3 {
+            assert_eq!(fx.status(), json!({"state": "none"}));
+        }
+        assert_eq!(
+            fx.service.status(&fx.id, Track::Mic).unwrap(),
+            json!({"state": "none"})
+        );
+        assert_eq!(fx.chosen.load(Ordering::SeqCst), 0, "no diarizer chosen");
+        assert_eq!(fx.gate.runs(), 0, "no job");
+        assert!(fx.service.lock().is_empty(), "nothing cached");
+        assert!(
+            !fx.transcript_db().exists(),
+            "a status created transcript.db"
+        );
+
+        // A meeting Voice doesn't have, and one whose transcript newer text replaces.
+        let missing = fx
+            .service
+            .status("m-20200101-000000-0000", Track::Call)
+            .unwrap_err();
+        assert_eq!(missing.code, ErrorCode::NotFound);
+        assert!(fx.service.begin_replace(&fx.id));
+        let busy = fx.service.status(&fx.id, Track::Call).unwrap_err();
+        assert_eq!(busy.code, ErrorCode::Busy);
+        assert_eq!(busy.meeting.as_deref(), Some(fx.id.as_str()));
+        fx.service.end_replace(&fx.id);
+        assert_eq!(fx.status(), json!({"state": "none"}));
+        assert_eq!(fx.chosen.load(Ordering::SeqCst), 0);
+    }
+
+    /// While a run goes on `speakers.status` answers its `running`, and once it is stored the
+    /// `done` of `speakers.diarize` with its generation. A forced rerun that hears the same voices
+    /// is the next generation.
+    #[test]
+    fn a_status_follows_a_run_and_counts_its_generation() {
+        let fx = Fixture::new("status-run", false);
+        assert!(is_cloud_running(&fx.diarize(false)));
+        let status = fx.status();
+        assert!(is_cloud_running(&status), "{status}");
+        // The status follows the job's stage as it goes.
+        wait_until("the status to say the job is queued", || {
+            fx.status() == json!({"state": "running", "at": 0, "end": 0, "stage": "queued"})
+        });
+        assert_eq!(fx.gate.runs(), 1);
+        fx.gate.open();
+        wait_until("the run to finish", || !fx.job_is_running());
+        assert_eq!(fx.status(), stored(1));
+        assert_eq!(fx.diarize(false), stored(1));
+        assert_eq!(fx.chosen.load(Ordering::SeqCst), 1, "only diarize chose");
+
+        // Forced again: the job hears the same two voices.
+        fx.close_gate();
+        assert!(is_cloud_running(&fx.diarize(true)));
+        assert!(is_cloud_running(&fx.status()));
+        wait_until("the forced job to start", || fx.gate.runs() == 2);
+        assert!(is_cloud_running(&fx.status()));
+        fx.gate.open();
+        wait_until("the forced run to finish", || !fx.job_is_running());
+        assert_eq!(fx.status(), stored(2));
+        assert_eq!(fx.diarize(false), stored(2));
+        assert_eq!(fx.chosen.load(Ordering::SeqCst), 2);
+        assert_eq!(fx.gate.runs(), 2);
+    }
+
+    /// A Voice that restarted has no jobs: `speakers.status` reads what an earlier run stored,
+    /// caches it like `speakers.diarize` does, and never runs it again.
+    #[test]
+    fn a_status_after_a_restart_answers_the_stored_result() {
+        let fx = Fixture::new("status-stored", true);
+        assert!(fx.service.lock().is_empty());
+        assert_eq!(fx.status(), stored(1));
+        assert!(matches!(
+            fx.service.lock().get(&(fx.id.clone(), Track::Call)),
+            Some(Job::Done(_))
+        ));
+        assert_eq!(fx.status(), stored(1));
+        assert_eq!(fx.diarize(false), stored(1));
+        assert_eq!(fx.chosen.load(Ordering::SeqCst), 0, "no diarizer chosen");
+        assert_eq!(fx.gate.runs(), 0, "no job");
+        // The microphone wasn't diarized.
+        assert_eq!(
+            fx.service.status(&fx.id, Track::Mic).unwrap(),
+            json!({"state": "none"})
+        );
+    }
+
+    /// A run that failed is answered once, by whichever command comes first.
+    #[test]
+    fn a_status_answers_a_failed_run_once() {
+        let fx = Fixture::new("status-failed", false);
+        fx.service.lock().insert(
+            (fx.id.clone(), Track::Call),
+            Job::Failed(ControlError::failed(
+                "pyannoteAI's diarization failed: gone.",
+            )),
+        );
+        let failed = fx.service.status(&fx.id, Track::Call).unwrap_err();
+        assert_eq!(failed.code, ErrorCode::Failed);
+        assert_eq!(fx.status(), json!({"state": "none"}));
+        assert_eq!(fx.chosen.load(Ordering::SeqCst), 0);
+    }
+
     #[test]
     fn split_answers_as_before_and_diarize_names_the_engine() {
         let stored = TrackDiarization {
             voices: 3,
             engine: Some("pyannote".into()),
             model: Some("precision-3".into()),
+            generation: Some(2),
         };
+        // `speakers.split` answers as it always did, without a generation either.
         assert_eq!(
             Ask::Split.done(&stored),
             serde_json::json!({"state": "done", "voices": 3})
         );
         assert_eq!(
             Ask::Diarize.done(&stored),
-            serde_json::json!({"state": "done", "voices": 3, "engine": "pyannote", "model": "precision-3"})
+            serde_json::json!({"state": "done", "voices": 3, "engine": "pyannote", "model": "precision-3", "generation": 2})
         );
+        // A split stored before Voice counted generations leaves it out.
         let nemotron = TrackDiarization {
             voices: 2,
             engine: Some("nemotron".into()),
             model: None,
+            generation: None,
         };
         assert_eq!(
             Ask::Diarize.done(&nemotron),

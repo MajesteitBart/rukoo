@@ -16,7 +16,8 @@ use common::{
 use serde_json::{json, Value};
 use voice_bridge::{ControlError, EventLog, Options, StatusDiarization};
 use voice_protocol::{
-    validate_discovery, EventBody, Message, SpeakerRemoved, CLIP_WAIT, MAX_RUKOO_MESSAGE,
+    validate_discovery, EventBody, Message, SpeakerRemoved, SplitResult, SplitStage, CLIP_WAIT,
+    MAX_RUKOO_MESSAGE,
 };
 
 const A: &str = "m-20261030-171203-4f2a";
@@ -1196,6 +1197,94 @@ fn a_diarize_reaches_the_meeting_control_and_replies_as_the_vectors_do() {
             format!("speakers.diarize {A} mic false"),
         ]
     );
+}
+
+/// `speakers.status` reaches the control's own method, never `speakers.diarize`, and its replies
+/// are those of the shared vectors.
+#[test]
+fn a_status_reaches_the_meeting_control_and_replies_as_the_vectors_do() {
+    let bridge = Bridge::start("server-speakers-status");
+    let (mut client, _) = bridge.client(None, 0);
+
+    // The fake knows the vectors' meeting once it starts one.
+    client.command("c-1", "meeting.start", json!({}));
+    assert_eq!(client.read_reply("c-1")["result"]["meeting"], A);
+    let call = vector("ask how the call's diarization stands");
+    assert_eq!(call["args"], json!({ "meeting": A, "track": "call" }));
+    for (answer, name) in [
+        (None, "the status of a track Voice never diarized"),
+        (
+            Some(SplitResult::staged(SplitStage::Running)),
+            "the status of a diarization under way",
+        ),
+        (
+            Some(SplitResult::Done {
+                voices: 3,
+                engine: Some("pyannote".into()),
+                model: Some("precision-3".into()),
+                generation: Some(1),
+            }),
+            "the status of a stored diarization",
+        ),
+    ] {
+        *bridge.control.speakers_status.lock().unwrap() = answer;
+        client.send(call.clone());
+        assert_eq!(client.read_reply("c-80"), vector(name), "{name}");
+    }
+
+    // A meeting the fake doesn't know any more.
+    client.command("c-2", "meeting.stop", json!({ "meeting": A }));
+    assert_eq!(client.read_reply("c-2")["ok"], true);
+    let mic = vector("ask how the microphone's diarization stands");
+    assert_eq!(mic["args"], json!({ "meeting": A, "track": "mic" }));
+    client.send(mic);
+    let reply = client.read_reply("c-81");
+    assert_eq!(
+        reply["error"]["code"],
+        vector("the status of a meeting Voice doesn't have")["error"]["code"]
+    );
+
+    // A missing or unknown track never reaches the control.
+    client.command("c-3", "speakers.status", json!({ "meeting": DONE_MEETING }));
+    assert_eq!(client.read_reply("c-3")["error"]["code"], "bad_request");
+    client.command(
+        "c-4",
+        "speakers.status",
+        json!({ "meeting": DONE_MEETING, "track": "room" }),
+    );
+    assert_eq!(client.read_reply("c-4")["error"]["code"], "bad_request");
+
+    let calls = bridge.control.calls.lock().unwrap().clone();
+    let asked: Vec<&str> = calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| call.starts_with("speakers."))
+        .collect();
+    assert_eq!(
+        asked,
+        [
+            format!("speakers.status {A} call"),
+            format!("speakers.status {A} call"),
+            format!("speakers.status {A} call"),
+            format!("speakers.status {A} mic"),
+        ]
+    );
+    assert_eq!(bridge.control.diarizations.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_voice_without_speakers_status_answers_not_available() {
+    let bridge = Bridge::start_plain("server-speakers-status-default");
+    let (mut client, _) = bridge.client(None, 0);
+    client.command(
+        "c-1",
+        "speakers.status",
+        json!({ "meeting": DONE_MEETING, "track": "call" }),
+    );
+    let reply = client.read_reply("c-1");
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"]["code"], "not_available");
+    assert!(bridge.control.calls.lock().unwrap().is_empty());
 }
 
 #[test]

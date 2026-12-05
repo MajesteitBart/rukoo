@@ -78,20 +78,24 @@ function frameEntry(d, changed, textOmitted = false) {
 
 // What Rukoo owns of the microphone (voice/PROTOCOL.md speakers.split). Voice can split it into mic, mic-2, mic-3;
 // you: which of those is the user, joined: whether the view shows them as one voice again, voices: how many voices the
-// split found, or null before Voice split it.
+// split found, or null before Voice split it. engine, model and generation: what Voice said of that split's result,
+// as for the call (emptyCall).
 function emptyMic() {
-  return { you: 'mic', joined: false, voices: null };
+  return { you: 'mic', joined: false, voices: null, engine: null, model: null, generation: null };
 }
 
 // What Voice said when it last labelled the call's voices after the meeting (speakers.diarize): how many voices it
-// found and the engine and model it used, or null before it did. A meeting file from before this has none.
+// found, the engine and model it used, and which of the track's completed labellings it was (generation), each null
+// until Voice said. A meeting file from before this has none.
 const LABEL_MAX = 128;
 function emptyCall() {
-  return { voices: null, engine: null, model: null };
+  return { voices: null, engine: null, model: null, generation: null };
 }
 
 // At most LABEL_MAX characters, counted as the protocol counts them, never half of one.
 const labelText = (v) => (typeof v === 'string' && v ? Array.from(v).slice(0, LABEL_MAX).join('') : null);
+// A labelling's generation counts from 1; anything else is unknown.
+const generationOf = (v) => (Number.isSafeInteger(v) && v >= 1 ? v : null);
 
 function normalizeCall(raw) {
   const c = emptyCall();
@@ -99,6 +103,7 @@ function normalizeCall(raw) {
   c.voices = raw.voices;
   c.engine = labelText(raw.engine);
   c.model = labelText(raw.model);
+  c.generation = generationOf(raw.generation);
   return c;
 }
 
@@ -137,7 +142,12 @@ function normalizeMic(raw) {
   if (!isObj(raw)) return m;
   if (typeof raw.you === 'string' && MIC_VOICE.test(raw.you)) m.you = raw.you;
   m.joined = raw.joined === true;
-  if (Number.isInteger(raw.voices) && raw.voices >= 1) m.voices = raw.voices;
+  if (Number.isInteger(raw.voices) && raw.voices >= 1) {
+    m.voices = raw.voices;
+    m.engine = labelText(raw.engine);
+    m.model = labelText(raw.model);
+    m.generation = generationOf(raw.generation);
+  }
   return m;
 }
 
@@ -984,29 +994,52 @@ class VoiceStore {
     return true;
   }
 
-  // Voice split the microphone and found this many voices. A split the user asked for shows them, undoing an earlier
-  // join; keepJoined: only the result of a split Rukoo saw before, so a join stays.
-  setSplit(id, voices, { keepJoined = false } = {}) {
+  // Voice split the microphone and found this many voices, with the engine, model and generation it named. A split the
+  // user asked for shows them, undoing an earlier join; keepJoined: only the result of a split Rukoo saw before, so a
+  // join stays.
+  setSplit(id, voices, { keepJoined = false, engine = null, model = null, generation = null } = {}) {
     const m = this.data(id);
     if (!m || !this.index.meetings[id] || !Number.isInteger(voices) || voices < 1) return false;
     const joined = keepJoined && m.mic.joined;
-    if (m.mic.voices === voices && m.mic.joined === joined) return false;
-    m.mic.voices = voices;
-    m.mic.joined = joined;
+    const next = { voices, engine: labelText(engine), model: labelText(model), generation: generationOf(generation) };
+    if (m.mic.joined === joined && Object.entries(next).every(([k, v]) => m.mic[k] === v)) return false;
+    Object.assign(m.mic, next, { joined });
     this.meetingChanged(id);
     return true;
   }
 
-  // Voice labelled the call's voices after the meeting (speakers.diarize) and found this many, with this engine and
-  // model when it named them. Its speaker and passage events came first. True when anything changed.
-  setCallDiarized(id, { voices, engine = null, model = null } = {}) {
+  // Voice labelled the call's voices after the meeting (speakers.diarize) and found this many, with this engine, model
+  // and generation when it named them. Its speaker and passage events came first. True when anything changed.
+  setCallDiarized(id, { voices, engine = null, model = null, generation = null } = {}) {
     const m = this.data(id);
     if (!m || !this.index.meetings[id] || !Number.isInteger(voices) || voices < 1) return false;
-    const next = normalizeCall({ voices, engine, model });
+    const next = normalizeCall({ voices, engine, model, generation });
     if (JSON.stringify(m.call) === JSON.stringify(next)) return false;
     m.call = next;
     this.meetingChanged(id);
     return true;
+  }
+
+  // The last labelling result Voice gave for a track ('mic' or 'call'): {voices, engine, model, generation}, each null
+  // until Voice said; null for a meeting Rukoo doesn't have.
+  labelling(id, track) {
+    const m = this.data(id);
+    if (!m || !this.index.meetings[id]) return null;
+    const l = track === 'mic' ? m.mic : m.call;
+    return { voices: l.voices, engine: l.engine, model: l.model, generation: l.generation };
+  }
+
+  // The track a speaker or passage event changes, read before it applies: a removal names only the voice or passage,
+  // so its track is the one Rukoo has for it. null for another event, a meeting the user deleted or an id Rukoo
+  // doesn't have.
+  eventTrack(ev) {
+    const d = ev && ev.data;
+    if (!isObj(d)) return null;
+    if (ev.event === 'speaker' || ev.event === 'passage') return d.track;
+    if ((ev.event !== 'speaker.removed' && ev.event !== 'passage.removed') || !isMeetingId(ev.meeting) || this.index.deleted[ev.meeting]) return null;
+    const m = this.data(ev.meeting);
+    const list = m && (ev.event === 'speaker.removed' ? m.speakers : m.passages);
+    return list && typeof d.id === 'string' && Object.hasOwn(list, d.id) ? list[d.id].track : null;
   }
 
   // Saves the notes when rev is the revision the editor started from. {rev} after a save, {conflict: true, rev, text}
@@ -1393,7 +1426,7 @@ class VoiceStore {
       // mine: the text this computer wrote, kept beside newer notes from another computer.
       notesOther: m.notesOther ? notesOtherView(m.notesOther, this.deviceName) : null,
       mic: { you: mic.you, joined: mic.joined, split: mic.split, voices: mic.voices },
-      call: { ...m.call },
+      call: { voices: m.call.voices, engine: m.call.engine, model: m.call.model },
       rev: e.rev
     };
   }

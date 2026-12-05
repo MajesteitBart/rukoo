@@ -1422,3 +1422,52 @@ test('what Voice found when it labelled the call after the meeting is kept with 
     old.close();
   }
 });
+
+test("each track keeps the generation of its last labelling, apart from the view, so a rerun that changed no voice still counts as new", () => {
+  const dir = tempDir('rukoo-voice-store-');
+  const s = store(dir);
+  for (const event of script()) s.apply(event);
+  const none = { voices: null, engine: null, model: null, generation: null };
+  assert.deepEqual(s.labelling(M, 'call'), none);
+  assert.deepEqual(s.labelling(M, 'mic'), none);
+  assert.equal(s.labelling(OTHER, 'call'), null, 'a meeting Rukoo does not have');
+
+  assert.equal(s.setCallDiarized(M, { voices: 2, engine: 'pyannote', model: 'precision-3', generation: 1 }), true);
+  // The same voices from a rerun: only the generation moved, and that is a change.
+  assert.equal(s.setCallDiarized(M, { voices: 2, engine: 'pyannote', model: 'precision-3', generation: 2 }), true);
+  assert.equal(s.setCallDiarized(M, { voices: 2, engine: 'pyannote', model: 'precision-3', generation: 2 }), false, 'the same answer again');
+  assert.deepEqual(s.labelling(M, 'call'), { voices: 2, engine: 'pyannote', model: 'precision-3', generation: 2 });
+  assert.deepEqual(s.meeting(M).call, { voices: 2, engine: 'pyannote', model: 'precision-3' }, 'the view leaves the generation out');
+
+  assert.equal(s.setSplit(M, 2, { engine: 'nemotron', generation: 1 }), true);
+  assert.equal(s.setSplit(M, 2, { engine: 'nemotron', generation: 2 }), true);
+  assert.equal(s.setSplit(M, 2, { engine: 'nemotron', generation: 2 }), false);
+  assert.deepEqual(s.labelling(M, 'mic'), { voices: 2, engine: 'nemotron', model: null, generation: 2 });
+  assert.deepEqual(s.meeting(M).mic, { you: 'mic', joined: false, split: false, voices: 2 });
+  // A Voice that names no generation, or one that isn't a count from 1, leaves it unknown.
+  for (const generation of [null, 0, -1, 1.5, '3']) {
+    s.setCallDiarized(M, { voices: 3, generation });
+    assert.equal(s.labelling(M, 'call').generation, null, JSON.stringify(generation));
+  }
+  s.setCallDiarized(M, { voices: 3, engine: 'pyannote', generation: 4 });
+  s.close();
+  const again = store(dir);
+  assert.equal(again.labelling(M, 'call').generation, 4, 'kept across a restart');
+  assert.equal(again.labelling(M, 'mic').generation, 2);
+  again.close();
+});
+
+test("the track a speaker or passage event changes is known before it applies, also for a removal that names only the id", () => {
+  const s = store();
+  for (const event of script()) s.apply(event);
+  const at = (event, data) => s.eventTrack(ev(event, M, data));
+  assert.equal(at('speaker', { id: 'call-2', track: 'call', label: 'Speaker 2' }), 'call');
+  assert.equal(at('passage', { id: 'mic-000001000', track: 'mic' }), 'mic');
+  assert.equal(at('speaker.removed', { id: 'call-1' }), 'call');
+  assert.equal(at('speaker.removed', { id: 'mic' }), 'mic');
+  assert.equal(at('passage.removed', { id: 'call-000065320' }), 'call');
+  assert.equal(at('speaker.removed', { id: 'call-9' }), null, 'a voice Rukoo does not have');
+  assert.equal(at('passage.removed', { id: 'mic-000070000' }), null, 'a passage already gone');
+  assert.equal(at('mark', { id: 'k-3' }), null);
+  assert.equal(s.eventTrack(ev('speaker.removed', OTHER, { id: 'call-1' })), null, 'a meeting Rukoo does not have');
+});

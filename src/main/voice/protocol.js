@@ -256,6 +256,11 @@ const COMMAND_ARGS = {
     oneOf(a, 'track', TRACKS);
     if (given(a, 'force')) bool(a, 'force');
   },
+  // How a track's labelling stands, read only: it never starts a run or uploads audio.
+  'speakers.status': (a) => {
+    pattern(a, 'meeting', MEETING_ID);
+    oneOf(a, 'track', TRACKS);
+  },
   // Only frame images are fetched ahead.
   'media.prefetch': (a) => {
     pattern(a, 'meeting', MEETING_ID);
@@ -408,12 +413,16 @@ function validate(from, message) {
 // the service's queue, then the service labels it. Nemotron measures its progress in at and end and sends no stage.
 const SPLIT_STAGES = ['uploading', 'queued', 'running'];
 
-// A speakers.split or speakers.diarize reply's result, which a reply doesn't name, so the side that sent the command
-// checks it: {ok: true, result} with optional null fields omitted, or {ok: false, reason}.
+// A speakers.split, speakers.diarize or speakers.status reply's result, which a reply doesn't name, so the side that
+// sent the command checks it: {ok: true, result} with optional null fields omitted, or {ok: false, reason}. Only
+// speakers.status answers none (no run and no stored result for the track); the caller of the other two refuses it.
+// generation: which completed labelling of the track a done result is, counting from 1, so a run that changed no
+// voice can still be told apart from the result the track had before. An older Voice leaves it out.
 function validateSplitResult(result) {
   try {
     check(isObj(result), 'result');
-    const state = oneOf(result, 'state', ['running', 'done']);
+    const state = oneOf(result, 'state', ['running', 'done', 'none']);
+    if (state === 'none') return { ok: true, result: { state } };
     if (state === 'running') {
       const at = int(result, 'at', 0);
       const end = int(result, 'end', 0);
@@ -424,6 +433,7 @@ function validateSplitResult(result) {
     const out = { state, voices };
     if (given(result, 'engine')) out.engine = str(result, 'engine');
     if (given(result, 'model')) out.model = str(result, 'model');
+    if (given(result, 'generation')) out.generation = int(result, 'generation', 1);
     return { ok: true, result: out };
   } catch (err) {
     if (err instanceof Invalid) return { ok: false, reason: err.reason };

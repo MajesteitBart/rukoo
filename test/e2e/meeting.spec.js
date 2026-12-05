@@ -1677,12 +1677,15 @@ test('Identify speakers on a finished call names the model, shows its progress, 
       this.append('passage', meeting, { id: pid('call', 14000), track: 'call', speaker: 'call-2', start: 14000, end: 16000, text: 'That works for me.', revision: 1, dictation: false, language: 'en' });
     }
   };
-  // By keyboard: the row keeps the focus while its button gives way to the progress.
+  // By keyboard: the row keeps the focus while its button gives way to the progress. This script measures its progress
+  // in at and end, as an older Voice's pyannoteAI adapter does; a cloud service shows where it is, never a percentage
+  // (Nemotron's measured percentage shows at the microphone's split).
   await identify().focus();
   await win.keyboard.press('Enter');
-  await expect(callRow().locator('[aria-live="polite"]')).toHaveText(/^Identifying speakers…( \d+%)?$/);
+  await expect(callRow().locator('[aria-live="polite"]')).toHaveText(/^(Identifying speakers…|Uploading call audio to pyannoteAI…)$/);
   await expect(callRow()).toBeFocused();
-  await expect(callRow().locator('[aria-live="polite"]')).toHaveText(/Identifying speakers… \d+%/, { timeout: 5000 });
+  await expect(callRow().locator('[aria-live="polite"]')).toHaveText('Identifying speakers on pyannoteAI…', { timeout: 5000 });
+  await expect(callRow().locator('[aria-live="polite"]')).not.toContainText('%');
   await shot('diarize-running-en');
 
   await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2'], { timeout: 15000 });
@@ -1957,6 +1960,24 @@ test('a pyannoteAI job shows its upload, queue and work as stages, never a perce
   await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2'], { timeout: 15000 });
   await expect(identify()).toContainText('Re-identify speakers', { timeout: 10000 });
 
+  // An older Voice's pyannoteAI adapter names no stage and reports 0 of the track's end while it uploads: no 0% at the
+  // microphone either, and a later at reads as the service working. This split fails, and Try again says so in Dutch.
+  let splitPolls = 0;
+  voice.handlers['speakers.split'] = function () {
+    splitPolls += 1;
+    if (splitPolls <= 3) return { state: 'running', at: 0, end: 60000 };
+    if (splitPolls <= 5) return { state: 'running', at: 30000, end: 60000 };
+    return { error: { code: 'failed', message: 'The service failed.' } };
+  };
+  await split().locator('[data-mt="split"]').click();
+  await expect(split().locator('[aria-live="polite"]')).toHaveText('Uploading microphone audio to pyannoteAI…', { timeout: 5000 });
+  await expect(split().locator('[aria-live="polite"]')).toHaveText('Splitting voices on pyannoteAI…', { timeout: 5000 });
+  await expect(split().locator('.link-btn[data-mt="split"]')).toHaveText('Try again', { timeout: 5000 });
+  await setLanguage('nl');
+  await expect(split().locator('.link-btn[data-mt="split"]')).toHaveText('Opnieuw proberen');
+  await setLanguage('en');
+  delete voice.handlers['speakers.split'];
+
   // The microphone's split names its own audio.
   voice.split = { stages: ['uploading', 'uploading', 'queued', 'queued', 'running', 'running'], voices: 1 };
   await split().locator('[data-mt="split"]').click();
@@ -1977,6 +1998,20 @@ test('a pyannoteAI job shows its upload, queue and work as stages, never a perce
   await identify().click();
   await expect(progress()).toHaveText('Identifying speakers on pyannoteAI…', { timeout: 5000 });
   await expect(identify()).toContainText('Re-identify speakers', { timeout: 15000 });
+
+  // The same older adapter reports 0 of the track's end while it uploads the call: that reads as uploading, never 0%.
+  let uploads = 0;
+  voice.handlers['speakers.diarize'] = function () {
+    uploads += 1;
+    if (uploads <= 3) return { state: 'running', at: 0, end: 60000 };
+    if (uploads <= 5) return { state: 'running', at: 30000, end: 60000 };
+    return { state: 'done', voices: 2, engine: 'pyannote', model: 'precision-3' };
+  };
+  await identify().click();
+  await expect(progress()).toHaveText('Uploading call audio to pyannoteAI…', { timeout: 5000 });
+  await expect(progress()).toHaveText('Identifying speakers on pyannoteAI…', { timeout: 5000 });
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 15000 });
+  delete voice.handlers['speakers.diarize'];
 
   const seen = await win.evaluate(() => window.__progress);
   expect(seen.filter((x) => /%/.test(x))).toEqual([]);

@@ -588,7 +588,8 @@ impl fmt::Debug for ProviderConfig {
     }
 }
 
-pub(crate) fn redacted(key: &str) -> &'static str {
+/// What a `Debug` shows in place of an API key: `<redacted>`, or nothing for an empty key.
+pub fn redacted(key: &str) -> &'static str {
     if key.is_empty() {
         ""
     } else {

@@ -82,11 +82,13 @@ fn diarize(
     )
 }
 
-fn pyannote(voices: u64) -> TrackDiarization {
+/// pyannoteAI's stored result: `voices` on the track, from its `generation`th run.
+fn pyannote(voices: u64, generation: u64) -> TrackDiarization {
     TrackDiarization {
         voices,
         engine: Some("pyannote".into()),
         model: Some("precision-3".into()),
+        generation: Some(generation),
     }
 }
 
@@ -214,7 +216,7 @@ fn the_call_goes_to_pyannote_without_its_gaps_and_its_turns_come_back_in_meeting
         &|at, end, stage| seen.lock().unwrap().push((at, end, stage)),
     )
     .unwrap();
-    assert_eq!(found, pyannote(3));
+    assert_eq!(found, pyannote(3, 1));
     let end = track_end(&rec.dir, Track::Call).unwrap();
     assert_eq!(end, 25_500);
     // pyannoteAI can't say how far it got: every report is 0 of 0 with the job's stage, so Rukoo
@@ -273,7 +275,7 @@ fn the_call_goes_to_pyannote_without_its_gaps_and_its_turns_come_back_in_meeting
     assert_eq!(meta(&rec, LABELLED_KEY).as_deref(), Some("1"));
     assert_eq!(
         diarized_track(&rec.dir, Track::Call).unwrap(),
-        Some(pyannote(3))
+        Some(pyannote(3, 1))
     );
 
     // The events: the two new speakers, then the passages that changed; call-1 kept its own.
@@ -310,13 +312,26 @@ fn the_call_goes_to_pyannote_without_its_gaps_and_its_turns_come_back_in_meeting
     // Asked again without force: the stored result, no job and no events.
     assert_eq!(
         diarize(&rec.dir, &log, Track::Call, &cloud(&fake), false).unwrap(),
-        pyannote(3)
+        pyannote(3, 1)
     );
     assert_eq!(fake.calls(), 1);
     assert_eq!(events(&log, &rec.id()).len(), after.len());
     // A pipeline over the meeting again sends nothing twice either.
     transcribe(&rec, &log);
     assert_eq!(events(&log, &rec.id()).len(), after.len());
+
+    // Forced again, the job hears the same: no speaker or passage changes, so no event says the
+    // run finished, but the stored result's generation counts it.
+    assert_eq!(
+        diarize(&rec.dir, &log, Track::Call, &cloud(&fake), true).unwrap(),
+        pyannote(3, 2)
+    );
+    assert_eq!(fake.calls(), 2);
+    assert_eq!(events(&log, &rec.id()).len(), after.len());
+    assert_eq!(
+        diarized_track(&rec.dir, Track::Call).unwrap(),
+        Some(pyannote(3, 2))
+    );
 }
 
 #[test]
@@ -328,7 +343,7 @@ fn a_forced_run_replaces_the_speakers_and_takes_back_ids_left_without_passages()
     let fake = FakeBatch::default();
     assert_eq!(
         diarize(&rec.dir, &log, Track::Call, &cloud(&fake), false).unwrap(),
-        pyannote(3)
+        pyannote(3, 1)
     );
     let first = events(&log, &rec.id());
     let revision_of = |events: &[Stored], hidden: usize| {
@@ -344,7 +359,7 @@ fn a_forced_run_replaces_the_speakers_and_takes_back_ids_left_without_passages()
     fake.script().merge = vec![(2, 0)];
     assert_eq!(
         diarize(&rec.dir, &log, Track::Call, &cloud(&fake), true).unwrap(),
-        pyannote(2)
+        pyannote(2, 2)
     );
     let second = events(&log, &rec.id());
     let new: Vec<(&str, &Value)> = second[first.len()..]
@@ -386,7 +401,7 @@ fn a_forced_run_replaces_the_speakers_and_takes_back_ids_left_without_passages()
     fake.script().merge.clear();
     assert_eq!(
         diarize(&rec.dir, &log, Track::Call, &cloud(&fake), true).unwrap(),
-        pyannote(3)
+        pyannote(3, 3)
     );
     let third = events(&log, &rec.id());
     let kinds: Vec<&str> = third[second.len()..]
@@ -411,7 +426,7 @@ fn a_forced_run_never_leaves_a_passage_on_an_id_it_didn_t_give() {
     let fake = FakeBatch::default();
     assert_eq!(
         diarize(&rec.dir, &log, Track::Call, &cloud(&fake), false).unwrap(),
-        pyannote(3)
+        pyannote(3, 1)
     );
     let first = events(&log, &rec.id());
     assert!(last_passages(&first, "call")
@@ -423,7 +438,7 @@ fn a_forced_run_never_leaves_a_passage_on_an_id_it_didn_t_give() {
     fake.script().silent = vec![2];
     assert_eq!(
         diarize(&rec.dir, &log, Track::Call, &cloud(&fake), true).unwrap(),
-        pyannote(2)
+        pyannote(2, 2)
     );
     let second = events(&log, &rec.id());
     let passages = last_passages(&second, "call");
@@ -498,7 +513,7 @@ fn the_microphone_through_pyannote_is_gated_where_the_call_speaks_and_split_as_b
     let fake = FakeBatch::default();
     assert_eq!(
         diarize(&rec.dir, &log, Track::Mic, &cloud(&fake), false).unwrap(),
-        pyannote(2)
+        pyannote(2, 1)
     );
     // pyannoteAI never heard the call's voice: the gate silenced it first.
     let wav = fake.script().files[0].1.clone();
@@ -542,7 +557,7 @@ fn the_microphone_through_pyannote_is_gated_where_the_call_speaks_and_split_as_b
     assert_eq!(events(&log, &rec.id()).len(), after.len());
     assert_eq!(
         diarized_track(&rec.dir, Track::Mic).unwrap(),
-        Some(pyannote(2))
+        Some(pyannote(2, 1))
     );
     let epochs = Transcript::open(rec.dir.path()).unwrap().epochs().unwrap();
     assert_eq!(
@@ -568,7 +583,7 @@ fn speakers_split_through_pyannote_stores_a_split_that_diarize_shares() {
             &|_, _, _| {},
         )
     };
-    assert_eq!(split(&cloud(&fake)).unwrap(), pyannote(2));
+    assert_eq!(split(&cloud(&fake)).unwrap(), pyannote(2, 1));
     let epochs = Transcript::open(rec.dir.path()).unwrap().epochs().unwrap();
     assert_eq!(
         (
@@ -580,10 +595,10 @@ fn speakers_split_through_pyannote_stores_a_split_that_diarize_shares() {
     );
     let sent = events(&log, &rec.id()).len();
     // Asked again, by either command: the stored result, without a job.
-    assert_eq!(split(&cloud(&fake)).unwrap(), pyannote(2));
+    assert_eq!(split(&cloud(&fake)).unwrap(), pyannote(2, 1));
     assert_eq!(
         diarize(&rec.dir, &log, Track::Mic, &cloud(&fake), false).unwrap(),
-        pyannote(2)
+        pyannote(2, 1)
     );
     assert_eq!(fake.calls(), 1);
     assert_eq!(events(&log, &rec.id()).len(), sent);
@@ -605,6 +620,7 @@ fn nemotron_diarizes_the_whole_call_after_the_meeting_too() {
             voices: 3,
             engine: Some("nemotron".into()),
             model: None,
+            generation: Some(1),
         }
     );
     assert_eq!(d.script().opens, 1);
@@ -751,7 +767,7 @@ fn a_failed_or_stopped_job_leaves_the_meeting_as_it_was_and_removes_the_file() {
             false
         )
         .unwrap(),
-        pyannote(3)
+        pyannote(3, 1)
     );
 }
 
