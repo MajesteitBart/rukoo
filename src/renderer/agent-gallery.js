@@ -903,7 +903,7 @@ async function check() {
   );
   scratch.append(hc.el);
   hc.setAttachments([ready, pend]);
-  ok(getComputedStyle(pend.querySelector('.bui-entity__name')).animationName === 'bui-shimmer-text', 'a pending attachment name shimmers');
+  ok(getComputedStyle(pend.querySelector('.bui-entity__name')).animationName === 'bui-shimmer-pulse', 'a pending attachment name pulses');
   ok(getComputedStyle(ready.querySelector('.bui-entity__name')).animationName === 'none', 'a ready attachment name is still');
   const hta = hc.el.querySelector('.bui-pb__ta');
   const hsend = hc.el.querySelector('.bui-pb__send');

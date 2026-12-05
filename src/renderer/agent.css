@@ -132,12 +132,13 @@
 
 /* ---------- keyframes ---------- */
 
-@keyframes bui-shimmer-text {
-  from {
-    background-position: 150% center;
+@keyframes bui-shimmer-pulse {
+  0%,
+  100% {
+    opacity: 0.48;
   }
-  to {
-    background-position: -50% center;
+  50% {
+    opacity: 1;
   }
 }
 @keyframes bui-fade-up {
@@ -209,12 +210,8 @@
 
 .bui-shimmer {
   display: inline-block;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  background-image: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%);
-  background-size: 200% 100%;
-  animation: bui-shimmer-text 1.8s linear infinite;
+  color: var(--ink-2);
+  animation: bui-shimmer-pulse 1.8s ease-in-out infinite;
 }
 
 .bui-spin {
@@ -479,14 +476,10 @@
 .bui-entity--attached .bui-entity__sub {
   flex-shrink: 0;
 }
-/* A file still on its way: live work, so its name shimmers, as the agent's working label does. No x yet. */
+/* A pending attachment pulses gently on the compositor while upload or conversion runs. */
 .bui-entity--attached.is-pending .bui-entity__name {
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  background-image: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%);
-  background-size: 200% 100%;
-  animation: bui-shimmer-text 1.8s linear infinite;
+  color: var(--ink-2);
+  animation: bui-shimmer-pulse 1.8s ease-in-out infinite;
 }
 /* The add chip: dashed and empty, a place to put the context (back) into. */
 .bui-entity--add {
@@ -520,7 +513,7 @@
   scale: 0.97;
 }
 
-/* Loading state: 3x3 pixel grid, shimmering label, live timer. */
+/* Loading state: 3x3 pixel grid, label, live timer. */
 .bui-load {
   display: flex;
   width: fit-content;
@@ -544,12 +537,7 @@
 .bui-load__label {
   font-size: 13px;
   font-weight: 500;
-  color: transparent;
-  -webkit-background-clip: text;
-  background-clip: text;
-  background-image: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%);
-  background-size: 200% 100%;
-  animation: bui-shimmer-text 1.4s linear infinite;
+  color: var(--ink-2);
 }
 .bui-load__time {
   font-family: var(--font-mono);
@@ -713,12 +701,7 @@
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
-  color: transparent;
-  -webkit-background-clip: text;
-  background-clip: text;
-  background-image: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%);
-  background-size: 200% 100%;
-  animation: bui-shimmer-text 1.4s linear infinite;
+  color: var(--ink-2);
 }
 .bui-think__secs {
   font-family: var(--font-mono);
@@ -2563,14 +2546,10 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .bui-stream__caret {
-    animation: none;
-  }
-  /* A file on its way keeps a still, readable name in the colour of text that waits, as a proposed task does. */
+  .bui-stream__caret,
+  .bui-shimmer,
   .bui-entity--attached.is-pending .bui-entity__name {
     animation: none;
-    background-image: none;
-    color: var(--ink-2);
   }
   .bui-stream__tail {
     filter: none;

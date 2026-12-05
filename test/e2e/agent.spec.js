@@ -2712,9 +2712,9 @@ test('nothing goes while a dropped file is still being added: Enter keeps the te
   // On its way: a chip at once, still busy, and Send off with the reason.
   await expect(pendingChips()).toHaveCount(1);
   await expect(pendingChips()).toHaveAttribute('aria-label', 'Adding notes.txt');
-  // Its name shimmers, and holds still with reduced motion.
+  // Pending files pulse gently on the compositor throughout the upload, and stay still under reduced motion.
   const shimmer = () => pendingChips().locator('.bui-entity__name').evaluate((el) => ({ name: getComputedStyle(el).animationName, running: el.getAnimations().length }));
-  expect((await shimmer()).name).toBe('bui-shimmer-text');
+  expect((await shimmer()).name).toBe('bui-shimmer-pulse');
   await win.emulateMedia({ reducedMotion: 'reduce' });
   // Polled: reduced motion gives every transition 0.01 ms, and the name's colour change starts one that getAnimations()
   // lists until the next frame.
@@ -3732,4 +3732,32 @@ test('with an agent that can’t take a message during its turn, Enter queues an
   await card.getByRole('button', { name: 'Allow', exact: true }).click();
   await expect(transcript()).toContainText('You asked: "And check the invoice too"', { timeout: 15000 });
   expect(await sentTexts('openclaw')).toEqual(['Add the proposal task; ask for approval first', 'And check the invoice too']);
+});
+
+
+test('loading timers stop for discarded components and run after mounting', async () => {
+  const result = await win.evaluate(async () => {
+    const { loadingState } = await import('./agent/bui.js');
+    const original = window.setInterval;
+    const callbacks = [];
+    const cleared = [];
+    const clear = window.clearInterval;
+    try {
+      window.setInterval = (fn) => callbacks.push(fn);
+      window.clearInterval = (id) => cleared.push(id);
+      loadingState();
+      const mounted = loadingState();
+      callbacks.forEach((fn) => fn());
+      document.body.append(mounted);
+      callbacks.forEach((fn) => fn());
+      const beforeRemoval = cleared.slice();
+      mounted.remove();
+      callbacks[1]();
+      return { beforeRemoval, cleared };
+    } finally {
+      window.setInterval = original;
+      window.clearInterval = clear;
+    }
+  });
+  expect(result).toEqual({ beforeRemoval: [1], cleared: [1, 2] });
 });

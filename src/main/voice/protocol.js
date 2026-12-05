@@ -28,7 +28,7 @@ const STATES = ['recording', 'paused', 'processing', 'done', 'failed'];
 const ENDED = new Set(['processing', 'done', 'failed']);
 const WITH_REASON = new Set(['processing', 'failed']);
 const MARK_TRACKS = ['mic', 'call', 'screen'];
-const MEETING_EVENTS = new Set(['meeting.started', 'meeting.starting', 'meeting.state', 'speaker', 'passage', 'passage.removed', 'mark', 'frame', 'meeting.removed', 'meeting.data']);
+const MEETING_EVENTS = new Set(['meeting.started', 'meeting.starting', 'meeting.state', 'speaker', 'speaker.removed', 'passage', 'passage.removed', 'mark', 'frame', 'meeting.removed', 'meeting.data']);
 const ERROR_CODES = ['bad_request', 'unknown_command', 'not_found', 'not_recording', 'busy', 'not_available', 'failed'];
 
 // media.open and media.read: what Voice prepares, its ids, the longest range and the most bytes one read returns.
@@ -38,8 +38,11 @@ const PREFETCH_KINDS = ['frames'];
 const MEDIA_ID = /^md-[A-Za-z0-9_-]{22}$/;
 const MEDIA_SPAN_MAX = 3600000;
 const MEDIA_READ_MAX = 1024 * 1024;
-// The tracks speakers.split splits.
+// The tracks speakers.split splits. speakers.diarize labels the voices of either track (TRACKS).
 const SPLIT_TRACKS = ['mic'];
+// status.diarization: the speaker labelling Voice's Settings chose, as its provider and model name.
+const DIARIZATION_PROVIDER_MAX = 64;
+const DIARIZATION_MODEL_MAX = 128;
 // sync.settings.*: the bucket's settings with its secret and the recovery code. Each field is text of at most this
 // many characters; the required ones aren't blank.
 const SYNC_FIELDS = ['service', 'endpoint', 'region', 'bucket', 'prefix', 'accessKeyId', 'urlStyle', 'retention', 'secret', 'key'];
@@ -107,11 +110,34 @@ function tracks(o, k = 'tracks') {
   return v;
 }
 
+function diarization(o) {
+  check(isObj(o.diarization), 'diarization');
+  const d = o.diarization;
+  check(typeof d.provider === 'string' && chars(d.provider, 1) >= 1 && chars(d.provider, DIARIZATION_PROVIDER_MAX) <= DIARIZATION_PROVIDER_MAX, 'diarization');
+  check(typeof d.model === 'string' && chars(d.model, DIARIZATION_MODEL_MAX) <= DIARIZATION_MODEL_MAX, 'diarization');
+  check(typeof d.ready === 'boolean', 'diarization');
+}
+
 function status(o) {
   pattern(o, 'recording', MEETING_ID, { nullable: true });
   bool(o, 'dictating');
   // The screen a meeting gets when meeting.start leaves it out. An older Voice leaves it out.
   if (given(o, 'screenDefault')) oneOf(o, 'screenDefault', SCREENS);
+  // The speaker labelling Voice uses now. An older Voice leaves it out; null counts as left out.
+  if (given(o, 'diarization')) diarization(o);
+}
+
+// status.diarization as Rukoo keeps it: {provider, model, ready}, or null when Voice didn't say or said something
+// that doesn't pass the checks. For a status.get answer too, which no check reads on its way in.
+function diarizationOf(v) {
+  if (!isObj(v)) return null;
+  try {
+    diarization({ diarization: v });
+  } catch (err) {
+    if (err instanceof Invalid) return null;
+    throw err;
+  }
+  return { provider: v.provider, model: v.model, ready: v.ready };
 }
 
 // ---------- messages from Rukoo ----------
@@ -223,6 +249,13 @@ const COMMAND_ARGS = {
     pattern(a, 'meeting', MEETING_ID);
     oneOf(a, 'track', SPLIT_TRACKS);
   },
+  // Labels a finished meeting's voices on either track with the model Voice's Settings chose. force: run again over
+  // labels the track already has.
+  'speakers.diarize': (a) => {
+    pattern(a, 'meeting', MEETING_ID);
+    oneOf(a, 'track', TRACKS);
+    if (given(a, 'force')) bool(a, 'force');
+  },
   // Only frame images are fetched ahead.
   'media.prefetch': (a) => {
     pattern(a, 'meeting', MEETING_ID);
@@ -288,6 +321,8 @@ const EVENT_DATA = {
     oneOf(d, 'track', TRACKS);
     str(d, 'label');
   },
+  // A voice a new labelling of its track no longer has.
+  'speaker.removed': (d) => str(d, 'id', { min: 1 }),
   passage: (d) => {
     str(d, 'id', { min: 1 });
     const track = oneOf(d, 'track', TRACKS);
@@ -344,7 +379,7 @@ function reply(m) {
     check(isObj(m.error), 'error');
     check(typeof m.error.code === 'string' && m.error.code !== '' && typeof m.error.message === 'string', 'error');
     check(!given(m.error, 'meeting') || (typeof m.error.meeting === 'string' && MEETING_ID.test(m.error.meeting)), 'error');
-    // Why Voice can't, for speakers.split's not_available: text when present.
+    // Why Voice can't, for the not_available of speakers.split and speakers.diarize: text when present.
     check(!given(m.error, 'reason') || typeof m.error.reason === 'string', 'error');
   }
 }
@@ -449,6 +484,7 @@ module.exports = {
   SPLIT_TRACKS,
   SYNC_FIELDS,
   Invalid,
+  diarizationOf,
   syncSettingsResult,
   validate,
   validateMediaOpen,

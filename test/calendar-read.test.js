@@ -274,6 +274,12 @@ test("list() gives the accounts and their calendars without fetching, and the st
   assert.deepEqual(seen.synced, [{ accountId: 'g1' }]);
 
   const [a, inv] = calendars.view(week).events;
+  const requests = fake.requests.length;
+  const synced = calendars.syncedEvents('g1', { start: week.start, end: week.end + 60 * DAY });
+  assert.equal(synced.start, week.start);
+  assert.equal(synced.end, calendars.cache('g1').range.end);
+  assert.deepEqual(synced.events.map((e) => e.id).sort(), [a.id, inv.id].sort());
+  assert.equal(fake.requests.length, requests);
   // An answer says so too, with the event as answered, so the reminders and the booking page follow at once.
   await calendars.respond(inv.id, 'accepted');
   assert.equal(seen.changed.length, 1);

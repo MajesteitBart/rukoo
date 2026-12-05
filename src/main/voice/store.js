@@ -29,7 +29,8 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const crypto = require('crypto');
-const { validate, isMeetingId, STATES, SCREENS } = require('./protocol');
+const { validate, isMeetingId, diarizationOf, STATES, SCREENS } = require('./protocol');
+const writer = require('./store-writer');
 const { screenAt } = require('./screen');
 
 const VERSION = 1;
@@ -62,8 +63,10 @@ function writeAtomic(file, data) {
 // The screen a meeting gets when meeting.start leaves it out, as Voice said; null when Voice didn't say.
 const screenDefault = (v) => (SCREENS.includes(v) ? v : null);
 
+// status.diarization: the speaker labelling Voice's Settings chose ({provider, model, ready}), or null when Voice didn't
+// say.
 function emptyIndex() {
-  return { version: VERSION, instance: null, lastSeq: 0, tick: 0, device: null, status: { recording: null, dictating: false, screenDefault: null }, meetings: {}, deleted: {}, unsent: {}, data: 1, catchUp: 0 };
+  return { version: VERSION, instance: null, lastSeq: 0, tick: 0, device: null, status: { recording: null, dictating: false, screenDefault: null, diarization: null }, meetings: {}, deleted: {}, unsent: {}, data: 1, catchUp: 0 };
 }
 
 // A frame as Rukoo keeps it. textOmitted: Voice left the text out of a snapshot, and Rukoo doesn't have it yet.
@@ -80,6 +83,25 @@ function emptyMic() {
   return { you: 'mic', joined: false, voices: null };
 }
 
+// What Voice said when it last labelled the call's voices after the meeting (speakers.diarize): how many voices it
+// found and the engine and model it used, or null before it did. A meeting file from before this has none.
+const LABEL_MAX = 128;
+function emptyCall() {
+  return { voices: null, engine: null, model: null };
+}
+
+// At most LABEL_MAX characters, counted as the protocol counts them, never half of one.
+const labelText = (v) => (typeof v === 'string' && v ? Array.from(v).slice(0, LABEL_MAX).join('') : null);
+
+function normalizeCall(raw) {
+  const c = emptyCall();
+  if (!isObj(raw) || !Number.isInteger(raw.voices) || raw.voices < 1) return c;
+  c.voices = raw.voices;
+  c.engine = labelText(raw.engine);
+  c.model = labelText(raw.model);
+  return c;
+}
+
 // stamps: when each field Rukoo owns last changed, {at, by, base?} by key (DATA_KEY); notesOther: the notes another
 // computer changed at the same time, {text, at, device}, with this computer's own stamp when they are notes written here
 // that lost (they go to the other computers as the document's draft, so the conflict shows there too), with draftOf,
@@ -87,7 +109,7 @@ function emptyMic() {
 // the revision of the notes another computer wrote, {rev, at, device}, while no edit here followed it; dataRev counts
 // this computer's changes, dataSent the last one Voice took.
 function emptyMeeting(id) {
-  return { version: VERSION, id, speakers: {}, passages: {}, marks: {}, frames: {}, names: {}, notes: null, corrections: {}, correctedEnds: {}, mic: emptyMic(), stamps: {}, notesOther: null, notesFrom: null, dataRev: 0, dataSent: 0 };
+  return { version: VERSION, id, speakers: {}, passages: {}, marks: {}, frames: {}, names: {}, notes: null, corrections: {}, correctedEnds: {}, mic: emptyMic(), call: emptyCall(), stamps: {}, notesOther: null, notesFrom: null, dataRev: 0, dataSent: 0 };
 }
 
 // A stamp as stored or as another computer sent it, or null.
@@ -198,6 +220,7 @@ function normalizeMeeting(id, raw) {
   const newest = Object.values(m.passages).reduce((n, p) => Math.max(n, int(p.changed), int(p.added)), 0);
   for (const k of Object.keys(m.corrections)) if (!m.correctedEnds[k] && m.passages[k] && Number.isInteger(m.passages[k].end)) m.correctedEnds[k] = { end: m.passages[k].end, at: newest };
   m.mic = normalizeMic(raw.mic);
+  m.call = normalizeCall(raw.call);
   if (isObj(raw.stamps)) for (const [k, v] of Object.entries(raw.stamps)) if (DATA_KEY.test(k) && stampOf(v)) m.stamps[k] = stampOf(v);
   if (isObj(raw.notesOther) && typeof raw.notesOther.text === 'string') {
     m.notesOther = { text: text(raw.notesOther.text, NOTES_MAX), at: int(raw.notesOther.at, 0), device: text(raw.notesOther.device, DEVICE_NAME_MAX) };
@@ -275,7 +298,7 @@ class VoiceStore {
       index.device = typeof raw.device === 'string' && DEVICE.test(raw.device) ? raw.device : null;
       if (isObj(raw.deleted)) for (const [id, deleted] of Object.entries(raw.deleted)) if (isMeetingId(id) && deleted === true) index.deleted[id] = true;
       const st = isObj(raw.status) ? raw.status : {};
-      index.status = { recording: isMeetingId(st.recording) ? st.recording : null, dictating: st.dictating === true, screenDefault: screenDefault(st.screenDefault) };
+      index.status = { recording: isMeetingId(st.recording) ? st.recording : null, dictating: st.dictating === true, screenDefault: screenDefault(st.screenDefault), diarization: diarizationOf(st.diarization) };
       for (const [id, v] of Object.entries(raw.meetings)) if (isMeetingId(id) && isObj(v) && !index.deleted[id]) index.meetings[id] = indexEntry(id, v);
       // Meetings with changes Voice hasn't taken yet, so a connection sends them without reading every meeting file.
       if (isObj(raw.unsent)) for (const id of Object.keys(raw.unsent)) if (index.meetings[id]) index.unsent[id] = true;
@@ -402,6 +425,57 @@ class VoiceStore {
   // and Voice's replay applies the same events again. A meeting that fails to save keeps the cursor on disk where it
   // was: otherwise a restart would ask Voice only for what came after events that never reached the meeting's file.
   save() {
+    if (this.closed || this.pending || (!this.indexDirty && !this.dirty.size && !this.unsentDirty)) return;
+    const ids = [...this.dirty];
+    const unsent = this.unsentDirty;
+    const indexDirty = this.indexDirty;
+    const cursor = { instance: this.index.instance, lastSeq: this.index.lastSeq };
+    const cutoff = this.index.catchUp;
+    const caughtUp = cutoff > 0 && cursor.lastSeq >= cutoff;
+    const writes = [];
+    if (unsent) writes.push({ file: this.file, required: true, data: { ...this.index, ...this.savedCursor } });
+    for (const id of ids) writes.push({ file: this.meetingFile(id), data: this.cache.get(id) || null });
+    if (indexDirty) writes.push({
+      file: this.file,
+      data: { ...this.index, ...(caughtUp ? { catchUp: 0 } : {}) },
+      fallbackCursor: { ...this.savedCursor, catchUp: cutoff }
+    });
+
+    // Subsequent events accumulate separately while this snapshot is written.
+    const restore = () => {
+      for (const id of ids) this.dirty.add(id);
+      this.indexDirty ||= indexDirty;
+      this.unsentDirty ||= unsent;
+    };
+    this.dirty.clear();
+    this.unsentDirty = this.indexDirty = false;
+    const finished = (error) => {
+      this.pending = null;
+      if (error) {
+        this.log('store', 'saving meetings failed: ' + error);
+        restore();
+        this.retrySave();
+        return;
+      }
+      if (indexDirty) {
+        this.savedCursor = cursor;
+        if (caughtUp && this.index.instance === cursor.instance && this.index.catchUp === cutoff) this.index.catchUp = 0;
+      }
+      if (this.dirty.size || this.indexDirty || this.unsentDirty) this.scheduleSave();
+    };
+    try {
+      const settle = writer.submit(writes, finished);
+      this.pending = () => {
+        const settled = settle();
+        restore();
+        return settled;
+      };
+    } catch (err) {
+      finished(err.message);
+    }
+  }
+
+  saveSync({ holdCursor = false } = {}) {
     let failed = false;
     // Changes Voice hasn't taken go into voice.json before the meeting files that hold them, with the cursor as it was,
     // so a crash in between never leaves one that no connection sends.
@@ -427,10 +501,11 @@ class VoiceStore {
         failed = true;
       }
     }
-    if (failed) this.indexDirty = true;
+    const keepCursor = failed || holdCursor;
+    if (keepCursor) this.indexDirty = true;
     if (this.indexDirty) {
       this.indexDirty = false;
-      const cursor = failed ? this.savedCursor : { instance: this.index.instance, lastSeq: this.index.lastSeq };
+      const cursor = keepCursor ? this.savedCursor : { instance: this.index.instance, lastSeq: this.index.lastSeq };
       // The catch-up's cutoff goes once the cursor on disk is past it, never before: a restart replays from there.
       const caughtUp = this.index.catchUp && cursor.instance === this.index.instance && cursor.lastSeq >= this.index.catchUp;
       try {
@@ -442,9 +517,9 @@ class VoiceStore {
         this.indexDirty = true;
         failed = true;
       }
-      if (failed) this.indexDirty = true;
+      if (keepCursor || failed) this.indexDirty = true;
     }
-    if (failed) this.retrySave();
+    if (keepCursor || failed) this.retrySave();
   }
 
   // A failed save tries again a little later, so a file another program held open is written once it lets go.
@@ -462,12 +537,14 @@ class VoiceStore {
     this.timer = null;
     clearTimeout(this.retryTimer);
     this.retryTimer = null;
-    this.save();
+    const settled = this.pending ? this.pending() : true;
+    this.pending = null;
+    this.saveSync({ holdCursor: !settled });
   }
 
   close() {
-    this.flush();
     this.closed = true;
+    this.flush();
   }
 
   touchIndex() {
@@ -509,19 +586,22 @@ class VoiceStore {
     return { reset, gap: msg.replay === 'gap' };
   }
 
+  // A status without diarization, as an older Voice sends it, says Voice labels no voices after a meeting.
   setStatus(status) {
     const recording = status && isMeetingId(status.recording) ? status.recording : null;
     const dictating = Boolean(status && status.dictating === true);
     const screen = screenDefault(status && status.screenDefault);
+    const diarization = diarizationOf(status && status.diarization);
     const now = this.index.status;
-    if (now.recording === recording && now.dictating === dictating && now.screenDefault === screen) return false;
-    this.index.status = { recording, dictating, screenDefault: screen };
+    if (now.recording === recording && now.dictating === dictating && now.screenDefault === screen && JSON.stringify(now.diarization ?? null) === JSON.stringify(diarization)) return false;
+    this.index.status = { recording, dictating, screenDefault: screen, diarization };
     this.touchIndex();
     return true;
   }
 
   status() {
-    return { ...this.index.status };
+    const s = this.index.status;
+    return { ...s, diarization: s.diarization ? { ...s.diarization } : null };
   }
 
   // Whether an event is part of the replay that follows the welcome, up to its head: history, not what happens now.
@@ -565,6 +645,8 @@ class VoiceStore {
         return this.stateChanged(id, d, live);
       case 'speaker':
         return this.speaker(id, d);
+      case 'speaker.removed':
+        return this.speakerRemoved(id, d.id);
       case 'passage':
         return this.passage(id, d);
       case 'passage.removed':
@@ -630,6 +712,19 @@ class VoiceStore {
     m.speakers[d.id] = next;
     this.meetingChanged(id);
     return { meeting: id, kind: 'speaker', id: d.id };
+  }
+
+  // A new labelling of the track no longer has this voice: Voice moved its passages to the voices it found before it
+  // says so. The name the user gave it goes with it; a voice at the microphone the user said was them gives that back
+  // to mic.
+  speakerRemoved(id, speakerId) {
+    const m = this.data(id);
+    if (!m || typeof speakerId !== 'string' || !Object.hasOwn(m.speakers, speakerId)) return null;
+    delete m.speakers[speakerId];
+    delete m.names[speakerId];
+    if (m.mic.you === speakerId) m.mic.you = 'mic';
+    this.meetingChanged(id);
+    return { meeting: id, kind: 'speaker', id: speakerId };
   }
 
   passage(id, d) {
@@ -898,6 +993,18 @@ class VoiceStore {
     if (m.mic.voices === voices && m.mic.joined === joined) return false;
     m.mic.voices = voices;
     m.mic.joined = joined;
+    this.meetingChanged(id);
+    return true;
+  }
+
+  // Voice labelled the call's voices after the meeting (speakers.diarize) and found this many, with this engine and
+  // model when it named them. Its speaker and passage events came first. True when anything changed.
+  setCallDiarized(id, { voices, engine = null, model = null } = {}) {
+    const m = this.data(id);
+    if (!m || !this.index.meetings[id] || !Number.isInteger(voices) || voices < 1) return false;
+    const next = normalizeCall({ voices, engine, model });
+    if (JSON.stringify(m.call) === JSON.stringify(next)) return false;
+    m.call = next;
     this.meetingChanged(id);
     return true;
   }
@@ -1286,6 +1393,7 @@ class VoiceStore {
       // mine: the text this computer wrote, kept beside newer notes from another computer.
       notesOther: m.notesOther ? notesOtherView(m.notesOther, this.deviceName) : null,
       mic: { you: mic.you, joined: mic.joined, split: mic.split, voices: mic.voices },
+      call: { ...m.call },
       rev: e.rev
     };
   }

@@ -175,12 +175,12 @@ export function shimmer(text) {
   return h('span', { class: 'bui-shimmer', text });
 }
 
-// Stops a timer once the element has been attached and then removed, so forgotten components do not tick forever.
+// Allow a tick to mount the component. A discarded component also stops if it never reached the page.
 function autoStop(el, stop) {
-  let seen = false;
+  let grace = true;
   return () => {
-    if (el.isConnected) seen = true;
-    else if (seen) stop();
+    if (!el.isConnected && !grace) stop();
+    grace = false;
   };
 }
 
@@ -503,7 +503,12 @@ export function streamText({ interim = false } = {}) {
     el.append(...live);
   }
 
+  let delayTimer = null;
+  let lastArrival = 0;
+
   function stop() {
+    clearTimeout(delayTimer);
+    delayTimer = null;
     clearInterval(timer);
     timer = null;
   }
@@ -515,15 +520,28 @@ export function streamText({ interim = false } = {}) {
       render();
       return;
     }
-    // Catch up quickly when a big chunk arrived, otherwise 2 chars per 9 ms like the original.
+    // Reveal roughly 220 characters per second, catching up faster on a large chunk.
     const backlog = text.length - count;
-    count = Math.min(text.length, count + Math.max(2, Math.ceil(backlog / 40)));
+    count = Math.min(text.length, count + Math.max(18, Math.ceil(backlog / 5)));
     if (count < text.length && /[\uD800-\uDBFF]/.test(text[count - 1])) count++;
-    if (count >= text.length || performance.now() - lastRender >= RENDER_MS) render();
+    if (count >= text.length) stop();
+    render();
   }
 
-  function start() {
-    if (!timer) timer = setInterval(tick, 9);
+  function start(smallTrickle = false) {
+    if (timer || delayTimer) return;
+    const step = smallTrickle ? 16 : RENDER_MS;
+    const wait = Math.max(0, step - (performance.now() - lastRender));
+    if (wait === 0) {
+      tick();
+      if (count < text.length && !timer) timer = setInterval(tick, RENDER_MS);
+    } else {
+      delayTimer = setTimeout(() => {
+        delayTimer = null;
+        tick();
+        if (count < text.length && !timer) timer = setInterval(tick, RENDER_MS);
+      }, wait);
+    }
   }
 
   render();
@@ -531,18 +549,28 @@ export function streamText({ interim = false } = {}) {
     el,
     append(delta) {
       if (!delta) return;
-      text += String(delta);
-      start();
+      const str = String(delta);
+      const now = performance.now();
+      const slowArrival = !lastArrival || now - lastArrival >= 25;
+      lastArrival = now;
+      const caughtUp = count === text.length;
+      text += str;
+      start(slowArrival && caughtUp && str.length <= 18);
     },
     set(next) {
       next = String(next ?? '');
+      const now = performance.now();
+      const slowArrival = !lastArrival || now - lastArrival >= 25;
+      lastArrival = now;
+      const caughtUp = count === text.length;
+      const small = slowArrival && next.startsWith(text) && caughtUp && next.length > text.length && next.length - text.length <= 18;
       if (!next.startsWith(text)) {
         count = 0;
         reset();
       }
       text = next;
       final = false;
-      start();
+      start(small);
     },
     finish() {
       done = true;

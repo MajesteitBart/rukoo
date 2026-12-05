@@ -11233,6 +11233,98 @@
     "message": "Rukoo Voice couldn't split your microphone.",
     "description": "Meeting view people list: Voice's speaker worker failed during a split. src/renderer/meeting.js (splitError)"
   },
+  "meeting.diarize.action": {
+    "message": "Identify speakers",
+    "description": "Meeting view people list, under the heading On the call: button that asks Rukoo Voice to tell apart the voices on the call of a finished meeting that has no speaker labels yet. Also shown, disabled, while the meeting records. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.hint": {
+    "message": "Tell apart the voices on the call",
+    "description": "Meeting view people list: second line of Identify speakers when Rukoo Voice didn't say which speaker label model it uses. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.uses": {
+    "message": "Uses {model}",
+    "description": "Meeting view people list: second line of Identify speakers. model: the speaker label service and model chosen in Rukoo Voice's Settings, such as pyannoteAI · precision-3 or Nemotron; a product name, not translated. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.setUp": {
+    "message": "Set up {model} in Rukoo Voice's Settings first",
+    "description": "Meeting view people list: second line of Identify speakers or Re-identify speakers when Rukoo Voice says the chosen speaker label service isn't ready, for example without an API key. model: the service and model, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.later": {
+    "message": "Available once the meeting finishes",
+    "description": "Meeting view people list: second line of the disabled Identify speakers while the meeting still records or Rukoo Voice still transcribes it. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.starting": {
+    "message": "Identifying speakers…",
+    "description": "Meeting view people list, under the call's voices: Rukoo Voice started telling apart the voices on the call. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.running": {
+    "message": "Identifying speakers… {percent}%",
+    "description": "Meeting view people list, under the call's voices: progress of telling apart the voices on the call. percent: how much of the call audio Voice has labelled. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.reidentify": {
+    "message": "Re-identify speakers",
+    "description": "Meeting view people list, under the call's voices: button that asks Rukoo Voice to tell apart the voices on the call again, replacing the speakers it has, for example after choosing another speaker label model in Voice's Settings. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.againWith": {
+    "message": "Run again with {model}",
+    "description": "Meeting view people list: second line of Re-identify speakers, and tooltip of Run again. model: the speaker label service and model chosen in Rukoo Voice's Settings, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.againHint": {
+    "message": "Tell apart the voices on the call again",
+    "description": "Meeting view people list: second line of Re-identify speakers when Rukoo Voice didn't say which speaker label model it uses. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.one": {
+    "message": "Only one voice heard on the call",
+    "description": "Meeting view people list, under the call's voices: identifying speakers found a single voice on the call. Followed by Run again. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.runAgain": {
+    "message": "Run again",
+    "description": "Meeting view people list: small button after Only one voice heard on the call; identifies the speakers again, for example with another model chosen in Rukoo Voice's Settings. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.again": {
+    "message": "Try again",
+    "description": "Meeting view people list: button after identifying the speakers on the call failed. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.update": {
+    "message": "Update Rukoo Voice to identify the speakers on the call.",
+    "description": "Meeting view people list: this Rukoo Voice doesn't know how to identify speakers after a meeting. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.busy": {
+    "message": "Rukoo Voice is still busy with this meeting.",
+    "description": "Meeting view people list: Voice refused to identify speakers because it still records, transcribes or labels this meeting. The row clears once the meeting's state changes. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.notFound": {
+    "message": "Rukoo Voice doesn't have this meeting any more.",
+    "description": "Meeting view people list: Voice can't identify speakers because it no longer has the meeting. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.noAudio": {
+    "message": "The audio of the call is no longer on this computer.",
+    "description": "Meeting view people list: Voice can't identify the speakers on the call because the meeting's audio was removed. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.cantRun": {
+    "message": "Speaker labels can't run on this computer, so Rukoo Voice can't identify the speakers on the call.",
+    "description": "Meeting view people list: Voice's speaker model, runtime or processor support is missing. Voice's Settings, Speaker labels, says which. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.needsKey": {
+    "message": "Add the API key for speaker labels in Rukoo Voice's Settings.",
+    "description": "Meeting view people list: the online speaker label service chosen in Rukoo Voice's Settings, such as pyannoteAI, has no API key. Shown after Identify speakers and after Split into voices. src/renderer/meeting.js (diarizeError, splitError)"
+  },
+  "meeting.diarize.needsConsent": {
+    "message": "Allow Rukoo Voice to send audio for speaker labels in its Settings.",
+    "description": "Meeting view people list: the online speaker label service chosen in Rukoo Voice's Settings needs the user's permission to send it the meeting's audio. Shown after Identify speakers and after Split into voices. src/renderer/meeting.js (diarizeError, splitError)"
+  },
+  "meeting.diarize.needsConfig": {
+    "message": "Check the speaker label settings in Rukoo Voice.",
+    "description": "Meeting view people list: the speaker label service chosen in Rukoo Voice's Settings isn't set up in a way that works. Shown after Identify speakers and after Split into voices. src/renderer/meeting.js (diarizeError, splitError)"
+  },
+  "meeting.diarize.offline": {
+    "message": "Rukoo lost Rukoo Voice while it identified the speakers.",
+    "description": "Meeting view people list: the connection to Voice dropped or timed out while it identified the speakers on the call. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.failed": {
+    "message": "Rukoo Voice couldn't identify the speakers on the call.",
+    "description": "Meeting view people list: Voice's speaker worker or the speaker label service failed while identifying the speakers on the call. src/renderer/meeting.js (diarizeError)"
+  },
   "meeting.frame.visibility": {"message":"Frames","description":"Meeting transcript switch in meeting.js (framesSwitchHtml): shows or hides the screen frames between the transcript's lines; remembered on this device. Not the header's Screen recording menu (meeting.actions.screen)."},
   "meeting.frame.group": {"message":"Show {count} more screen frames","description":"Meeting transcript button opening the folded frame strip; count is the number of additional frames."},
   "meeting.notes.heading": {"message":"Heading","description":"Meeting notes toolbar action applying a level two heading with the shared editor."},

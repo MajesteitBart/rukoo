@@ -138,7 +138,7 @@ test('recording follows the status and the meeting state, and an ended meeting n
   s.apply(ev('meeting.state', M, { state: 'recording', at: 0 }));
   assert.equal(s.status().recording, M, 'known the moment Voice says the meeting records');
   s.apply(ev('status', null, { recording: M, dictating: true }));
-  assert.deepEqual(s.status(), { recording: M, dictating: true, screenDefault: null });
+  assert.deepEqual(s.status(), { recording: M, dictating: true, screenDefault: null, diarization: null });
   s.apply(ev('meeting.state', M, { state: 'done', at: 5000, endedAt: 1793000005000 }));
   assert.equal(s.status().recording, null);
 });
@@ -207,8 +207,66 @@ test('saves wait a moment, and closing writes everything at once', async () => {
   assert.ok(JSON.parse(fs.readFileSync(path.join(dir, 'meetings', `${M}.json`), 'utf8')).passages['call-000065320']);
   const quick = store(tempDir('rukoo-voice-store-'), { saveMs: 10 });
   quick.apply(started());
-  await new Promise((r) => setTimeout(r, 60));
+  for (let i = 0; i < 200 && !fs.existsSync(quick.file); i++) await new Promise((r) => setTimeout(r, 10));
   assert.ok(fs.existsSync(quick.file));
+  quick.close();
+});
+
+test('events arriving during a periodic save reach disk with their matching cursor', async () => {
+  const s = store(tempDir('rukoo-voice-periodic-'), { saveMs: 10 });
+  try {
+    s.apply(started());
+    s.apply(passage('mic', 1000, 'First revision'));
+    s.save();
+    const later = passage('mic', 1000, 'Second revision', 2);
+    s.apply(later);
+    s.save();
+    for (let i = 0; i < 200 && s.savedCursor.lastSeq !== later.seq; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(JSON.parse(fs.readFileSync(s.file)).lastSeq, later.seq);
+    assert.equal(JSON.parse(fs.readFileSync(s.meetingFile(M))).passages['mic-000001000'].text, 'Second revision');
+  } finally { s.close(); }
+});
+
+test('a failed periodic write saves other meetings but holds back the replay cursor', async () => {
+  const s = store(tempDir('rukoo-voice-retry-'), { saveMs: 60000 });
+  try {
+    s.apply(started());
+    s.flush();
+    const cursor = s.savedCursor.lastSeq;
+    fs.rmSync(s.meetingFile(M), { force: true });
+    fs.mkdirSync(s.meetingFile(M), { recursive: true });
+    s.apply(passage('mic', 1000, 'Locked'));
+    s.apply(started(OTHER));
+    s.apply(ev('mark', OTHER, { id: 'm1', kind: 'note', at: 1000 }));
+    let failed = false;
+    s.log = () => { failed = true; };
+    s.save();
+    for (let i = 0; i < 200 && !failed; i++) await new Promise((r) => setTimeout(r, 10));
+    assert.equal(failed, true);
+    assert.ok(JSON.parse(fs.readFileSync(s.meetingFile(OTHER))).marks.m1);
+    assert.equal(JSON.parse(fs.readFileSync(s.file)).lastSeq, cursor);
+    fs.rmdirSync(s.meetingFile(M));
+    s.flush();
+    assert.equal(JSON.parse(fs.readFileSync(s.file)).lastSeq, s.cursor().after);
+  } finally { s.close(); }
+});
+
+test('a shutdown flush supersedes an in-flight save, including a removed meeting', async () => {
+  const s = store(tempDir('rukoo-voice-flush-'), { saveMs: 60000 });
+  s.apply(started());
+  s.apply(passage('mic', 1000, 'First revision'));
+  s.save();
+  s.apply(passage('mic', 1000, 'Last revision', 2));
+  s.save();
+  s.flush();
+  assert.equal(JSON.parse(fs.readFileSync(s.meetingFile(M))).passages['mic-000001000'].text, 'Last revision');
+  s.apply(passage('mic', 2000, 'Another passage'));
+  s.save();
+  s.remove(M, { purge: true });
+  s.close();
+  await new Promise((resolve) => setTimeout(resolve, 75));
+  assert.equal(fs.existsSync(s.meetingFile(M)), false);
+  assert.equal(JSON.parse(fs.readFileSync(s.file)).deleted[M], true);
 });
 
 test("a replay of an older meeting's states leaves the meeting the welcome says records alone", () => {
@@ -360,7 +418,7 @@ test('a replay whose numbers skip, because Voice keeps only the newest status, a
   s.apply({ ...passage('call', 1000, 'First.'), seq: 7 });
   s.apply({ ...ev('status', null, { recording: null, dictating: true }), seq: 9 });
   assert.equal(s.cursor().after, 9);
-  assert.deepEqual(s.status(), { recording: null, dictating: true, screenDefault: null });
+  assert.deepEqual(s.status(), { recording: null, dictating: true, screenDefault: null, diarization: null });
   assert.deepEqual(s.meeting(M).passages.map((p) => p.text), ['First.']);
 });
 
@@ -490,14 +548,14 @@ test("a snapshot replaces the frames, keeps the newer ones, and keeps the text R
 test("Voice's screen default is kept with the status, and anything but a screen mode reads as unknown", () => {
   const dir = tempDir('rukoo-voice-store-');
   const s = store(dir);
-  assert.deepEqual(s.status(), { recording: null, dictating: false, screenDefault: null });
+  assert.deepEqual(s.status(), { recording: null, dictating: false, screenDefault: null, diarization: null });
   assert.equal(s.setStatus({ recording: null, dictating: false, screenDefault: 'frames' }), true, 'a new default alone is a change');
   assert.equal(s.setStatus({ recording: null, dictating: false, screenDefault: 'frames' }), false);
   assert.equal(s.status().screenDefault, 'frames');
   // A recording keeps the default it had.
   s.apply(started());
   s.apply(ev('meeting.state', M, { state: 'recording', at: 0 }));
-  assert.deepEqual(s.status(), { recording: M, dictating: false, screenDefault: 'frames' });
+  assert.deepEqual(s.status(), { recording: M, dictating: false, screenDefault: 'frames', diarization: null });
   s.close();
   assert.equal(store(dir).status().screenDefault, 'frames', 'saved in voice.json');
   const odd = store();
@@ -1247,4 +1305,120 @@ test('two changes in one millisecond, or after the clock went back, still reach 
   a.setTitle(M, 'After the clock went back');
   b.applyData(M, a.dataDoc(M));
   assert.equal(b.meeting(M).meeting.title, 'After the clock went back');
+});
+
+// ---------- labelling the voices after a meeting (speakers.diarize) ----------
+
+test('a voice a new labelling no longer has goes with its name; the other voices, their names and corrections stay', () => {
+  const dir = tempDir('rukoo-voice-store-');
+  const s = store(dir);
+  for (const event of script()) s.apply(event);
+  s.apply(ev('meeting.state', M, { state: 'done', at: 3605120, endedAt: 1793003605120 }));
+  for (const n of [2, 3]) s.apply(ev('speaker', M, { id: `call-${n}`, track: 'call', label: `Speaker ${n}` }));
+  s.setName(M, 'call-1', { name: 'Anna', address: 'anna@example.com' });
+  s.setName(M, 'call-3', { name: 'Sanne', address: 'sanne@example.com' });
+  s.correct(M, 'call-000065320', "Let's move the launch to Friday morning.");
+  s.saveNotes(M, 'Launch moves.', 0);
+  // Voice labels the call again: Sanne's stretch turns out to be Anna's, so call-3 goes.
+  s.apply(passage('call', 90000, 'Shipping Friday then.', 1, { speaker: 'call-3' }));
+  s.apply(passage('call', 90000, 'Shipping Friday then.', 2, { speaker: 'call-1' }));
+  const rev = s.meeting(M).rev;
+  assert.deepEqual(s.apply(ev('speaker.removed', M, { id: 'call-3' })), { meeting: M, kind: 'speaker', id: 'call-3' });
+  const m = s.meeting(M);
+  assert.ok(m.rev > rev, 'the renderer hears of it');
+  assert.deepEqual(m.speakers.map((x) => [x.id, x.name]), [['mic', null], ['call-1', 'Anna'], ['call-2', null]]);
+  assert.equal(s.data(M).names['call-3'], undefined, "the removed voice's name goes too");
+  assert.equal(m.passages.find((p) => p.id === 'call-000065320').text, "Let's move the launch to Friday morning.", 'the correction stays');
+  assert.equal(m.passages.find((p) => p.id === 'call-000090000').speaker, 'call-1');
+  assert.equal(m.notes.text, 'Launch moves.');
+  // Applying it again, for a voice Rukoo never had, or for a meeting it doesn't have, changes nothing.
+  assert.equal(s.apply(ev('speaker.removed', M, { id: 'call-3' })), null);
+  assert.equal(s.apply(ev('speaker.removed', M, { id: 'call-9' })), null);
+  assert.equal(s.apply(ev('speaker.removed', OTHER, { id: 'call-1' })), null);
+  s.close();
+  const again = store(dir);
+  assert.deepEqual(again.meeting(M).speakers.map((x) => x.id), ['mic', 'call-1', 'call-2'], 'kept across a restart');
+  assert.equal(again.meeting(M).speakers.find((x) => x.id === 'call-1').name, 'Anna');
+  again.close();
+});
+
+test('a voice at the microphone the user said was them gives "you" back to mic when a new split removes it', () => {
+  const s = store();
+  for (const event of script()) s.apply(event);
+  s.apply(ev('speaker', M, { id: 'mic-2', track: 'mic', label: 'Microphone 2' }));
+  assert.equal(s.setYou(M, 'mic-2'), true);
+  assert.equal(s.meeting(M).mic.you, 'mic-2');
+  s.apply(ev('speaker.removed', M, { id: 'mic-2' }));
+  assert.equal(s.meeting(M).mic.you, 'mic');
+  assert.equal(s.meeting(M).speakers.find((x) => x.id === 'mic').you, true);
+});
+
+test("Voice's speaker labelling is kept with the status; an older Voice's status, or one that doesn't pass the checks, reads as none", () => {
+  const dir = tempDir('rukoo-voice-store-');
+  const s = store(dir);
+  const pyannote = { provider: 'pyannoteai', model: 'precision-3', ready: true };
+  assert.equal(s.status().diarization, null);
+  assert.equal(s.setStatus({ recording: null, dictating: false, diarization: pyannote }), true);
+  assert.deepEqual(s.status().diarization, pyannote);
+  assert.equal(s.setStatus({ recording: null, dictating: false, diarization: { ...pyannote } }), false, 'the same labelling is no change');
+  assert.equal(s.setStatus({ recording: null, dictating: false, diarization: { ...pyannote, ready: false } }), true, 'whether it is ready is a change');
+  // What status() gives can't change the store.
+  s.status().diarization.model = 'changed';
+  assert.equal(s.status().diarization.model, 'precision-3');
+  // A recording keeps the labelling, as it keeps the screen default.
+  s.setStatus({ recording: null, dictating: false, diarization: pyannote });
+  s.apply(started());
+  s.apply(ev('meeting.state', M, { state: 'recording', at: 0 }));
+  assert.deepEqual(s.status(), { recording: M, dictating: false, screenDefault: null, diarization: pyannote });
+  s.close();
+  assert.deepEqual(store(dir).status().diarization, pyannote, 'saved in voice.json');
+
+  const odd = store();
+  const bad = [{ provider: '', model: 'm', ready: true }, { provider: 'p'.repeat(65), model: '', ready: true }, { provider: 'nemotron', model: 'm'.repeat(129), ready: true }, { provider: 'nemotron', model: 'x', ready: 'yes' }, { provider: 'nemotron', ready: true }, 'nemotron', ['nemotron']];
+  for (const diarization of bad) {
+    odd.setStatus({ recording: null, dictating: false, diarization: pyannote });
+    odd.setStatus({ recording: null, dictating: false, diarization });
+    assert.equal(odd.status().diarization, null, JSON.stringify(diarization));
+  }
+  // Limits count characters: 64 emoji fit a provider, and an empty model is allowed.
+  odd.setStatus({ recording: null, dictating: false, diarization: { provider: '😀'.repeat(64), model: '', ready: false } });
+  assert.equal(odd.status().diarization.provider, '😀'.repeat(64));
+  // An older Voice says nothing about it: its welcome and status leave it out.
+  odd.welcome({ type: 'welcome', protocol: 2, voiceVersion: '0.1.0', instance: 'Vb3kQ9m2X7pL1sR4tY8wZQ', head: 1, oldest: 1, replay: 'full', status: { recording: null, dictating: false } });
+  assert.equal(odd.status().diarization, null);
+  odd.welcome({ type: 'welcome', protocol: 2, voiceVersion: '0.2.0', instance: 'Vb3kQ9m2X7pL1sR4tY8wZQ', head: 1, oldest: 1, replay: 'full', status: { recording: null, dictating: false, diarization: { provider: 'nemotron', model: 'nemotron-3-diarization', ready: true } } });
+  assert.equal(odd.status().diarization.provider, 'nemotron');
+});
+
+test('what Voice found when it labelled the call after the meeting is kept with the meeting; a meeting file from before has none', () => {
+  const dir = tempDir('rukoo-voice-store-');
+  const s = store(dir);
+  for (const event of script()) s.apply(event);
+  assert.deepEqual(s.meeting(M).call, { voices: null, engine: null, model: null });
+  const rev = s.meeting(M).rev;
+  assert.equal(s.setCallDiarized(M, { voices: 3, engine: 'pyannoteai', model: 'precision-3' }), true);
+  assert.deepEqual(s.meeting(M).call, { voices: 3, engine: 'pyannoteai', model: 'precision-3' });
+  assert.ok(s.meeting(M).rev > rev);
+  assert.equal(s.setCallDiarized(M, { voices: 3, engine: 'pyannoteai', model: 'precision-3' }), false, 'the same answer again');
+  // A run with another model replaces it; one without names keeps none.
+  assert.equal(s.setCallDiarized(M, { voices: 2 }), true);
+  assert.deepEqual(s.meeting(M).call, { voices: 2, engine: null, model: null });
+  for (const voices of [0, -1, 1.5, '2', null]) assert.equal(s.setCallDiarized(M, { voices }), false, String(voices));
+  assert.equal(s.setCallDiarized(OTHER, { voices: 2 }), false, 'a meeting Rukoo does not have');
+  s.setCallDiarized(M, { voices: 2, engine: 'nemotron', model: 'nemotron-3-diarization' });
+  s.close();
+  const again = store(dir);
+  assert.deepEqual(again.meeting(M).call, { voices: 2, engine: 'nemotron', model: 'nemotron-3-diarization' }, 'kept across a restart');
+  again.close();
+  // A meeting file written before Rukoo kept this, or with a damaged call, reads as never labelled.
+  const file = path.join(dir, 'meetings', `${M}.json`);
+  for (const call of [undefined, null, { voices: 0 }, { voices: 'x', engine: 5 }]) {
+    const raw = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (call === undefined) delete raw.call;
+    else raw.call = call;
+    fs.writeFileSync(file, JSON.stringify(raw));
+    const old = store(dir);
+    assert.deepEqual(old.meeting(M).call, { voices: null, engine: null, model: null }, JSON.stringify(call));
+    old.close();
+  }
 });

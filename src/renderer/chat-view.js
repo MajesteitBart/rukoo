@@ -1,6 +1,6 @@
 import { t, getLocale } from './i18n.js';
 import { icons } from './icons.js';
-import { api, hhmm, longDate, listTime, groupLabel, hue, initials, showMenu, toast, confirmDialog, dialog, esc } from './ui.js';
+import { api, dateFormat, hhmm, longDate, listTime, groupLabel, hue, initials, showMenu, toast, confirmDialog, dialog, esc } from './ui.js';
 import { h } from './agent/bui.js';
 import { timeline, newReplies, repliesInView, displayName, memberTag, canRemove, closedBar, applyReaction, reacted, canMessageAuthor, canBlockAuthor, isAgent, agentMentionNote, sponsorsAuthor } from './chat-model.js';
 import { toParts, appendToDraft } from './chat-text.js';
@@ -67,9 +67,9 @@ function timeEl(at, cls = 'ch-time') {
   return h('time', { class: cls, datetime: iso, title: longDate(at), text: hhmm(at) });
 }
 
-const dayOf = (at) => (isTime(at) ? new Intl.DateTimeFormat(getLocale(), { day: 'numeric', month: 'long', year: 'numeric' }).format(new Date(at)) : '');
+const dayOf = (at) => (isTime(at) ? dateFormat(at, 'fullDate') : '');
 // A retry time to the second: the waits between attempts are seconds long.
-const clockTime = (at) => (isTime(at) ? new Intl.DateTimeFormat(getLocale(), { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(new Date(at)) : '');
+const clockTime = (at) => (isTime(at) ? dateFormat(at, 'seconds') : '');
 const firstChars = (text, n) => {
   const chars = [...String(text || '').replace(/\s+/g, ' ').trim()];
   return chars.length > n ? `${chars.slice(0, n).join('')}…` : chars.join('');
@@ -2227,11 +2227,16 @@ export function mountView(section, H) {
     { passive: true }
   );
 
+  let scrollFrame = 0;
   scroll.addEventListener(
     'scroll',
     () => {
-      updateJumps();
-      maybeOlder();
+      if (scrollFrame) return;
+      scrollFrame = requestAnimationFrame(() => {
+        scrollFrame = 0;
+        updateJumps();
+        maybeOlder();
+      });
     },
     { passive: true }
   );

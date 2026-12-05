@@ -222,7 +222,7 @@ function protectWindows(on) {
 
 // What the meeting view and Settings show about Voice. Never the discovery file: its token stays in main.
 function voiceState() {
-  const base = voice ? voice.state() : { status: 'absent', reason: 'none', voiceVersion: null, protocol: null, older: null, recording: null, dictating: false, screenDefault: null };
+  const base = voice ? voice.state() : { status: 'absent', reason: 'none', voiceVersion: null, protocol: null, older: null, recording: null, dictating: false, screenDefault: null, diarization: null };
   return { ...base, hidden: windowsHidden, canHide: process.platform === 'win32' || process.platform === 'darwin', share: voiceShare ? voiceShare.state() : null };
 }
 
@@ -380,7 +380,9 @@ function updateTray() {
 // The tooltip counts unread mail, while Mail shows. The icon gets a dot while the taskbar badge has a count, because
 // the badge isn't visible while the window is hidden.
 function refreshTray(badge = badgeCount()) {
-  if (tray) tray.update({ unread: modeOff('mail') ? 0 : engine.unreadCount(), dot: badge > 0 });
+  if (!tray) return;
+  const unread = engine.settings.badge === 'unread' ? badge : modeOff('mail') ? 0 : engine.unreadCount();
+  tray.update({ unread, dot: badge > 0 });
 }
 
 // Removed before Rukoo exits; an icon left behind stays in the notification area until the mouse passes over it.
@@ -2289,6 +2291,9 @@ Object.assign(api, {
   },
   // Asks Voice to tell apart the people who shared the microphone; returns the microphone's state at once.
   meetingSplitMic: (id) => voiceService().splitMic(meetingId(id)),
+  // Asks Voice to label the voices of a finished meeting's call (or microphone) again with the model its Settings chose;
+  // force runs it over labels the track already has. Returns the track's state at once (callState or micState).
+  meetingDiarize: (id, track, force) => voiceService().diarize(meetingId(id), track === 'mic' ? 'mic' : 'call', { force: force === true }),
   // After a split: which voice at the microphone is the user, and whether it shows as one voice again.
   meetingSetYou: (id, speakerId) => voiceService().setYou(meetingId(id), meetingText(speakerId, 100)),
   meetingJoinMic: (id, joined) => voiceService().joinMic(meetingId(id), joined === true),
