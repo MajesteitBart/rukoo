@@ -11117,6 +11117,10 @@
     "message": "Your microphone's voices",
     "description": "Meeting view people list: tooltip on the user's row after a split, which opens a menu to show the microphone as one voice again. src/renderer/meeting.js (personHtml)"
   },
+  "meeting.speakers.noAudioHelp": {
+    "message": "If you have a backup copy, put it back in the meeting's folder in Rukoo Voice's data folder, then restart Rukoo Voice.",
+    "description": "Meeting view people list: second line under The call's recording is no longer on this computer, or the same for the microphone, in place of a Try again that would fail the same way: how to make the recording available again. Restarting Voice brings back Identify speakers and Split into voices. src/renderer/meeting.js (diarizeCallHtml, splitHtml)"
+  },
   "meeting.clip.hearEach": {
     "message": "Hear each voice",
     "description": "Meeting view people card header: button that opens the player on the first voice without a name and plays a clip of it. src/renderer/meeting.js (hearEachHtml)"
@@ -11181,6 +11185,14 @@
     "message": "When someone next to you spoke too",
     "description": "Meeting view people list: second line of Split into voices, saying when to use it. src/renderer/meeting.js (splitHtml)"
   },
+  "meeting.split.hintSends": {
+    "message": "When someone next to you spoke too. Sends microphone audio to {model}.",
+    "description": "Meeting view people list: second line of Split into voices when the speaker label service chosen in Rukoo Voice's Settings runs in the cloud, so splitting uploads the user's microphone recording to it. model: the service and model, such as pyannoteAI · precision-3; a product name, not translated. src/renderer/meeting.js (splitHtml)"
+  },
+  "meeting.split.sends": {
+    "message": "Sends microphone audio to {model}",
+    "description": "Meeting view people list: second line beside Try again after a split of the microphone failed, when the speaker label service runs in the cloud: trying again uploads the microphone recording. model: the service and model, such as pyannoteAI · precision-3. src/renderer/meeting.js (splitHtml)"
+  },
   "meeting.split.later": {
     "message": "Once the meeting has ended",
     "description": "Meeting view people list: second line of Split into voices while the meeting still records or Voice still transcribes it. src/renderer/meeting.js (splitHtml)"
@@ -11192,6 +11204,30 @@
   "meeting.split.running": {
     "message": "Telling the voices apart… {percent}%",
     "description": "Meeting view people list: progress of splitting the microphone into voices. percent: how much of the microphone audio Voice has labelled. src/renderer/meeting.js (splitHtml)"
+  },
+  "meeting.split.stage.uploading": {
+    "message": "Uploading microphone audio to {provider}…",
+    "description": "Meeting view people list: progress of a split of the microphone while Rukoo Voice uploads the microphone recording to the cloud speaker label service. No percentage, because the service doesn't report one. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.uploadingPlain": {
+    "message": "Uploading microphone audio…",
+    "description": "Meeting view people list: the same upload progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.queued": {
+    "message": "Waiting for {provider}…",
+    "description": "Meeting view people list: progress of a split of the microphone while the uploaded recording waits in the cloud speaker label service's queue. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.queuedPlain": {
+    "message": "Waiting for the speaker label service…",
+    "description": "Meeting view people list: the same waiting progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.running": {
+    "message": "Splitting voices on {provider}…",
+    "description": "Meeting view people list: progress of a split of the microphone while the cloud speaker label service works on the recording. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.runningPlain": {
+    "message": "Splitting voices…",
+    "description": "Meeting view people list: the same progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
   },
   "meeting.split.one": {
     "message": "Rukoo Voice heard only you at your microphone.",
@@ -11222,8 +11258,8 @@
     "description": "Meeting view people list: Voice's speaker model, runtime or processor support is missing. Voice's Settings, Speaker labels, says which. src/renderer/meeting.js (splitError)"
   },
   "meeting.split.noAudio": {
-    "message": "The audio of your microphone is no longer on this computer.",
-    "description": "Meeting view people list: Voice can't split the microphone because the meeting's audio was removed. src/renderer/meeting.js (splitError)"
+    "message": "Your microphone's recording is no longer on this computer, so Rukoo Voice can't split it into voices.",
+    "description": "Meeting view people list: Voice can't split the microphone because its recording was removed from this computer. Shown without Try again; meeting.speakers.noAudioHelp follows. src/renderer/meeting.js (splitHtml)"
   },
   "meeting.split.offline": {
     "message": "Rukoo lost Rukoo Voice while it split your microphone.",
@@ -11245,9 +11281,17 @@
     "message": "Uses {model}",
     "description": "Meeting view people list: second line of Identify speakers. model: the speaker label service and model chosen in Rukoo Voice's Settings, such as pyannoteAI · precision-3 or Nemotron; a product name, not translated. src/renderer/meeting.js (diarizeCallHtml)"
   },
+  "meeting.diarize.sends": {
+    "message": "Sends call audio to {model}",
+    "description": "Meeting view people list: second line of Identify speakers, and beside Run again and Try again, when the speaker label service chosen in Rukoo Voice's Settings runs in the cloud, so the action uploads the call recording to it. model: the service and model, such as pyannoteAI · precision-3; a product name, not translated. src/renderer/meeting.js (diarizeCallHtml)"
+  },
   "meeting.diarize.setUp": {
     "message": "Set up {model} in Rukoo Voice's Settings first",
     "description": "Meeting view people list: second line of Identify speakers or Re-identify speakers when Rukoo Voice says the chosen speaker label service isn't ready, for example without an API key. model: the service and model, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.setUpSends": {
+    "message": "Sends call audio to {model}. Set it up in Rukoo Voice's Settings first.",
+    "description": "Meeting view people list: second line of Identify speakers or Re-identify speakers when the cloud speaker label service isn't ready yet, for example without an API key: says where the audio will go and where to set it up. model: the service and model, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
   },
   "meeting.diarize.later": {
     "message": "Available once the meeting finishes",
@@ -11261,17 +11305,49 @@
     "message": "Identifying speakers… {percent}%",
     "description": "Meeting view people list, under the call's voices: progress of telling apart the voices on the call. percent: how much of the call audio Voice has labelled. src/renderer/meeting.js (diarizeCallHtml)"
   },
+  "meeting.diarize.stage.uploading": {
+    "message": "Uploading call audio to {provider}…",
+    "description": "Meeting view people list, under the call's voices: progress while Rukoo Voice uploads the call recording to the cloud speaker label service. No percentage, because the service doesn't report one. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.uploadingPlain": {
+    "message": "Uploading call audio…",
+    "description": "Meeting view people list: the same upload progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.queued": {
+    "message": "Waiting for {provider}…",
+    "description": "Meeting view people list, under the call's voices: progress while the uploaded call recording waits in the cloud speaker label service's queue. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.queuedPlain": {
+    "message": "Waiting for the speaker label service…",
+    "description": "Meeting view people list: the same waiting progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.running": {
+    "message": "Identifying speakers on {provider}…",
+    "description": "Meeting view people list, under the call's voices: progress while the cloud speaker label service works on the call recording. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.runningPlain": {
+    "message": "Identifying speakers…",
+    "description": "Meeting view people list: the same progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
   "meeting.diarize.reidentify": {
     "message": "Re-identify speakers",
     "description": "Meeting view people list, under the call's voices: button that asks Rukoo Voice to tell apart the voices on the call again, replacing the speakers it has, for example after choosing another speaker label model in Voice's Settings. src/renderer/meeting.js (diarizeCallHtml)"
   },
+  "meeting.diarize.reidentifySends": {
+    "message": "Sends call audio to {model}. Speaker labels may change; your notes and edits stay.",
+    "description": "Meeting view people list: second line of Re-identify speakers with a cloud speaker label service: the call recording is uploaded, the voices are numbered anew so a named voice can go, and the user's notes and transcript corrections are kept. model: the service and model, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.reidentifyUses": {
+    "message": "Uses {model}. Speaker labels may change; your notes and edits stay.",
+    "description": "Meeting view people list: second line of Re-identify speakers with a speaker label model that runs on this computer, such as Nemotron: the voices are numbered anew so a named voice can go, and the user's notes and transcript corrections are kept. model: the service, such as Nemotron. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.reidentifyHint": {
+    "message": "Speaker labels may change; your notes and edits stay.",
+    "description": "Meeting view people list: second line of Re-identify speakers when Rukoo Voice didn't say which speaker label model it uses. src/renderer/meeting.js (diarizeCallHtml)"
+  },
   "meeting.diarize.againWith": {
     "message": "Run again with {model}",
     "description": "Meeting view people list: second line of Re-identify speakers, and tooltip of Run again. model: the speaker label service and model chosen in Rukoo Voice's Settings, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
-  },
-  "meeting.diarize.againHint": {
-    "message": "Tell apart the voices on the call again",
-    "description": "Meeting view people list: second line of Re-identify speakers when Rukoo Voice didn't say which speaker label model it uses. src/renderer/meeting.js (diarizeCallHtml)"
   },
   "meeting.diarize.one": {
     "message": "Only one voice heard on the call",
@@ -11298,8 +11374,8 @@
     "description": "Meeting view people list: Voice can't identify speakers because it no longer has the meeting. src/renderer/meeting.js (diarizeError)"
   },
   "meeting.diarize.noAudio": {
-    "message": "The audio of the call is no longer on this computer.",
-    "description": "Meeting view people list: Voice can't identify the speakers on the call because the meeting's audio was removed. src/renderer/meeting.js (diarizeError)"
+    "message": "The call's recording is no longer on this computer, so Rukoo Voice can't identify the speakers.",
+    "description": "Meeting view people list: Voice can't identify the speakers on the call because the call's recording was removed from this computer. Shown without Try again; meeting.speakers.noAudioHelp follows. src/renderer/meeting.js (diarizeCallHtml)"
   },
   "meeting.diarize.cantRun": {
     "message": "Speaker labels can't run on this computer, so Rukoo Voice can't identify the speakers on the call.",

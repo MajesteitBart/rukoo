@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 use voice_protocol::{
     negotiate, paths, replay_plan, split_reasons, validate_discovery, validate_incoming,
     validate_media_open_result, validate_split_result, validate_sync_settings_result, Discovery,
-    EventBody, MediaOpenResult, Message, Platform, Replay, Reply, Side, SplitResult, PROTOCOL,
+    EventBody, MediaOpenResult, Message, Platform, Replay, Reply, Side, SplitResult, SplitStage,
+    PROTOCOL,
 };
 
 fn vectors() -> Value {
@@ -191,10 +192,7 @@ fn split_replies(command: &str) -> (Vec<SplitResult>, Vec<String>) {
 #[test]
 fn the_replies_to_a_split_hold_split_results() {
     let (results, _) = split_replies("speakers.split");
-    assert!(results.contains(&SplitResult::Running {
-        at: 412_000,
-        end: 3_605_120
-    }));
+    assert!(results.contains(&SplitResult::running(412_000, 3_605_120)));
     assert!(results.contains(&SplitResult::done(3)));
     // `speakers.split` never names an engine, so an older Rukoo reads what it always did.
     assert!(results.iter().all(|r| matches!(
@@ -213,10 +211,9 @@ fn the_replies_to_a_split_hold_split_results() {
 #[test]
 fn the_replies_to_a_diarize_hold_split_results() {
     let (results, reasons) = split_replies("speakers.diarize");
-    assert!(results.contains(&SplitResult::Running {
-        at: 412_000,
-        end: 3_605_120
-    }));
+    assert!(results.contains(&SplitResult::running(412_000, 3_605_120)));
+    // pyannoteAI can't say how far its job got: it names the job's stage.
+    assert!(results.contains(&SplitResult::staged(SplitStage::Queued)));
     assert!(results.contains(&SplitResult::Done {
         voices: 4,
         engine: Some("pyannote".into()),

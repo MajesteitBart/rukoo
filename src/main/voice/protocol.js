@@ -404,6 +404,10 @@ function validate(from, message) {
   }
 }
 
+// Where a cloud speaker labelling stands while it runs (a running result's stage): Voice uploads the track, waits in
+// the service's queue, then the service labels it. Nemotron measures its progress in at and end and sends no stage.
+const SPLIT_STAGES = ['uploading', 'queued', 'running'];
+
 // A speakers.split or speakers.diarize reply's result, which a reply doesn't name, so the side that sent the command
 // checks it: {ok: true, result} with optional null fields omitted, or {ok: false, reason}.
 function validateSplitResult(result) {
@@ -413,7 +417,8 @@ function validateSplitResult(result) {
     if (state === 'running') {
       const at = int(result, 'at', 0);
       const end = int(result, 'end', 0);
-      return { ok: true, result: { state, at, end } };
+      const stage = given(result, 'stage') ? oneOf(result, 'stage', SPLIT_STAGES) : null;
+      return { ok: true, result: { state, at, end, ...(stage ? { stage } : {}) } };
     }
     const voices = int(result, 'voices', 1);
     const out = { state, voices };
@@ -504,6 +509,7 @@ module.exports = {
   MEDIA_SPAN_MAX,
   MEDIA_READ_MAX,
   SPLIT_TRACKS,
+  SPLIT_STAGES,
   SYNC_FIELDS,
   Invalid,
   diarizationOf,

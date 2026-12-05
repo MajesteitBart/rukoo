@@ -42,6 +42,20 @@ test('speakers.split and speakers.diarize results match the shared splitResults 
   }
 });
 
+test("a running result may name a cloud service's stage: uploading, queued or running, null as left out, nothing else", () => {
+  for (const stage of ['uploading', 'queued', 'running']) {
+    assert.deepEqual(validateSplitResult({ state: 'running', at: 0, end: 0, stage }), { ok: true, result: { state: 'running', at: 0, end: 0, stage } }, stage);
+  }
+  // Nemotron measures its progress and names no stage; null counts as left out, and the result leaves it out.
+  assert.deepEqual(validateSplitResult({ state: 'running', at: 1200, end: 5000 }), { ok: true, result: { state: 'running', at: 1200, end: 5000 } });
+  assert.deepEqual(validateSplitResult({ state: 'running', at: 1200, end: 5000, stage: null }), { ok: true, result: { state: 'running', at: 1200, end: 5000 } });
+  for (const stage of ['done', 'Uploading', '', 2, true, ['queued'], { name: 'queued' }]) {
+    assert.deepEqual(validateSplitResult({ state: 'running', at: 0, end: 0, stage }), { ok: false, reason: 'stage' }, JSON.stringify(stage));
+  }
+  // A done result never had a stage to check.
+  assert.deepEqual(validateSplitResult({ state: 'done', voices: 2, stage: 'queued' }), { ok: true, result: { state: 'done', voices: 2 } });
+});
+
 test('the replies to a media.open hold media.open results, and a piece with more to come says so', () => {
   const opens = new Set(VECTORS.valid.filter((v) => v.message.command === 'media.open').map((v) => v.message.id));
   const results = VECTORS.valid.filter((v) => v.message.type === 'reply' && v.message.ok && opens.has(v.message.id)).map((v) => {

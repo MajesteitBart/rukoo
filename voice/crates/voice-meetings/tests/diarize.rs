@@ -23,7 +23,7 @@ use voice_meetings::{
     split_voices, track_end, FollowerTiming, Library, MeetingDir, Pipeline, PipelineOptions,
     PipelineState, PostDiarizer, SplitError, Timing, TrackDiarization, Transcript,
 };
-use voice_protocol::Track;
+use voice_protocol::{SplitStage, Track};
 
 fn fast() -> Timing {
     Timing {
@@ -78,7 +78,7 @@ fn diarize(
         force,
         &FollowerTiming::default(),
         &no_stop(),
-        &|_, _| {},
+        &|_, _, _| {},
     )
 }
 
@@ -211,15 +211,24 @@ fn the_call_goes_to_pyannote_without_its_gaps_and_its_turns_come_back_in_meeting
         false,
         &FollowerTiming::default(),
         &no_stop(),
-        &|at, end| seen.lock().unwrap().push((at, end)),
+        &|at, end, stage| seen.lock().unwrap().push((at, end, stage)),
     )
     .unwrap();
     assert_eq!(found, pyannote(3));
     let end = track_end(&rec.dir, Track::Call).unwrap();
     assert_eq!(end, 25_500);
+    // pyannoteAI can't say how far it got: every report is 0 of 0 with the job's stage, so Rukoo
+    // never shows the track as nearly done while it uploads or the job waits.
     let seen = seen.into_inner().unwrap();
-    assert_eq!(seen.first(), Some(&(0, end)));
-    assert_eq!(seen.last(), Some(&(end, end)));
+    assert_eq!(
+        seen,
+        [
+            (0, 0, Some(SplitStage::Uploading)),
+            (0, 0, Some(SplitStage::Uploading)),
+            (0, 0, Some(SplitStage::Running)),
+            (0, 0, Some(SplitStage::Running)),
+        ]
+    );
     assert_eq!(
         fake.script().stages,
         [BatchStage::Uploading, BatchStage::Running]
@@ -556,7 +565,7 @@ fn speakers_split_through_pyannote_stores_a_split_that_diarize_shares() {
             diarizer,
             &FollowerTiming::default(),
             &no_stop(),
-            &|_, _| {},
+            &|_, _, _| {},
         )
     };
     assert_eq!(split(&cloud(&fake)).unwrap(), pyannote(2));
@@ -709,7 +718,7 @@ fn a_failed_or_stopped_job_leaves_the_meeting_as_it_was_and_removes_the_file() {
         false,
         &FollowerTiming::default(),
         &stop,
-        &|_, _| {},
+        &|_, _, _| {},
     );
     assert!(matches!(result, Err(SplitError::Stopped)), "{result:?}");
     assert!(!stopping.script().files[0].0.exists());
@@ -725,7 +734,7 @@ fn a_failed_or_stopped_job_leaves_the_meeting_as_it_was_and_removes_the_file() {
         false,
         &FollowerTiming::default(),
         &stop,
-        &|_, _| {},
+        &|_, _, _| {},
     );
     assert!(matches!(result, Err(SplitError::Stopped)), "{result:?}");
     assert_eq!(unused.calls(), 0);

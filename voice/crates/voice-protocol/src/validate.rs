@@ -12,8 +12,8 @@ use crate::message::{
     commands, events, Command, CommandBody, Discovery, ErrorMessage, Event, EventBody, Frame,
     Hello, Mark, MarkKind, MarkTrack, MediaKind, MediaOpenArgs, MediaOpenResult, MeetingStarted,
     MeetingStarting, MeetingState, MeetingStateChange, Message, Object, Passage, PassageRemoved,
-    Replay, Reply, ReplyError, ScreenMode, Speaker, SpeakerRemoved, SplitResult, StartArgs,
-    StartedBy, Status, StatusDiarization, SyncSettings, Track, Welcome, PREFETCH_FRAMES,
+    Replay, Reply, ReplyError, ScreenMode, Speaker, SpeakerRemoved, SplitResult, SplitStage,
+    StartArgs, StartedBy, Status, StatusDiarization, SyncSettings, Track, Welcome, PREFETCH_FRAMES,
 };
 use crate::{
     is_instance, is_media_id, is_token, passage_id, MeetingId, Side, DEFAULT_LIST_LIMIT,
@@ -616,7 +616,8 @@ fn reply_error(error: &Object) -> Option<ReplyError> {
 }
 
 /// Checks the result of a `speakers.split` or `speakers.diarize` reply: `running` with `at` and
-/// `end`, or `done` with `voices` of 1 or more, and `engine` and `model`, which may be left out
+/// `end`, and `stage`, which may be left out and is `uploading`, `queued` or `running` when
+/// present, or `done` with `voices` of 1 or more, and `engine` and `model`, which may be left out
 /// and are text when present. A reply doesn't say which command it answers, so the side that sent
 /// the command checks its result with this.
 pub fn validate_split_result(result: &Object) -> Result<SplitResult, Invalid> {
@@ -625,6 +626,15 @@ pub fn validate_split_result(result: &Object) -> Result<SplitResult, Invalid> {
         "running" => Ok(SplitResult::Running {
             at: f.uint("at")?,
             end: f.uint("end")?,
+            stage: match f.optional("stage") {
+                None => None,
+                Some(value) => Some(
+                    value
+                        .as_str()
+                        .and_then(SplitStage::parse)
+                        .ok_or_else(|| Invalid::new("stage"))?,
+                ),
+            },
         }),
         "done" => Ok(SplitResult::Done {
             voices: f.positive("voices")?,
@@ -1276,10 +1286,16 @@ mod tests {
         let check = |value: Value| validate_split_result(value.as_object().unwrap());
         assert_eq!(
             check(json!({ "state": "running", "at": 412_000, "end": 3_605_120 })),
-            Ok(SplitResult::Running {
-                at: 412_000,
-                end: 3_605_120
-            })
+            Ok(SplitResult::running(412_000, 3_605_120))
+        );
+        // A cloud diarizer names its stage instead of how far it got; null counts as left out.
+        assert_eq!(
+            check(json!({ "state": "running", "at": 0, "end": 0, "stage": "queued" })),
+            Ok(SplitResult::staged(SplitStage::Queued))
+        );
+        assert_eq!(
+            check(json!({ "state": "running", "at": 5, "end": 9, "stage": null })),
+            Ok(SplitResult::running(5, 9))
         );
         assert_eq!(
             check(json!({ "state": "done", "voices": 1 })),
@@ -1315,12 +1331,26 @@ mod tests {
             reason(json!({ "state": "done", "voices": 2, "engine": "pyannote", "model": true })),
             "model"
         );
+        for stage in [
+            json!("done"),
+            json!("Queued"),
+            json!(""),
+            json!(1),
+            json!(["queued"]),
+        ] {
+            assert_eq!(
+                reason(json!({ "state": "running", "at": 0, "end": 0, "stage": stage })),
+                "stage"
+            );
+        }
         assert_eq!(reason(json!({ "state": "running", "end": 5 })), "at");
         assert_eq!(reason(json!({ "state": "running", "at": 5 })), "end");
         assert_eq!(reason(json!({ "state": "waiting" })), "state");
         assert_eq!(reason(json!({})), "state");
         for result in [
-            SplitResult::Running { at: 1, end: 2 },
+            SplitResult::running(1, 2),
+            SplitResult::staged(SplitStage::Uploading),
+            SplitResult::staged(SplitStage::Running),
             SplitResult::done(3),
             SplitResult::Done {
                 voices: 3,

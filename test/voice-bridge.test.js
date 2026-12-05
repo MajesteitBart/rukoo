@@ -11,7 +11,7 @@ const http = require('http');
 const path = require('path');
 const { spawn } = require('child_process');
 const { tempDir } = require('./tmp');
-const { startVoiceServer, DIARIZATION } = require('./fixtures/voice-server');
+const { startVoiceServer, DIARIZATION, DEFAULTS } = require('./fixtures/voice-server');
 const { VoiceBridge } = require('../src/main/voice/bridge');
 const { VoiceService } = require('../src/main/voice');
 const { validate } = require('../src/main/voice/protocol');
@@ -1455,7 +1455,7 @@ test('labelling the call again: force goes with the first command only, the poll
   await until(() => s.connected && s.store.entry(id) && s.store.entry(id).state === 'done', 'the meeting');
   const calls = [];
   s.on('meeting', (p) => p.kind === 'meeting' && p.id === id && p.call && calls.push(p));
-  assert.deepEqual(s.get(id).call, { state: 'none', at: null, end: null, voices: null, engine: null, model: null, code: null, reason: null });
+  assert.deepEqual(s.get(id).call, { state: 'none', at: null, end: null, stage: null, voices: null, engine: null, model: null, code: null, reason: null });
 
   const started_ = Date.now();
   assert.equal(s.diarize(id, 'call', { force: true }).state, 'running');
@@ -1623,4 +1623,245 @@ test("labelling the microphone with speakers.diarize is a split: it shows in the
   assert.deepEqual(voice.commands.filter((c) => c.command === 'speakers.diarize' || c.command === 'speakers.split').map((c) => [c.command, c.args.force === true]), [['speakers.diarize', true], ['speakers.diarize', false]]);
   assert.equal(s.callState(id).state, 'none');
   assert.equal(s.get(id).passages.find((p) => p.start === 2500).speaker, 'mic-2');
+});
+
+// ---------- an older Voice, a cloud labelling's stages, and a labelling cut short ----------
+
+// The speakers.diarize commands Voice got, as their arguments.
+const diarizeArgs = (voice) => voice.commands.filter((c) => c.command === 'speakers.diarize').map((c) => c.args);
+const forced = (voice) => diarizeArgs(voice).filter((a) => a.force === true).length;
+const STAGE_ORDER = ['uploading', 'queued', 'running'];
+// A labelling that finds a second voice on the call, as pyannoteAI would.
+const twoVoices = (extra = {}) => ({
+  voices: 2,
+  engine: 'pyannote',
+  model: 'precision-3',
+  events(meeting) {
+    this.append('speaker', meeting, { id: 'call-2', track: 'call', label: 'Speaker 2' });
+    this.append('passage', meeting, passage('call', 4000, 'I have the export open.', 2, { speaker: 'call-2' }));
+  },
+  ...extra
+});
+// Voice goes away and stays away until the test writes its discovery file again.
+async function dropVoice(voice, s, id) {
+  voice.removeDiscovery();
+  voice.drop();
+  await until(() => !s.connected && s.callState(id).state === 'error', 'the dropped labelling');
+}
+
+test('an older Voice without status.diarization gets no speakers.diarize: each track says to update Voice, and Split into voices still sends speakers.split', async (t) => {
+  const { dir, file, voice } = await setup(t, { diarization: null });
+  const id = finishedMeeting(voice);
+  voice.split = { steps: 0, voices: 2 };
+  voice.writeDiscovery();
+  const s = service(t, dir, file).init();
+  await until(() => s.connected && s.store.entry(id) && s.store.entry(id).state === 'done', 'the meeting');
+  assert.equal(s.state().diarization, null);
+
+  const call = s.diarize(id, 'call', { force: true });
+  assert.deepEqual([call.state, call.code, call.reason], ['error', 'unknown_command', null]);
+  const mic = s.diarize(id, 'mic', { force: true });
+  assert.deepEqual([mic.state, mic.code, mic.reason], ['error', 'unknown_command', null]);
+  assert.deepEqual([s.callState(id).state, s.callState(id).code], ['error', 'unknown_command']);
+
+  s.splitMic(id);
+  await until(() => s.micState(id).voices === 2, 'the split');
+  assert.equal(diarizeArgs(voice).length, 0, 'no speakers.diarize reached the older Voice');
+  assert.deepEqual(voice.commands.filter((c) => c.command === 'speakers.split').map((c) => c.args), [{ meeting: id, track: 'mic' }]);
+});
+
+test("a cloud labelling's stages reach the People card in place of a percentage, for the call and the microphone", async (t) => {
+  const { dir, file, voice } = await setup(t, { diarization: { provider: 'pyannote', model: 'precision-3', ready: true } });
+  const id = finishedMeeting(voice);
+  voice.diarize = twoVoices({ stages: STAGE_ORDER });
+  voice.split = { stages: STAGE_ORDER, voices: 1 };
+  voice.writeDiscovery();
+  const s = service(t, dir, file).init();
+  await until(() => s.connected && s.store.entry(id) && s.store.entry(id).state === 'done', 'the meeting');
+  const calls = [];
+  const mics = [];
+  s.on('meeting', (p) => {
+    if (p.kind !== 'meeting' || p.id !== id) return;
+    if (p.call && p.call.state === 'running' && p.call.stage && calls.at(-1) !== p.call.stage) calls.push(p.call.stage);
+    if (p.mic && p.mic.state === 'running' && p.mic.stage && mics.at(-1) !== p.mic.stage) mics.push(p.mic.stage);
+  });
+  assert.equal(s.diarize(id, 'call', { force: true }).stage, null, 'nothing to say before Voice answers');
+  await until(() => s.callState(id).state === 'done', 'the labelling', 10000);
+  assert.deepEqual(calls, STAGE_ORDER, "the call's stages, in order");
+  assert.equal(s.callState(id).stage, null, 'a done labelling has no stage');
+
+  s.splitMic(id);
+  await until(() => s.micState(id).voices === 1, 'the split', 10000);
+  assert.deepEqual(mics, STAGE_ORDER, "the microphone's stages, in order");
+  assert.equal(s.micState(id).stage, null);
+});
+
+test('a labelling Voice finished while the connection was down comes in on the next welcome, without a second forced run', async (t) => {
+  const { dir, file, voice } = await setup(t);
+  const id = finishedMeeting(voice);
+  voice.diarize = twoVoices({ steps: 50 });
+  voice.writeDiscovery();
+  const s = service(t, dir, file).init();
+  await until(() => s.connected && s.store.entry(id) && s.store.entry(id).state === 'done', 'the meeting');
+  s.diarize(id, 'call', { force: true });
+  // Voice answered running, and Rukoo polls.
+  await until(() => diarizeArgs(voice).length >= 2, 'a poll');
+  await dropVoice(voice, s, id);
+  assert.equal(s.callState(id).code, 'offline');
+  // Try again while Voice is away sends nothing.
+  const asked = voice.commands.length;
+  assert.throws(() => s.diarize(id, 'call', { force: true }), (err) => err.code === 'offline');
+  assert.equal(voice.commands.length, asked);
+
+  // Voice runs on and finishes while Rukoo is away: its events wait in the log.
+  voice.finishDiarize(id, 'call');
+  voice.writeDiscovery();
+  await until(() => s.callState(id).state === 'done', 'the recovered labelling', 8000);
+  const c = s.callState(id);
+  assert.deepEqual([c.voices, c.engine, c.model, c.code], [2, 'pyannote', 'precision-3', null]);
+  assert.ok(s.get(id).speakers.some((x) => x.id === 'call-2'), "the run's voice came with the replay");
+  assert.equal(forced(voice), 1, 'force went once');
+  assert.deepEqual(diarizeArgs(voice).at(-1), { meeting: id, track: 'call' });
+});
+
+test('Try again after a poll timed out follows the run Voice still does, without force', async (t) => {
+  const { dir, file, voice } = await setup(t);
+  const id = finishedMeeting(voice);
+  voice.diarize = twoVoices({ steps: 4 });
+  voice.writeDiscovery();
+  const s = service(t, dir, file, { bridge: { ...FAST, commandTimeoutMs: 300 } }).init();
+  await until(() => s.connected && s.store.entry(id) && s.store.entry(id).state === 'done', 'the meeting');
+  s.diarize(id, 'call', { force: true });
+  await until(() => diarizeArgs(voice).length >= 2, 'a poll');
+  // Voice stops answering for a moment: the connection stays, so no welcome resumes it.
+  voice.silent.add('speakers.diarize');
+  await until(() => s.callState(id).state === 'error', 'the timeout');
+  assert.equal(s.callState(id).code, 'timeout');
+  voice.silent.delete('speakers.diarize');
+
+  // The People card's Try again asks with force; Rukoo follows the run instead.
+  const before = diarizeArgs(voice).length;
+  assert.equal(s.diarize(id, 'call', { force: true }).state, 'running');
+  await until(() => s.callState(id).state === 'done', 'the labelling', 10000);
+  assert.equal(s.callState(id).voices, 2);
+  assert.equal(forced(voice), 1, 'no second forced run');
+  assert.ok(diarizeArgs(voice).slice(before).every((a) => !('force' in a)));
+});
+
+test('a forced command whose connection dropped before any answer: a run Voice started is followed, not started again', async (t) => {
+  const { dir, file, voice } = await setup(t);
+  const id = finishedMeeting(voice);
+  voice.diarize = twoVoices({ steps: 2 });
+  // Voice takes the forced command and starts the run, but the connection drops before its answer.
+  let cut = true;
+  voice.handlers['speakers.diarize'] = function (args) {
+    const out = DEFAULTS['speakers.diarize'].call(this, args);
+    if (!cut) return out;
+    cut = false;
+    this.removeDiscovery();
+    this.drop();
+    return new Promise(() => {});
+  };
+  voice.writeDiscovery();
+  const s = service(t, dir, file).init();
+  await until(() => s.connected && s.store.entry(id) && s.store.entry(id).state === 'done', 'the meeting');
+  s.diarize(id, 'call', { force: true });
+  await until(() => !s.connected && s.callState(id).state === 'error', 'the dropped command');
+  assert.equal(s.callState(id).code, 'offline');
+
+  voice.writeDiscovery();
+  await until(() => s.callState(id).state === 'done', 'the labelling', 10000);
+  assert.equal(s.callState(id).voices, 2);
+  const sent = diarizeArgs(voice);
+  assert.deepEqual(sent[0], { meeting: id, track: 'call', force: true });
+  assert.equal(forced(voice), 1, 'the probe found the run and attached to it');
+  assert.ok(sent.length >= 3 && sent.slice(1).every((a) => !('force' in a)));
+});
+
+test("a forced command Voice never got doesn't take the result the call had before for the new run; Try again starts it", async (t) => {
+  const { dir, file, voice } = await setup(t);
+  const id = finishedMeeting(voice);
+  voice.diarize = twoVoices({ steps: 0 });
+  voice.writeDiscovery();
+  const s = service(t, dir, file, { bridge: { ...FAST, commandTimeoutMs: 300 } }).init();
+  await until(() => s.connected && s.store.entry(id) && s.store.entry(id).state === 'done', 'the meeting');
+  // A first labelling found two voices: the call has a result Voice keeps.
+  s.diarize(id, 'call', { force: true });
+  await until(() => s.callState(id).voices === 2, 'the first labelling');
+  const key = `${id}:call`;
+  // The new run would find three.
+  voice.diarize = {
+    steps: 1,
+    voices: 3,
+    engine: 'pyannote',
+    model: 'precision-3',
+    events(meeting) {
+      this.append('speaker', meeting, { id: 'call-3', track: 'call', label: 'Speaker 3' });
+      this.append('passage', meeting, passage('call', 1000, 'Shall we start?', 2, { speaker: 'call-3' }));
+    }
+  };
+
+  // 1. The forced command is lost with the connection, before Voice ran anything.
+  let lose = true;
+  voice.handlers['speakers.diarize'] = function (args) {
+    if (lose && args.force === true) {
+      lose = false;
+      this.removeDiscovery();
+      this.drop();
+      return new Promise(() => {});
+    }
+    return DEFAULTS['speakers.diarize'].call(this, args);
+  };
+  s.diarize(id, 'call', { force: true });
+  await until(() => !s.connected && s.callState(id).state === 'error', 'the dropped command');
+  voice.writeDiscovery();
+  // The welcome asks without force; Voice answers with the result it had, and no run event came since.
+  await until(() => s.connected && !s.unfinished.has(key), 'the probe on the welcome');
+  const c = s.callState(id);
+  assert.deepEqual([c.state, c.code, c.voices], ['error', 'offline', 2], 'the old result is not the new run');
+  assert.ok(!s.get(id).speakers.some((x) => x.id === 'call-3'));
+  assert.deepEqual(diarizeArgs(voice).at(-1), { meeting: id, track: 'call' });
+  assert.equal(forced(voice), 2);
+  // Try again starts the forced run.
+  s.diarize(id, 'call', { force: true });
+  await until(() => s.callState(id).voices === 3, 'the new run', 10000);
+  assert.equal(forced(voice), 3);
+  assert.ok(s.get(id).speakers.some((x) => x.id === 'call-3'));
+
+  // 2. The same with a command Voice never answers: no welcome, so the user's Try again asks without force first, then
+  // with force once Voice answered with the result it had.
+  voice.diarize = twoVoices({ steps: 1, voices: 4 });
+  voice.silent.add('speakers.diarize');
+  s.diarize(id, 'call', { force: true });
+  await until(() => s.callState(id).state === 'error', 'the timeout');
+  assert.equal(s.callState(id).code, 'timeout');
+  voice.silent.delete('speakers.diarize');
+  const before = diarizeArgs(voice).length;
+  s.diarize(id, 'call', { force: true });
+  await until(() => s.callState(id).voices === 4, 'the forced run after the probe', 10000);
+  const after = diarizeArgs(voice).slice(before);
+  assert.deepEqual(after[0], { meeting: id, track: 'call' }, 'the probe goes first');
+  assert.deepEqual(after[1], { meeting: id, track: 'call', force: true }, 'then the run');
+  assert.equal(forced(voice), 5, 'the lost command, the silent one and the run');
+});
+
+test('a failure Voice reports ends the follow-up: Try again starts a new forced run', async (t) => {
+  const { dir, file, voice } = await setup(t);
+  const id = finishedMeeting(voice);
+  voice.diarize = twoVoices({ steps: 50 });
+  voice.writeDiscovery();
+  const s = service(t, dir, file).init();
+  await until(() => s.connected && s.store.entry(id) && s.store.entry(id).state === 'done', 'the meeting');
+  s.diarize(id, 'call', { force: true });
+  await until(() => diarizeArgs(voice).length >= 2, 'a poll');
+  await dropVoice(voice, s, id);
+  // Voice's run failed meanwhile: the welcome's probe hears it, and the follow-up ends.
+  voice.diarize = { error: { code: 'failed' } };
+  voice.writeDiscovery();
+  await until(() => s.connected && s.callState(id).code === 'failed', 'the failure', 8000);
+  assert.equal(s.unfinished.size, 0);
+  voice.diarize = twoVoices({ steps: 0 });
+  s.diarize(id, 'call', { force: true });
+  await until(() => s.callState(id).state === 'done', 'the new run');
+  assert.deepEqual(diarizeArgs(voice).at(-1), { meeting: id, track: 'call', force: true });
 });

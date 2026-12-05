@@ -9,7 +9,10 @@
 //! as a job per meeting and track on a `speakers-split` thread in the platform's background mode,
 //! and Nemotron's worker runs below normal priority as the follower's does; Rukoo asks again
 //! until it is done. Both commands share the jobs: while one runs, either command about that
-//! track answers `running`, also with `force`.
+//! track answers `running`, also with `force`. Nemotron's `running` says how far it heard the
+//! track; pyannoteAI can't say how far its job got, so its `running` names the job's stage with
+//! `at` and `end` 0. Every check of the jobs and the change it leads to happen under one lock, so
+//! a command never answers or stores a stale result while another command's run goes on.
 //!
 //! A finished diarization is stored in the meeting's `transcript.db`, so the same command answers
 //! `done` after a restart too and never runs again, unless `speakers.diarize` comes with `force`,
@@ -19,12 +22,12 @@
 //! and again before the next `done`.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 
 use serde_json::Value;
-use voice_bridge::{split_reasons, ControlError, EventLog, SplitResult, Track};
+use voice_bridge::{split_reasons, ControlError, EventLog, SplitResult, SplitStage, Track};
 use voice_core::speakers::DiarErrorKind;
 use voice_core::ErrorKind;
 use voice_meetings::{FollowerTiming, MeetingDir, PostDiarizer, SplitError, TrackDiarization};
@@ -64,20 +67,30 @@ impl Ask {
     }
 }
 
-/// How far a running diarization got, in meeting ms.
-#[derive(Default)]
-struct Progress {
-    at: AtomicU64,
-    end: AtomicU64,
-}
+/// How far a running diarization got: meeting ms of the track for Nemotron, or the stage of
+/// pyannoteAI's job, with `at` and `end` 0, as its `running` answers it.
+struct Progress(Mutex<SplitResult>);
 
 impl Progress {
+    /// Nemotron starts at 0 of the track's `end`; pyannoteAI starts uploading.
+    fn start(local: bool, end: u64) -> Progress {
+        Progress(Mutex::new(if local {
+            SplitResult::running(0, end)
+        } else {
+            SplitResult::staged(SplitStage::Uploading)
+        }))
+    }
+
+    fn set(&self, at: u64, end: u64, stage: Option<SplitStage>) {
+        *self.0.lock().unwrap_or_else(PoisonError::into_inner) =
+            SplitResult::Running { at, end, stage };
+    }
+
     fn answer(&self) -> Value {
-        SplitResult::Running {
-            at: self.at.load(Ordering::SeqCst),
-            end: self.end.load(Ordering::SeqCst),
-        }
-        .to_value()
+        self.0
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .to_value()
     }
 }
 
@@ -90,6 +103,31 @@ enum Job {
     Done(TrackDiarization),
     /// Answered once; the next command starts over.
     Failed(ControlError),
+}
+
+type Jobs = HashMap<(String, Track), Job>;
+
+/// The answer of a job this Voice runs or ran, read and changed under the jobs lock. A failure
+/// is answered once. With `force`, a finished or failed job is forgotten, so a new one starts; a
+/// running one still answers.
+fn answer_from(
+    jobs: &mut Jobs,
+    key: &(String, Track),
+    force: bool,
+    ask: Ask,
+) -> Option<Result<Value, ControlError>> {
+    match jobs.get(key)? {
+        Job::Running { progress, .. } => Some(Ok(progress.answer())),
+        Job::Done(_) | Job::Failed(_) if force => {
+            jobs.remove(key);
+            None
+        }
+        Job::Done(stored) => Some(Ok(ask.done(stored))),
+        Job::Failed(_) => match jobs.remove(key) {
+            Some(Job::Failed(error)) => Some(Err(error)),
+            _ => None,
+        },
+    }
 }
 
 /// What a new job needs besides its meeting and track.
@@ -107,13 +145,16 @@ pub struct SplitService {
     log: EventLog,
     diarizers: Diarizers,
     timing: FollowerTiming,
-    jobs: Mutex<HashMap<(String, Track), Job>>,
+    jobs: Mutex<Jobs>,
     /// Meetings whose transcript newer text from another computer replaces now: no diarization
     /// starts while it does. Changed only while `jobs` is held, so a diarization and a
     /// replacement never begin together.
     replacing: Mutex<HashSet<String>>,
     stopping: Arc<AtomicBool>,
     this: Weak<SplitService>,
+    /// What tests run at a point of a command, to stage another command there.
+    #[cfg(test)]
+    hooks: Mutex<tests::Hooks>,
 }
 
 impl SplitService {
@@ -131,6 +172,8 @@ impl SplitService {
             replacing: Mutex::new(HashSet::new()),
             stopping: Arc::new(AtomicBool::new(false)),
             this: this.clone(),
+            #[cfg(test)]
+            hooks: Mutex::new(tests::Hooks::default()),
         })
     }
 
@@ -149,12 +192,12 @@ impl SplitService {
         )
     }
 
-    fn lock(&self) -> MutexGuard<'_, HashMap<(String, Track), Job>> {
+    fn lock(&self) -> MutexGuard<'_, Jobs> {
         self.jobs.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
     /// `speakers.split`: `{ state: "running", at, end }` while the split of the microphone runs,
-    /// then `{ state: "done", voices }`.
+    /// with `stage` for pyannoteAI, then `{ state: "done", voices }`.
     pub fn split(&self, id: &str, track: Track) -> Result<Value, ControlError> {
         if track != Track::Mic {
             return Err(ControlError::bad_request(
@@ -165,7 +208,7 @@ impl SplitService {
     }
 
     /// `speakers.diarize`: `{ state: "running", at, end }` while the track's diarization runs,
-    /// then `{ state: "done", voices, engine, model }`. Without `force` a track diarized before
+    /// with `stage` for pyannoteAI, then `{ state: "done", voices, engine, model }`. Without `force` a track diarized before
     /// answers its stored result; with it a run starts again, unless one runs now.
     pub fn diarize(&self, id: &str, track: Track, force: bool) -> Result<Value, ControlError> {
         self.ask(id, track, force, Ask::Diarize)
@@ -181,11 +224,18 @@ impl SplitService {
         if let Some(answer) = self.known(&key, force, ask) {
             return answer;
         }
+        #[cfg(test)]
+        self.hook(|hooks| hooks.after_known.take());
         self.stopped(id)?;
         if !force {
             // Under the jobs lock, which a replacement takes to begin: newer text from another
             // computer can't replace the transcript while this reads and writes it.
             let mut jobs = self.lock();
+            // Another command may have started a run since `known` looked, also a forced one
+            // that replaces the stored result: its job answers, and stays.
+            if let Some(answer) = answer_from(&mut jobs, &key, false, ask) {
+                return answer;
+            }
             self.not_replacing(id)?;
             // Diarized by this run or an earlier one: the events it still owes go out first.
             if voice_meetings::diarized_track(&dir, track)
@@ -205,6 +255,8 @@ impl SplitService {
         if end == 0 {
             return Err(split_error(id, track, SplitError::NoAudio));
         }
+        #[cfg(test)]
+        self.hook(|hooks| hooks.before_start.take());
         self.start(
             key,
             Start {
@@ -217,27 +269,14 @@ impl SplitService {
         )
     }
 
-    /// The answer of a job this Voice runs or ran. A failure is answered once. With `force`, a
-    /// finished or failed job is forgotten, so a new one starts; a running one still answers.
+    /// The answer of a job this Voice runs or ran: see [`answer_from`].
     fn known(
         &self,
         key: &(String, Track),
         force: bool,
         ask: Ask,
     ) -> Option<Result<Value, ControlError>> {
-        let mut jobs = self.lock();
-        match jobs.get(key)? {
-            Job::Running { progress, .. } => Some(Ok(progress.answer())),
-            Job::Done(_) | Job::Failed(_) if force => {
-                jobs.remove(key);
-                None
-            }
-            Job::Done(stored) => Some(Ok(ask.done(stored))),
-            Job::Failed(_) => match jobs.remove(key) {
-                Some(Job::Failed(error)) => Some(Err(error)),
-                _ => None,
-            },
-        }
+        answer_from(&mut self.lock(), key, force, ask)
     }
 
     /// `busy` while newer text from another computer replaces the meeting's transcript. Called
@@ -279,14 +318,14 @@ impl SplitService {
 
     /// Starts the job on its own thread and answers `running`.
     fn start(&self, key: (String, Track), job: Start) -> Result<Value, ControlError> {
-        let progress = Arc::new(Progress::default());
-        progress.end.store(job.end, Ordering::SeqCst);
         let local = matches!(job.diarizer, PostDiarizer::Local(_));
+        let progress = Arc::new(Progress::start(local, job.end));
         {
             let mut jobs = self.lock();
-            // Another connection asked first.
-            if let Some(Job::Running { progress, .. }) = jobs.get(&key) {
-                return Ok(progress.answer());
+            // Another connection asked first: its run answers. One that finished meanwhile is
+            // the answer without `force`; a forced command starts over.
+            if let Some(answer) = answer_from(&mut jobs, &key, job.force, job.ask) {
+                return answer;
             }
             self.not_replacing(&key.0)?;
             jobs.insert(
@@ -298,8 +337,8 @@ impl SplitService {
             );
         }
         let this = self.this.clone();
-        let end = job.end;
         let running = key.clone();
+        let answer = progress.answer();
         let started = thread::Builder::new()
             .name(format!("speakers-split-{}", key.0))
             .spawn(move || run(this, running, job, progress));
@@ -309,7 +348,7 @@ impl SplitService {
                 "Voice couldn't start telling the voices apart.",
             ));
         }
-        Ok(SplitResult::Running { at: 0, end }.to_value())
+        Ok(answer)
     }
 
     /// At start, before the bridge serves and before any pipeline runs: sends what the
@@ -393,6 +432,15 @@ impl SplitService {
     pub fn shutdown(&self) {
         self.stopping.store(true, Ordering::SeqCst);
     }
+
+    /// Runs the hook `take` gives once, with no lock held.
+    #[cfg(test)]
+    fn hook(&self, take: impl FnOnce(&mut tests::Hooks) -> Option<tests::Hook>) {
+        let hook = take(&mut self.hooks.lock().unwrap_or_else(PoisonError::into_inner));
+        if let Some(hook) = hook {
+            hook(self);
+        }
+    }
 }
 
 /// A `speakers-split` thread: one diarization, then its answer for the next command.
@@ -401,10 +449,7 @@ fn run(service: Weak<SplitService>, key: (String, Track), job: Start, progress: 
     let Some(this) = service.upgrade() else {
         return;
     };
-    let report = |at: u64, end: u64| {
-        progress.at.store(at, Ordering::SeqCst);
-        progress.end.store(end, Ordering::SeqCst);
-    };
+    let report = |at: u64, end: u64, stage: Option<SplitStage>| progress.set(at, end, stage);
     let (id, track) = (&key.0, key.1);
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| match job.ask {
         // A split stores the epoch of a split, as it always did.
@@ -513,10 +558,343 @@ fn split_error(id: &str, track: Track, error: SplitError) -> ControlError {
 
 #[cfg(test)]
 mod tests {
+    use std::fs::{self, OpenOptions};
+    use std::io::Write;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::AtomicUsize;
+    use std::sync::Condvar;
+    use std::time::{Duration, Instant};
+
+    use serde_json::json;
+    use voice_audio::SegmentWriter;
+    use voice_core::speakers::pyannote::{BatchDiarizer, BatchStage, RawTurn, STOPPED_MESSAGE};
     use voice_core::ProviderError;
-    use voice_protocol::ErrorCode;
+    use voice_meetings::CreateMeeting;
+    use voice_protocol::{events, ErrorCode, ScreenMode, StartedBy};
 
     use super::*;
+    use crate::meetings::controller::{ControllerOptions, ControllerTiming};
+
+    /// Something a test runs at a point of a command, with the service, as another command
+    /// arriving there would.
+    pub(super) type Hook = Box<dyn FnOnce(&SplitService) + Send>;
+
+    #[derive(Default)]
+    pub(super) struct Hooks {
+        /// After `known` found nothing, before the meeting is checked and the stored result read.
+        pub after_known: Option<Hook>,
+        /// Once the diarizer is chosen, right before the job starts.
+        pub before_start: Option<Hook>,
+    }
+
+    const WAIT: Duration = Duration::from_secs(10);
+
+    /// pyannoteAI's post-meeting job without a network: it counts its runs, says it is queued and
+    /// waits until the test opens it, then hears two voices.
+    #[derive(Default)]
+    struct Gate {
+        runs: AtomicUsize,
+        open: Mutex<bool>,
+        opened: Condvar,
+    }
+
+    impl Gate {
+        fn opened() -> Arc<Gate> {
+            let gate = Arc::new(Gate::default());
+            gate.open();
+            gate
+        }
+
+        fn open(&self) {
+            *self.open.lock().unwrap() = true;
+            self.opened.notify_all();
+        }
+
+        fn runs(&self) -> usize {
+            self.runs.load(Ordering::SeqCst)
+        }
+    }
+
+    struct GatedJob(Arc<Gate>);
+
+    impl BatchDiarizer for GatedJob {
+        fn model(&self) -> String {
+            "precision-3".into()
+        }
+
+        fn diarize_wav(
+            &self,
+            wav: &Path,
+            stop: &AtomicBool,
+            progress: &mut dyn FnMut(BatchStage),
+        ) -> Result<Vec<RawTurn>, ProviderError> {
+            assert!(wav.is_file(), "the track is uploaded from a file");
+            self.0.runs.fetch_add(1, Ordering::SeqCst);
+            progress(BatchStage::Queued);
+            let mut open = self.0.open.lock().unwrap();
+            while !*open {
+                if stop.load(Ordering::SeqCst) {
+                    return Err(ProviderError::provider(STOPPED_MESSAGE));
+                }
+                open = self
+                    .0
+                    .opened
+                    .wait_timeout(open, Duration::from_millis(10))
+                    .unwrap()
+                    .0;
+            }
+            let turn = |speaker: &str, start_s: f64, end_s: f64| RawTurn {
+                speaker: speaker.into(),
+                start_s,
+                end_s,
+            };
+            Ok(vec![
+                turn("SPEAKER_00", 0.0, 1.4),
+                turn("SPEAKER_01", 1.6, 3.0),
+            ])
+        }
+    }
+
+    fn cloud(gate: &Arc<Gate>) -> PostDiarizer {
+        PostDiarizer::Cloud(Arc::new(GatedJob(Arc::clone(gate))))
+    }
+
+    /// A data folder under the temp folder, removed when dropped.
+    struct TempData(PathBuf);
+
+    impl Drop for TempData {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// A stopped, transcribed meeting with a 3 s call track, and a service whose pyannoteAI jobs
+    /// wait at `gate`, which counts the diarizers the service chose.
+    struct Fixture {
+        _data: TempData,
+        id: String,
+        service: Arc<SplitService>,
+        gate: Arc<Gate>,
+        chosen: Arc<AtomicUsize>,
+    }
+
+    impl Fixture {
+        /// With `diarized`, the call was diarized once before, by an earlier run of Voice.
+        fn new(label: &str, diarized: bool) -> Fixture {
+            let data = std::env::temp_dir().join(format!(
+                "voice-split-{label}-{}-{:?}",
+                std::process::id(),
+                thread::current().id()
+            ));
+            let _ = fs::remove_dir_all(&data);
+            let data = TempData(data);
+            let controller = Controller::new(
+                ControllerOptions {
+                    data_dir: data.0.clone(),
+                    recorder_exe: data.0.join("no-recorder"),
+                    sources: Vec::new(),
+                    timing: ControllerTiming::default(),
+                },
+                |_| {},
+            )
+            .unwrap();
+            let log = EventLog::open(&data.0).unwrap();
+            let dir = record_call(controller.library());
+            let id = dir.id().to_string();
+            if diarized {
+                let stored = voice_meetings::diarize_track(
+                    &dir,
+                    &log,
+                    Track::Call,
+                    &cloud(&Gate::opened()),
+                    false,
+                    &FollowerTiming::default(),
+                    &AtomicBool::new(false),
+                    &|_, _, _| {},
+                )
+                .unwrap();
+                // No passages were transcribed, so the voices go to one call speaker.
+                assert_eq!(stored.voices, 1);
+            }
+            log.append(
+                events::MEETING_STATE,
+                Some(&id),
+                json!({"state": "done", "at": 3000, "endedAt": 1_793_000_003_000u64, "reason": "user"}),
+            )
+            .unwrap();
+            let gate = Arc::new(Gate::default());
+            let chosen = Arc::new(AtomicUsize::new(0));
+            let diarizers: Diarizers = {
+                let (gate, chosen) = (Arc::clone(&gate), Arc::clone(&chosen));
+                Arc::new(move || {
+                    chosen.fetch_add(1, Ordering::SeqCst);
+                    Ok(cloud(&gate))
+                })
+            };
+            Fixture {
+                _data: data,
+                id,
+                service: SplitService::new(controller, log, diarizers),
+                gate,
+                chosen,
+            }
+        }
+
+        fn diarize(&self, force: bool) -> Value {
+            self.service.diarize(&self.id, Track::Call, force).unwrap()
+        }
+
+        fn job_is_running(&self) -> bool {
+            matches!(
+                self.service.lock().get(&(self.id.clone(), Track::Call)),
+                Some(Job::Running { .. })
+            )
+        }
+    }
+
+    /// A stopped meeting with only a call track of 3 s, written as the recorder writes one.
+    fn record_call(library: &voice_meetings::Library) -> MeetingDir {
+        let dir = library
+            .create(&CreateMeeting {
+                title: "Planning".into(),
+                tracks: vec![Track::Call],
+                sources: Default::default(),
+                screen: ScreenMode::Off,
+                started_by: StartedBy::Voice,
+                context: None,
+            })
+            .unwrap();
+        let mut timeline = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(dir.path().join("timeline.jsonl"))
+            .unwrap();
+        let mut line = |value: Value| {
+            timeline.write_all(format!("{value}\n").as_bytes()).unwrap();
+        };
+        line(
+            json!({"kind": "session", "t": 0, "wall": 1_793_000_000_000u64, "session": 1, "pid": 1, "resumed": false, "version": 1}),
+        );
+        let file = "audio/call/000001.wav";
+        let path = dir.path().join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut writer = SegmentWriter::create(&path).unwrap();
+        line(json!({"kind": "segment", "t": 0, "track": "call", "seq": 1, "file": file}));
+        let tone: Vec<i16> = (0..3 * 16_000)
+            .map(|i| if (i / 27) % 2 == 0 { 4000 } else { -4000 })
+            .collect();
+        writer.append(&tone).unwrap();
+        let samples = writer.close().unwrap();
+        line(
+            json!({"kind": "segment_end", "t": samples / 16, "track": "call", "seq": 1, "samples": samples}),
+        );
+        line(json!({"kind": "stop", "t": 3000, "wall": 1_793_000_003_000u64, "reason": "user"}));
+        dir
+    }
+
+    fn wait_until(what: &str, done: impl Fn() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while !done() {
+            assert!(
+                Instant::now() < deadline,
+                "{what} didn't happen within {WAIT:?}"
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    fn is_cloud_running(answer: &Value) -> bool {
+        answer["state"] == "running"
+            && answer["at"] == 0
+            && answer["end"] == 0
+            && matches!(answer["stage"].as_str(), Some("uploading" | "queued"))
+    }
+
+    /// A poll without `force` that passed `known` just before another connection started a forced
+    /// run of a track diarized before answers that run, and leaves it running: it never reads the
+    /// old stored result over it, never answers that stale `done`, and never starts a second job.
+    #[test]
+    fn a_poll_never_overwrites_a_forced_run_that_started_after_it_looked() {
+        let fx = Fixture::new("forced-race", true);
+        *fx.service.hooks.lock().unwrap() = Hooks {
+            after_known: Some(Box::new(|service: &SplitService| {
+                let id = service.controller.library().dirs()[0].id().to_string();
+                let forced = service.diarize(&id, Track::Call, true).unwrap();
+                assert!(is_cloud_running(&forced), "{forced}");
+            })),
+            before_start: None,
+        };
+        let polled = fx.diarize(false);
+        assert!(
+            is_cloud_running(&polled),
+            "the poll answers the forced run: {polled}"
+        );
+        assert!(fx.job_is_running(), "the forced run still runs");
+        // Polls that come after it answer the run as well.
+        assert!(is_cloud_running(&fx.diarize(false)));
+        wait_until("the forced job to start", || fx.gate.runs() == 1);
+        assert!(fx.job_is_running());
+        // Only the forced command chose a diarizer: the poll started nothing.
+        assert_eq!(fx.chosen.load(Ordering::SeqCst), 1);
+
+        fx.gate.open();
+        wait_until("the forced run to finish", || !fx.job_is_running());
+        assert_eq!(
+            fx.diarize(false),
+            json!({"state": "done", "voices": 1, "engine": "pyannote", "model": "precision-3"})
+        );
+        assert_eq!(fx.gate.runs(), 1, "one job, the forced one");
+    }
+
+    /// A command that chose its diarizer just as another connection's run of the track finished
+    /// answers that run's result instead of starting a second job.
+    #[test]
+    fn a_run_that_finished_meanwhile_is_the_answer_without_force() {
+        let fx = Fixture::new("finished-race", false);
+        *fx.service.hooks.lock().unwrap() = Hooks {
+            after_known: None,
+            before_start: Some(Box::new(|service: &SplitService| {
+                let id = service.controller.library().dirs()[0].id().to_string();
+                let key = (id.clone(), Track::Call);
+                // Another connection's command, whose job runs and finishes before this one's
+                // command goes on.
+                let other = service.diarize(&id, Track::Call, false).unwrap();
+                assert!(other["state"] == "running", "{other}");
+                wait_until("the other run to be done", || {
+                    matches!(service.lock().get(&key), Some(Job::Done(_)))
+                });
+            })),
+        };
+        // The other connection's job may run at once.
+        fx.gate.open();
+        let answer = fx.diarize(false);
+        assert_eq!(
+            answer,
+            json!({"state": "done", "voices": 1, "engine": "pyannote", "model": "precision-3"})
+        );
+        assert_eq!(fx.gate.runs(), 1, "no second job");
+        assert!(!fx.job_is_running());
+    }
+
+    /// pyannoteAI's first `running` says it uploads, with `at` and `end` 0, never a share of the
+    /// track; Nemotron's says how far it heard it.
+    #[test]
+    fn a_run_starts_at_its_stage_or_at_the_start_of_the_track() {
+        assert_eq!(
+            Progress::start(false, 3000).answer(),
+            json!({"state": "running", "at": 0, "end": 0, "stage": "uploading"})
+        );
+        assert_eq!(
+            Progress::start(true, 3000).answer(),
+            json!({"state": "running", "at": 0, "end": 3000})
+        );
+        let progress = Progress::start(false, 3000);
+        progress.set(0, 0, Some(SplitStage::Queued));
+        assert_eq!(
+            progress.answer(),
+            json!({"state": "running", "at": 0, "end": 0, "stage": "queued"})
+        );
+    }
 
     #[test]
     fn pyannote_s_refusals_name_what_the_user_changes() {

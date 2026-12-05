@@ -593,6 +593,11 @@
       "message": { "type": "reply", "id": "c-70", "ok": true, "result": { "state": "running", "at": 412000, "end": 3605120 } }
     },
     {
+      "name": "a pyannoteAI diarization whose job waits, which names its stage instead of how far it got",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-70", "ok": true, "result": { "state": "running", "at": 0, "end": 0, "stage": "queued" } }
+    },
+    {
       "name": "a finished diarization with pyannoteAI",
       "from": "voice",
       "message": { "type": "reply", "id": "c-70", "ok": true, "result": { "state": "done", "voices": 4, "engine": "pyannote", "model": "precision-3" } }
@@ -796,6 +801,10 @@
     "note": "Results of speakers.split and speakers.diarize replies. A reply doesn't say which command it answers, so the side that sent the command checks the result: every one under valid is accepted and serializes back without its null fields, every one under invalid is refused for its reason.",
     "valid": [
       { "name": "running", "result": { "state": "running", "at": 412000, "end": 3605120 } },
+      { "name": "running in the cloud, uploading the track", "result": { "state": "running", "at": 0, "end": 0, "stage": "uploading" } },
+      { "name": "running in the cloud, its job queued", "result": { "state": "running", "at": 0, "end": 0, "stage": "queued" } },
+      { "name": "running in the cloud, its job running", "result": { "state": "running", "at": 0, "end": 0, "stage": "running" } },
+      { "name": "running with a null stage, which counts as left out", "result": { "state": "running", "at": 1200, "end": 5000, "stage": null } },
       { "name": "done as speakers.split answers it", "result": { "state": "done", "voices": 3 } },
       { "name": "done with pyannoteAI and its model", "result": { "state": "done", "voices": 4, "engine": "pyannote", "model": "precision-3" } },
       { "name": "done with Nemotron, which names no model", "result": { "state": "done", "voices": 2, "engine": "nemotron" } },
@@ -807,6 +816,8 @@
       { "name": "done with no voices", "reason": "voices", "result": { "state": "done", "voices": 0, "engine": "nemotron" } },
       { "name": "done without voices", "reason": "voices", "result": { "state": "done" } },
       { "name": "running without at", "reason": "at", "result": { "state": "running", "end": 5 } },
+      { "name": "running in a stage Voice doesn't name", "reason": "stage", "result": { "state": "running", "at": 0, "end": 0, "stage": "done" } },
+      { "name": "running with a stage that isn't text", "reason": "stage", "result": { "state": "running", "at": 0, "end": 0, "stage": 2 } },
       { "name": "an unknown state", "reason": "state", "result": { "state": "waiting" } }
     ]
   },

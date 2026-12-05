@@ -48,7 +48,7 @@ use voice_bridge::{EventLog, LogError};
 use voice_core::speakers::pyannote::BatchDiarizer;
 use voice_core::speakers::{DiarError, DiarStream, Diarizer};
 use voice_core::ProviderError;
-use voice_protocol::Track;
+use voice_protocol::{SplitStage, Track};
 
 use crate::library::MeetingDir;
 use crate::pipeline::{speaker_of, DRIFT_GAP};
@@ -458,19 +458,23 @@ pub fn split_microphone(
         force: false,
         reason: SPLIT_REASON,
     };
-    Ok(run.go(timing, stop, progress)?.voices)
+    // Nemotron always measures how far it got; it has no stage.
+    Ok(run
+        .go(timing, stop, &|at, end, _| progress(at, end))?
+        .voices)
 }
 
 /// [`split_microphone`] with the diarizer Settings chose, Nemotron or pyannoteAI: `speakers.split`
 /// as Voice answers it once it knows `speakers.diarize`. The same as [`diarize_track`] of the
-/// microphone without `force`, but the epoch it stores is a split's.
+/// microphone without `force`, but the epoch it stores is a split's. `progress` as for
+/// [`diarize_track`].
 pub fn split_microphone_with(
     dir: &MeetingDir,
     log: &EventLog,
     diarizer: &PostDiarizer,
     timing: &FollowerTiming,
     stop: &AtomicBool,
-    progress: &dyn Fn(u64, u64),
+    progress: &dyn Fn(u64, u64, Option<SplitStage>),
 ) -> Result<TrackDiarization, SplitError> {
     let run = Run {
         dir,
@@ -484,11 +488,12 @@ pub fn split_microphone_with(
 }
 
 /// Runs the diarizer over the stopped meeting's track and stores and sends the result. Without
-/// `force`, a track diarized before only gets its owed events. `progress(at_ms, end_ms)`.
+/// `force`, a track diarized before only gets its owed events. `progress(at_ms, end_ms, stage)`.
 ///
-/// Nemotron reports how far its stream heard the track; pyannoteAI `(0, end)` until it has the
-/// audio and `(end, end)` while its job runs. `stop` ends the run at its next step without
-/// writing anything.
+/// Nemotron reports how far its stream heard the track, without a stage. pyannoteAI can't say how
+/// far it got, so it reports `(0, 0)` with its stage: uploading until its job has the audio, then
+/// queued or running as the job goes. `stop` ends the run at its next step without writing
+/// anything.
 #[allow(clippy::too_many_arguments)]
 pub fn diarize_track(
     dir: &MeetingDir,
@@ -498,7 +503,7 @@ pub fn diarize_track(
     force: bool,
     timing: &FollowerTiming,
     stop: &AtomicBool,
-    progress: &dyn Fn(u64, u64),
+    progress: &dyn Fn(u64, u64, Option<SplitStage>),
 ) -> Result<TrackDiarization, SplitError> {
     let run = Run {
         dir,
@@ -527,7 +532,7 @@ impl Run<'_> {
         &self,
         timing: &FollowerTiming,
         stop: &AtomicBool,
-        progress: &dyn Fn(u64, u64),
+        progress: &dyn Fn(u64, u64, Option<SplitStage>),
     ) -> Result<TrackDiarization, SplitError> {
         let (dir, track) = (self.dir, self.track);
         if !self.force && diarized_track(dir, track)?.is_some() {
@@ -555,11 +560,15 @@ impl Run<'_> {
         };
         let heard = match self.backend {
             Backend::Local(diarizer) => {
-                listen(dir, &reader, &gate, diarizer, timing, stop, progress)?
+                listen(dir, &reader, &gate, diarizer, timing, stop, &|at, end| {
+                    progress(at, end, None)
+                })?
             }
             Backend::Cloud(diarizer) => {
                 let uploaded =
-                    batch::diarize(dir, track, &reader, &gate, diarizer, stop, progress)?;
+                    batch::diarize(dir, track, &reader, &gate, diarizer, stop, &|stage| {
+                        progress(0, 0, Some(stage))
+                    })?;
                 Heard {
                     turns: uploaded.turns,
                     labels: HashMap::new(),

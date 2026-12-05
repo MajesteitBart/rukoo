@@ -1153,11 +1153,48 @@ pub mod split_reasons {
     pub const CONFIG: &str = "config";
 }
 
+/// Where a cloud diarizer's run is, for the `stage` of a running split result. A diarizer on this
+/// computer leaves it out and reports how far it heard the track instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SplitStage {
+    /// The track's audio is being prepared and sent.
+    Uploading,
+    /// The provider has the audio and its job waits to start.
+    Queued,
+    /// The provider's job runs.
+    Running,
+}
+
+impl SplitStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SplitStage::Uploading => "uploading",
+            SplitStage::Queued => "queued",
+            SplitStage::Running => "running",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<SplitStage> {
+        match text {
+            "uploading" => Some(SplitStage::Uploading),
+            "queued" => Some(SplitStage::Queued),
+            "running" => Some(SplitStage::Running),
+            _ => None,
+        }
+    }
+}
+
 /// The result of `speakers.split` and `speakers.diarize`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SplitResult {
-    /// Voice has labelled the track up to meeting time `at` of `end`, both in ms.
-    Running { at: u64, end: u64 },
+    /// Voice has labelled the track up to meeting time `at` of `end`, both in ms. A cloud
+    /// diarizer can't say how far it got: it answers `at` and `end` 0 with its `stage`, which is
+    /// written only when it is there.
+    Running {
+        at: u64,
+        end: u64,
+        stage: Option<SplitStage>,
+    },
     /// Done: `voices` voices are left on the track, 1 or more. `engine` names the diarizer that
     /// made the stored result, `nemotron` or `pyannote`, and `model` its model when it has one.
     /// Each is written only when it is there, so `speakers.split`, which leaves both out,
@@ -1179,9 +1216,33 @@ impl SplitResult {
         }
     }
 
+    /// Running at `at` of `end` ms, without a stage, as a diarizer on this computer answers.
+    pub fn running(at: u64, end: u64) -> SplitResult {
+        SplitResult::Running {
+            at,
+            end,
+            stage: None,
+        }
+    }
+
+    /// Running in a cloud diarizer's `stage`, with `at` and `end` 0.
+    pub fn staged(stage: SplitStage) -> SplitResult {
+        SplitResult::Running {
+            at: 0,
+            end: 0,
+            stage: Some(stage),
+        }
+    }
+
     pub fn to_value(&self) -> Value {
         match self {
-            SplitResult::Running { at, end } => json!({ "state": "running", "at": at, "end": end }),
+            SplitResult::Running { at, end, stage } => {
+                let mut value = json!({ "state": "running", "at": at, "end": end });
+                if let Some(stage) = stage {
+                    value["stage"] = stage.as_str().into();
+                }
+                value
+            }
             SplitResult::Done {
                 voices,
                 engine,
@@ -1418,6 +1479,27 @@ mod tests {
             .unwrap()
             .get("diarization")
             .is_none());
+    }
+
+    #[test]
+    fn a_running_result_names_its_stage_only_when_it_has_one() {
+        assert_eq!(
+            SplitResult::running(412_000, 3_605_120).to_value(),
+            json!({ "state": "running", "at": 412_000, "end": 3_605_120 })
+        );
+        for (stage, text) in [
+            (SplitStage::Uploading, "uploading"),
+            (SplitStage::Queued, "queued"),
+            (SplitStage::Running, "running"),
+        ] {
+            assert_eq!(
+                SplitResult::staged(stage).to_value(),
+                json!({ "state": "running", "at": 0, "end": 0, "stage": text })
+            );
+            assert_eq!(SplitStage::parse(text), Some(stage));
+        }
+        assert_eq!(SplitStage::parse("done"), None);
+        assert_eq!(SplitStage::parse("Uploading"), None);
     }
 
     #[test]

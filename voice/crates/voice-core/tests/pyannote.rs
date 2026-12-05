@@ -6,7 +6,8 @@ mod support;
 
 use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -19,8 +20,8 @@ use tungstenite::protocol::CloseFrame;
 use tungstenite::{Message, WebSocket};
 use voice_core::providers::{wav_bytes, ErrorKind, ProviderError};
 use voice_core::speakers::pyannote::{
-    BatchDiarizer, BatchStage, LiveCloudDiarizer, LiveCloudStream, LiveDiarEvent, PyannoteBatch,
-    PyannoteConfig, PyannoteLive, RawTurn, LIVE_CHUNK_SAMPLES, STOPPED_MESSAGE,
+    BatchDiarizer, BatchStage, BeforeUpload, LiveCloudDiarizer, LiveCloudStream, LiveDiarEvent,
+    PyannoteBatch, PyannoteConfig, PyannoteLive, RawTurn, LIVE_CHUNK_SAMPLES, STOPPED_MESSAGE,
 };
 
 const KEY: &str = "pa-test-key-0123456789";
@@ -566,6 +567,275 @@ fn api_errors_during_a_job_never_show_the_key() {
         result.unwrap_err(),
         ProviderError::provider("pyannoteAI sent a response Voice couldn't read.")
     );
+}
+
+/// The check a job asks before it sends anything: allowed while `allowed` holds, else the refusal
+/// Voice's Settings give when the agreement is taken back.
+fn agreement(allowed: &Arc<AtomicBool>) -> BeforeUpload {
+    let allowed = Arc::clone(allowed);
+    Arc::new(move || {
+        if allowed.load(Ordering::SeqCst) {
+            Ok(())
+        } else {
+            Err(ProviderError::config(
+                "Allow uploading the recordings you diarize to pyannoteAI first.",
+            ))
+        }
+    })
+}
+
+/// Storage that records every request and accepts any upload.
+fn storage() -> FakeServer {
+    FakeServer::always(Reply::text(200, ""))
+}
+
+/// The user takes the agreement back, or chooses another provider or host, while Voice waits for
+/// `POST /media/input`: once the address comes back, the job asks again and the storage never
+/// hears from Voice.
+#[test]
+fn an_agreement_taken_back_while_the_upload_address_comes_keeps_the_audio_here() {
+    let dir = TempDir::new("pyannote-revoked-in-flight");
+    let (wav, _) = wav_file(&dir);
+    let storage = storage();
+    let upload = storage.url(&format!(
+        "/storage/rukoo.wav?X-Amz-Signature={SIGNATURE}&X-Amz-Date=20261204"
+    ));
+    let (arrived, asked) = mpsc::channel::<()>();
+    let (release, go) = mpsc::channel::<()>();
+    let (arrived, go) = (Mutex::new(arrived), Mutex::new(go));
+    let api = FakeServer::start(move |request| match request.path() {
+        "/v1/media/input" => {
+            arrived.lock().unwrap().send(()).unwrap();
+            go.lock().unwrap().recv_timeout(WAIT).unwrap();
+            Reply::json(200, json!({ "url": upload }))
+        }
+        "/v1/diarize" => Reply::json(200, json!({ "jobId": "job-1", "status": "created" })),
+        // Should the audio go out after all, the job ends at once and the test fails quickly.
+        _ => Reply::json(200, json!({ "status": "failed" })),
+    });
+    let allowed = Arc::new(AtomicBool::new(true));
+    let batch = PyannoteBatch::new(config(&api.url("/v1"), ""))
+        .with_poll_interval(Duration::from_millis(5))
+        .with_max_wait(Duration::from_secs(2))
+        .with_before_upload(agreement(&allowed));
+    let job = thread::spawn(move || {
+        let mut stages = Vec::new();
+        let result = batch.diarize_wav(&wav, &AtomicBool::new(false), &mut |s| stages.push(s));
+        (result, stages)
+    });
+    asked
+        .recv_timeout(WAIT)
+        .expect("the job asks for an address");
+    allowed.store(false, Ordering::SeqCst);
+    release.send(()).unwrap();
+    let (result, stages) = job.join().unwrap();
+    assert_eq!(
+        result.unwrap_err(),
+        ProviderError::config("Allow uploading the recordings you diarize to pyannoteAI first.")
+    );
+    assert_eq!(stages, vec![BatchStage::Uploading]);
+    assert!(
+        storage.requests().is_empty(),
+        "the storage got {:?}",
+        storage.requests()
+    );
+    let paths: Vec<String> = api
+        .requests()
+        .iter()
+        .map(|r| r.path().to_string())
+        .collect();
+    assert_eq!(paths, ["/v1/media/input"], "no job without the audio");
+
+    // Taken back before the job starts: nothing goes out at all.
+    let api = job_fake(Job::polls(vec![json!({ "status": "running" })]));
+    let (wav, _) = wav_file(&dir);
+    let batch =
+        PyannoteBatch::new(config(&api.url("/v1"), "")).with_before_upload(agreement(&allowed));
+    let error = batch
+        .diarize_wav(&wav, &AtomicBool::new(false), &mut |_| {})
+        .unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Config);
+    assert!(api.requests().is_empty());
+
+    // While the agreement holds, the job goes through with the check asked twice.
+    let asked = Arc::new(AtomicUsize::new(0));
+    let counting: BeforeUpload = {
+        let asked = Arc::clone(&asked);
+        Arc::new(move || {
+            asked.fetch_add(1, Ordering::SeqCst);
+            Ok(())
+        })
+    };
+    let api = job_fake(Job::polls(vec![succeeded(json!({
+        "diarization": [{ "speaker": "SPEAKER_00", "start": 0.0, "end": 1.0 }]
+    }))]));
+    let batch = PyannoteBatch::new(config(&api.url("/v1"), ""))
+        .with_poll_interval(Duration::from_millis(5))
+        .with_before_upload(counting);
+    let turns = batch
+        .diarize_wav(&wav, &AtomicBool::new(false), &mut |_| {})
+        .unwrap();
+    assert_eq!(turns, vec![turn("SPEAKER_00", 0.0, 1.0)]);
+    assert_eq!(
+        asked.load(Ordering::SeqCst),
+        2,
+        "before the address and before the upload"
+    );
+}
+
+/// A redirect is never followed, by the API calls, the upload or the polls: the address it
+/// points at gets nothing, also when it would answer 200.
+#[test]
+fn no_pyannote_request_follows_a_redirect() {
+    let dir = TempDir::new("pyannote-redirect");
+    let (wav, _) = wav_file(&dir);
+    let elsewhere = FakeServer::always(Reply::json(200, json!({ "status": "OK" })));
+    let target = elsewhere.url(&format!("/v1/test?token={TOKEN}"));
+
+    let api = FakeServer::always(Reply::redirect(302, &target));
+    let error = config(&api.url("/v1"), "").test_connection().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Provider);
+    assert!(error.message.contains("redirect (HTTP 302)"), "{error:?}");
+    assert_no_secret(&error);
+    assert_eq!(api.requests().len(), 1);
+
+    // `POST /media/input` redirected.
+    let (result, _) = diarize(&api, "", &wav);
+    let error = result.unwrap_err();
+    assert!(error.message.contains("redirect"), "{error:?}");
+    assert_eq!(api.requests().len(), 2);
+
+    // The upload redirected, to plain http elsewhere: no job starts.
+    let redirecting_storage = FakeServer::always(Reply::redirect(307, &target));
+    let mut job = Job::polls(vec![json!({ "status": "running" })]);
+    job.upload =
+        Some(redirecting_storage.url(&format!("/storage/rukoo.wav?X-Amz-Signature={SIGNATURE}")));
+    let server = job_fake(job);
+    let (result, _) = diarize(&server, "", &wav);
+    let error = result.unwrap_err();
+    assert!(error.message.contains("redirect (HTTP 307)"), "{error:?}");
+    assert_no_secret(&error);
+    assert_eq!(redirecting_storage.requests().len(), 1);
+    assert!(server.requests().iter().all(|r| r.path() != "/v1/diarize"));
+
+    // A poll redirected ends the job.
+    let polls = FakeServer::start({
+        let target = target.clone();
+        move |request| match (request.method.as_str(), request.path()) {
+            ("POST", "/v1/media/input") => {
+                let host = request.header("host").unwrap_or_default();
+                Reply::json(
+                    200,
+                    json!({ "url": format!("http://{host}/storage/rukoo.wav?X-Amz-Signature={SIGNATURE}") }),
+                )
+            }
+            ("PUT", _) => Reply::text(200, ""),
+            ("POST", "/v1/diarize") => Reply::json(200, json!({ "jobId": "job-1" })),
+            _ => Reply::redirect(302, &target),
+        }
+    });
+    let (result, _) = diarize(&polls, "", &wav);
+    let error = result.unwrap_err();
+    assert!(error.message.contains("redirect (HTTP 302)"), "{error:?}");
+
+    assert!(
+        elsewhere.requests().is_empty(),
+        "the redirect's target got {:?}",
+        elsewhere.requests()
+    );
+}
+
+/// No piece of 6 or more characters of the key, the upload signature or the live token: neither a
+/// prefix nor a suffix.
+fn assert_no_piece(error: &ProviderError) {
+    let text = format!("{} {error:?}", error.message);
+    for secret in [KEY, SIGNATURE, TOKEN] {
+        for piece in 6..=secret.len() {
+            assert!(
+                !text.contains(&secret[..piece]) && !text.contains(&secret[secret.len() - piece..]),
+                "a piece of {secret} survived: {text}"
+            );
+        }
+    }
+}
+
+/// pyannoteAI's errors quote a key or a signed address across the 220th character, where Voice
+/// cuts them: no piece of either reaches the error.
+#[test]
+fn secrets_across_the_cut_never_reach_an_error() {
+    let dir = TempDir::new("pyannote-cut");
+    let (wav, _) = wav_file(&dir);
+    for at in [200usize, 205, 210, 215, 219] {
+        let pad = "x".repeat(at);
+
+        // `GET /test` refused, quoting the key.
+        let api = FakeServer::always(Reply::json(
+            401,
+            json!({ "message": format!("{pad}{KEY} is not a valid key") }),
+        ));
+        let error = config(&api.url("/v1"), "").test_connection().unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Auth);
+        assert_no_piece(&error);
+
+        // `POST /diarize` refused, quoting the signed upload address, once escaped as some JSON
+        // writers do and once as is.
+        for escaped in [false, true] {
+            let quoted = pad.clone();
+            let reply = move |host: &str| {
+                let url = format!(
+                    "http://{host}/storage/rukoo.wav?X-Amz-Signature={SIGNATURE}&X-Amz-Date=20261204"
+                );
+                let body =
+                    json!({ "message": format!("{quoted}{url} was never uploaded") }).to_string();
+                if escaped {
+                    Reply {
+                        content_type: "application/json",
+                        ..Reply::text(400, &body.replace('/', "\\/").replace('&', "\\u0026"))
+                    }
+                } else {
+                    Reply {
+                        content_type: "application/json",
+                        ..Reply::text(400, &body)
+                    }
+                }
+            };
+            let server = FakeServer::start(move |request| {
+                let host = request.header("host").unwrap_or_default().to_string();
+                match (request.method.as_str(), request.path()) {
+                    ("POST", "/v1/media/input") => Reply::json(
+                        200,
+                        json!({ "url": format!("http://{host}/storage/rukoo.wav?X-Amz-Signature={SIGNATURE}&X-Amz-Date=20261204") }),
+                    ),
+                    ("PUT", _) => Reply::text(200, ""),
+                    _ => reply(&host),
+                }
+            });
+            let (result, _) = diarize(&server, "", &wav);
+            let error = result.unwrap_err();
+            assert_eq!(error.kind, ErrorKind::Provider, "{error:?}");
+            assert!(error.message.starts_with("API error 400"), "{error:?}");
+            assert_no_piece(&error);
+        }
+
+        // A failed job's reason quotes the signature.
+        let server = job_fake(Job::polls(vec![json!({
+            "status": "failed",
+            "output": { "error": format!("{pad}{SIGNATURE} expired before the job read it") }
+        })]));
+        let (result, _) = diarize(&server, "", &wav);
+        let error = result.unwrap_err();
+        assert!(
+            error.message.starts_with("pyannoteAI couldn't diarize"),
+            "{error:?}"
+        );
+        assert_no_piece(&error);
+
+        // The live socket's handshake refused, quoting its token and the key.
+        let fake = LiveFake::refusing(400, format!("{pad}{TOKEN} {KEY} is not a valid session"));
+        let error = fake.client().connect().err().unwrap();
+        assert_no_piece(&error);
+        fake.finish();
+    }
 }
 
 /// What the fake live endpoint saw: the handshake and every frame the client sent.

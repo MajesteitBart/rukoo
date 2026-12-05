@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use voice_audio::SegmentWriter;
 use voice_core::speakers::pyannote::{BatchDiarizer, BatchStage, RawTurn, STOPPED_MESSAGE};
 use voice_core::ErrorKind;
-use voice_protocol::Track;
+use voice_protocol::{SplitStage, Track};
 
 use crate::library::MeetingDir;
 use crate::pipeline::DRIFT_GAP;
@@ -59,9 +59,10 @@ impl Drop for TempWav {
 }
 
 /// Writes the track as one WAV file, silent inside the gate's stretches, has `diarizer` diarize
-/// it and maps its turns to meeting time. `progress` hears `(0, end)` until pyannoteAI has the
-/// audio and `(end, end)` once its job runs, in meeting ms. A set `stop` ends the run at its next
-/// step, also while the job runs.
+/// it and maps its turns to meeting time. pyannoteAI can't say how far it got, so `progress`
+/// hears the run's stage only: uploading from the start, while the file is written and sent, then
+/// queued and running as the job reports them, and running once its turns are back. A set `stop`
+/// ends the run at its next step, also while the job runs.
 pub(crate) fn diarize(
     dir: &MeetingDir,
     track: Track,
@@ -69,19 +70,16 @@ pub(crate) fn diarize(
     gate: &[(u64, u64)],
     diarizer: &dyn BatchDiarizer,
     stop: &AtomicBool,
-    progress: &dyn Fn(u64, u64),
+    progress: &dyn Fn(SplitStage),
 ) -> Result<Uploaded, SplitError> {
     let stopped = || stop.load(Ordering::SeqCst) || !dir.path().is_dir();
     let end_ms = reader.end().div_ceil(PER_MS);
-    progress(0, end_ms);
+    progress(SplitStage::Uploading);
     let path = wav_path(dir, track);
     let _ = fs::remove_file(&path);
     let wav = TempWav(path);
     let (clock, gated) = write_track(&wav.0, reader, gate, &stopped)?;
-    let mut stage = |stage: BatchStage| match stage {
-        BatchStage::Uploading => progress(0, end_ms),
-        BatchStage::Queued | BatchStage::Running => progress(end_ms, end_ms),
-    };
+    let mut stage = |stage: BatchStage| progress(split_stage(stage));
     let raw = match diarizer.diarize_wav(&wav.0, stop, &mut stage) {
         Ok(raw) => raw,
         Err(_) if stopped() => return Err(SplitError::Stopped),
@@ -94,11 +92,21 @@ pub(crate) fn diarize(
     if stopped() {
         return Err(SplitError::Stopped);
     }
-    progress(end_ms, end_ms);
+    // A job that was done at its first poll never said it ran.
+    progress(SplitStage::Running);
     Ok(Uploaded {
         turns: map_turns(&raw, &clock, end_ms),
         gated,
     })
+}
+
+/// A pyannoteAI job's stage as the bridge names it.
+fn split_stage(stage: BatchStage) -> SplitStage {
+    match stage {
+        BatchStage::Uploading => SplitStage::Uploading,
+        BatchStage::Queued => SplitStage::Queued,
+        BatchStage::Running => SplitStage::Running,
+    }
 }
 
 /// Writes the track's stretches of audio to `path`, a 16 kHz mono 16-bit WAV, with
@@ -232,6 +240,13 @@ mod tests {
                 turn("B", 21_500, 22_000),
             ]
         );
+    }
+
+    #[test]
+    fn every_job_stage_has_its_bridge_name() {
+        assert_eq!(split_stage(BatchStage::Uploading), SplitStage::Uploading);
+        assert_eq!(split_stage(BatchStage::Queued), SplitStage::Queued);
+        assert_eq!(split_stage(BatchStage::Running), SplitStage::Running);
     }
 
     #[test]

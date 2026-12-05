@@ -2073,21 +2073,56 @@ function splitHtml() {
   if (d.meeting.removed || !d.speakers.some((s) => s.track === 'mic')) return '';
   const row = (ic, label, hint = '', extra = '', cls = '') =>
     `<div class="mt-split ${cls}"><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${label}</span>${hint ? `<span class="mt-split-hint">${hint}</span>` : ''}</span>${extra}</div>`;
-  if (m.state === 'running') {
-    const pct = m.end > 0 ? Math.min(99, Math.floor((m.at / m.end) * 100)) : null;
-    return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(pct === null ? t('meeting.split.starting') : t('meeting.split.running', { percent: pct }))}</span>`, '', '', 'is-busy');
-  }
+  // A cloud service gets the microphone's audio when the user splits it: each action that sends it says so.
+  const model = diarizerName();
+  const sends = isCloudDiarizer() && model ? t('meeting.split.sends', { model }) : '';
+  if (m.state === 'running') return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(progressText('split', m))}</span>`, '', '', 'is-busy');
   if (m.state === 'error') {
+    // The recording is gone: asking again gives the same answer, so the row says how to get it back instead.
+    if (m.code === 'not_available' && m.reason === 'audio') return row(icons.warning, esc(t('meeting.split.noAudio')), esc(t('meeting.speakers.noAudioHelp')), '', 'is-error');
     // After an update of Voice, a fixed connection or a failed worker, the user can ask again.
     const again = m.code !== 'busy' ? `<button class="link-btn" data-mt="split">${esc(t('meeting.split.again'))}</button>` : '';
-    return row(icons.warning, esc(splitError(m)), '', again, 'is-error');
+    return row(icons.warning, esc(splitError(m)), again ? esc(sends) : '', again, 'is-error');
   }
   if (m.split && m.joined) return `<div class="mt-split"><button class="mt-split-btn" data-mt="unjoin"><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.unjoin'))}</span></span></button></div>`;
   if (m.split) return '';
   if (m.voices === 1) return row(icons.mic, esc(t('meeting.split.one')), '', '', 'is-quiet');
   if (!['done', 'failed'].includes(d.meeting.state)) return row(icons.people, esc(t('meeting.split.action')), esc(t('meeting.split.later')), '', 'is-off');
   const off = M.voice.status !== 'connected' ? `disabled title="${esc(notReadyText() || '')}"` : '';
-  return `<div class="mt-split"><button class="mt-split-btn" data-mt="split" ${off}><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.action'))}</span><span class="mt-split-hint">${esc(t('meeting.split.hint'))}</span></span></button></div>`;
+  const hint = sends ? t('meeting.split.hintSends', { model }) : t('meeting.split.hint');
+  return `<div class="mt-split"><button class="mt-split-btn" data-mt="split" ${off}><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.action'))}</span><span class="mt-split-hint">${esc(hint)}</span></span></button></div>`;
+}
+
+// The People card's progress words, by kind (diarize: the call, split: the microphone). stage: where a cloud labelling
+// stands (the running answer's stage), with the service's name or without it when Voice didn't say which.
+const PROGRESS = {
+  diarize: {
+    starting: () => t('meeting.diarize.starting'),
+    percent: (percent) => t('meeting.diarize.running', { percent }),
+    uploading: (provider) => (provider ? t('meeting.diarize.stage.uploading', { provider }) : t('meeting.diarize.stage.uploadingPlain')),
+    queued: (provider) => (provider ? t('meeting.diarize.stage.queued', { provider }) : t('meeting.diarize.stage.queuedPlain')),
+    running: (provider) => (provider ? t('meeting.diarize.stage.running', { provider }) : t('meeting.diarize.stage.runningPlain'))
+  },
+  split: {
+    starting: () => t('meeting.split.starting'),
+    percent: (percent) => t('meeting.split.running', { percent }),
+    uploading: (provider) => (provider ? t('meeting.split.stage.uploading', { provider }) : t('meeting.split.stage.uploadingPlain')),
+    queued: (provider) => (provider ? t('meeting.split.stage.queued', { provider }) : t('meeting.split.stage.queuedPlain')),
+    running: (provider) => (provider ? t('meeting.split.stage.running', { provider }) : t('meeting.split.stage.runningPlain'))
+  }
+};
+const STAGES = ['uploading', 'queued', 'running'];
+
+// A labelling's or split's progress (kind: diarize or split): a cloud service's stage without a percentage, which it
+// can't measure, or Nemotron's measured percentage. An older Voice with a cloud service reports the end of the track
+// as soon as its job waits in the queue, which would read as 99%: that shows as the service working too.
+function progressText(kind, job) {
+  const words = PROGRESS[kind];
+  const cloud = isCloudDiarizer();
+  let stage = STAGES.includes(job.stage) ? job.stage : null;
+  if (!stage && cloud && job.end > 0 && job.at >= job.end) stage = 'running';
+  if (stage) return words[stage](cloud ? diarizerBrand() : null);
+  return job.end > 0 ? words.percent(Math.min(99, Math.floor((job.at / job.end) * 100))) : words.starting();
 }
 
 // The service Voice's Settings chose for speaker labels can lack an API key, the user's consent to send it audio, or
@@ -2103,16 +2138,34 @@ function splitError(m) {
   return t('meeting.split.failed');
 }
 
-// Brand names of the speaker labelling services Voice offers, as their makers write them.
-const DIARIZERS = { pyannoteai: 'pyannoteAI', pyannote: 'pyannote', nemotron: 'Nemotron', sortformer: 'Sortformer' };
+// Brand names of the speaker labelling services Voice offers, as their makers write them. Voice names pyannoteAI's
+// cloud service pyannote (voice/PROTOCOL.md, status.diarization).
+const DIARIZERS = { pyannoteai: 'pyannoteAI', pyannote: 'pyannoteAI', nemotron: 'Nemotron', sortformer: 'Sortformer' };
+// The services that label on this computer. Any other gets the meeting's audio, so a service Rukoo doesn't know yet
+// counts as one that does, and the People card says what it sends.
+const LOCAL_DIARIZERS = new Set(['nemotron', 'sortformer']);
+
+const diarizerProvider = (dz) => (dz && typeof dz.provider === 'string' && dz.provider.trim() ? dz.provider.trim() : null);
+
+// The service's name alone, for the progress: "pyannoteAI". null when Voice didn't say.
+function diarizerBrand(dz = M.voice.diarization) {
+  const provider = diarizerProvider(dz);
+  return provider ? DIARIZERS[provider.toLowerCase()] || provider : null;
+}
+
+// Whether the speaker labelling Voice's Settings chose sends the audio to a service outside this computer.
+function isCloudDiarizer(dz = M.voice.diarization) {
+  const provider = diarizerProvider(dz);
+  return Boolean(provider && !LOCAL_DIARIZERS.has(provider.toLowerCase()));
+}
 
 // The speaker labelling Voice's Settings chose, in a few words for the People card: "pyannoteAI · precision-3", or
 // only the service when its model name just repeats it ("Nemotron" for nemotron-3-diarization). null when Voice
 // didn't say.
 function diarizerName(dz = M.voice.diarization) {
-  if (!dz || typeof dz.provider !== 'string' || !dz.provider.trim()) return null;
-  const provider = dz.provider.trim();
-  const brand = DIARIZERS[provider.toLowerCase()] || provider;
+  const provider = diarizerProvider(dz);
+  if (!provider) return null;
+  const brand = diarizerBrand(dz);
   const model = typeof dz.model === 'string' ? dz.model.trim() : '';
   if (!model || model.toLowerCase().startsWith(provider.toLowerCase())) return brand;
   return `${brand} · ${model}`;
@@ -2131,28 +2184,35 @@ function diarizeCallHtml() {
     `<div class="mt-callrow ${cls}" tabindex="-1"><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${label}</span>${hint ? `<span class="mt-split-hint">${hint}</span>` : ''}</span>${extra}</div>`;
   const button = (ic, label, hint) =>
     `<div class="mt-callrow" tabindex="-1"><button class="mt-split-btn" data-mt="diarize-call"${off}><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${esc(label)}</span><span class="mt-split-hint">${esc(hint)}</span></span></button></div>`;
-  if (c.state === 'running') {
-    const pct = c.end > 0 ? Math.min(99, Math.floor((c.at / c.end) * 100)) : null;
-    return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(pct === null ? t('meeting.diarize.starting') : t('meeting.diarize.running', { percent: pct }))}</span>`, '', '', 'is-busy');
-  }
+  const finished = ['done', 'failed'].includes(d.meeting.state);
+  if (c.state === 'running') return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(progressText('diarize', c))}</span>`, '', '', 'is-busy');
+  // An older Voice has no speakers.diarize and its status names no labelling: nothing here can run until an update.
+  if (M.voice.status === 'connected' && !M.voice.diarization && finished) return row(icons.info, esc(t('meeting.diarize.update')), '', '', 'is-quiet');
+  const model = diarizerName();
+  const cloud = isCloudDiarizer() && Boolean(model);
+  // A cloud service gets the call's audio: every action that starts it says so, retries included.
+  const sends = cloud ? t('meeting.diarize.sends', { model }) : '';
   if (c.state === 'error') {
+    // The recording is gone: asking again gives the same answer, so the row says how to get it back instead.
+    if (c.code === 'not_available' && c.reason === 'audio') return row(icons.warning, esc(t('meeting.diarize.noAudio')), esc(t('meeting.speakers.noAudioHelp')), '', 'is-error');
     // After an update of Voice, a change in its Settings, a fixed connection or a failed worker, the user can ask again.
     const again = c.code !== 'busy' ? `<button class="link-btn" data-mt="diarize-call"${off}>${esc(t('meeting.diarize.again'))}</button>` : '';
-    return row(icons.warning, esc(diarizeError(c)), '', again, 'is-error');
+    return row(icons.warning, esc(diarizeError(c)), again ? esc(sends) : '', again, 'is-error');
   }
-  if (!['done', 'failed'].includes(d.meeting.state)) return row(icons.people, esc(t('meeting.diarize.action')), esc(t('meeting.diarize.later')), '', 'is-off');
+  if (!finished) return row(icons.people, esc(t('meeting.diarize.action')), esc(t('meeting.diarize.later')), '', 'is-off');
   const call = d.speakers.filter((s) => s.track !== 'mic');
-  const model = diarizerName();
   const setUp = model && M.voice.diarization.ready === false;
+  const setUpHint = () => (cloud ? t('meeting.diarize.setUpSends', { model }) : t('meeting.diarize.setUp', { model }));
   if (call.length > 1 || (c.voices || 0) > 1) {
-    const hint = setUp ? t('meeting.diarize.setUp', { model }) : model ? t('meeting.diarize.againWith', { model }) : t('meeting.diarize.againHint');
+    // A new run numbers the voices anew: say what changes and what stays.
+    const hint = setUp ? setUpHint() : cloud ? t('meeting.diarize.reidentifySends', { model }) : model ? t('meeting.diarize.reidentifyUses', { model }) : t('meeting.diarize.reidentifyHint');
     return button(icons.sync, t('meeting.diarize.reidentify'), hint);
   }
   if (c.voices === 1) {
     const title = model ? ` title="${esc(t('meeting.diarize.againWith', { model }))}"` : '';
-    return row(icons.people, esc(t('meeting.diarize.one')), '', `<button class="link-btn" data-mt="diarize-call"${off || title}>${esc(t('meeting.diarize.runAgain'))}</button>`, 'is-quiet');
+    return row(icons.people, esc(t('meeting.diarize.one')), esc(sends), `<button class="link-btn" data-mt="diarize-call"${off || title}>${esc(t('meeting.diarize.runAgain'))}</button>`, 'is-quiet');
   }
-  const hint = setUp ? t('meeting.diarize.setUp', { model }) : model ? t('meeting.diarize.uses', { model }) : t('meeting.diarize.hint');
+  const hint = setUp ? setUpHint() : cloud ? sends : model ? t('meeting.diarize.uses', { model }) : t('meeting.diarize.hint');
   return button(icons.people, t('meeting.diarize.action'), hint);
 }
 

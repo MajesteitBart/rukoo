@@ -628,8 +628,12 @@ impl State {
             Value::Bool(agreed) => Some(*agreed),
             _ => return Err(invalid("consent is true, false or null")),
         };
+        let live_speakers = match &save["liveSpeakers"] {
+            Value::Null => None,
+            Value::Bool(enabled) => Some(*enabled),
+            _ => return Err(invalid("liveSpeakers is true, false or null")),
+        };
         let meetings = &mut self.settings["config"]["meetings"];
-        let mode = live_mode(meetings);
         if provider == "nemotron" {
             for (field, value) in [
                 ("diarizationProvider", json!("nemotron")),
@@ -638,6 +642,9 @@ impl State {
                 ("diarizationKeySaved", json!(false)),
             ] {
                 meetings[field] = value;
+            }
+            if let Some(enabled) = live_speakers {
+                meetings["liveSpeakers"] = json!(enabled);
             }
             if consent != Some(true) {
                 meetings["diarizationConsent"] = Value::Null;
@@ -662,6 +669,10 @@ impl State {
         meetings["diarizationEndpoint"] = json!(endpoint);
         meetings["diarizationModel"] = json!(model);
         meetings["diarizationKeySaved"] = json!(key_saved);
+        if let Some(enabled) = live_speakers {
+            meetings["liveSpeakers"] = json!(enabled);
+        }
+        let mode = live_mode(meetings);
         let after = Cloud::of(meetings);
         match consent {
             Some(false) => meetings["diarizationConsent"] = Value::Null,
@@ -2192,11 +2203,11 @@ pub mod tests {
         let state = engine.settings_state();
         assert_eq!(state["speakers"]["reason"], "key");
         assert_eq!(state["speakers"]["postMeetingReason"], "key");
-        // Nemotron saves nothing of pyannoteAI's.
+        // Nemotron saves nothing of pyannoteAI's, and applies liveSpeakers atomically.
         engine
             .settings_save_provider(json!({
                 "target": "diarization", "provider": "nemotron", "endpoint": "", "model": "",
-                "apiKey": "", "consent": false
+                "apiKey": "", "consent": false, "liveSpeakers": false
             }))
             .unwrap();
         let state = engine.settings_state();
@@ -2204,7 +2215,21 @@ pub mod tests {
             state["config"]["meetings"]["diarizationConsent"],
             Value::Null
         );
+        assert_eq!(state["config"]["meetings"]["liveSpeakers"], false);
         assert_eq!(state["speakers"]["engine"], "nemotron");
+        // Switching to pyannoteAI with liveSpeakers: false grants batch consent atomically.
+        engine
+            .settings_save_provider(json!({
+                "target": "diarization", "provider": "pyannote", "endpoint": "",
+                "model": "precision-3", "apiKey": "pk-ok", "consent": true, "liveSpeakers": false
+            }))
+            .unwrap();
+        let state = engine.settings_state();
+        assert_eq!(
+            state["config"]["meetings"]["diarizationConsent"]["mode"],
+            "batch"
+        );
+        assert_eq!(state["config"]["meetings"]["liveSpeakers"], false);
         engine.shutdown();
     }
 

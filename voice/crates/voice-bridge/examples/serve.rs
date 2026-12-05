@@ -405,7 +405,7 @@ impl ScriptedVoice {
             }
             None | Some(Some(_)) => {
                 splits.tracks.insert(key, None);
-                Ok(SplitResult::Running { at: 0, end: length })
+                Ok(SplitResult::running(0, length))
             }
         }
     }

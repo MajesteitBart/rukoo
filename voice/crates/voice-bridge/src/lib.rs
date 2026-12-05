@@ -29,7 +29,7 @@ pub use log::{EventLog, LogError, Stored, DB_FILE};
 pub use server::{BridgeServer, Client, Clients, Handle, Options, Refused};
 pub use voice_protocol::{
     split_reasons, sync_reasons, ErrorCode, MediaKind, MediaOpenArgs, MeetingSummary, SplitResult,
-    StartArgs, Status, StatusDiarization, SyncSettings, Track,
+    SplitStage, StartArgs, Status, StatusDiarization, SyncSettings, Track,
 };
 
 /// What the bridge asks of the app when Rukoo sends a command.

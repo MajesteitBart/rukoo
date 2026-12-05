@@ -10,13 +10,16 @@
 //!
 //! The API key goes only to the configured endpoint, in an `Authorization` header. The presigned
 //! upload URL carries its own signature and the live URL its own token, so the upload and the
-//! socket never send the key, and none of the three ever shows up in an error or in `Debug`.
+//! socket never send the key, and none of the three ever shows up in an error or in `Debug`: each
+//! is scrubbed from a provider's answer before anything cuts it short. No client follows a
+//! redirect, so a request never goes to another address than the one Voice checked, nor over
+//! plain `http` from an `https` endpoint.
 
-use std::cmp::Reverse;
 use std::fmt;
 use std::net::{Shutdown, TcpStream};
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -29,12 +32,13 @@ use tungstenite::{Error as WsError, HandshakeError, Message, WebSocket};
 
 use crate::providers::http::{network_error, seconds_text, timeout_error, Http};
 use crate::providers::realtime::{
-    connect_tcp, deadline_after, handshake_body, is_loopback, is_timeout, scrub, shorten,
-    socket_of, CONNECT_TIMEOUT, DRAIN, MAX_WAIT, WRITE_FAILURE_READ,
+    connect_tcp, deadline_after, handshake_body, is_loopback, is_timeout, shorten, socket_of,
+    CONNECT_TIMEOUT, DRAIN, MAX_WAIT, WRITE_FAILURE_READ,
 };
 use crate::providers::urls::{quote, split};
 use crate::providers::{
-    describe_api_error, endpoint_host, redacted, ErrorKind, ProviderError, MODELS_TIMEOUT,
+    describe_api_error_scrubbed, endpoint_host, redacted, scrub_secrets, ErrorKind, ProviderError,
+    MODELS_TIMEOUT,
 };
 
 pub const DEFAULT_PYANNOTE_ENDPOINT: &str = "https://api.pyannote.ai/v1";
@@ -129,10 +133,11 @@ impl PyannoteConfig {
 
     /// Checks the key with `GET /test`.
     pub fn test_connection(&self) -> Result<(), ProviderError> {
-        self.http(self.timeout.min(MODELS_TIMEOUT))
+        let secrets = [self.api_key.trim().to_string()];
+        self.http(self.timeout.min(MODELS_TIMEOUT), &secrets)
             .get(&self.api_url("test"), &self.auth(), &[])
             .map(|_| ())
-            .map_err(|error| scrub_all(&[self.api_key.trim().to_string()], error))
+            .map_err(|error| scrub_all(&secrets, error))
     }
 
     fn api_url(&self, path: &str) -> String {
@@ -143,9 +148,12 @@ impl PyannoteConfig {
         vec![("Authorization", format!("Bearer {}", self.api_key.trim()))]
     }
 
-    /// The client for the API itself, with pyannoteAI's meaning of 402 and 429.
-    fn http(&self, timeout: Duration) -> Http {
-        Http::new(timeout, LABEL).with_status_errors(api_status_error)
+    /// The client for the API itself, with pyannoteAI's meaning of 402 and 429, without
+    /// redirects and with `secrets` scrubbed from its answers.
+    fn http(&self, timeout: Duration, secrets: &[String]) -> Http {
+        Http::no_redirects(timeout, LABEL)
+            .with_status_errors(api_status_error)
+            .with_secrets(secrets)
     }
 
     /// Checks an address pyannoteAI handed out: `secure` (`https` or `wss`), or `plain` only when
@@ -253,7 +261,8 @@ fn api_status_error(status: u16, _body: &str) -> Option<ProviderError> {
 
 /// A job poll's refusal that says to ask again later, not that the job failed: a rate limit, or
 /// a gateway in front of the API that couldn't reach it for a moment. These come back as network
-/// errors, which [`PyannoteBatch::wait_for_job`] rides out; anything else as usual.
+/// errors, which [`PyannoteBatch::wait_for_job`] rides out; anything else as usual. A gateway's
+/// answer is left out: it is often a page of HTML and can quote the request.
 fn poll_status_error(status: u16, body: &str) -> Option<ProviderError> {
     match status {
         429 => Some(ProviderError::new(
@@ -262,7 +271,7 @@ fn poll_status_error(status: u16, body: &str) -> Option<ProviderError> {
         )),
         500..=599 => Some(ProviderError::new(
             ErrorKind::Network,
-            describe_api_error(Some(status), None, body),
+            format!("pyannoteAI couldn't answer for a moment (HTTP {status}). Try again."),
         )),
         _ => api_status_error(status, body),
     }
@@ -297,11 +306,10 @@ fn url_secrets(url: &str) -> Vec<String> {
 
 /// `error` without any of `secrets`.
 fn scrub_all(secrets: &[String], error: ProviderError) -> ProviderError {
-    let mut ordered: Vec<&String> = secrets.iter().collect();
-    ordered.sort_by_key(|secret| Reverse(secret.len()));
-    ordered
-        .into_iter()
-        .fold(error, |error, secret| scrub(secret, error))
+    ProviderError {
+        kind: error.kind,
+        message: scrub_secrets(&error.message, secrets),
+    }
 }
 
 fn unreadable() -> ProviderError {
@@ -375,6 +383,12 @@ pub enum BatchStage {
     Running,
 }
 
+/// Asked right before a post-meeting job sends anything the user's agreement covers: before it
+/// asks for an upload address and again right before the audio goes there. An error ends the job
+/// with that error and nothing more goes out. Settings can change while a request is under way,
+/// such as an agreement taken back or another provider or host chosen.
+pub type BeforeUpload = Arc<dyn Fn() -> Result<(), ProviderError> + Send + Sync>;
+
 /// Diarizes a finished recording. A trait so the meeting code can be tested without a provider.
 pub trait BatchDiarizer: Send + Sync {
     /// The model this diarizer asks for, such as "precision-3".
@@ -395,6 +409,7 @@ pub struct PyannoteBatch {
     cfg: PyannoteConfig,
     poll_interval: Duration,
     max_wait: Duration,
+    before_upload: Option<BeforeUpload>,
 }
 
 impl fmt::Debug for PyannoteBatch {
@@ -403,6 +418,7 @@ impl fmt::Debug for PyannoteBatch {
             .field("cfg", &self.cfg)
             .field("poll_interval", &self.poll_interval)
             .field("max_wait", &self.max_wait)
+            .field("before_upload", &self.before_upload.is_some())
             .finish()
     }
 }
@@ -414,6 +430,21 @@ impl PyannoteBatch {
             cfg,
             poll_interval: POLL_INTERVAL,
             max_wait: MAX_JOB_WAIT,
+            before_upload: None,
+        }
+    }
+
+    /// Asks `check` before `POST /media/input` and again right before the audio's `PUT`, once
+    /// the upload address came back: see [`BeforeUpload`].
+    pub fn with_before_upload(mut self, check: BeforeUpload) -> PyannoteBatch {
+        self.before_upload = Some(check);
+        self
+    }
+
+    fn may_upload(&self) -> Result<(), ProviderError> {
+        match &self.before_upload {
+            Some(check) => check(),
+            None => Ok(()),
         }
     }
 
@@ -437,13 +468,13 @@ impl PyannoteBatch {
         secrets: &mut Vec<String>,
     ) -> Result<Vec<RawTurn>, ProviderError> {
         check_stop(stop)?;
+        self.may_upload()?;
         progress(BatchStage::Uploading);
-        let api = self.cfg.http(self.cfg.timeout);
         let auth = self.cfg.auth();
         let media = media_url(wav);
 
         let input = json!({ "url": media });
-        let reply = api.post(
+        let reply = self.cfg.http(self.cfg.timeout, secrets).post(
             &self.cfg.api_url("media/input"),
             &auth,
             "application/json",
@@ -459,9 +490,12 @@ impl PyannoteBatch {
         )?;
 
         check_stop(stop)?;
+        // Asking for the address took a while: what the user allowed then may not hold now.
+        self.may_upload()?;
         // The presigned URL is its own permission: the key never goes to the storage.
-        Http::new(self.cfg.timeout, LABEL)
+        Http::no_redirects(self.cfg.timeout, LABEL)
             .with_status_errors(upload_status_error)
+            .with_secrets(secrets)
             .put_file(&upload, &[], "application/octet-stream", wav)?;
 
         check_stop(stop)?;
@@ -471,14 +505,14 @@ impl PyannoteBatch {
         if matches!(self.cfg.model.as_str(), "precision-3" | "precision-2") {
             job["exclusive"] = json!(true);
         }
-        let reply = api.post(
+        let reply = self.cfg.http(self.cfg.timeout, secrets).post(
             &self.cfg.api_url("diarize"),
             &auth,
             "application/json",
             job.to_string().as_bytes(),
         )?;
         let id = string_field(&reply.json(LABEL)?, "jobId")?;
-        self.wait_for_job(&id, stop, progress)
+        self.wait_for_job(&id, stop, progress, secrets)
     }
 
     /// Polls the job until it ends. The job runs and is billed on pyannoteAI's side whatever
@@ -489,8 +523,11 @@ impl PyannoteBatch {
         id: &str,
         stop: &AtomicBool,
         progress: &mut dyn FnMut(BatchStage),
+        secrets: &[String],
     ) -> Result<Vec<RawTurn>, ProviderError> {
-        let api = Http::new(self.cfg.timeout, LABEL).with_status_errors(poll_status_error);
+        let api = Http::no_redirects(self.cfg.timeout, LABEL)
+            .with_status_errors(poll_status_error)
+            .with_secrets(secrets);
         let auth = self.cfg.auth();
         let url = self.cfg.api_url(&format!("jobs/{}", quote(id, "")));
         let deadline = deadline_after(self.max_wait);
@@ -501,7 +538,7 @@ impl PyannoteBatch {
             match api.get(&url, &auth, &[]) {
                 Ok(reply) => {
                     failures = 0;
-                    match job_state(&reply.json(LABEL)?)? {
+                    match job_state(&reply.json(LABEL)?, secrets)? {
                         JobState::Waiting(next) => {
                             if stage != Some(next) {
                                 stage = Some(next);
@@ -598,8 +635,8 @@ enum JobState {
     Done(Vec<RawTurn>),
 }
 
-/// A job poll's answer: still waiting, the turns, or the job's own error.
-fn job_state(job: &Value) -> Result<JobState, ProviderError> {
+/// A job poll's answer: still waiting, the turns, or the job's own error without `secrets`.
+fn job_state(job: &Value, secrets: &[String]) -> Result<JobState, ProviderError> {
     let status = job
         .get("status")
         .and_then(Value::as_str)
@@ -609,8 +646,16 @@ fn job_state(job: &Value) -> Result<JobState, ProviderError> {
         "pending" | "created" => Ok(JobState::Waiting(BatchStage::Queued)),
         "running" => Ok(JobState::Waiting(BatchStage::Running)),
         "succeeded" => turns(job.get("output")).map(JobState::Done),
-        "failed" => Err(job_error(job, "pyannoteAI couldn't diarize the audio")),
-        "canceled" | "cancelled" => Err(job_error(job, "pyannoteAI canceled the diarization")),
+        "failed" => Err(job_error(
+            job,
+            "pyannoteAI couldn't diarize the audio",
+            secrets,
+        )),
+        "canceled" | "cancelled" => Err(job_error(
+            job,
+            "pyannoteAI canceled the diarization",
+            secrets,
+        )),
         // A status this Voice doesn't know yet: the job hasn't ended, as far as Voice can tell.
         _ => Ok(JobState::Waiting(BatchStage::Running)),
     }
@@ -653,12 +698,12 @@ fn speaker_text(value: &Value) -> Option<String> {
     }
 }
 
-/// A failed or canceled job, with `output.error` when pyannoteAI says why.
-fn job_error(job: &Value, what: &str) -> ProviderError {
+/// A failed or canceled job, with `output.error` when pyannoteAI says why, without `secrets`.
+fn job_error(job: &Value, what: &str, secrets: &[String]) -> ProviderError {
     let reason = job
         .get("output")
         .and_then(|output| output.get("error"))
-        .map(reason_text)
+        .map(|reason| reason_text(reason, secrets))
         .unwrap_or_default();
     if reason.is_empty() {
         ProviderError::provider(format!("{what}."))
@@ -667,8 +712,9 @@ fn job_error(job: &Value, what: &str) -> ProviderError {
     }
 }
 
-/// A reason as one short line: a string, an object's `message`, or the JSON itself.
-fn reason_text(value: &Value) -> String {
+/// A reason as one short line: a string, an object's `message`, or the JSON itself. `secrets`
+/// go before it is cut short, so none leaves a prefix behind.
+fn reason_text(value: &Value, secrets: &[String]) -> String {
     let text = match value {
         Value::Null => String::new(),
         Value::String(text) => text.clone(),
@@ -678,7 +724,11 @@ fn reason_text(value: &Value) -> String {
         },
         other => other.to_string(),
     };
-    shorten(&crate::cleanup::collapse_whitespace(&text))
+    let text = scrub_secrets(&text, secrets);
+    shorten(&scrub_secrets(
+        &crate::cleanup::collapse_whitespace(&text),
+        secrets,
+    ))
 }
 
 /// What the live endpoint says while audio streams.
@@ -745,7 +795,7 @@ impl PyannoteLive {
     fn open(&self, secrets: &mut Vec<String>) -> Result<LiveStream, ProviderError> {
         let timeout = self.timeout();
         let session = json!({ "heartbeat": { "enabled": true, "interval": LIVE_HEARTBEAT_MS } });
-        let reply = self.cfg.http(timeout).post(
+        let reply = self.cfg.http(timeout, secrets).post(
             &self.cfg.api_url("live"),
             &self.cfg.auth(),
             "application/json",
@@ -781,7 +831,7 @@ impl PyannoteLive {
         let ws = match tungstenite::client_tls_with_config(request, tcp, None, None) {
             Ok((ws, _response)) => ws,
             Err(HandshakeError::Failure(error)) => {
-                return Err(handshake_error(error, &url, timeout, unusable()))
+                return Err(handshake_error(error, &url, timeout, unusable(), secrets))
             }
             // A read timeout during the handshake shows up as an interrupted handshake on Unix.
             Err(HandshakeError::Interrupted(_)) => return Err(timeout_error(LABEL, timeout)),
@@ -810,16 +860,19 @@ impl LiveCloudDiarizer for PyannoteLive {
     }
 }
 
+/// A refused live handshake, described without `secrets`: they go from the answer's body before
+/// anything reads or cuts it.
 fn handshake_error(
     error: WsError,
     url: &str,
     timeout: Duration,
     unusable: ProviderError,
+    secrets: &[String],
 ) -> ProviderError {
     match error {
         WsError::Http(response) => {
             let status = response.status();
-            let body = handshake_body(&response);
+            let body = scrub_secrets(&handshake_body(&response), secrets);
             api_status_error(status.as_u16(), &body).unwrap_or_else(|| {
                 let kind = match status.as_u16() {
                     401 | 403 => ErrorKind::Auth,
@@ -827,7 +880,12 @@ fn handshake_error(
                 };
                 ProviderError::new(
                     kind,
-                    describe_api_error(Some(status.as_u16()), status.canonical_reason(), &body),
+                    describe_api_error_scrubbed(
+                        Some(status.as_u16()),
+                        status.canonical_reason(),
+                        &body,
+                        secrets,
+                    ),
                 )
             })
         }
@@ -938,7 +996,7 @@ impl LiveStream {
                     let Ok(message) = serde_json::from_str::<Value>(text.as_str()) else {
                         continue;
                     };
-                    match parse_live_event(&message) {
+                    match parse_live_event(&message, &self.secrets) {
                         Ok(Some(event)) => out.push(event),
                         Ok(None) => {}
                         Err(error) => {
@@ -1077,8 +1135,11 @@ impl Drop for LiveStream {
 }
 
 /// One live message as an event. Unknown types are `None`; an `error` is an `Err` with
-/// pyannoteAI's own message, which may sit at the top or under `data`.
-fn parse_live_event(message: &Value) -> Result<Option<LiveDiarEvent>, ProviderError> {
+/// pyannoteAI's own message, which may sit at the top or under `data`, without `secrets`.
+fn parse_live_event(
+    message: &Value,
+    secrets: &[String],
+) -> Result<Option<LiveDiarEvent>, ProviderError> {
     let data = message.get("data");
     let field = |name: &str| data.and_then(|data| data.get(name));
     let seconds = |name: &str| {
@@ -1125,7 +1186,7 @@ fn parse_live_event(message: &Value) -> Result<Option<LiveDiarEvent>, ProviderEr
             ]
             .into_iter()
             .flatten()
-            .map(reason_text)
+            .map(|reason| reason_text(reason, secrets))
             .find(|text| !text.is_empty())
             .unwrap_or_else(|| "no reason given".to_string());
             return Err(ProviderError::provider(format!(
@@ -1332,6 +1393,66 @@ mod tests {
         assert_eq!(error.message, "t=1 /s");
     }
 
+    /// A key and a signed token across the 220th character of a job's or a live session's error
+    /// leave no prefix and no suffix of themselves behind.
+    #[test]
+    fn secrets_go_from_job_and_live_errors_before_they_are_cut_short() {
+        let token = "X-Amz-Signature=sig-secret-abcdef1234567890abcdef";
+        let url = format!("https://bucket.example.com/upload/rukoo.wav?{token}&X-Amz-Date=2026");
+        let mut secrets = vec![KEY.to_string()];
+        secrets.extend(url_secrets(&url));
+        let survives = |text: &str| {
+            for secret in [KEY, "sig-secret-abcdef1234567890abcdef"] {
+                for piece in 6..=secret.len() {
+                    if text.contains(&secret[..piece])
+                        || text.contains(&secret[secret.len() - piece..])
+                    {
+                        return true;
+                    }
+                }
+            }
+            false
+        };
+        for at in [195usize, 205, 210, 215, 219] {
+            for leak in [
+                format!("{}{KEY} rejected", "x".repeat(at)),
+                format!("{}{url} rejected", "x".repeat(at)),
+                format!(
+                    "{}sig-secret-abcdef1234567890abcdef rejected",
+                    "y".repeat(at)
+                ),
+            ] {
+                let failed = job_state(
+                    &json!({"status": "failed", "output": {"error": leak}}),
+                    &secrets,
+                )
+                .err()
+                .unwrap();
+                assert!(!survives(&failed.message), "{failed:?}");
+                let canceled = job_state(
+                    &json!({"status": "canceled", "output": {"error": {"message": leak}}}),
+                    &secrets,
+                )
+                .err()
+                .unwrap();
+                assert!(!survives(&canceled.message), "{canceled:?}");
+                let live = parse_live_event(
+                    &json!({"type": "error", "data": {"message": leak}}),
+                    &secrets,
+                )
+                .unwrap_err();
+                assert!(!survives(&live.message), "{live:?}");
+            }
+        }
+        // Without the secrets the cut leaves a prefix of the key behind: the cases above mean it.
+        let leak = format!("{}{KEY} rejected", "x".repeat(210));
+        let unscrubbed = job_state(&json!({"status": "failed", "output": {"error": leak}}), &[])
+            .err()
+            .unwrap();
+        assert!(survives(&unscrubbed.message), "{unscrubbed:?}");
+        assert!(!unscrubbed.message.contains(KEY), "{unscrubbed:?}");
+    }
+
     #[test]
     fn jobs_prefer_exclusive_turns() {
         let turn = |speaker: &str, start: f64, end: f64| RawTurn {
@@ -1340,7 +1461,8 @@ mod tests {
             end_s: end,
         };
         let done =
-            |output: Value| match job_state(&json!({"status": "succeeded", "output": output})) {
+            |output: Value| match job_state(&json!({"status": "succeeded", "output": output}), &[])
+            {
                 Ok(JobState::Done(turns)) => turns,
                 Ok(JobState::Waiting(stage)) => panic!("still {stage:?}"),
                 Err(error) => panic!("{error:?}"),
@@ -1385,13 +1507,13 @@ mod tests {
             json!({"status": "succeeded", "output": {}}),
             json!({}),
         ] {
-            assert!(job_state(&broken).is_err(), "{broken}");
+            assert!(job_state(&broken, &[]).is_err(), "{broken}");
         }
     }
 
     #[test]
     fn job_states_and_errors() {
-        let stage = |status: &str| match job_state(&json!({ "status": status })) {
+        let stage = |status: &str| match job_state(&json!({ "status": status }), &[]) {
             Ok(JobState::Waiting(stage)) => stage,
             _ => panic!("{status} isn't waiting"),
         };
@@ -1399,7 +1521,7 @@ mod tests {
         assert_eq!(stage("created"), BatchStage::Queued);
         assert_eq!(stage("running"), BatchStage::Running);
         assert_eq!(stage("Something-New"), BatchStage::Running);
-        let error = |job: Value| match job_state(&job) {
+        let error = |job: Value| match job_state(&job, &[]) {
             Err(error) => error,
             Ok(_) => panic!("{job} didn't fail"),
         };
@@ -1423,7 +1545,7 @@ mod tests {
 
     #[test]
     fn live_events_are_read() {
-        let event = |message: Value| parse_live_event(&message);
+        let event = |message: Value| parse_live_event(&message, &[]);
         assert_eq!(
             event(
                 json!({"type": "diarization_speaker_start", "data": {"timestamp": 1.24, "speaker": "SPEAKER_00"}})
@@ -1527,10 +1649,14 @@ mod tests {
             let error = poll_status_error(status, r#"{"message": "Try later"}"#).unwrap();
             assert_eq!(error.kind, ErrorKind::Network, "{status}");
         }
-        assert!(poll_status_error(503, r#"{"message": "Try later"}"#)
-            .unwrap()
-            .message
-            .contains("Try later"));
+        // A gateway's answer stays out: it can be a page of HTML that quotes the request.
+        assert_eq!(
+            poll_status_error(503, r#"<html>Bad gateway for /v1/jobs?token=x</html>"#),
+            Some(ProviderError::new(
+                ErrorKind::Network,
+                "pyannoteAI couldn't answer for a moment (HTTP 503). Try again."
+            ))
+        );
         assert_eq!(
             poll_status_error(402, ""),
             Some(ProviderError::provider(

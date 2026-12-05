@@ -973,12 +973,16 @@ export function createMock(params) {
   // settings and no key; pyannoteAI checks its endpoint and model (empty means Precision-3), keeps the saved key for
   // the same provider and host only, and with `consent: true` stores the agreement these settings need unless the
   // stored one covers it already, as a stream agreement covers uploads. `false` clears the agreement; `null` keeps it
-  // for the same provider and host, like the key.
+  // for the same provider and host, like the key. `liveSpeakers` true or false saves the live switch in the same
+  // commit, before the agreement's mode is worked out; `null` or no `liveSpeakers` keeps it. A refused save changes
+  // nothing, the switch included.
   function saveDiarization(save) {
     const m = state.config.meetings;
     if (![true, false, null, undefined].includes(save.consent)) fail('invalid_value', 'consent is true, false or null.');
+    if (![true, false, null, undefined].includes(save.liveSpeakers)) fail('invalid_value', 'liveSpeakers is true, false or null.');
+    const live = typeof save.liveSpeakers === 'boolean' ? save.liveSpeakers : m.liveSpeakers;
     if (save.provider === 'nemotron') {
-      Object.assign(m, { diarizationProvider: 'nemotron', diarizationEndpoint: '', diarizationModel: '', diarizationKeySaved: false });
+      Object.assign(m, { diarizationProvider: 'nemotron', diarizationEndpoint: '', diarizationModel: '', diarizationKeySaved: false, liveSpeakers: live });
       pyannoteKey = '';
       if (save.consent !== true) m.diarizationConsent = null;
       emit();
@@ -993,7 +997,7 @@ export function createMock(params) {
     if (save.apiKey === null) {
       if (!same) pyannoteKey = '';
     } else pyannoteKey = String(save.apiKey);
-    Object.assign(m, { diarizationProvider: 'pyannote', diarizationEndpoint: endpoint, diarizationModel: model, diarizationKeySaved: Boolean(pyannoteKey) });
+    Object.assign(m, { diarizationProvider: 'pyannote', diarizationEndpoint: endpoint, diarizationModel: model, diarizationKeySaved: Boolean(pyannoteKey), liveSpeakers: live });
     if (save.consent === false) m.diarizationConsent = null;
     else if (save.consent === true) {
       if (diarizationConsentState(m, diarizationMode(m)).state === 'required') m.diarizationConsent = diarizationConsentFor(m);

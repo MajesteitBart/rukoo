@@ -478,10 +478,22 @@ function diarizationConsentNeeded(provider, endpoint) {
   return !host || !LOOPBACK_HOSTS.has(host);
 }
 
-// What a pyannoteAI agreement must cover for the saved settings: `stream` while new meetings label live and the
-// transcription has no diarization of its own, else `batch`, uploads of finished meetings only. The engine stores the
-// same mode when Save sends consent (API.md, settings_save_provider).
-const diarizationConsentMode = () => (state.config.meetings.liveSpeakers && !savedBuiltIn() ? 'stream' : 'batch');
+// The live switch while the diarization form has an unsaved provider or pyannoteAI server: it waits in the draft and
+// Save applies both together (API.md, settings_save_provider `liveSpeakers`), because saving it at once would apply it
+// to the saved provider, such as streaming to a saved pyannoteAI while the form shows Nemotron (toggleLive). null when
+// nothing is staged.
+const stagedLive = () => (typeof drafts.diarization?.liveSpeakers === 'boolean' ? drafts.diarization.liveSpeakers : null);
+// The switch as the form shows it: staged, or saved.
+const formLive = () => stagedLive() ?? Boolean(state.config.meetings.liveSpeakers);
+// The switch waits for Save with a value other than the saved one.
+const liveUnsaved = () => stagedLive() !== null && stagedLive() !== Boolean(state.config.meetings.liveSpeakers);
+const diarizationProviderPending = () => formValue('diarization', 'provider') !== savedDiarization('provider');
+
+// What a pyannoteAI agreement must cover for the settings Save would leave: `stream` while new meetings label live
+// (the switch as the form shows it) and the transcription has no diarization of its own, else `batch`, uploads of
+// finished meetings only. The engine stores the same mode when Save sends consent, after it applies `liveSpeakers`
+// (API.md, settings_save_provider).
+const diarizationConsentMode = () => (formLive() && !savedBuiltIn() ? 'stream' : 'batch');
 
 // A stream agreement covers uploads too; a batch agreement covers only uploads.
 function savedDiarizationConsent(endpoint, mode) {
@@ -516,6 +528,47 @@ function diarizationKeyShown() {
   );
 }
 
+// An endpoint as the engine saves it: trimmed, without a trailing slash, the default when empty.
+const sameEndpoint = (a, b) => String(a || '').trim().replace(/\/+$/, '') === String(b || '').trim().replace(/\/+$/, '');
+
+// Whether the diarization form holds something Save hasn't applied: another provider, a staged live switch, a typed
+// key, another endpoint or model, or a changed agreement. Back asks before it discards that.
+function diarizationDirty() {
+  const d = drafts.diarization;
+  if (!d) return false;
+  if (diarizationProviderPending() || liveUnsaved() || String(d.apiKey || '').trim()) return true;
+  if (formValue('diarization', 'provider') !== 'pyannote') return false;
+  const endpoint = pyannoteEndpoint();
+  if (!sameEndpoint(endpoint, savedDiarization('endpoint'))) return true;
+  if ((formValue('diarization', 'model') || pyannoteInfo().defaultModel) !== savedDiarization('model')) return true;
+  const mode = diarizationConsentMode();
+  const change = diarizationConsentChange(endpoint, mode);
+  return change !== null && change !== savedDiarizationConsent(endpoint, mode);
+}
+
+// Where each operation sends the audio, as the forms stand: transcription by the meeting provider; speaker labels by
+// the transcription itself (built in), or by the diarization provider during meetings or when the user starts it.
+// Shown at the provider choice whenever any audio leaves this computer, so a local promise for one operation is never
+// read as covering the other.
+function audioRoute() {
+  const provider = formValue('meetings', 'provider');
+  const localText = !consentNeeded(provider, provider === 'orukeet' ? '' : String(formValue('meetings', 'endpoint')).trim());
+  const localLabels = formValue('diarization', 'provider') !== 'pyannote' || !diarizationConsentNeeded('pyannote', pyannoteEndpoint());
+  if (localText && localLabels) return '';
+  const builtIn = builtInDiarization();
+  const live = formLive();
+  const name = providerLabel(provider, 'meetings');
+  const text = localText
+    ? t('settings.diarization.route.textLocal')
+    : builtIn && live
+      ? t('settings.diarization.route.textBuiltIn', { provider: name })
+      : t('settings.diarization.route.textCloud', { provider: name });
+  const labels = localLabels
+    ? t(builtIn ? 'settings.diarization.route.labelsLocalManual' : 'settings.diarization.route.labelsLocal')
+    : t(live && !builtIn ? 'settings.diarization.route.labelsStream' : 'settings.diarization.route.labelsUpload');
+  return `<p class="route">${icons.info}<span>${esc(text)} ${esc(labels)}</span></p>`;
+}
+
 // Settings > Meeting transcription and Settings > Speaker labels: whether the transcription labels speakers itself,
 // then the provider that labels them otherwise, or after a meeting. Two sections, so a status change redraws its own
 // card and never the form someone types in.
@@ -523,21 +576,31 @@ function diarizationSections() {
   const builtIn = builtInDiarization();
   // The form above was changed and not saved: the state describes the saved settings, so the status waits.
   const unsaved = builtIn !== savedBuiltIn();
-  const callout = builtIn ? builtInCard(unsaved) : card(noBuiltInRow(unsaved));
+  const callout = builtIn ? builtInCard(unsaved) : card(noBuiltInRow(unsaved), 'decision');
   const provider = builtIn
-    ? groupTitle(t('settings.diarization.post')) + paragraph(t('settings.diarization.postIntro')) + card(diarizationCard({ live: false, unsaved }), 'diarization-card')
-    : groupTitle('') + card(diarizationCard({ live: true, unsaved }), 'diarization-card');
+    ? groupTitle(t('settings.diarization.post')) + paragraph(t('settings.diarization.postIntro')) + card(diarizationCard({ live: false, unsaved }), 'diarization-card decision')
+    : groupTitle('') + card(diarizationCard({ live: true, unsaved }), 'diarization-card decision');
   return [section('diarization', groupTitle(t('settings.diarization.title')) + callout), section('diarization-provider', provider)];
 }
 
 // Mistral's realtime model labels the call itself; its switch is the live switch, and its status says whether new
-// meetings get labels: the meeting key and the stream agreement come from Meeting transcription.
+// meetings get labels: the meeting key and the stream agreement come from Meeting transcription. A switch staged with
+// an unsaved diarization provider waits for that form's Save (toggleLive).
 function builtInCard(unsaved) {
   const s = state.speakers || {};
-  const on = state.config.meetings.liveSpeakers;
-  const pill = unsaved ? '' : !on ? status('off', t('common.off')) : s.ready ? status('ok', t('common.on')) : status('bad', t('settings.meetings.speakersUnavailable'));
-  const why = unsaved ? t('settings.diarization.unsaved') : on && !s.ready ? speakersReason() : '';
-  const stopped = !unsaved && (s.live || []).some((entry) => entry.state === 'failed');
+  const on = formLive();
+  const staged = liveUnsaved();
+  const pill = staged
+    ? status('off', t('settings.diarization.notSaved'))
+    : unsaved
+      ? ''
+      : !on
+        ? status('off', t('common.off'))
+        : s.ready
+          ? status('ok', t('common.on'))
+          : status('bad', t('settings.meetings.speakersUnavailable'));
+  const why = staged ? t('settings.diarization.notSavedBuiltIn') : unsaved ? t('settings.diarization.unsaved') : on && !s.ready ? speakersReason() : '';
+  const stopped = !unsaved && !staged && (s.live || []).some((entry) => entry.state === 'failed');
   return card(
     row({
       lead: `<span class="lead ok top">${icons.check}</span>`,
@@ -548,7 +611,8 @@ function builtInCard(unsaved) {
       cls: 'diarization-callout'
     }) +
       row({ title: t('settings.diarization.live'), desc: t('settings.diarization.liveHelpBuiltIn'), toggle: on, action: 'toggle:meetings.liveSpeakers' }) +
-      (stopped ? row({ lead: `<span class="lead warn top">${icons.warning}</span>`, title: t('settings.speakers.stopped') }) : '')
+      (stopped ? row({ lead: `<span class="lead warn top">${icons.warning}</span>`, title: t('settings.speakers.stopped') }) : ''),
+    'decision'
   );
 }
 
@@ -569,12 +633,12 @@ function diarizationCard({ live, unsaved }) {
   const provider = formValue('diarization', 'provider');
   const saved = savedDiarization('provider');
   const cloud = provider === 'pyannote';
-  const on = state.config.meetings.liveSpeakers;
+  const on = formLive();
   const options = diarizationIds()
     .map((id) => `<option value="${esc(id)}" ${id === provider ? 'selected' : ''}>${esc(DIARIZATION_LABELS[id] ? t(DIARIZATION_LABELS[id]) : id)}</option>`)
     .join('');
   const select = `<div class="form" data-form="diarization-provider"><label>${esc(t('settings.diarization.provider'))}<select data-field="diarization.provider">${options}</select>
-    <span class="field-help">${esc(t(cloud ? 'settings.diarization.pyannoteHelp' : 'settings.diarization.nemotronHelp'))}</span></label></div>`;
+    <span class="field-help">${esc(t(cloud ? 'settings.diarization.pyannoteHelp' : 'settings.diarization.nemotronHelp'))}</span></label>${audioRoute()}</div>`;
   const liveRow = live
     ? row({
         title: t('settings.diarization.live'),
@@ -583,14 +647,16 @@ function diarizationCard({ live, unsaved }) {
         action: 'toggle:meetings.liveSpeakers'
       })
     : '';
-  const body = cloud ? pyannoteSettings() : nemotronSettings(provider !== saved);
-  return select + liveRow + diarizationStatus({ live: live && !unsaved, pending: provider !== saved, provider }) + body;
+  const pending = provider !== saved;
+  const body = cloud ? pyannoteSettings() : nemotronSettings(pending);
+  return select + liveRow + diarizationStatus({ live: live && !unsaved, pending: pending || liveUnsaved(), provider, providerPending: pending, card: live }) + body;
 }
 
-// The status of the chosen provider. A provider chosen and not saved has none yet. With `live`, it is whether new
-// meetings get labels, or with the switch off whether a finished meeting can be diarized by hand; otherwise only the
-// latter.
-function diarizationStatus({ live, pending, provider }) {
+// The status of the chosen provider. A provider or switch chosen and not saved has none yet: the row says what Save
+// will do, with the switch as the form shows it. With `live`, it is whether new meetings get labels, or with the
+// switch off whether a finished meeting can be diarized by hand; otherwise only the latter. `card` is whether this
+// card holds the live switch.
+function diarizationStatus({ live, pending, provider, providerPending = pending, card: liveCard = live }) {
   const s = state.speakers || {};
   const name = ENGINE_NAMES[provider] || provider;
   let pill;
@@ -598,7 +664,12 @@ function diarizationStatus({ live, pending, provider }) {
   let reason = null;
   if (pending) {
     pill = status('off', t('settings.diarization.notSaved'));
-    text = t('settings.diarization.notSavedHelp', { provider: name });
+    const on = formLive();
+    text = !liveCard
+      ? t('settings.diarization.notSavedHelp', { provider: name })
+      : providerPending
+        ? t(on ? 'settings.diarization.notSavedLive' : 'settings.diarization.notSavedManual', { provider: name })
+        : t(on ? 'settings.diarization.notSavedLiveOn' : 'settings.diarization.notSavedLiveOff');
   } else if (live && state.config.meetings.liveSpeakers) {
     pill = s.ready ? status('ok', t('common.on')) : status('bad', t('settings.meetings.speakersUnavailable'));
     reason = s.ready ? null : s.reason;
@@ -632,7 +703,8 @@ function nemotronSettings(pending) {
     s.postMeetingEngine === 'pyannote' ? s.localSupported !== false : s.reason !== 'notPublished' && s.postMeetingReason !== 'notPublished';
   const canLocal = s.localSupported !== undefined ? Boolean(s.localSupported) : usable && s.reason !== 'platform' && s.reason !== 'cpu';
   const keyDropped = pending && state.config.meetings.diarizationKeySaved ? t('settings.diarization.keyDropped') : '';
-  const save = pending || formStatus.diarization ? `<div class="form">${diarizationActions(keyDropped)}</div>` : '';
+  // Save also carries a switch staged with the provider (toggleLive).
+  const save = pending || liveUnsaved() || formStatus.diarization ? `<div class="form">${diarizationActions(keyDropped)}</div>` : '';
   return (
     (usable ? modelRows(state.models.nemotron) : '') +
     (canLocal ? speakersGpuRow(s) : '') +
@@ -664,7 +736,7 @@ function pyannoteSettings() {
   const key = diarizationKeyShown()
     ? `<div class="field"><span>${esc(t('settings.provider.apiKey'))}</span><div class="key-saved"><span>${icons.check}${esc(t('settings.provider.keySaved'))}</span>
         <button class="btn sm secondary" data-a="replace-key:diarization">${esc(t('common.replace'))}</button>
-        <button class="btn sm secondary danger" data-a="remove-key:diarization">${esc(t('common.remove'))}</button></div></div>`
+        <button class="btn sm secondary danger" data-a="remove-key:diarization">${esc(t('settings.diarization.removeKey'))}</button></div></div>`
     : `<label>${esc(t('settings.provider.apiKey'))}<input type="password" data-field="diarization.apiKey" autocomplete="off" spellcheck="false" placeholder="${esc(
         t('settings.provider.keyPlaceholder')
       )}" /></label>`;
@@ -723,7 +795,7 @@ function pyannoteConsentBlock(endpoint) {
   const model = pyannoteModelName(formValue('diarization', 'model') || pyannoteInfo().defaultModel);
   // Agreed to uploads only, and live labels are on now: say why the box is empty again.
   const renew = stream && !checked && savedDiarizationConsent(endpoint, 'batch');
-  return `<div class="consent">
+  return `<div class="consent" data-mode="${mode}">
     <h3>${esc(t('settings.diarization.consent.title'))}</h3>
     <p>${esc(t(stream ? 'settings.diarization.consent.introStream' : 'settings.diarization.consent.introBatch'))}</p>
     <dl class="facts">
@@ -986,7 +1058,9 @@ function providerForm(target) {
       )}" /><button class="btn secondary" data-a="refresh:${target}" ${models?.status === 'loading' ? 'disabled' : ''}>${esc(
         models?.status === 'loading' ? t('common.loading') : t('common.refresh')
       )}</button></div>
-        <datalist id="models-${target}">${offered.map((id) => `<option value="${esc(id)}"></option>`).join('')}</datalist>${modelHelp}</label>`;
+        <datalist id="models-${target}">${offered.map((id) => `<option value="${esc(id)}"></option>`).join('')}</datalist>${modelHelp}</label>${
+          target === 'meetings' && feature('speakers') ? builtInLine() : ''
+        }`;
   }
 
   if (target === 'transcription') {
@@ -1007,6 +1081,16 @@ function providerForm(target) {
   const busy = fs && (fs.kind === 'saving' || fs.kind === 'loading');
   fields += `<div class="form-actions">${statusHtml}<button class="btn primary" data-a="save:${target}" ${busy ? 'disabled' : ''}>${esc(t('common.save'))}</button></div>`;
   return `<div class="form" data-form="${target}">${fields}</div>`;
+}
+
+// Whether the model typed above labels speakers itself, right under the model field, so the answer stays beside what
+// changes it. It follows the field as it is typed (the input handler redraws), and the provider's settings stay in the
+// Speaker diarization section below.
+function builtInLine() {
+  const builtIn = builtInDiarization();
+  return `<p class="builtin-line" data-built-in="${builtIn}" role="status">${builtIn ? icons.check : icons.info}<span>${esc(
+    t(builtIn ? 'settings.diarization.builtIn' : 'settings.diarization.none')
+  )}</span></p>`;
 }
 
 // Decision 10: a cloud provider for meetings shows what goes where, with a checkbox. Consent is saved as
@@ -1048,7 +1132,7 @@ function consentValue(provider, endpoint, model) {
 function providerIds(target) {
   const kind = target === 'rewriting' ? 'rewrite' : 'audio';
   const ids = state.providers[kind].map((p) => p.id);
-  // For meetings, Orukeet comes first: it is the default and keeps the audio on this computer.
+  // For meetings, Orukeet comes first: it is the default and transcribes on this computer.
   return target === 'meetings' ? ['orukeet', ...ids.filter((id) => id !== 'orukeet')] : ids;
 }
 
@@ -1920,27 +2004,47 @@ async function refreshModels(target) {
 
 // Another diarization provider in the form: as in the other provider forms, the key stays with the provider it was
 // for. Choosing the saved provider again shows its saved settings; pyannoteAI otherwise starts from its defaults.
+// A switch staged in the draft stays staged: the user set it, and Save applies it with whichever provider they keep.
 function diarizationProviderChanged(provider) {
   const info = pyannoteInfo();
+  const live = stagedLive();
   drafts.diarization =
     provider === savedDiarization('provider')
       ? {}
       : { provider, apiKey: '', endpoint: provider === 'pyannote' ? info.endpoint : '', model: provider === 'pyannote' ? info.defaultModel : '' };
+  if (live !== null) drafts.diarization.liveSpeakers = live;
   delete formStatus.diarization;
   diarizationTest = null;
   render();
+}
+
+// The live switch, from either card. With an unsaved provider in the diarization form, or another pyannoteAI server
+// (where the audio would go changed), or a switch staged already, it waits in the draft for that form's Save
+// (stagedLive). Otherwise it saves at once, as other switches do; turning it on with a saved pyannoteAI that has an
+// agreement for uploads only then shows the agreement it needs.
+function toggleLive() {
+  const otherServer = formValue('diarization', 'provider') === 'pyannote' && hostOf(pyannoteEndpoint()) !== hostOf(savedDiarization('endpoint'));
+  if (diarizationProviderPending() || otherServer || stagedLive() !== null) {
+    draft('diarization').liveSpeakers = !formLive();
+    delete formStatus.diarization;
+    render();
+    return null;
+  }
+  return setValue('meetings.liveSpeakers', !state.config.meetings.liveSpeakers);
 }
 
 // One Save for the diarization form (API.md, settings_save_provider with target "diarization"). Nemotron keeps
 // nothing but its name, so its endpoint, model and key go out empty. For pyannoteAI, null keeps the saved key, which
 // the app keeps only for the same provider and host. The agreement goes out only when the user changed its checkbox:
 // true asks the app to store the agreement the settings need, false takes it back, and null keeps what is stored, so
-// saving another field never takes back an agreement for uploads while the box asks for streaming.
+// saving another field never takes back an agreement for uploads while the box asks for streaming. A live switch
+// staged with the provider goes out as `liveSpeakers`, which the app applies before it works out the agreement's mode;
+// null leaves the saved switch alone.
 async function saveDiarization() {
   const provider = formValue('diarization', 'provider');
   const cloud = provider === 'pyannote';
   const m = state.config.meetings;
-  const values = { target: 'diarization', provider, endpoint: '', model: '', apiKey: '', consent: false };
+  const values = { target: 'diarization', provider, endpoint: '', model: '', apiKey: '', consent: false, liveSpeakers: stagedLive() };
   if (cloud) {
     values.endpoint = pyannoteEndpoint();
     values.model = formValue('diarization', 'model') || pyannoteInfo().defaultModel;
@@ -2061,6 +2165,7 @@ async function act(action, button) {
     case 'go':
       return go(arg);
     case 'toggle':
+      if (arg === 'meetings.liveSpeakers') return toggleLive();
       if (arg === 'fillers.enabled') schedulePreview();
       if (arg === 'storage.sync.enabled' && !state.config.storage.sync.enabled) return turnSyncOn();
       return setValue(arg, !getPath(state.config, arg));
@@ -2085,6 +2190,18 @@ async function act(action, button) {
       render();
       return focusField(`${arg}.apiKey`);
     case 'remove-key':
+      // pyannoteAI's key sits in a form with its own Save, and removing it doesn't wait for that Save: say so first.
+      if (arg === 'diarization') {
+        const ok = await dialog({
+          title: t('settings.diarization.removeKeyTitle'),
+          body: `<p>${esc(t('settings.diarization.removeKeyBody'))}</p>`,
+          buttons: [
+            { label: t('common.cancel'), value: false },
+            { label: t('settings.diarization.removeKey'), value: true, primary: true, danger: true }
+          ]
+        });
+        if (!ok) return;
+      }
       try {
         await invoke('settings_remove_key', { target: arg });
         if (arg === 'diarization') state.config.meetings.diarizationKeySaved = false;
@@ -2599,8 +2716,24 @@ function go(name, { anchor } = {}) {
   if (anchor) page.querySelector(`#group-${anchor}`)?.scrollIntoView({ block: 'start' });
 }
 
-function back() {
+async function back() {
   if (stack.length > 1) {
+    // Meeting transcription and Speaker labels show the same diarization form, so going back from one to the other
+    // keeps it; going anywhere else discards it, and asks first when it holds changes Save hasn't applied, such as
+    // another provider with the live switch staged.
+    const pages = ['meetingTranscription', 'speakers'];
+    const dropDiarization = pages.includes(current()) && !pages.includes(stack[stack.length - 2]);
+    if (dropDiarization && diarizationDirty()) {
+      const discard = await dialog({
+        title: t('settings.diarization.leaveTitle'),
+        body: `<p>${esc(t('settings.diarization.leaveBody'))}</p>`,
+        buttons: [
+          { label: t('settings.diarization.discard'), value: true, danger: true },
+          { label: t('settings.diarization.keepEditing'), value: false, primary: true }
+        ]
+      });
+      if (!discard) return;
+    }
     // Leaving a provider form without Save discards it, like Ownkey's Cancel.
     const leaving = stack.pop();
     const form = { transcription: 'transcription', rewriting: 'rewriting', meetingTranscription: 'meetings' }[leaving];
@@ -2609,8 +2742,7 @@ function back() {
       delete formStatus[form];
       delete modelLists[form];
     }
-    // Both pages show the diarization form, and leaving either discards it the same way.
-    if (leaving === 'meetingTranscription' || leaving === 'speakers') {
+    if (dropDiarization) {
       delete drafts.diarization;
       delete formStatus.diarization;
       diarizationTest = null;

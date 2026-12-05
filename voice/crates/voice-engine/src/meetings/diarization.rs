@@ -7,8 +7,9 @@
 //! pyannoteAI gets audio only with the user's agreement for its host (decision 10): a `stream`
 //! agreement for the call while a meeting records, which covers uploads of finished meetings
 //! too, or a `batch` agreement for those uploads alone. Each check comes before any audio is read,
-//! and again right before audio goes out: before each live session and before a finished track's
-//! upload, with the Settings saved by then. Each live session sends the key saved by then too.
+//! and again right before audio goes out: before each live session, and before a finished track's
+//! upload asks pyannoteAI for an address and once more when the address came back, with the
+//! Settings saved by then. Each live session sends the key saved by then too.
 
 use std::path::Path;
 use std::sync::atomic::AtomicBool;
@@ -21,8 +22,8 @@ use voice_core::consent::{self, ConsentState};
 use voice_core::providers::endpoint_host;
 use voice_core::providers::stream::has_built_in_diarization;
 use voice_core::speakers::pyannote::{
-    BatchDiarizer, BatchStage, LiveCloudDiarizer, LiveCloudStream, PyannoteConfig, RawTurn,
-    DEFAULT_PYANNOTE_ENDPOINT, DEFAULT_PYANNOTE_MODEL, LABEL,
+    BatchDiarizer, BatchStage, BeforeUpload, LiveCloudDiarizer, LiveCloudStream, PyannoteConfig,
+    RawTurn, DEFAULT_PYANNOTE_ENDPOINT, DEFAULT_PYANNOTE_MODEL, LABEL,
 };
 use voice_core::speakers::{RuntimeInfo, Unavailable};
 use voice_core::{ErrorKind, ProviderError};
@@ -238,7 +239,9 @@ pub type BatchCheck = Arc<dyn Fn() -> Result<(), Refusal> + Send + Sync>;
 
 /// pyannoteAI's post-meeting job, which asks [`BatchCheck`] once more when the track's WAV file
 /// is written and before anything is uploaded. Writing a long meeting's track takes a while, and
-/// an agreement taken back meanwhile, or another provider chosen, keeps the audio here.
+/// an agreement taken back meanwhile, or another provider chosen, keeps the audio here. The job
+/// itself asks the same check before it asks for an upload address and again right before the
+/// audio goes out ([`BeforeUpload`]), since asking for the address takes a while too.
 struct CheckedBatch {
     inner: Arc<dyn BatchDiarizer>,
     allowed: BatchCheck,
@@ -328,8 +331,12 @@ pub fn post_diarizer(
             let cfg = current().ok_or_else(quitting)?;
             batch_allowed(&cfg, &host)
         });
+        let before_upload: BeforeUpload = {
+            let allowed = Arc::clone(&allowed);
+            Arc::new(move || allowed().map_err(|refusal| refusal.provider_error()))
+        };
         return Ok(PostDiarizer::Cloud(Arc::new(CheckedBatch {
-            inner: speech.cloud_batch(setup),
+            inner: speech.cloud_batch(setup, before_upload),
             allowed,
         })));
     }

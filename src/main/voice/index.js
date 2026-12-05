@@ -103,26 +103,39 @@ const DATA_AFTER_MS = 1500;
 // A document Voice couldn't take goes again this much later.
 const DATA_RETRY_MS = 30000;
 
-// speakers.split's answer, checked: {state: 'running', at, end} or {state: 'done', voices}.
+// A running answer as the People card follows it: {state: 'running', at, end, stage}. stage: where a cloud labelling
+// stands (uploading, queued, running), or null when Voice measures its progress in at and end, as Nemotron does.
+const runningJob = (res) => ({ state: 'running', at: res.at, end: Math.max(res.at, res.end), stage: res.stage || null });
+
+// speakers.split's answer, checked: {state: 'running', at, end, stage} or {state: 'done', voices}.
 function checkSplit(r) {
-  if (r && r.state === 'running' && count(r.at) && count(r.end)) return { state: 'running', at: r.at, end: Math.max(r.at, r.end) };
-  if (r && r.state === 'done' && Number.isInteger(r.voices) && r.voices >= 1) return { state: 'done', voices: r.voices };
-  throw badReply('a split');
+  const checked = validateSplitResult(r);
+  if (!checked.ok) throw badReply('a split');
+  const res = checked.result;
+  if (res.state === 'running') return runningJob(res);
+  return { state: 'done', voices: res.voices };
 }
 
 const count = (v) => Number.isInteger(v) && v >= 0;
 const badReply = (what) => new VoiceError('failed', `Rukoo Voice sent ${what} Rukoo can't read.`);
 const labelName = (v) => (typeof v === 'string' && v.trim() ? Array.from(v.trim()).slice(0, LABEL_NAME_MAX).join('') : null);
 
-// speakers.diarize's answer, checked: {state: 'running', at, end} or {state: 'done', voices, engine, model}, with engine
-// and model null when Voice left them out.
+// speakers.diarize's answer, checked: {state: 'running', at, end, stage} or {state: 'done', voices, engine, model},
+// with engine and model null when Voice left them out.
 function checkDiarize(r) {
   const checked = validateSplitResult(r);
   if (!checked.ok) throw badReply('a speaker labelling');
   const res = checked.result;
-  if (res.state === 'running') return { state: 'running', at: res.at, end: Math.max(res.at, res.end) };
+  if (res.state === 'running') return runningJob(res);
   return { state: 'done', voices: res.voices, engine: labelName(res.engine), model: labelName(res.model) };
 }
+
+// A labelling that stopped because the connection dropped or Voice didn't answer in time: Voice may still be running
+// it, or have finished it meanwhile.
+const TRANSIENT = new Set(['offline', 'timeout']);
+// The events a labelling sends before its done (voice/PROTOCOL.md): Rukoo counts them by meeting to tell a run Voice
+// did from a stored result it only answered with.
+const RUN_EVENTS = new Set(['speaker', 'speaker.removed', 'passage', 'passage.removed']);
 
 // Why a split or labelling stopped, for the People card: {state: 'error', code, reason}.
 function jobError(err) {
@@ -212,6 +225,13 @@ class VoiceService extends EventEmitter {
     // The labellings of the call's voices Rukoo follows, by meeting (diarize): the same shapes. A finished one lives in
     // the store. A labelling of the microphone counts as a split.
     this.diarizes = new Map();
+    // The labellings (diarize) whose connection dropped or timed out before their done, by `${meeting}:${track}`, so
+    // asking again follows the run Voice may still do instead of paying for a second one: {force, started, hadPrior,
+    // before}. force: the first command carried it. started: Voice answered running. hadPrior: the track had a result
+    // before. before: the meeting's run events (runEvents) when the first command went.
+    this.unfinished = new Map();
+    // How many speaker and passage events changed each meeting while Rukoo ran, by meeting.
+    this.runEvents = new Map();
     this.closed = false;
   }
 
@@ -337,6 +357,7 @@ class VoiceService extends EventEmitter {
     this.endHeldOver();
     this.dataRefused = false;
     this.dataSoon(0);
+    this.resumeDiarizes();
     if (reset) this.emit('meeting', { kind: 'list' });
     // Voice already deleted events Rukoo missed: ask for every meeting Rukoo has. A done meeting can't change, but
     // Voice may have deleted it meanwhile, and its meeting.removed may be among the events Rukoo missed.
@@ -401,6 +422,7 @@ class VoiceService extends EventEmitter {
     try {
       change = this.store.apply(ev);
       for (const w of this.waiting) if (w.id === ev.meeting) w.events.push(ev);
+      if (change && ev.meeting && RUN_EVENTS.has(ev.event)) this.runEvents.set(ev.meeting, (this.runEvents.get(ev.meeting) || 0) + 1);
     } catch (err) {
       this.log('voice', `applying ${ev.event} failed: ${err.message}`);
     }
@@ -998,13 +1020,14 @@ class VoiceService extends EventEmitter {
   // ---------- the microphone's voices ----------
 
   // What the People card shows of the microphone: which voice is the user, whether it is split or joined, and the
-  // split Voice is doing now or couldn't do: state none, running (at of end), done or error (code, reason).
+  // split Voice is doing now or couldn't do: state none, running (at of end, or a cloud service's stage), done or
+  // error (code, reason).
   micState(id) {
     const full = this.store.meeting(id);
     if (!full) return null;
     const job = this.splits.get(id) || null;
     const state = job ? job.state : full.mic.voices !== null ? 'done' : 'none';
-    return { ...full.mic, state, at: job && job.at, end: job && job.end, code: (job && job.code) || null, reason: (job && job.reason) || null };
+    return { ...full.mic, state, at: job && job.at, end: job && job.end, stage: (job && job.stage) || null, code: (job && job.code) || null, reason: (job && job.reason) || null };
   }
 
   splitChanged(id, job) {
@@ -1023,7 +1046,10 @@ class VoiceService extends EventEmitter {
     const running = this.splits.get(id);
     if (running && running.state === 'running') return this.micState(id);
     this.mustConnect();
-    this.splitChanged(id, { state: 'running', at: 0, end: 0 });
+    // Voice runs one split of the microphone at a time, whichever command started it: this one follows a labelling of
+    // the microphone the connection cut short, so that follow-up ends here.
+    this.unfinished.delete(`${id}:mic`);
+    this.splitChanged(id, { state: 'running', at: 0, end: 0, stage: null });
     (async () => {
       for (;;) {
         const r = checkSplit(await this.bridge.command('speakers.split', { meeting: id, track: 'mic' }));
@@ -1032,7 +1058,7 @@ class VoiceService extends EventEmitter {
           this.change(id, 'micView', () => this.store.setSplit(id, r.voices, { keepJoined: confirm }));
           return this.splitChanged(id, null);
         }
-        this.splitChanged(id, { state: 'running', at: r.at, end: r.end });
+        this.splitChanged(id, r);
         await delay(SPLIT_POLL_MS);
         if (this.closed) return;
       }
@@ -1048,14 +1074,15 @@ class VoiceService extends EventEmitter {
   // ---------- labelling the voices after the meeting ----------
 
   // What the People card shows under the call's voices: the labelling Voice is doing now or couldn't do, else what the
-  // last one found. state none, running (at of end), done (voices, engine, model) or error (code, reason).
+  // last one found. state none, running (at of end, or a cloud service's stage), done (voices, engine, model) or error
+  // (code, reason).
   callState(id) {
     const full = this.store.meeting(id);
     if (!full) return null;
     const job = this.diarizes.get(id) || null;
     const c = full.call;
     const state = job ? job.state : c.voices !== null ? 'done' : 'none';
-    return { state, at: job && job.at, end: job && job.end, voices: c.voices, engine: c.engine, model: c.model, code: (job && job.code) || null, reason: (job && job.reason) || null };
+    return { state, at: job && job.at, end: job && job.end, stage: (job && job.stage) || null, voices: c.voices, engine: c.engine, model: c.model, code: (job && job.code) || null, reason: (job && job.reason) || null };
   }
 
   callChanged(id, job) {
@@ -1069,8 +1096,16 @@ class VoiceService extends EventEmitter {
   // micState for the microphone); the People card hears the rest through deltas. Voice sends the voices it found, the
   // passages that moved and the voices it no longer has (speaker.removed) as events before it answers done. force: run
   // again over labels the track already has; only the first command carries it, the polls that follow ask how it goes.
-  // splitMic stays for the microphone: an older Voice knows only speakers.split.
-  diarize(id, track, { force = false } = {}) {
+  // splitMic stays for the microphone: an older Voice knows only speakers.split, and its status leaves out diarization,
+  // so nothing goes to it and the track says unknown_command.
+  //
+  // A pyannoteAI run uploads the track and costs money, so a dropped connection or a timeout never starts a second
+  // one by itself. Asking again after one (or the next welcome, auto) follows the run Voice may still do: without force,
+  // Voice answers running for it, or done with its result once it finished. When the connection dropped before Voice
+  // ever answered running, done can also be the result the track had before, from a Voice that never got the forced
+  // command: no run event came for the meeting since. Then the user's Try again asks with force; the welcome leaves
+  // the error for them.
+  diarize(id, track, { force = false, auto = false } = {}) {
     const e = this.store.entry(id);
     if (!e || e.removed) throw new VoiceError('not_found', 'No such meeting.');
     if (!DIARIZE_TRACKS.includes(track)) throw new VoiceError('bad_request', 'Choose the call or the microphone.');
@@ -1078,21 +1113,47 @@ class VoiceService extends EventEmitter {
     const jobs = mic ? this.splits : this.diarizes;
     const state = () => (mic ? this.micState(id) : this.callState(id));
     const changed = (job) => (mic ? this.splitChanged(id, job) : this.callChanged(id, job));
-    const running = jobs.get(id);
-    if (running && running.state === 'running') return state();
+    const was = jobs.get(id) || null;
+    if (was && was.state === 'running') return state();
     this.mustConnect();
-    changed({ state: 'running', at: 0, end: 0 });
+    if (!this.store.status().diarization) {
+      changed({ state: 'error', code: 'unknown_command', reason: null });
+      return state();
+    }
+    const key = `${id}:${track}`;
+    const resumed = this.unfinished.get(key) || null;
+    const run = resumed || { id, track, force: force === true, started: false, hadPrior: this.labelled(id, track), before: this.runEvents.get(id) || 0 };
+    this.unfinished.set(key, run);
+    // probe: the command asks how a run goes that Voice may never have heard of.
+    let probe = Boolean(resumed && !resumed.started);
+    changed({ state: 'running', at: 0, end: 0, stage: null });
     (async () => {
-      let args = { meeting: id, track, ...(force === true ? { force: true } : {}) };
+      let args = { meeting: id, track, ...(!resumed && run.force ? { force: true } : {}) };
       for (;;) {
         const r = checkDiarize(await this.bridge.command('speakers.diarize', args));
         if (this.closed) return;
-        if (r.state === 'done') {
+        if (r.state === 'running') {
+          run.started = true;
+          probe = false;
+          changed(r);
+        } else if (probe && run.force && run.hadPrior && (this.runEvents.get(id) || 0) === run.before) {
+          // The result the track had before: the forced command never reached Voice, so no run went.
+          probe = false;
+          if (auto) {
+            this.unfinished.delete(key);
+            return changed(was || { state: 'error', code: 'offline', reason: null });
+          }
+          run.before = this.runEvents.get(id) || 0;
+          args = { meeting: id, track, force: true };
+          await delay(SPLIT_POLL_MS);
+          if (this.closed) return;
+          continue;
+        } else {
+          this.unfinished.delete(key);
           if (mic) this.change(id, 'micView', () => this.store.setSplit(id, r.voices, { keepJoined: false }));
           else this.change(id, 'call', () => this.store.setCallDiarized(id, { voices: r.voices, engine: r.engine, model: r.model }));
           return changed(null);
         }
-        changed({ state: 'running', at: r.at, end: r.end });
         args = { meeting: id, track };
         await delay(SPLIT_POLL_MS);
         if (this.closed) return;
@@ -1100,10 +1161,43 @@ class VoiceService extends EventEmitter {
     })().catch((err) => {
       if (this.closed) return;
       const job = jobError(err);
+      // Voice said why it can't: asking again starts a new run.
+      if (!TRANSIENT.has(job.code)) this.unfinished.delete(key);
       this.log('voice', `speakers.diarize of the ${track} for ${id} stopped: ${job.code}${job.reason ? ` (${job.reason})` : ''}`);
       changed(job);
     });
     return state();
+  }
+
+  // Whether the track has a labelling result Voice stored: Voice answers a command without force with it.
+  labelled(id, track) {
+    const full = this.store.meeting(id);
+    if (!full) return false;
+    return track === 'mic' ? full.mic.voices !== null : full.call.voices !== null;
+  }
+
+  // After a reconnect: each labelling the connection cut short asks Voice how it went, without force, so a run Voice
+  // finished meanwhile comes in without a second upload. The People card offers no Try again for a recording that is
+  // gone or a Voice that needs an update, since asking again would give the same answer; a Voice that started again,
+  // after the user put the recording back or updated it, can have its answer change, so those errors clear here and the
+  // buttons come back.
+  resumeDiarizes() {
+    for (const [jobs, changed] of [[this.diarizes, (id) => this.callChanged(id, null)], [this.splits, (id) => this.splitChanged(id, null)]]) {
+      for (const [id, job] of [...jobs]) {
+        if (job.state === 'error' && ((job.code === 'not_available' && job.reason === 'audio') || job.code === 'unknown_command')) changed(id);
+      }
+    }
+    if (!this.store.status().diarization) return;
+    for (const run of [...this.unfinished.values()]) {
+      const job = (run.track === 'mic' ? this.splits : this.diarizes).get(run.id);
+      if (!job || job.state !== 'error' || !TRANSIENT.has(job.code)) continue;
+      try {
+        this.diarize(run.id, run.track, { auto: true });
+      } catch (_) {
+        // The meeting went meanwhile; nothing to follow.
+        this.unfinished.delete(`${run.id}:${run.track}`);
+      }
+    }
   }
 
   // A microphone that shows voices of a split Rukoo never heard finish: Voice stopped, or Rukoo quit, between the

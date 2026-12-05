@@ -15,7 +15,7 @@ use voice_core::local::{
 use voice_core::providers::stream::{self, StreamingSpeech};
 use voice_core::providers::{Activity, ProviderConfig};
 use voice_core::speakers::pyannote::{
-    BatchDiarizer, LiveCloudDiarizer, PyannoteBatch, PyannoteConfig, PyannoteLive,
+    BatchDiarizer, BeforeUpload, LiveCloudDiarizer, PyannoteBatch, PyannoteConfig, PyannoteLive,
 };
 use voice_core::speakers::{Diarizer, RuntimeInfo, SpeakerLabels, SpeakerOptions, Unavailable};
 use voice_core::{ProviderError, Rewriter, SpeechToText};
@@ -166,9 +166,15 @@ pub trait Speech: Send + Sync {
         Err(Unavailable::Platform)
     }
     /// pyannoteAI's post-meeting jobs for a checked setup. Nothing goes out until a finished
-    /// track is diarized; the caller checked the user's agreement first.
-    fn cloud_batch(&self, cfg: PyannoteConfig) -> Arc<dyn BatchDiarizer> {
-        Arc::new(PyannoteBatch::new(cfg))
+    /// track is diarized; the caller checked the user's agreement first, and each job asks
+    /// `before_upload` again before it asks for an upload address and right before the audio
+    /// goes out, so Settings changed meanwhile keep the audio here.
+    fn cloud_batch(
+        &self,
+        cfg: PyannoteConfig,
+        before_upload: BeforeUpload,
+    ) -> Arc<dyn BatchDiarizer> {
+        Arc::new(PyannoteBatch::new(cfg).with_before_upload(before_upload))
     }
     /// pyannoteAI's live stream for a checked setup, for one meeting's call. Nothing goes out
     /// until the meeting's follower connects, which it does only while its agreement holds.

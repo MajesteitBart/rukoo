@@ -397,10 +397,7 @@ impl MeetingControl for FakeControl {
             return Err(ControlError::busy(id, "The meeting is still recording."));
         }
         Ok(match self.splits.fetch_add(1, Ordering::SeqCst) {
-            0 => SplitResult::Running {
-                at: 412_000,
-                end: 3_605_120,
-            },
+            0 => SplitResult::running(412_000, 3_605_120),
             _ => {
                 let events = self.split_events.lock().unwrap().take();
                 if let Some(events) = events {
@@ -433,10 +430,7 @@ impl MeetingControl for FakeControl {
             return Err(ControlError::busy(id, "The meeting is still recording."));
         }
         Ok(match self.diarizations.fetch_add(1, Ordering::SeqCst) {
-            0 => SplitResult::Running {
-                at: 412_000,
-                end: 3_605_120,
-            },
+            0 => SplitResult::running(412_000, 3_605_120),
             _ => SplitResult::Done {
                 voices: 4,
                 engine: Some("pyannote".into()),

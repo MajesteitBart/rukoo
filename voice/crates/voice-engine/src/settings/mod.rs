@@ -593,58 +593,105 @@ pub fn save_provider(core: &Arc<Core>, save: Value) -> Result<(), ApiError> {
 /// The speaker diarization form (voice/ui/API.md, `target: "diarization"`). Nemotron saves no
 /// endpoint, model or key. pyannoteAI's endpoint and model are checked before anything is
 /// saved; a key is kept only while the provider and the endpoint's host stay, and `consent`
-/// stores the agreement the saved settings need, or clears it.
+/// stores the agreement the saved settings need, or clears it. `liveSpeakers`, when the form
+/// sends it, is saved in the same change, so the agreement fits the live switch saved with it.
 fn save_diarization(core: &Arc<Core>, save: &Value) -> Result<(), ApiError> {
-    let text = |name: &str| save[name].as_str().unwrap_or_default().trim().to_string();
-    let provider = text("provider").to_lowercase();
-    if !DIARIZATION_PROVIDERS.contains(&provider.as_str()) {
-        return Err(invalid(format!(
-            "{provider:?} isn't a speaker diarization provider Voice offers."
-        )));
-    }
-    let api_key = match &save["apiKey"] {
-        Value::Null => None,
-        Value::String(key) => Some(key.trim().to_string()),
-        _ => return Err(invalid("apiKey is null or a string.")),
-    };
-    // `null` (or left out) keeps the stored agreement: the page sends it when the user didn't
-    // touch the checkbox, so a Save of other fields never takes an agreement back.
-    let consent = match &save["consent"] {
-        Value::Null => None,
-        Value::Bool(agreed) => Some(*agreed),
-        _ => return Err(invalid("consent is true, false or null.")),
-    };
-    let cloud = provider == diarization::PYANNOTE;
-    let (endpoint, model) = if cloud {
-        let endpoint = normalize_endpoint(&text("endpoint")).map_err(|e| invalid(e.message))?;
-        let model = match text("model").to_lowercase() {
-            model if model.is_empty() => DEFAULT_PYANNOTE_MODEL.to_string(),
-            model if PYANNOTE_MODELS.contains(&model.as_str()) => model,
-            model => {
-                return Err(invalid(format!(
-                    "{model:?} isn't a post-meeting model pyannoteAI offers."
-                )))
-            }
-        };
-        (endpoint, model)
-    } else {
-        (String::new(), String::new())
-    };
+    let save = DiarizationSave::parse(save)?;
     core.commit(|cfg| {
+        save.apply(cfg);
+        Ok(())
+    })
+}
+
+/// A checked Save of the speaker diarization form.
+#[derive(Debug)]
+struct DiarizationSave {
+    provider: String,
+    /// `None` keeps the stored key, for the same provider and host only.
+    api_key: Option<String>,
+    /// `None` keeps the stored agreement, for the same provider and host only.
+    consent: Option<bool>,
+    /// `None` keeps the live switch.
+    live_speakers: Option<bool>,
+    endpoint: String,
+    model: String,
+}
+
+impl DiarizationSave {
+    fn parse(save: &Value) -> Result<DiarizationSave, ApiError> {
+        let text = |name: &str| save[name].as_str().unwrap_or_default().trim().to_string();
+        let provider = text("provider").to_lowercase();
+        if !DIARIZATION_PROVIDERS.contains(&provider.as_str()) {
+            return Err(invalid(format!(
+                "{provider:?} isn't a speaker diarization provider Voice offers."
+            )));
+        }
+        let api_key = match &save["apiKey"] {
+            Value::Null => None,
+            Value::String(key) => Some(key.trim().to_string()),
+            _ => return Err(invalid("apiKey is null or a string.")),
+        };
+        // `null` (or left out) keeps the stored agreement: the page sends it when the user didn't
+        // touch the checkbox, so a Save of other fields never takes an agreement back.
+        let consent = match &save["consent"] {
+            Value::Null => None,
+            Value::Bool(agreed) => Some(*agreed),
+            _ => return Err(invalid("consent is true, false or null.")),
+        };
+        // `null` (or left out) keeps the live switch as it is.
+        let live_speakers = match &save["liveSpeakers"] {
+            Value::Null => None,
+            Value::Bool(enabled) => Some(*enabled),
+            _ => return Err(invalid("liveSpeakers is true, false or null.")),
+        };
+        let (endpoint, model) = if provider == diarization::PYANNOTE {
+            let endpoint = normalize_endpoint(&text("endpoint")).map_err(|e| invalid(e.message))?;
+            let model = match text("model").to_lowercase() {
+                model if model.is_empty() => DEFAULT_PYANNOTE_MODEL.to_string(),
+                model if PYANNOTE_MODELS.contains(&model.as_str()) => model,
+                model => {
+                    return Err(invalid(format!(
+                        "{model:?} isn't a post-meeting model pyannoteAI offers."
+                    )))
+                }
+            };
+            (endpoint, model)
+        } else {
+            (String::new(), String::new())
+        };
+        Ok(DiarizationSave {
+            provider,
+            api_key,
+            consent,
+            live_speakers,
+            endpoint,
+            model,
+        })
+    }
+
+    /// Applies the Save to `cfg` in one change: the provider, its key, endpoint and model, the
+    /// live switch, and then the agreement, which asks for streaming or uploads by the live
+    /// switch this Save leaves.
+    fn apply(&self, cfg: &mut Config) {
+        let cloud = self.provider == diarization::PYANNOTE;
         // A key is never carried to another provider or host: `null` keeps it only for the same.
         let same = cfg.diarization_config().is_cloud()
-            && diarization::pyannote_host(&cfg.diarization_config()) == endpoint_host(&endpoint);
-        let key = match &api_key {
+            && diarization::pyannote_host(&cfg.diarization_config())
+                == endpoint_host(&self.endpoint);
+        let key = match &self.api_key {
             _ if !cloud => String::new(),
             None if same => cfg.meetings_diarization_api_key.clone(),
             None => String::new(),
             Some(key) => key.clone(),
         };
-        cfg.switch_diarization_provider(&provider);
+        cfg.switch_diarization_provider(&self.provider);
         cfg.meetings_diarization_api_key = key;
-        cfg.meetings_diarization_endpoint = endpoint.clone();
-        cfg.meetings_diarization_model = model.clone();
-        match consent {
+        cfg.meetings_diarization_endpoint = self.endpoint.clone();
+        cfg.meetings_diarization_model = self.model.clone();
+        if let Some(enabled) = self.live_speakers {
+            cfg.meetings_live_speakers = enabled;
+        }
+        match self.consent {
             Some(false) => cfg.meetings_diarization_consent = None,
             // What the saved settings need now; a stream agreement that covers it stays.
             Some(true) if cloud => {
@@ -655,8 +702,7 @@ fn save_diarization(core: &Arc<Core>, save: &Value) -> Result<(), ApiError> {
             None if cloud && same => {}
             None => cfg.meetings_diarization_consent = None,
         }
-        Ok(())
-    })
+    }
 }
 
 pub fn remove_key(core: &Arc<Core>, target: &str) -> Result<(), ApiError> {
@@ -1651,6 +1697,116 @@ mod tests {
             status("nemotron", LabelState::Finished),
             status("nemotron", LabelState::Restarting),
         ]));
+    }
+
+    const PYANNOTE_KEY: &str = "pk-test-0123456789";
+
+    /// Saved settings with pyannoteAI chosen, a key and live labels as `live`, no agreement.
+    fn with_pyannote(live: bool) -> Config {
+        let mut cfg = Config::defaults(true);
+        cfg.switch_diarization_provider(diarization::PYANNOTE);
+        cfg.meetings_diarization_api_key = PYANNOTE_KEY.into();
+        cfg.meetings_live_speakers = live;
+        cfg
+    }
+
+    /// Saved settings with Nemotron chosen and live labels as `live`.
+    fn with_nemotron(live: bool) -> Config {
+        let mut cfg = Config::defaults(true);
+        cfg.switch_diarization_provider(diarization::NEMOTRON);
+        cfg.meetings_live_speakers = live;
+        cfg
+    }
+
+    /// `form` saved over `cfg` as one change, as `core.commit` applies it.
+    fn saved(mut cfg: Config, form: Value) -> Config {
+        DiarizationSave::parse(&form).unwrap().apply(&mut cfg);
+        cfg
+    }
+
+    fn pyannote_form(live: Value, consent: Value) -> Value {
+        json!({
+            "target": "diarization", "provider": "pyannote", "endpoint": "", "model": "",
+            "apiKey": PYANNOTE_KEY, "consent": consent, "liveSpeakers": live
+        })
+    }
+
+    fn agreement(cfg: &Config) -> Option<ConsentMode> {
+        cfg.meetings_diarization_consent.as_ref().map(|c| c.mode)
+    }
+
+    #[test]
+    fn live_labels_switched_on_with_nemotron_save_with_the_provider() {
+        let cfg = saved(
+            with_pyannote(false),
+            json!({"target": "diarization", "provider": "nemotron", "apiKey": null,
+                   "consent": null, "liveSpeakers": true}),
+        );
+        assert_eq!(cfg.meetings_diarization_provider, diarization::NEMOTRON);
+        assert!(cfg.meetings_live_speakers);
+        assert!(cfg.meetings_diarization_api_key.is_empty());
+        assert_eq!(cfg.meetings_diarization_consent, None);
+    }
+
+    #[test]
+    fn an_agreement_saved_with_the_live_switch_asks_for_what_that_switch_needs() {
+        // Live labels off in the same Save: uploads only, never the stream.
+        let cfg = saved(
+            with_nemotron(true),
+            pyannote_form(json!(false), json!(true)),
+        );
+        assert_eq!(cfg.meetings_diarization_provider, diarization::PYANNOTE);
+        assert!(!cfg.meetings_live_speakers);
+        assert_eq!(agreement(&cfg), Some(ConsentMode::Batch));
+        assert_eq!(
+            cfg.meetings_diarization_consent.as_ref().unwrap().host,
+            "api.pyannote.ai"
+        );
+
+        // Live labels on in the same Save: streaming the call while meetings record.
+        let cfg = saved(
+            with_nemotron(false),
+            pyannote_form(json!(true), json!(true)),
+        );
+        assert!(cfg.meetings_live_speakers);
+        assert_eq!(agreement(&cfg), Some(ConsentMode::Stream));
+    }
+
+    #[test]
+    fn a_save_without_the_live_switch_keeps_it() {
+        for live in [false, true] {
+            for form in [
+                pyannote_form(Value::Null, json!(true)),
+                json!({"target": "diarization", "provider": "pyannote", "endpoint": "",
+                       "model": "", "apiKey": PYANNOTE_KEY, "consent": true}),
+            ] {
+                let cfg = saved(with_nemotron(live), form);
+                assert_eq!(cfg.meetings_live_speakers, live);
+                // The agreement follows the switch as it stays.
+                let mode = if live {
+                    ConsentMode::Stream
+                } else {
+                    ConsentMode::Batch
+                };
+                assert_eq!(agreement(&cfg), Some(mode));
+            }
+            let cfg = saved(
+                with_pyannote(live),
+                json!({"target": "diarization", "provider": "nemotron", "apiKey": null,
+                       "consent": null}),
+            );
+            assert_eq!(cfg.meetings_live_speakers, live);
+        }
+    }
+
+    #[test]
+    fn the_live_switch_is_true_false_or_null() {
+        for live in [json!("true"), json!(1), json!([]), json!({})] {
+            let error = DiarizationSave::parse(&pyannote_form(live.clone(), json!(true)))
+                .expect_err("refused");
+            assert_eq!(error.code, "invalid_value", "{live}");
+            assert_eq!(error.message, "liveSpeakers is true, false or null.");
+        }
     }
 
     #[test]

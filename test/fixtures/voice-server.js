@@ -160,12 +160,18 @@ class FakeVoice {
     // Where the recorded audio ends, in meeting ms: media.open cuts an audio range to it, as Voice does, and answers
     // not_found from there on. null: the audio runs on past every range.
     this.audioEndMs = null;
-    // speakers.diarize's script: {steps, voices, engine, model, events, error}. steps: how many answers say running
-    // before done (a test can lower it while one runs). events(meeting, track): what Voice sends before it answers done,
-    // such as speaker, passage and speaker.removed events, called once per run with the fake as this. error: the error
-    // every answer gives, {code, reason?, message?}. Left out: done with one voice after one running answer.
+    // speakers.diarize's script: {steps, voices, engine, model, events, error, stages}. steps: how many answers say
+    // running before done (a test can lower it while one runs). events(meeting, track): what Voice sends before it
+    // answers done, such as speaker, passage and speaker.removed events, called once per run with the fake as this.
+    // error: the error every answer gives, {code, reason?, message?}. stages: a cloud service's stages, such as
+    // ['uploading', 'queued', 'running']: each running answer says the next one (the last one repeats) with at and end
+    // 0, as Voice's pyannoteAI adapter does, and steps defaults to their number. Left out: done with one voice after
+    // one running answer that measures its progress, as Nemotron does.
     this.diarize = null;
-    // The runs by meeting and track: {polls, done}.
+    // speakers.split's script, the same shape, for a Voice that splits the microphone; null: an older Voice that
+    // doesn't know speakers.split, unless a test sets a handler.
+    this.split = null;
+    // The runs by command, meeting and track: {polls, done}.
     this.diarizeJobs = new Map();
   }
 
@@ -484,27 +490,61 @@ const DEFAULTS = {
   // Labels a finished meeting's track as the script in this.diarize says: running answers while it works, then the
   // script's events, then done. Asked again after done it answers done at once, as Voice does; force starts a new run.
   'speakers.diarize'(args) {
-    const plan = { steps: 1, voices: 1, engine: null, model: null, events: null, error: null, ...(this.diarize || {}) };
-    if (plan.error) return { error: { message: "Voice can't label the voices.", ...plan.error } };
-    const snap = this.snapshot(args.meeting);
-    if (!snap) return { error: { code: 'not_found', message: 'No such meeting.' } };
-    if (!['done', 'failed'].includes(snap.meeting.state)) return { error: { code: 'busy', message: 'The meeting is still recording or processing.', meeting: args.meeting } };
-    const key = `${args.meeting}:${args.track}`;
-    let job = this.diarizeJobs.get(key);
-    if (!job || (args.force === true && job.done)) {
-      job = { polls: 0, done: false };
-      this.diarizeJobs.set(key, job);
-    }
-    if (!job.done && job.polls < plan.steps) {
-      job.polls += 1;
-      return { state: 'running', at: Math.floor(((job.polls - 1) / plan.steps) * DIARIZE_SPAN_MS), end: DIARIZE_SPAN_MS };
-    }
-    if (!job.done) {
-      job.done = true;
-      if (plan.events) plan.events.call(this, args.meeting, args.track);
-    }
-    return { state: 'done', voices: plan.voices, ...(plan.engine ? { engine: plan.engine } : {}), ...(plan.model ? { model: plan.model } : {}) };
+    return scripted.call(this, 'diarize', this.diarize, args);
+  },
+  // Splits the microphone as the script in this.split says, the same way, without force. Without a script, an older
+  // Voice that doesn't know the command.
+  'speakers.split'(args) {
+    if (!this.split) return { error: { code: 'unknown_command', message: 'speakers.split' } };
+    return scripted.call(this, 'split', this.split, args);
   }
+};
+
+// The plan a script (this.diarize, this.split) gives, with its defaults.
+function planOf(script) {
+  const plan = { steps: 1, voices: 1, engine: null, model: null, events: null, error: null, stages: null, ...(script || {}) };
+  if (plan.stages && !(script && 'steps' in script)) plan.steps = plan.stages.length;
+  return plan;
+}
+
+// One answer of a speakers.diarize or speakers.split run, with the fake as this. command: which of the two, whose
+// done leaves out engine and model for speakers.split.
+function scripted(command, script, args) {
+  const plan = planOf(script);
+  if (plan.error) return { error: { message: "Voice can't label the voices.", ...plan.error } };
+  const snap = this.snapshot(args.meeting);
+  if (!snap) return { error: { code: 'not_found', message: 'No such meeting.' } };
+  if (!['done', 'failed'].includes(snap.meeting.state)) return { error: { code: 'busy', message: 'The meeting is still recording or processing.', meeting: args.meeting } };
+  const key = `${command}:${args.meeting}:${args.track}`;
+  let job = this.diarizeJobs.get(key);
+  if (!job || (args.force === true && job.done)) {
+    job = { polls: 0, done: false };
+    this.diarizeJobs.set(key, job);
+  }
+  if (!job.done && job.polls < plan.steps) {
+    job.polls += 1;
+    if (plan.stages) return { state: 'running', at: 0, end: 0, stage: plan.stages[Math.min(job.polls - 1, plan.stages.length - 1)] };
+    return { state: 'running', at: Math.floor(((job.polls - 1) / plan.steps) * DIARIZE_SPAN_MS), end: DIARIZE_SPAN_MS };
+  }
+  if (!job.done) finishRun.call(this, job, plan, args.meeting, args.track);
+  // The stored result: what the run found, also when a test changed the script since.
+  const { voices, engine, model } = job.answer;
+  if (command === 'split') return { state: 'done', voices };
+  return { state: 'done', voices, ...(engine ? { engine } : {}), ...(model ? { model } : {}) };
+}
+
+function finishRun(job, plan, meeting, track) {
+  job.done = true;
+  job.answer = { voices: plan.voices, engine: plan.engine, model: plan.model };
+  if (plan.events) plan.events.call(this, meeting, track);
+}
+
+// Voice finishes the speakers.diarize run of a meeting's track on its own, as it does while no Rukoo is connected:
+// the run's events go into the log, and the next command without force answers done with its result.
+FakeVoice.prototype.finishDiarize = function (meeting, track) {
+  const job = this.diarizeJobs.get(`diarize:${meeting}:${track}`);
+  if (!job || job.done) throw new Error('no speakers.diarize run to finish');
+  finishRun.call(this, job, planOf(this.diarize), meeting, track);
 };
 
 // ---------- synthetic media ----------

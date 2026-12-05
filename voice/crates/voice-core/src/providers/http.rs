@@ -8,10 +8,10 @@ use std::time::Duration;
 use ureq::http::StatusCode;
 
 use super::urls::{host_and_port, is_local_host, split};
-use super::{describe_api_error, ErrorKind, ProviderError};
+use super::{describe_api_error_scrubbed, scrub_secrets, ErrorKind, ProviderError};
 
 /// A provider's own meaning for a refused request: the error for this status and body, or None
-/// to describe it the usual way.
+/// to describe it the usual way. The body comes without the client's secrets.
 pub(crate) type StatusErrors = fn(u16, &str) -> Option<ProviderError>;
 
 pub(crate) struct Http {
@@ -19,6 +19,10 @@ pub(crate) struct Http {
     timeout: Duration,
     label: &'static str,
     status_errors: Option<StatusErrors>,
+    /// Whether a redirect is followed. When it isn't, a 3xx answer is an error.
+    redirects: bool,
+    /// Scrubbed from a refused request's body before anything reads or cuts it.
+    secrets: Vec<String>,
 }
 
 pub(crate) struct Reply {
@@ -35,24 +39,47 @@ impl Reply {
 
 impl Http {
     pub fn new(timeout: Duration, label: &'static str) -> Http {
+        Http::build(timeout, label, true)
+    }
+
+    /// A client that never follows a redirect: a 3xx answer is an error that names the status
+    /// only, and nothing goes to the address it points at. A provider whose endpoint must stay
+    /// `https`, or on this computer, uses it, so a redirect can't send a request elsewhere or
+    /// over plain `http`.
+    pub fn no_redirects(timeout: Duration, label: &'static str) -> Http {
+        Http::build(timeout, label, false)
+    }
+
+    fn build(timeout: Duration, label: &'static str, redirects: bool) -> Http {
         // Python's requests applied its timeout to the connection and to each wait for data, not
         // to the whole call, so a long upload on a slow line still goes through. These phase
         // timeouts do the same.
-        let agent = ureq::Agent::config_builder()
+        let mut config = ureq::Agent::config_builder()
             .http_status_as_error(false)
             .timeout_connect(Some(timeout))
             .timeout_per_write(Some(timeout))
             .timeout_recv_response(Some(timeout))
             .timeout_recv_body(Some(timeout))
-            .user_agent(format!("rukoo-voice/{}", env!("CARGO_PKG_VERSION")))
-            .build()
-            .into();
+            .user_agent(format!("rukoo-voice/{}", env!("CARGO_PKG_VERSION")));
+        if !redirects {
+            // With 0, ureq hands back the 3xx response itself without following it.
+            config = config.max_redirects(0);
+        }
         Http {
-            agent,
+            agent: config.build().into(),
             timeout,
             label,
             status_errors: None,
+            redirects,
+            secrets: Vec::new(),
         }
+    }
+
+    /// Scrubs `secrets` from the body of a refused request before the provider's status errors
+    /// read it and before it is described and cut short, so no part of one reaches an error.
+    pub fn with_secrets(mut self, secrets: &[String]) -> Http {
+        self.secrets = secrets.to_vec();
+        self
     }
 
     /// Lets `map` turn some refused requests into errors of the provider's own, such as a
@@ -148,7 +175,15 @@ impl Http {
             .read_to_vec()
             .map_err(|error| self.transport_error(error, url))?;
         if !status.is_success() {
-            let text = String::from_utf8_lossy(&body);
+            // The answer and its Location are left out: they can quote a signed address.
+            if status.is_redirection() && !self.redirects {
+                return Err(ProviderError::provider(format!(
+                    "{} answered with a redirect (HTTP {}). Voice doesn't follow redirects, so it sent nothing to the other address.",
+                    self.label,
+                    status.as_u16()
+                )));
+            }
+            let text = scrub_secrets(&String::from_utf8_lossy(&body), &self.secrets);
             if let Some(error) = self
                 .status_errors
                 .and_then(|map| map(status.as_u16(), &text))
@@ -157,7 +192,12 @@ impl Http {
             }
             return Err(ProviderError::new(
                 status_kind(status),
-                describe_api_error(Some(status.as_u16()), status.canonical_reason(), &text),
+                describe_api_error_scrubbed(
+                    Some(status.as_u16()),
+                    status.canonical_reason(),
+                    &text,
+                    &self.secrets,
+                ),
             ));
         }
         Ok(Reply { body })
@@ -356,6 +396,108 @@ mod tests {
             .expect("no file, no upload");
         assert_eq!(error.kind, ErrorKind::Provider);
         assert!(error.message.starts_with("Voice couldn't read the audio"));
+    }
+
+    /// Answers one request on a loopback port with `head` as the whole response head and no body.
+    fn answer_once(head: String) -> (String, thread::JoinHandle<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/test", listener.local_addr().unwrap());
+        let thread = thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            loop {
+                let mut header = String::new();
+                reader.read_line(&mut header).unwrap();
+                if header.trim_end().is_empty() {
+                    break;
+                }
+            }
+            let mut stream = stream;
+            stream.write_all(head.as_bytes()).unwrap();
+            line.trim_end().to_string()
+        });
+        (url, thread)
+    }
+
+    #[test]
+    fn a_client_without_redirects_refuses_a_3xx_and_never_follows_it() {
+        // Where the redirect points: it must never be asked.
+        let target = TcpListener::bind("127.0.0.1:0").unwrap();
+        target.set_nonblocking(true).unwrap();
+        let location = format!(
+            "http://{}/elsewhere?sig=secret-signature-123",
+            target.local_addr().unwrap()
+        );
+        for status in [301, 302, 303, 307, 308] {
+            let (url, server) = answer_once(format!(
+                "HTTP/1.1 {status} Moved\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            ));
+            let http = Http::no_redirects(Duration::from_secs(5), "Test");
+            let error = http.get(&url, &[], &[]).err().expect("a redirect fails");
+            assert_eq!(error.kind, ErrorKind::Provider, "{status}");
+            assert!(
+                error.message.contains(&format!("HTTP {status}")),
+                "{error:?}"
+            );
+            assert!(!error.message.contains("secret-signature"), "{error:?}");
+            assert!(!error.message.contains("elsewhere"), "{error:?}");
+            assert_eq!(server.join().unwrap(), "GET /test HTTP/1.1");
+            assert!(
+                target.accept().is_err(),
+                "the redirect's target got a request after {status}"
+            );
+        }
+        // The usual client still follows one, so the target is asked.
+        let (url, server) = answer_once(format!(
+            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+        ));
+        target.set_nonblocking(false).unwrap();
+        let follower = thread::spawn(move || {
+            let (stream, _) = target.accept().unwrap();
+            let mut reader = BufReader::new(stream.try_clone().unwrap());
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            let mut stream = stream;
+            write!(
+                stream,
+                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+            )
+            .unwrap();
+            line
+        });
+        Http::new(Duration::from_secs(5), "Test")
+            .get(&url, &[], &[])
+            .unwrap();
+        server.join().unwrap();
+        assert!(follower.join().unwrap().starts_with("GET /elsewhere"));
+    }
+
+    #[test]
+    fn secrets_leave_a_refused_body_before_it_is_cut_short() {
+        let secret = "sk-secret-abcdefghijklmnopqrstuvwxyz0123456789".to_string();
+        // The secret straddles the 220th character of the provider's message.
+        for at in [200usize, 210, 215, 219, 220] {
+            let message = format!("{}{secret} and more text after it", "x".repeat(at));
+            let body = serde_json::json!({ "message": message }).to_string();
+            let reply: &'static str = Box::leak(body.into_boxed_str());
+            let (url, server) = serve_once(400, reply);
+            let http = Http::new(Duration::from_secs(5), "Test")
+                .with_secrets(std::slice::from_ref(&secret));
+            let error = http.put(&url, &[], "text/plain", b"x").err().unwrap();
+            server.join().unwrap();
+            for piece in 6..=secret.len() {
+                assert!(
+                    !error.message.contains(&secret[..piece]),
+                    "a prefix of {piece} survived at {at}: {error:?}"
+                );
+                assert!(
+                    !error.message.contains(&secret[secret.len() - piece..]),
+                    "a suffix of {piece} survived at {at}: {error:?}"
+                );
+            }
+        }
     }
 
     #[test]

@@ -376,6 +376,31 @@ pub fn models_endpoint(provider: &str, activity_endpoint: &str) -> String {
 /// Ownkey's, it also reads a FastAPI-style `detail` string.
 /// `status` is None when no response arrived.
 pub fn describe_api_error(status: Option<u16>, reason: Option<&str>, body: &str) -> String {
+    describe_api_error_scrubbed(status, reason, body, &[])
+}
+
+/// `text` with every one of `secrets` replaced by `<redacted>`, the longest first so a whole goes
+/// before its parts. Empty secrets are skipped.
+pub(crate) fn scrub_secrets(text: &str, secrets: &[String]) -> String {
+    let mut ordered: Vec<&String> = secrets.iter().filter(|s| !s.is_empty()).collect();
+    ordered.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
+    ordered.into_iter().fold(text.to_string(), |text, secret| {
+        if text.contains(secret.as_str()) {
+            text.replace(secret.as_str(), "<redacted>")
+        } else {
+            text
+        }
+    })
+}
+
+/// [`describe_api_error`] without any of `secrets`: they go from the provider's explanation
+/// before it is cut to 220 characters, so a secret across the cut can't leave a prefix behind.
+pub(crate) fn describe_api_error_scrubbed(
+    status: Option<u16>,
+    reason: Option<&str>,
+    body: &str,
+    secrets: &[String],
+) -> String {
     let Some(status) = status else {
         return "API request failed. No response was received.".to_string();
     };
@@ -416,10 +441,11 @@ pub fn describe_api_error(status: Option<u16>, reason: Option<&str>, body: &str)
             .unwrap_or("Request rejected")
             .to_string();
     }
-    let short: String = crate::cleanup::collapse_whitespace(&message)
-        .chars()
-        .take(220)
-        .collect();
+    // Scrubbed as read, which can quote a secret the body escaped, and again once its whitespace
+    // is collapsed, both before the cut.
+    let message = scrub_secrets(&message, secrets);
+    let collapsed = scrub_secrets(&crate::cleanup::collapse_whitespace(&message), secrets);
+    let short: String = collapsed.chars().take(220).collect();
     format!("API error {status}: {short}")
 }
 
