@@ -15,7 +15,7 @@ use voice_bridge::{
 };
 use voice_protocol::{
     sync_reasons, ErrorCode, MeetingId, MeetingSummary, Refusal, StartArgs, StartedBy, Status,
-    SyncSettings, Track,
+    StatusDiarization, SyncSettings, Track,
 };
 use voice_screen_files::frames::FrameIndex;
 use voice_screen_files::media::{self, ClipCheck, MediaError};
@@ -37,7 +37,7 @@ pub struct Control {
     frames: Mutex<HashMap<String, (u64, Arc<FrameIndex>)>>,
     /// `media.open` and `media.read`.
     pub media: Arc<MediaService>,
-    /// `speakers.split`.
+    /// `speakers.split` and `speakers.diarize`.
     pub split: Arc<SplitService>,
     deleting: Mutex<()>,
     /// The engine, for the commands that change Settings: set once it exists.
@@ -192,7 +192,15 @@ impl Control {
                 .and_then(|r| MeetingId::parse(&r.id)),
             dictating: self.dictating.load(Ordering::SeqCst),
             screen_default: Some(self.controller.screen_default()),
+            diarization: self.diarization(),
         }
+    }
+
+    /// `status.diarization`: the diarizer `speakers.diarize` would use now and whether it can
+    /// run. `None` only in the moment before the engine exists, as from a Voice without it.
+    pub fn diarization(&self) -> Option<StatusDiarization> {
+        let core = self.engine.get().and_then(Weak::upgrade)?;
+        Some(core.post_meeting().status())
     }
 
     fn meeting_dir(&self, id: &str) -> Result<PathBuf, ControlError> {
@@ -435,6 +443,10 @@ impl MeetingControl for Control {
 
     fn split_speakers(&self, id: &str, track: Track) -> Result<Value, ControlError> {
         self.split.split(id, track)
+    }
+
+    fn diarize_speakers(&self, id: &str, track: Track, force: bool) -> Result<Value, ControlError> {
+        self.split.diarize(id, track, force)
     }
 
     fn prefetch_frames(&self, id: &str) -> Result<Value, ControlError> {

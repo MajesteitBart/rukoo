@@ -14,8 +14,10 @@ use common::{
     NEW_MEETING,
 };
 use serde_json::{json, Value};
-use voice_bridge::{ControlError, EventLog, Options};
-use voice_protocol::{validate_discovery, CLIP_WAIT, MAX_RUKOO_MESSAGE};
+use voice_bridge::{ControlError, EventLog, Options, StatusDiarization};
+use voice_protocol::{
+    validate_discovery, EventBody, Message, SpeakerRemoved, CLIP_WAIT, MAX_RUKOO_MESSAGE,
+};
 
 const A: &str = "m-20261030-171203-4f2a";
 const B: &str = "m-20261030-180000-0b0b";
@@ -1108,6 +1110,190 @@ fn a_voice_that_doesn_t_split_answers_not_available() {
     assert_eq!(reply["error"]["code"], "not_available");
     assert!(reply["error"].get("reason").is_none(), "{reply}");
     assert!(bridge.control.calls.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_diarize_reaches_the_meeting_control_and_replies_as_the_vectors_do() {
+    let bridge = Bridge::start("server-diarize");
+    let (mut client, _) = bridge.client(None, 0);
+
+    // The fake records the vectors' meeting once it starts one.
+    client.command("c-1", "meeting.start", json!({}));
+    assert_eq!(client.read_reply("c-1")["result"]["meeting"], A);
+    let call = vector("diarize the call track");
+    assert_eq!(call["args"], json!({ "meeting": A, "track": "call" }));
+    client.send(call);
+    let reply = client.read_reply("c-70");
+    assert_eq!(reply["error"]["code"], "busy", "{reply}");
+    assert_eq!(reply["error"]["meeting"], A, "{reply}");
+    client.command("c-2", "meeting.stop", json!({ "meeting": A }));
+    assert_eq!(client.read_reply("c-2")["ok"], true);
+
+    // A stopped meeting: the diarization runs, then it is done with its engine and model.
+    for name in [
+        "a diarization under way",
+        "a finished diarization with pyannoteAI",
+    ] {
+        client.command(
+            "c-70",
+            "speakers.diarize",
+            json!({ "meeting": DONE_MEETING, "track": "call" }),
+        );
+        assert_eq!(client.read_reply("c-70"), vector(name), "{name}");
+    }
+    // A reason reaches Rukoo with the error.
+    *bridge.control.diarize_refusal.lock().unwrap() = Some(
+        ControlError::not_available("Add a pyannoteAI API key in Voice's Settings.")
+            .with_reason("key"),
+    );
+    client.send(vector("diarize the call track again"));
+    assert_eq!(
+        client.read_reply("c-72"),
+        vector("a diarization without an API key")
+    );
+    // A null force counts as left out; the meeting isn't recording any more and the fake only
+    // knows its stopped one.
+    client.send(vector(
+        "diarize with a null force, which counts as left out",
+    ));
+    assert_eq!(client.read_reply("c-74")["error"]["code"], "not_found");
+    client.send(vector("diarize the microphone"));
+    assert_eq!(client.read_reply("c-71")["error"]["code"], "not_found");
+
+    // A force that isn't true or false, and a missing track, never reach the control.
+    client.command(
+        "c-75",
+        "speakers.diarize",
+        json!({ "meeting": DONE_MEETING, "track": "call", "force": "yes" }),
+    );
+    let reply = client.read_reply("c-75");
+    assert_eq!(reply["error"]["code"], "bad_request");
+    assert_eq!(
+        reply["error"]["message"],
+        "The command's `force` is missing or invalid."
+    );
+    client.command(
+        "c-76",
+        "speakers.diarize",
+        json!({ "meeting": DONE_MEETING }),
+    );
+    assert_eq!(client.read_reply("c-76")["error"]["code"], "bad_request");
+
+    let calls = bridge.control.calls.lock().unwrap().clone();
+    let diarized: Vec<&str> = calls
+        .iter()
+        .map(String::as_str)
+        .filter(|call| call.starts_with("speakers."))
+        .collect();
+    assert_eq!(
+        diarized,
+        [
+            format!("speakers.diarize {A} call false"),
+            format!("speakers.diarize {DONE_MEETING} call false"),
+            format!("speakers.diarize {DONE_MEETING} call false"),
+            format!("speakers.diarize {A} call true"),
+            format!("speakers.diarize {A} call false"),
+            format!("speakers.diarize {A} mic false"),
+        ]
+    );
+}
+
+#[test]
+fn a_voice_that_doesn_t_diarize_answers_not_available() {
+    let bridge = Bridge::start_plain("server-diarize-default");
+    let (mut client, _) = bridge.client(None, 0);
+    client.command(
+        "c-1",
+        "speakers.diarize",
+        json!({ "meeting": DONE_MEETING, "track": "call", "force": true }),
+    );
+    let reply = client.read_reply("c-1");
+    assert_eq!(reply["ok"], false);
+    assert_eq!(reply["error"]["code"], "not_available");
+    assert!(reply["error"].get("reason").is_none(), "{reply}");
+    assert!(bridge.control.calls.lock().unwrap().is_empty());
+}
+
+/// `speaker.removed` is a meeting event like `speaker`: it reaches Rukoo live and in a replay.
+#[test]
+fn a_removed_speaker_reaches_rukoo_live_and_in_a_replay() {
+    let bridge = Bridge::start("server-speaker-removed");
+    let (mut live, _) = bridge.client(None, 0);
+    let removed = vector("a speaker removed after the call was diarized again");
+    let seq = bridge
+        .log
+        .append(
+            "speaker.removed",
+            Some(removed["meeting"].as_str().unwrap()),
+            removed["data"].clone(),
+        )
+        .unwrap();
+    let event = live.read();
+    assert_eq!(event["event"], "speaker.removed", "{event}");
+    assert_eq!(event["seq"], seq);
+    assert_eq!(event["meeting"], removed["meeting"]);
+    assert_eq!(event["data"], json!({ "id": "call-3" }));
+
+    let (mut late, welcome) = bridge.client(None, 0);
+    assert_eq!(welcome["replay"], "full");
+    let Message::Event(event) = late.read_message() else {
+        panic!("not an event");
+    };
+    assert_eq!(
+        event.body,
+        EventBody::SpeakerRemoved(SpeakerRemoved {
+            id: "call-3".into()
+        })
+    );
+}
+
+/// A Voice that diarizes names its diarizer in `welcome`, `status.get` and every `status` event;
+/// one that doesn't leaves `diarization` out, as an older Voice does.
+#[test]
+fn the_status_names_the_diarizer_when_voice_has_one() {
+    let bridge = Bridge::start("server-status-diarization");
+    let (mut before, welcome) = bridge.client(None, 0);
+    assert!(welcome["status"].get("diarization").is_none(), "{welcome}");
+    before.command("c-1", "status.get", json!({}));
+    assert!(before.read_reply("c-1")["result"]
+        .get("diarization")
+        .is_none());
+
+    let diarization = json!({ "provider": "pyannote", "model": "precision-3", "ready": true });
+    *bridge.control.diarization.lock().unwrap() = Some(StatusDiarization {
+        provider: "pyannote".into(),
+        model: "precision-3".into(),
+        ready: true,
+    });
+    let (mut after, welcome) = bridge.client(None, 0);
+    assert_eq!(welcome["status"]["diarization"], diarization, "{welcome}");
+    let Message::Welcome(typed) =
+        voice_protocol::validate_incoming(voice_protocol::Side::Voice, &welcome).unwrap()
+    else {
+        panic!("not a welcome");
+    };
+    assert_eq!(
+        typed.status.diarization.map(|d| (d.provider, d.ready)),
+        Some(("pyannote".to_owned(), true))
+    );
+    after.command("c-2", "status.get", json!({}));
+    assert_eq!(
+        after.read_reply("c-2")["result"]["diarization"],
+        diarization
+    );
+
+    // A `status` event carries it too, and a client reads it as Rukoo checks it.
+    let status = vector("status event with Nemotron, which can't run here");
+    bridge
+        .log
+        .append("status", None, status["data"].clone())
+        .unwrap();
+    let event = after.read();
+    assert_eq!(event["event"], "status", "{event}");
+    assert_eq!(
+        event["data"]["diarization"],
+        json!({ "provider": "nemotron", "model": "", "ready": false })
+    );
 }
 
 #[test]

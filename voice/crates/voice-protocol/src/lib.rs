@@ -54,8 +54,11 @@ pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_LABEL_CHARS: usize = 200;
 /// The largest `context` `meeting.start` accepts, in bytes of compact JSON.
 pub const MAX_CONTEXT_BYTES: usize = 16 * 1024;
-/// The longest command id and `client` name, in characters.
+/// The longest command id and `client` name, in characters. A status's `diarization.provider`
+/// keeps to it too.
 pub const MAX_ID_CHARS: usize = 64;
+/// The longest `diarization.model` in a status, in characters.
+pub const MAX_DIARIZATION_MODEL_CHARS: usize = 128;
 /// The most characters of screen text a `frame` carries.
 pub const MAX_FRAME_TEXT_CHARS: usize = 8_000;
 /// The longest stretch `clip.get` cuts, in ms from `start`. RUK-110's video media links share it.

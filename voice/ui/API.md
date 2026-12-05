@@ -177,7 +177,11 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
     "dictionary": { "vocabulary": ["Rukoo"], "corrections": [{ "from": "rocco", "to": "Rukoo" }] },
     "fillers": { "enabled": true, "languages": ["en", "nl"], "custom": "" },
     "rewriting": { "provider": "mistral", "endpoint": "https://api.mistral.ai/v1/chat/completions", "model": "mistral-small-latest", "keySaved": true, "auto": false, "tone": "auto", "formatting": true, "instructions": "" },
-    "meetings": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "keySaved": false, "consent": null, "retention": "days7", "stopKey": "off", "screen": "frames", "liveSpeakers": true, "speakersGpu": false },
+    "meetings": {
+      "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "keySaved": false, "consent": null, "retention": "days7", "stopKey": "off", "screen": "frames", "liveSpeakers": true, "speakersGpu": false,
+      "diarizationProvider": "pyannote", "diarizationEndpoint": "https://api.pyannote.ai/v1", "diarizationModel": "precision-3", "diarizationKeySaved": true,
+      "diarizationConsent": { "provider": "pyannote", "host": "api.pyannote.ai", "mode": "stream" }
+    },
     "ui": { "language": "system", "theme": "system", "pillEdge": "bottom", "hidePillFromCapture": true },
     "updates": { "check": false },
     "storage": { "sync": { "enabled": false, "service": "upcloud", "endpoint": "", "region": "", "bucket": "", "prefix": "", "accessKeyId": "", "retention": "keep", "cache": "gb5", "secretSaved": false, "tested": false, "secret": "" } }
@@ -187,7 +191,11 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
       { "id": "openai", "endpoints": ["https://api.openai.com/v1/audio/transcriptions"], "streamingPrefix": null },
       { "id": "mistral", "endpoints": ["https://api.mistral.ai/v1/audio/transcriptions"], "streamingPrefix": "voxtral-mini-transcribe-realtime" }
     ],
-    "rewrite": [{ "id": "openai", "endpoints": ["https://api.openai.com/v1/responses", "https://api.openai.com/v1/chat/completions"] }]
+    "rewrite": [{ "id": "openai", "endpoints": ["https://api.openai.com/v1/responses", "https://api.openai.com/v1/chat/completions"] }],
+    "diarization": [
+      { "id": "nemotron", "local": true, "endpoint": "", "models": [], "defaultModel": "", "liveModel": null },
+      { "id": "pyannote", "local": false, "endpoint": "https://api.pyannote.ai/v1", "models": ["precision-3", "precision-2", "community-1"], "defaultModel": "precision-3", "liveModel": "live-1" }
+    ]
   },
   "dictation": { "status": "ready" },
   "rukoo": { "state": "connected", "clientVersion": "2.2.0", "protocol": 1, "port": 49821, "discoveryPath": "C:\\Users\\…\\Rukoo Voice\\bridge.json", "behind": 0 },
@@ -228,6 +236,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
 | `theme`, `locale` | `ui.theme` and `ui.language` resolved: `light` or `dark`, `en` or `nl`. The page follows these, never the raw setting. |
 | `config` | Every setting, see below. API keys appear only as `keySaved` flags and the bucket secret only as `storage.sync.secretSaved`; `storage.sync.secret` is always `""`. |
 | `providers` | Voice-core's provider registry in Ownkey's order (ownkey-providers.md 2): `audio` is OpenAI, Google, Mistral, Custom, Orukeet; `rewrite` is OpenAI, Anthropic, Google, Mistral, Ollama, OpenRouter, Custom. `endpoints` are the presets, the first is the default. The page translates the labels of `custom` and `orukeet` and shows the brand names for the rest. |
+| `providers.diarization` | The speaker diarization providers, Nemotron first: `nemotron` runs on this computer (`local`, no endpoint, models or key); `pyannote` is pyannoteAI's cloud service, with `endpoint` its default (`https://api.pyannote.ai/v1`), `models` the post-meeting models it offers (`precision-3`, `precision-2`, `community-1`), `defaultModel` the recommended one, and `liveModel` the model its live stream runs (`live-1`), which Settings only names. The page translates the two labels, "Nemotron (on this computer)" and "pyannoteAI (cloud)", and shows the model ids as product names (Precision-3). |
 | `providers.audio[].streamingPrefix` | For Mistral, `voxtral-mini-transcribe-realtime`: a meeting model whose name starts with it streams the meeting instead of sending recorded windows, so its consent is a `stream` agreement. `null` for the other providers, which never stream. The name still marks a realtime model for every provider: `settings_save_provider` refuses it for dictation and rewriting whichever provider lists it, as an OpenAI-compatible proxy in front of Mistral can, and those two forms don't offer it. |
 | `dictation.status` | `ready`, `loadingModel`, `modelMissing`, `noKey` or `noMic`: the status on the top page. |
 | `rukoo.state` | `connected`, `notRunning`, `rukooOutdated` or `voiceOutdated` (from `unsupported_protocol`, PROTOCOL.md Versioning), `refused` (a client sent a wrong token). A refusal shows until a client connects again. |
@@ -283,7 +292,8 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
 | `meetings.stopKey` | `off` or a key | `off` | new |
 | `meetings.screen` | `off`, `frames`, `video`: what a new meeting records of the screen when Rukoo doesn't choose for it. Voice tells Rukoo in `status.screenDefault` (PROTOCOL.md). | `off` | new |
 | `meetings.speakersGpu` | bool, stored as `meetings_speakers_gpu`. Request GPU acceleration for new local speaker workers. Falls back to CPU. | `false` | Voice only |
-| `meetings.liveSpeakers` | bool, default `true`, stored as `meetings_live_speakers`: speaker labels for meetings started from then on | `true` | new; Ownkey's `meetings_auto_speakers` ("label after Stop") is kept but not read |
+| `meetings.liveSpeakers` | bool, default `true`, stored as `meetings_live_speakers`: speaker labels while meetings started from then on record, from the meeting model when it has diarization built in, else from the diarization provider. Off, a finished meeting is still diarized when the user starts it in Rukoo. With pyannoteAI it also decides which agreement the cloud audio needs (`speakers.consent`) | `true` | new; Ownkey's `meetings_auto_speakers` ("label after Stop") is kept but not read |
+| `meetings.diarizationProvider`, `diarizationEndpoint`, `diarizationModel`, `diarizationKeySaved`, `diarizationConsent` | read-only here; saved with `settings_save_provider` (`target: "diarization"`), the key removed with `settings_remove_key` | Nemotron | Voice only, stored as `meetings_diarization_*` |
 | `ui.language` | `system`, `en`, `nl` | `system` | new |
 | `ui.theme` | `system`, `light`, `dark` | `system` | new |
 | `updates.check` | bool | `false` | new |
@@ -309,6 +319,16 @@ Changing `service`, `endpoint`, `region`, `bucket`, `prefix` or `accessKeyId`, o
 `meetings.retention` applies to meetings started from then on, as in Ownkey: each meeting keeps the choice it started with in its `meeting.json`, so changing it, or importing Ownkey's, never removes older meetings' audio. Meetings from before Voice stored it follow the current choice.
 
 The provider objects carry `provider`, `endpoint`, `model` and `keySaved`. `transcription` adds `language` (`auto`, `en`, `nl`, `de`, `fr`, `es`, `it`, `pt`, `pl`, `ja`, `zh`). `meetings` adds `consent`: `{ "provider": "mistral", "host": "api.mistral.ai", "mode": "windows" }` or `null`. `mode` is `windows` for a model that gets recorded windows and `stream` for a realtime model (`providers.audio[].streamingPrefix`); one doesn't cover the other, so changing between them asks again. An agreement without `mode`, saved before streaming existed, is `windows`.
+
+`meetings` also carries the speaker diarization provider, which labels the speakers when the meeting model has no diarization of its own, and diarizes finished meetings when the user starts it in Rukoo:
+
+| Field | Meaning |
+|---|---|
+| `diarizationProvider` | `nemotron` (the default, on this computer) or `pyannote` (pyannoteAI's cloud service). |
+| `diarizationEndpoint` | `""` for Nemotron; for pyannoteAI its API's base URL, `https://api.pyannote.ai/v1` by default: `https://`, or `http://` only to `localhost`, `127.0.0.1` or `::1`. |
+| `diarizationModel` | `""` for Nemotron; for pyannoteAI the post-meeting model, one of `providers.diarization[].models`, `precision-3` by default. Live streaming always runs pyannoteAI's `live-1`. |
+| `diarizationKeySaved` | A pyannoteAI API key is saved. The key never reaches the page. |
+| `diarizationConsent` | `{ "provider": "pyannote", "host": "api.pyannote.ai", "mode": "stream" }`, `mode` `batch` or `stream`, or `null`. A `batch` agreement covers uploads of finished meetings the user diarizes; a `stream` agreement covers those and the call audio pyannoteAI gets as a stream while a meeting records. Another host asks again, and so does turning live labels on with only a `batch` agreement. Nemotron and a pyannoteAI endpoint on this computer need none. |
 
 Meeting transcription has no "Same as dictation" choice. Decision 10 makes it Orukeet (the default) or a cloud provider with consent per provider and host, and a "same" choice would move meeting audio to the cloud whenever someone changed the dictation provider. The import resolves Ownkey's `same` to the provider it pointed at.
 
@@ -370,29 +390,45 @@ Meeting transcription has no "Same as dictation" choice. Decision 10 makes it Or
   "missing": [],
   "cpu": { "avx2": true, "fma": true, "f16c": true, "bmi2": true, "neon": false, "dotprod": false, "fp16": false },
   "runtime": { "location": "voice", "commit": "97a15af", "gpu": false },
-  "live": [{ "meeting": "m-20261102-101500-1a2b", "mode": "nemotron", "state": "listening", "speakers": 3, "reason": null, "workerPid": 4242 }]
+  "live": [{ "meeting": "m-20261102-101500-1a2b", "mode": "nemotron", "state": "listening", "speakers": 3, "reason": null, "workerPid": 4242 }],
+  "builtIn": false,
+  "postMeetingEngine": "nemotron",
+  "postMeetingReady": true,
+  "postMeetingReason": null,
+  "consent": { "state": "not_needed", "mode": null, "host": null },
+  "batchConsent": { "state": "not_needed", "mode": null, "host": null }
 }
 ```
 
 | Field | Meaning |
 |---|---|
-| `engine` | Who labels new meetings: `mistral` when the meeting model is a realtime model (it labels in the same stream it transcribes), else `nemotron` on this computer. Nemotron never stands in for Mistral or the other way round. |
-| `ready` | New meetings get speaker labels. Otherwise the whole call is one speaker, `call-1`. |
-| `localSupported` | `true` when this computer's platform, processor and published runtime support local Nemotron processing, independent of the live switch or Mistral selection. |
-| `reason` | Why not, or `null`: `off` (the switch), `platform` (not Windows on x86-64 or macOS on Apple Silicon), `cpu` (the processor lacks AVX2, FMA, F16C or BMI2 on Windows, NEON, dot-product or FP16 arithmetic on macOS), `runtime` (no NeMo runtime verifies for this platform), `notPublished` (this platform's runtime isn't published yet, so there is nothing to install), `runtimeFailed` (a speaker worker failed to load since Voice started; it tries again after a restart), `model` (the Nemotron model isn't there), `modelDamaged` (the model failed its check since Voice started), `key` (a realtime model without a meeting API key: the stream can't start, and the page points to Meeting transcription; it comes before `consent`), `consent` (a realtime model without a `stream` agreement for its provider and host). |
-| `detail` | The English error behind `runtimeFailed` and `modelDamaged`, for Error details; else `null`. |
+| `engine` | Who labels new meetings while they record: `mistral` when the meeting model is a realtime model (it labels in the same stream it transcribes), else the diarization provider, `nemotron` on this computer or `pyannote` in pyannoteAI's cloud. Nemotron and pyannoteAI never stand in for Mistral or the other way round. |
+| `builtIn` | The saved meeting provider and model have speaker diarization built in: Mistral with a model that starts with `providers.audio[].streamingPrefix`. The page works the same out from the Meeting transcription form while it is edited, so its callout follows the model before Save. |
+| `ready` | New meetings get speaker labels while they record. Otherwise the whole call is one speaker, `call-1`, until a finished meeting is diarized. |
+| `localSupported` | `true` when this computer's platform, processor and published runtime support local Nemotron processing, independent of the live switch or the provider chosen. |
+| `reason` | Why not, or `null`: `off` (the switch), `platform` (not Windows on x86-64 or macOS on Apple Silicon), `cpu` (the processor lacks AVX2, FMA, F16C or BMI2 on Windows, NEON, dot-product or FP16 arithmetic on macOS), `runtime` (no NeMo runtime verifies for this platform), `notPublished` (this platform's runtime isn't published yet, so there is nothing to install), `runtimeFailed` (a speaker worker failed to load since Voice started; it tries again after a restart), `model` (the Nemotron model isn't there), `modelDamaged` (the model failed its check since Voice started), `key` (the stream can't start without its key: for `mistral` the meeting API key, and the page points to Meeting transcription; for `pyannote` the pyannoteAI key; it comes before `consent`), `consent` (for `mistral` no `stream` agreement for its provider and host; for `pyannote` no `stream` agreement for pyannoteAI's host, also when a `batch` agreement exists), `config` (`pyannote` only: the saved endpoint or model isn't valid). With `pyannote` the reasons are `off`, `key`, `config` and `consent`, in that order after `off`. |
+| `detail` | The English error behind `runtimeFailed` and `modelDamaged`, for Error details, whether `reason` or `postMeetingReason` has it; else `null`. |
+| `postMeetingEngine` | The diarizer Rukoo's "Identify speakers" and "Diarize again" would use now (`speakers.diarize`, PROTOCOL.md): `config.meetings.diarizationProvider`, `nemotron` or `pyannote`. |
+| `postMeetingReady` | That diarizer can run: Nemotron runs on this computer, or pyannoteAI has a key, a valid endpoint and model, and a `batch` or `stream` agreement. The same value as `status.diarization.ready` on the bridge. |
+| `postMeetingReason` | Why not, or `null`: for Nemotron `platform`, `cpu`, `runtime`, `notPublished`, `runtimeFailed`, `model` or `modelDamaged`; for pyannoteAI `key`, `config` or `consent`. Never `off`: the live switch doesn't stop diarization the user starts. |
+| `consent` | What pyannoteAI's audio needs now, live-aware: `state` `not_needed` (Nemotron, or a pyannoteAI endpoint on this computer), `granted` or `required`; `mode` `stream` while `liveSpeakers` is on and the meeting model has no diarization of its own, else `batch`, and `null` when not needed; `host` the endpoint's host, or `null`. The page asks with the text for that mode. |
+| `batchConsent` | The same for uploads of finished meetings alone: `mode` `batch` or `null`. A `stream` agreement grants it too. |
 | `missing` | With `cpu`, the missing features in lower case, such as `["bmi2"]` or `["dotprod"]`; else `[]`. |
 | `cpu` | This processor's features. Windows reports the x86-64 build's four (`avx2`, `fma`, `f16c`, `bmi2`) and macOS the arm64 build's three (`neon`, `dotprod`, `fp16`); the features of the other platform are `false`. |
 | `runtime` | The NeMo runtime Nemotron would use, while it can run: `location` `voice` (Voice's own copy: next to the exe, or in its bundle's `Contents/Resources` on macOS), `ownkey` (Ownkey's copy, read only, Windows only) or `dev` (`RUKOO_VOICE_NEMO_DIR` in a development copy), `commit`, the NeMo-Speech.cpp commit's first seven characters, and `gpu`, whether that runtime folder includes a GPU backend library. `null` otherwise. |
-| `live` | One entry per meeting that is transcribing: `mode` `nemotron`, `mistral` or `off`; `state` `off`, `starting`, `matching`, `listening`, `catchingUp`, `restarting`, `finished` or `failed`; `speakers`, the voices labelled so far; `reason`, the code a meeting in mode `off` labels without (the codes above, `stream`, `noCall` for a meeting that records no call track, or `upgrade` for a meeting that a Voice without speaker labels started); `workerPid`, the worker's process id in a development copy, else `null`. `failed` means labels stopped for that meeting while its recording and transcription go on. |
+| `live` | One entry per meeting that is transcribing: `mode` `nemotron`, `mistral`, `pyannote` or `off`; `state` `off`, `starting`, `matching`, `listening`, `catchingUp`, `restarting`, `finished` or `failed`; `speakers`, the voices labelled so far; `reason`, the code a meeting in mode `off` labels without (the codes above, `stream`, `noCall` for a meeting that records no call track, or `upgrade` for a meeting that a Voice without speaker labels started); `workerPid`, the worker's process id in a development copy, else `null`. `failed` means labels stopped for that meeting while its recording and transcription go on. |
 
-A meeting keeps the labels it started with: a change of the switch, the model or the meeting provider applies to the next meeting.
+A meeting keeps the labels it started with: a change of the switch, the model, the meeting provider or the diarization provider applies to the next meeting. A finished meeting is diarized with the provider saved when the user starts it.
+
+Settings shows speaker diarization right under the Meeting transcription form, and the same on the Speaker labels page (`?page=speakers`) with a row back to Meeting transcription. A meeting model with diarization built in gets a "Built-in speaker diarization" callout with the live switch, then a "Post-meeting diarization" card for the provider; any other model gets "No built-in speaker diarization" and the provider's card with the live switch. The top page's Speaker labels row shows who labels new meetings (Mistral Realtime, Nemotron or pyannoteAI), Unavailable with the reason, "Manual · <provider>" while the switch is off and `postMeetingReady` is true, or Off.
 
 ### Command `settings_set`
 
 `invoke('settings_set', { key, value })` → nothing. Saves one value from the table above, applies it at once and emits `settings://state`. A key change updates the keys sampled by the hotkey poller; `ui.language` and `ui.theme` re-resolve the language and theme for Settings and the pill at once; `ui.pillEdge` and `ui.hidePillFromCapture` take effect at the pill's next show; `startAtLogin` writes or removes the Run value.
 
 Errors: `same_key` when the key is already the dictation, rewrite or stop key (the page greys those out, the app checks again), `dev_mode` for `startAtLogin` in dev mode, `invalid_value` for a value outside the table.
+
+`meetings.liveSpeakers` and `meetings.speakersGpu` save at once from the diarization card, as other switches do. Turning `meetings.liveSpeakers` on with pyannoteAI and only a `batch` agreement saves it, and `speakers.reason` stays `consent` until the user agrees again: the page then shows the streaming checkbox empty with a line that the agreement covered uploads only. No diarization setting other than these two goes through `settings_set`, and the pyannoteAI key never does.
 
 ### Command `settings_save_provider`
 
@@ -404,8 +440,8 @@ Errors: `same_key` when the key is already the dictation, rewrite or stop key (t
 
 | Field | Meaning |
 |---|---|
-| `target` | `transcription`, `rewriting` or `meetings` |
-| `provider` | An id from `providers.audio` (transcription, meetings) or `providers.rewrite` (rewriting) |
+| `target` | `transcription`, `rewriting`, `meetings` or `diarization` |
+| `provider` | An id from `providers.audio` (transcription, meetings), `providers.rewrite` (rewriting) or `providers.diarization` (diarization) |
 | `endpoint`, `model` | Trimmed. For `orukeet`: `""` and `orukeet-onnx-int8`. |
 | `apiKey` | `null` keeps the saved key, `""` saves none, a string replaces it. A key is never carried to another provider: when `provider` differs from the saved one, `null` means no key. |
 | `language` | `transcription` only; `auto` for Orukeet. |
@@ -413,11 +449,33 @@ Errors: `same_key` when the key is already the dictation, rewrite or stop key (t
 
 The app repeats Ownkey's checks (ownkey-dictation.md 13.8) and rejects with `need_endpoint_model` when a cloud provider lacks an endpoint or a model. A realtime model is for meetings only: `transcription` and `rewriting` reject a model whose name starts with a `streamingPrefix`, from any provider, with `invalid_value`, "Realtime models work for meeting transcription only." For `transcription` with Orukeet it loads and checks the model before it commits, so a broken model never becomes active; the page shows "Loading Orukeet" until the promise settles. A failure keeps the old settings and rejects with the reason in `message`.
 
-Consent: the page shows the disclosure and its checkbox when the provider isn't Orukeet and the endpoint's host isn't `localhost`, `127.0.0.1`, `::1` or `0.0.0.0`, which is Ownkey's rule for when to ask. For a realtime model the disclosure says the meeting streams and that clips of up to 15 s per voice go out after a reconnect, and the checkbox reads "Stream meeting audio to …". The app uses the same rule to decide whether a meeting's transcription may start: valid consent names the saved provider, the host of the saved endpoint and the model's mode. Without it, the meeting records and its transcription, and with a realtime model its labels, wait.
+The speaker diarization form saves with `target: "diarization"`:
+
+```json
+{ "target": "diarization", "provider": "pyannote", "endpoint": "https://api.pyannote.ai/v1", "model": "precision-3", "apiKey": null, "consent": true }
+```
+
+- `nemotron`: the page sends `endpoint: ""`, `model: ""`, `apiKey: ""` and `consent: false`. The app ignores endpoint, model and key and saves them empty, which removes a saved pyannoteAI key; `consent: false` clears `diarizationConsent`. The page says so above Save when a key is saved.
+- `pyannote`: `endpoint` is trimmed, a trailing `/` dropped, and `""` means the default; it must be `https://`, or `http://` to `localhost`, `127.0.0.1` or `::1`. `model` must be one of `providers.diarization[].models`. `apiKey`: `null` keeps the saved key, but only while the provider and the endpoint's host stay the same, else no key is saved, as for the other targets; `""` saves none; a string replaces it. `consent: true` stores the agreement the saved settings need, `{ "provider": "pyannote", "host", "mode" }` with `mode` `stream` when `liveSpeakers` is on and the meeting model has no diarization of its own, else `batch`, unless the stored agreement covers that already (a `stream` agreement covers `batch`), which then stays; `false` clears it; `null`, or no `consent`, keeps the stored agreement while the provider and the endpoint's host stay the same, as for `apiKey`, and clears it otherwise. The page sends `true` or `false` only when the user changed the checkbox, and `null` otherwise, also for an endpoint on this computer, which needs no agreement: a Save of the model or the key never takes back an agreement for uploads while live labels ask for a streaming one. An empty `model` means `precision-3`.
+- Errors: `invalid_value` with an English `message` for an unknown provider, an endpoint that isn't `https://` (or loopback `http://`) or a model pyannoteAI doesn't offer. The page shows "Couldn't save" and the message behind Error details, and keeps the form as typed.
+
+The pyannoteAI disclosure says what goes where: with `mode` `stream` the call audio as a stream while a meeting records and the call and microphone audio of the meetings the user diarizes, with `batch` only the latter; never the transcript, notes or agent chats; and pyannoteAI's retention: uploaded files deleted after 48 hours and job results after 24 hours, live streams not stored and processed in the EEA, audio never used to train models. Its checkbox reads "Stream call audio during meetings and upload recordings I choose to diarize to pyannoteAI at {host}" for `stream`, and "Upload recordings I choose to diarize to pyannoteAI at {host}" for `batch`.
+
+Consent for meeting transcription: the page shows the disclosure and its checkbox when the provider isn't Orukeet and the endpoint's host isn't `localhost`, `127.0.0.1`, `::1` or `0.0.0.0`, which is Ownkey's rule for when to ask. For a realtime model the disclosure says the meeting streams and that clips of up to 15 s per voice go out after a reconnect, and the checkbox reads "Stream meeting audio to …". The app uses the same rule to decide whether a meeting's transcription may start: valid consent names the saved provider, the host of the saved endpoint and the model's mode. Without it, the meeting records and its transcription, and with a realtime model its labels, wait.
 
 ### Command `settings_remove_key`
 
-`invoke('settings_remove_key', { target })` → nothing. Deletes the saved key of `transcription`, `rewriting` or `meetings`, or the bucket's secret for `sync`, at once. Removing the bucket's secret pauses uploads until Test connection passes again; the switch stays on.
+`invoke('settings_remove_key', { target })` → nothing. Deletes the saved key of `transcription`, `rewriting` or `meetings`, the pyannoteAI key for `diarization` (`meetings_diarization_api_key`), or the bucket's secret for `sync`, at once. Removing the bucket's secret pauses uploads until Test connection passes again; the switch stays on. Without its key pyannoteAI's `speakers.reason` and `postMeetingReason` become `key`.
+
+### Command `settings_test_diarization`
+
+`invoke('settings_test_diarization', { endpoint, apiKey })` → `{ "ok": true }`. Two arguments, as `settings_sync_key` takes them: `fn settings_test_diarization(endpoint: String, api_key: Option<String>)`. Runs pyannoteAI's key check (`GET {endpoint}/test` with the key, `PyannoteConfig::test_connection`) without saving anything.
+
+- `endpoint`: the form's endpoint, trimmed; `""` means `https://api.pyannote.ai/v1`. The same rule as Save: `https://`, or `http://` to this computer.
+- `apiKey`: the typed key, or `null` for the saved key. The saved key is used only when the saved provider is pyannoteAI and the endpoint's host is the saved one; otherwise the command rejects with `config`, "Enter the API key to test."
+- Rejects like `settings_list_models`: `auth` (401 or 403: the key is wrong or revoked), `network`, `timeout`, `provider` (another refusal, such as 402 "pyannoteAI subscription or credits required." or a rate limit) or `config` (an endpoint that isn't valid, or no key), with an English `message` that never contains the key.
+
+The page enables Test connection once a key is typed or a saved key applies, shows "Testing…", then "pyannoteAI accepts this key" or its own text for the code with the message behind Error details, and drops a result whose endpoint or typed key changed meanwhile.
 
 ### Command `settings_list_models`
 
@@ -529,9 +587,12 @@ The page shows the code only in its dialog, with the window hidden from capture 
 | `&features=screen` | The Settings of the features listed (`screen`, `speakers`, `sync`, comma-separated), as the engine lists them in `state.features` |
 | `&noEncoder=1`, `&noOcr=1`, `&screenUnavailable=1` | Screen recording on a computer without a hardware video encoder, without an OCR language, or on a Windows that can't capture; each turns on `features.screen` |
 | `&later=1` | Every feature's Settings (`features` all `true`): screen recording, speaker labels, bucket sync. Without it the mock's `features` are `false`, except those named in `&features=screen,speakers,sync` and those a scenario parameter of their own turns on. |
-| `&speakers=ready`, `off`, `platform`, `cpu`, `runtime`, `notPublished`, `runtimeFailed`, `model`, `modelDamaged`, `consent`, `mistral`, `stopped` | Speaker labels in that state, with `features.speakers` on: ready with Nemotron; the switch off; each reason labels can't run; Mistral's realtime model without and with a stream agreement; a meeting whose labels stopped |
+| `&speakers=ready`, `off`, `platform`, `cpu`, `runtime`, `notPublished`, `runtimeFailed`, `model`, `modelDamaged`, `key`, `consent`, `mistral`, `stopped` | Speaker labels in that state, with `features.speakers` on: ready with Nemotron; the switch off; each reason labels can't run; Mistral's realtime model without its key, without and with a stream agreement; a meeting whose labels stopped |
+| `&meetingModel=realtime`, `batch`, `orukeet` | The meeting model, with `features.speakers` on: Mistral's realtime model with its key and stream agreement (speaker diarization built in), Mistral's `voxtral-mini-latest` with its key and agreement, or Orukeet (none built in) |
+| `&diarization=nemotron`, `pyannote`, `pyannote-nokey`, `pyannote-noconsent`, `pyannote-batch` | The diarization provider, with `features.speakers` on: Nemotron; pyannoteAI with a key and the agreement its settings need; without a key; without an agreement; with an agreement for uploads only, which doesn't cover live labels. Combine with `&meetingModel=`. |
+| `&diarizationTest=network`, `timeout`, `provider` | `settings_test_diarization` fails with that code. Without it, the test passes for the key `pk-ok`, which a saved key in the mock is, and fails with `auth` for any other. `window.__settingsMockDiarizationTest` does the same from a script. |
 | `&sync=fresh`, `tested`, `on`, `live`, `retrying`, `failing`, `paused`, `unavailable`, `key`, `key-denied`, `unlocking`, `restore`, `restore-failed` | Bucket sync on Storage: nothing filled in; tested and still off; up to date; a meeting uploading; the bucket out of reach; the bucket refusing, with files lost; a new secret waiting for Test connection, with files waiting; the switch on while the sync store didn't open; an unreadable key; a key macOS's keychain refused, whose Try again goes through `unlocking` to up to date; waiting for the system to open the key, the keychain dialog on macOS; meetings to restore; a stopped restore. `&sync=1` is `on`. Test connection fails for the bucket `fail` and finds another key in the bucket `shared`. |
 
 `node voice/ui/dev/screenshots.js <outDir>` saves every pill state and every Settings page in both themes and languages, a narrow window and the dialogs, through the repository's Electron, without taking focus. Keep the images out of Git; they go on the GitHub issue.
 
-`node voice/ui/dev/check.js` runs behavior checks against the mocks the same way: typed text surviving redraws, consent asked again for another provider, host or way of sending, keys never carried to another provider, speaker labels' reasons and switch, the screen row and its notes, the bucket secret never going through `settings_set`, the sync switch waiting for Test connection, the key dialogs' screen protection and clean-up, the stop and monitor buttons' layout report, the screen notices, the snapshot shape check and reduced motion. `test/voice-ui-tokens.test.js` and `test/voice-ui-i18n.test.js` run with `npm test`.
+`node voice/ui/dev/check.js` runs behavior checks against the mocks the same way (`node voice/ui/dev/check.js <text>` runs the checks whose name contains the text): typed text surviving redraws, consent asked again for another provider, host or way of sending, keys never carried to another provider, speaker labels' reasons and switch, speaker diarization (the built-in callout following the meeting model as it is typed, Nemotron and pyannoteAI switched and saved, the live switch and GPU checkbox, pyannoteAI's agreement following the live switch, its key never going through `settings_set`, Test connection and Remove, the Speaker labels page and row, English and Dutch), the screen row and its notes, the bucket secret never going through `settings_set`, the sync switch waiting for Test connection, the key dialogs' screen protection and clean-up, the stop and monitor buttons' layout report, the screen notices, the snapshot shape check and reduced motion. `test/voice-ui-tokens.test.js` and `test/voice-ui-i18n.test.js` run with `npm test`.

@@ -71,6 +71,14 @@ pub(crate) const STREAM_SPEED: f64 = 2.0;
 pub(crate) const STREAM_DRAIN: Duration = Duration::from_secs(30);
 pub(crate) const STREAM_RETRY_FIRST: Duration = Duration::from_secs(2);
 pub(crate) const STREAM_RETRY_MAX: Duration = Duration::from_secs(60);
+/// pyannoteAI's live stream: real time, at most 2 s ahead of it, so the 5 s of audio pyannoteAI
+/// buffers is never full, also while a new session catches up. A session that got no audio for
+/// 1 s ends, so a pause neither runs into pyannoteAI's 5 s idle limit nor is paid for, and it gets
+/// 10 s for its last events.
+pub(crate) const CLOUD_SPEED: f64 = 1.0;
+pub(crate) const CLOUD_HEADROOM: Duration = Duration::from_secs(2);
+pub(crate) const CLOUD_IDLE: Duration = Duration::from_secs(1);
+pub(crate) const CLOUD_DRAIN: Duration = Duration::from_secs(10);
 /// In a development copy's log: worker calls slower than this get a line of their own, a
 /// failed one comes with how long the calls before it took, and a summary comes once a minute.
 const SLOW_CALL: Duration = Duration::from_secs(1);
@@ -94,6 +102,13 @@ pub struct FollowerTiming {
     pub stream_drain: Duration,
     pub stream_retry_first: Duration,
     pub stream_retry_max: Duration,
+    /// pyannoteAI's live stream: how much faster than real time it may send, how far ahead of
+    /// real time it may get, how long a session without audio stays open and how long an ending
+    /// one gets for its last events.
+    pub cloud_speed: f64,
+    pub cloud_headroom: Duration,
+    pub cloud_idle: Duration,
+    pub cloud_drain: Duration,
     /// Logs how long the worker's calls take, in a development copy: a worker that slows down
     /// under load looks different from one that hangs.
     pub log_calls: bool,
@@ -116,6 +131,10 @@ impl Default for FollowerTiming {
             stream_drain: STREAM_DRAIN,
             stream_retry_first: STREAM_RETRY_FIRST,
             stream_retry_max: STREAM_RETRY_MAX,
+            cloud_speed: CLOUD_SPEED,
+            cloud_headroom: CLOUD_HEADROOM,
+            cloud_idle: CLOUD_IDLE,
+            cloud_drain: CLOUD_DRAIN,
             log_calls: false,
         }
     }

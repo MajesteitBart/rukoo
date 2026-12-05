@@ -841,8 +841,8 @@ impl Session {
     }
 
     /// Sends a reply once every event stored before its command finished is out, and after the
-    /// replies before it: `speakers.split` sends a split's events before it answers `done`
-    /// (PROTOCOL.md). Events stored after the command finished don't hold it. Returns whether
+    /// replies before it: `speakers.split` and `speakers.diarize` send their events before they
+    /// answer `done` (PROTOCOL.md). Events stored after the command finished don't hold it. Returns whether
     /// it still waits for events this connection hasn't had; the loop's pages send them, with
     /// the reply right after.
     async fn answer(&mut self, answered: Answered) -> Result<bool, End> {
@@ -1078,6 +1078,11 @@ fn dispatch(
         CommandBody::SpeakersSplit { meeting, track } => {
             control.split_speakers(meeting.as_str(), track)?
         }
+        CommandBody::SpeakersDiarize {
+            meeting,
+            track,
+            force,
+        } => control.diarize_speakers(meeting.as_str(), track, force)?,
         CommandBody::StatusGet => json!(control.status()),
         CommandBody::SyncPull => {
             control.pull_meetings();

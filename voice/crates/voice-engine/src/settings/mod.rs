@@ -16,13 +16,19 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use voice_core::cleanup::{self, CleanupConfig};
-use voice_core::config::{provider_form_problem, Config, Consent, LANGUAGES};
+use voice_core::config::{
+    provider_form_problem, Config, Consent, ConsentMode, DIARIZATION_PROVIDERS, LANGUAGES,
+};
 use voice_core::consent::ConsentState;
 use voice_core::local::{self, LocalState, Location, ModelErrorKind, ModelSpec, Stage};
-use voice_core::providers::stream::{streams, REALTIME_MODEL_PREFIX};
+use voice_core::providers::stream::{has_built_in_diarization, REALTIME_MODEL_PREFIX};
 use voice_core::providers::{
-    normalize_provider, provider_endpoints, Activity, ProviderConfig, Purpose, AUDIO_PROVIDER_IDS,
-    MODELS_TIMEOUT, ORUKEET_MODEL_ID, REWRITE_PROVIDER_IDS,
+    endpoint_host, normalize_provider, provider_endpoints, Activity, ProviderConfig, Purpose,
+    AUDIO_PROVIDER_IDS, MODELS_TIMEOUT, ORUKEET_MODEL_ID, REWRITE_PROVIDER_IDS,
+};
+use voice_core::speakers::pyannote::{
+    normalize_endpoint, PyannoteConfig, DEFAULT_PYANNOTE_ENDPOINT, DEFAULT_PYANNOTE_MODEL,
+    PYANNOTE_LIVE_MODEL, PYANNOTE_MODELS,
 };
 use voice_core::speakers::{cpu_features, Unavailable};
 use voice_core::{ErrorKind, ProviderError};
@@ -30,6 +36,7 @@ use voice_meetings::{LabelState, LabelStatus};
 
 use crate::api::{ApiError, Folder, Locale, Theme};
 use crate::engine::{lock, Core};
+use crate::meetings::diarization;
 
 /// Download progress goes out at most ten times a second (API.md).
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
@@ -243,7 +250,8 @@ fn slow(core: &Core) -> Slow {
 }
 
 /// voice-core's registry in Ownkey's order (ownkey-providers.md 2). An audio provider with a
-/// realtime model names its prefix in `streamingPrefix`: such a model streams meetings.
+/// realtime model names its prefix in `streamingPrefix`: such a model streams meetings. The
+/// speaker diarization providers follow, Nemotron first.
 pub fn providers() -> Value {
     let audio: Vec<Value> = AUDIO_PROVIDER_IDS
         .iter()
@@ -259,44 +267,64 @@ pub fn providers() -> Value {
         .iter()
         .map(|id| json!({ "id": id, "endpoints": provider_endpoints(id, Activity::Rewrite) }))
         .collect();
-    json!({ "audio": audio, "rewrite": rewrite })
+    let diarization = json!([
+        { "id": diarization::NEMOTRON, "local": true, "endpoint": "", "models": [], "defaultModel": "", "liveModel": null },
+        {
+            "id": diarization::PYANNOTE, "local": false, "endpoint": DEFAULT_PYANNOTE_ENDPOINT,
+            "models": PYANNOTE_MODELS, "defaultModel": DEFAULT_PYANNOTE_MODEL, "liveModel": PYANNOTE_LIVE_MODEL,
+        },
+    ]);
+    json!({ "audio": audio, "rewrite": rewrite, "diarization": diarization })
 }
 
-/// Settings > Speaker labels: who labels new meetings, whether they can, and what each meeting
-/// that transcribes now is doing (voice/ui/API.md, `SpeakersState`).
+/// Settings > Speaker labels: who labels new meetings, whether they can, what each meeting that
+/// transcribes now is doing, and which diarizer a finished meeting gets when the user starts it
+/// in Rukoo (voice/ui/API.md, `SpeakersState`).
 fn speakers_state(core: &Core, cfg: &Config) -> Value {
     let audio = cfg.meeting_audio();
-    let mistral = streams(&audio);
+    let built_in = has_built_in_diarization(&audio);
+    let cloud = cfg.diarization_config().is_cloud();
     let availability = core.svc.speech.speaker_availability();
+    let post = diarization::post_meeting(cfg, &availability);
     let local_supported = !matches!(
         availability,
         Err(Unavailable::Platform | Unavailable::Cpu { .. } | Unavailable::NotPublished)
     );
+    // What Error details shows of Nemotron, wherever it diarizes: live or after the meeting.
     let mut detail = None;
     let mut missing: Vec<String> = Vec::new();
+    if let (false, Err(why)) = (cloud, &availability) {
+        match why {
+            Unavailable::Cpu { missing: names } => missing.clone_from(names),
+            Unavailable::RuntimeFailed { detail: text }
+            | Unavailable::ModelDamaged { detail: text } => detail = Some(text.clone()),
+            _ => {}
+        }
+    }
     let reason: Option<&str> = if !cfg.meetings_live_speakers {
         Some("off")
-    } else if mistral {
-        // The stream labels the call; Nemotron's state doesn't matter for these meetings. The
-        // stream needs a key (MistralRealtime::new) and a `stream` agreement before it starts.
+    } else if built_in {
+        // The stream labels the call; the diarization provider doesn't matter for these
+        // meetings. The stream needs a key (MistralRealtime::new) and a `stream` agreement
+        // before it starts.
         if audio.api_key.trim().is_empty() {
             Some("key")
         } else {
             matches!(cfg.meeting_consent(), ConsentState::Required { .. }).then_some("consent")
         }
+    } else if cloud {
+        diarization::pyannote_setup(cfg, ConsentMode::Stream)
+            .err()
+            .map(|refusal| refusal.reason)
     } else {
-        match &availability {
-            Ok(_) => None,
-            Err(why) => {
-                match why {
-                    Unavailable::Cpu { missing: names } => missing.clone_from(names),
-                    Unavailable::RuntimeFailed { detail: text }
-                    | Unavailable::ModelDamaged { detail: text } => detail = Some(text.clone()),
-                    _ => {}
-                }
-                Some(why.code())
-            }
-        }
+        availability.as_ref().err().map(Unavailable::code)
+    };
+    let engine = if built_in {
+        "mistral"
+    } else if cloud {
+        diarization::PYANNOTE
+    } else {
+        diarization::NEMOTRON
     };
     let dev = core.opts.dev_mode;
     let live: Vec<Value> = core
@@ -316,7 +344,8 @@ fn speakers_state(core: &Core, cfg: &Config) -> Value {
         })
         .collect();
     json!({
-        "engine": if mistral { "mistral" } else { "nemotron" },
+        "engine": engine,
+        "builtIn": built_in,
         "ready": reason.is_none(),
         "localSupported": local_supported,
         "reason": reason,
@@ -329,14 +358,20 @@ fn speakers_state(core: &Core, cfg: &Config) -> Value {
             "gpu": info.has_gpu_backend(),
         })),
         "live": live,
+        "postMeetingEngine": post.engine,
+        "postMeetingReady": post.ready(),
+        "postMeetingReason": post.reason,
+        "consent": diarization::consent_view(cfg, diarization::live_mode(cfg)),
+        "batchConsent": diarization::consent_view(cfg, ConsentMode::Batch),
     })
 }
 
 /// Whether a meeting labels speakers with Nemotron now, or soon again after a restart of its
-/// worker: removing the model would stop it.
+/// worker: removing the model would stop it. Mistral's stream and pyannoteAI's use no model here.
 fn labelling_with_nemotron(live: &[(String, LabelStatus)]) -> bool {
     live.iter().any(|(_, s)| {
         s.mode != "mistral"
+            && s.mode != diarization::PYANNOTE
             && !matches!(
                 s.state,
                 LabelState::Finished | LabelState::Failed | LabelState::Off
@@ -447,7 +482,12 @@ pub fn save_provider(core: &Arc<Core>, save: Value) -> Result<(), ApiError> {
         "transcription" => (Purpose::Dictation, &AUDIO_PROVIDER_IDS),
         "meetings" => (Purpose::Meetings, &AUDIO_PROVIDER_IDS),
         "rewriting" => (Purpose::Rewrite, &REWRITE_PROVIDER_IDS),
-        _ => return Err(invalid("target is transcription, rewriting or meetings.")),
+        "diarization" => return save_diarization(core, &save),
+        _ => {
+            return Err(invalid(
+                "target is transcription, rewriting, meetings or diarization.",
+            ))
+        }
     };
     let provider = normalize_provider(&text("provider"), "");
     if !allowed.contains(&provider.as_str()) {
@@ -550,6 +590,75 @@ pub fn save_provider(core: &Arc<Core>, save: Value) -> Result<(), ApiError> {
     })
 }
 
+/// The speaker diarization form (voice/ui/API.md, `target: "diarization"`). Nemotron saves no
+/// endpoint, model or key. pyannoteAI's endpoint and model are checked before anything is
+/// saved; a key is kept only while the provider and the endpoint's host stay, and `consent`
+/// stores the agreement the saved settings need, or clears it.
+fn save_diarization(core: &Arc<Core>, save: &Value) -> Result<(), ApiError> {
+    let text = |name: &str| save[name].as_str().unwrap_or_default().trim().to_string();
+    let provider = text("provider").to_lowercase();
+    if !DIARIZATION_PROVIDERS.contains(&provider.as_str()) {
+        return Err(invalid(format!(
+            "{provider:?} isn't a speaker diarization provider Voice offers."
+        )));
+    }
+    let api_key = match &save["apiKey"] {
+        Value::Null => None,
+        Value::String(key) => Some(key.trim().to_string()),
+        _ => return Err(invalid("apiKey is null or a string.")),
+    };
+    // `null` (or left out) keeps the stored agreement: the page sends it when the user didn't
+    // touch the checkbox, so a Save of other fields never takes an agreement back.
+    let consent = match &save["consent"] {
+        Value::Null => None,
+        Value::Bool(agreed) => Some(*agreed),
+        _ => return Err(invalid("consent is true, false or null.")),
+    };
+    let cloud = provider == diarization::PYANNOTE;
+    let (endpoint, model) = if cloud {
+        let endpoint = normalize_endpoint(&text("endpoint")).map_err(|e| invalid(e.message))?;
+        let model = match text("model").to_lowercase() {
+            model if model.is_empty() => DEFAULT_PYANNOTE_MODEL.to_string(),
+            model if PYANNOTE_MODELS.contains(&model.as_str()) => model,
+            model => {
+                return Err(invalid(format!(
+                    "{model:?} isn't a post-meeting model pyannoteAI offers."
+                )))
+            }
+        };
+        (endpoint, model)
+    } else {
+        (String::new(), String::new())
+    };
+    core.commit(|cfg| {
+        // A key is never carried to another provider or host: `null` keeps it only for the same.
+        let same = cfg.diarization_config().is_cloud()
+            && diarization::pyannote_host(&cfg.diarization_config()) == endpoint_host(&endpoint);
+        let key = match &api_key {
+            _ if !cloud => String::new(),
+            None if same => cfg.meetings_diarization_api_key.clone(),
+            None => String::new(),
+            Some(key) => key.clone(),
+        };
+        cfg.switch_diarization_provider(&provider);
+        cfg.meetings_diarization_api_key = key;
+        cfg.meetings_diarization_endpoint = endpoint.clone();
+        cfg.meetings_diarization_model = model.clone();
+        match consent {
+            Some(false) => cfg.meetings_diarization_consent = None,
+            // What the saved settings need now; a stream agreement that covers it stays.
+            Some(true) if cloud => {
+                cfg.grant_diarization_consent();
+            }
+            Some(true) => {}
+            // Kept only for the same provider and host, as the key is.
+            None if cloud && same => {}
+            None => cfg.meetings_diarization_consent = None,
+        }
+        Ok(())
+    })
+}
+
 pub fn remove_key(core: &Arc<Core>, target: &str) -> Result<(), ApiError> {
     if target == "sync" {
         return change_secret(core, |sync| {
@@ -561,14 +670,44 @@ pub fn remove_key(core: &Arc<Core>, target: &str) -> Result<(), ApiError> {
             "transcription" => cfg.audio_api_key.clear(),
             "rewriting" => cfg.rewrite_api_key.clear(),
             "meetings" => cfg.meetings_audio_api_key.clear(),
+            "diarization" => cfg.meetings_diarization_api_key.clear(),
             _ => {
                 return Err(invalid(
-                    "target is transcription, rewriting, meetings or sync.",
+                    "target is transcription, rewriting, meetings, diarization or sync.",
                 ))
             }
         }
         Ok(())
     })
+}
+
+/// Test connection for pyannoteAI (voice/ui/API.md, `settings_test_diarization`): checks the key
+/// with `GET {endpoint}/test` and saves nothing. Without a typed key it uses the saved one, but
+/// only for the saved provider and host, so a key never goes to a host it wasn't saved for.
+pub fn test_diarization(
+    core: &Arc<Core>,
+    endpoint: &str,
+    api_key: Option<String>,
+) -> Result<Value, ApiError> {
+    let endpoint = normalize_endpoint(endpoint).map_err(|e| provider_error(&e))?;
+    let cfg = core.config();
+    let saved = cfg.diarization_config();
+    let enter = || ApiError::new("config", "Enter the API key to test.");
+    let key = match api_key.map(|key| key.trim().to_string()) {
+        Some(key) if key.is_empty() => return Err(enter()),
+        Some(key) => key,
+        None if saved.is_cloud()
+            && !saved.api_key.trim().is_empty()
+            && diarization::pyannote_host(&saved) == endpoint_host(&endpoint) =>
+        {
+            saved.api_key.clone()
+        }
+        None => return Err(enter()),
+    };
+    PyannoteConfig::new(&key, &endpoint, "")
+        .and_then(|setup| setup.test_connection())
+        .map_err(|e| provider_error(&e))?;
+    Ok(json!({ "ok": true }))
 }
 
 // Bucket sync (voice/ui/API.md, settings_sync_*) ------------------------------------------------
@@ -1499,15 +1638,35 @@ mod tests {
                 "{state:?}"
             );
         }
-        // Mistral's stream doesn't use the model.
+        // Mistral's stream and pyannoteAI's don't use the model.
         assert!(!labelling_with_nemotron(&[status(
             "mistral",
+            LabelState::Listening
+        )]));
+        assert!(!labelling_with_nemotron(&[status(
+            "pyannote",
             LabelState::Listening
         )]));
         assert!(labelling_with_nemotron(&[
             status("nemotron", LabelState::Finished),
             status("nemotron", LabelState::Restarting),
         ]));
+    }
+
+    #[test]
+    fn the_diarization_providers_are_nemotron_then_pyannote() {
+        let providers = providers();
+        assert_eq!(
+            providers["diarization"],
+            json!([
+                { "id": "nemotron", "local": true, "endpoint": "", "models": [], "defaultModel": "", "liveModel": null },
+                {
+                    "id": "pyannote", "local": false, "endpoint": "https://api.pyannote.ai/v1",
+                    "models": ["precision-3", "precision-2", "community-1"],
+                    "defaultModel": "precision-3", "liveModel": "live-1"
+                }
+            ])
+        );
     }
 
     #[test]

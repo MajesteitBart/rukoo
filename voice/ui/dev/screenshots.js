@@ -109,6 +109,20 @@ const SCENARIOS = [
   ['speakers-mistral', 'page=speakers&speakers=mistral'],
   ['speakers-stopped', 'page=speakers&speakers=stopped'],
   ['meetingTranscription-stream', 'page=meetingTranscription&speakers=consent'],
+  // Speaker diarization under Meeting transcription (mock/settings.js, &meetingModel= and &diarization=): a model
+  // without diarization of its own with Nemotron, with pyannoteAI (key saved, agreed), without a key, with an
+  // agreement for uploads only; Mistral's realtime model, which labels speakers itself, with either post-meeting
+  // provider; the Speaker labels page; and the Meetings row.
+  ['meetingTranscription-diarization-nemotron', 'page=meetingTranscription&meetingModel=batch&diarization=nemotron'],
+  ['meetingTranscription-diarization-pyannote', 'page=meetingTranscription&meetingModel=batch&diarization=pyannote'],
+  ['meetingTranscription-diarization-pyannote-nokey', 'page=meetingTranscription&meetingModel=orukeet&diarization=pyannote-nokey'],
+  ['meetingTranscription-diarization-pyannote-batch', 'page=meetingTranscription&meetingModel=orukeet&diarization=pyannote-batch'],
+  ['meetingTranscription-diarization-builtin', 'page=meetingTranscription&meetingModel=realtime&diarization=nemotron'],
+  ['meetingTranscription-diarization-builtin-pyannote', 'page=meetingTranscription&meetingModel=realtime&diarization=pyannote'],
+  ['speakers-diarization-nemotron', 'page=speakers&meetingModel=orukeet&diarization=nemotron'],
+  ['speakers-diarization-pyannote', 'page=speakers&meetingModel=orukeet&diarization=pyannote'],
+  ['speakers-diarization-builtin', 'page=speakers&meetingModel=realtime&diarization=nemotron'],
+  ['main-speakers-pyannote', 'page=meetings&meetingModel=batch&diarization=pyannote'],
   ['later-main', 'page=meetings&later=1'],
   ['later-speakers', 'page=speakers&later=1'],
   // Settings > Storage with bucket sync in each of its states (mock/settings.js, &sync=).
@@ -205,6 +219,10 @@ async function main() {
           ['transcription', 'page=transcription&scenario=busy'],
           ['meeting-transcription', 'page=meetingTranscription&scenario=cloud'],
           ['meeting-transcription-stream', 'page=meetingTranscription&speakers=consent'],
+          ['meeting-transcription-diarization-nemotron', 'page=meetingTranscription&meetingModel=batch&diarization=nemotron'],
+          ['meeting-transcription-diarization-pyannote', 'page=meetingTranscription&meetingModel=batch&diarization=pyannote-batch'],
+          ['meeting-transcription-diarization-builtin', 'page=meetingTranscription&meetingModel=realtime&diarization=pyannote'],
+          ['speakers-diarization-pyannote', 'page=speakers&meetingModel=orukeet&diarization=pyannote-nokey'],
           ['speakers-cpu', 'page=speakers&speakers=cpu'],
           ['speakers-mistral', 'page=speakers&speakers=mistral'],
           ['dictionary', 'page=dictionary'],
@@ -235,8 +253,8 @@ async function main() {
         await page.keyboard.press('Escape');
         // Why the speaker label runtime didn't start.
         await page.goto(`${base}settings.html?mock=1&page=speakers&speakers=runtimeFailed&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('[data-a="speakers-details"]');
-        await page.click('[data-a="speakers-details"]');
+        await page.waitForSelector('[data-a^="speakers-details"]');
+        await page.click('[data-a^="speakers-details"]');
         await page.waitForTimeout(300);
         await shot(path.join(dir, 'speakers-error-details.png'));
         await page.keyboard.press('Escape');
@@ -269,6 +287,28 @@ async function main() {
         await page.click('[data-a="dict-add"]');
         await page.waitForTimeout(200);
         await shot(path.join(dir, 'dictionary-error.png'));
+        // pyannoteAI's Test connection, refused and then passed, and Nemotron chosen in its place before Save.
+        const diarization = '[data-section="diarization-provider"]';
+        await size(760, 680);
+        await page.goto(`${base}settings.html?mock=1&page=meetingTranscription&meetingModel=orukeet&diarization=pyannote-nokey&theme=${theme}&lang=${lang}`);
+        await page.waitForSelector('[data-field="diarization.apiKey"]');
+        await page.fill('[data-field="diarization.apiKey"]', 'pk-example');
+        await page.click('[data-a="diarization-test"]');
+        await page.waitForSelector(`${diarization} .form-status.bad`);
+        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
+        await shot(path.join(dir, 'diarization-test-failed.png'));
+        await page.fill('[data-field="diarization.apiKey"]', 'pk-ok');
+        await page.click('[data-a="diarization-test"]');
+        await page.waitForSelector(`${diarization} .form-status.ok`);
+        await shot(path.join(dir, 'diarization-test-ok.png'));
+        await size(760, 680);
+        await page.goto(`${base}settings.html?mock=1&page=meetingTranscription&meetingModel=orukeet&diarization=pyannote&theme=${theme}&lang=${lang}`);
+        await page.waitForSelector('[data-field="diarization.provider"]');
+        await page.selectOption('[data-field="diarization.provider"]', 'nemotron');
+        await page.waitForTimeout(200);
+        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
+        await shot(path.join(dir, 'diarization-nemotron-unsaved.png'));
+        await size(760, 680);
       }
       // Bucket sync's dialogs and Test connection, in both themes and languages: the recovery code (zeros in the
       // mock), copied; a refused key; a failed test with its Error details; a test that found another key.

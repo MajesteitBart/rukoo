@@ -104,7 +104,13 @@ impl StreamFollower {
     }
 }
 
-fn open(dir: &MeetingDir, shared: &FollowerShared, timing: &FollowerTiming) -> Option<Transcript> {
+/// Opens the meeting's `transcript.db` for a follower, trying again while it fails. `None` once
+/// the follower is asked to stop or the meeting is gone.
+pub(crate) fn open(
+    dir: &MeetingDir,
+    shared: &FollowerShared,
+    timing: &FollowerTiming,
+) -> Option<Transcript> {
     loop {
         if shared.stopping() || !dir.path().is_dir() {
             return None;

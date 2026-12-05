@@ -10,6 +10,7 @@
     "allow-settings-save-provider",
     "allow-settings-remove-key",
     "allow-settings-list-models",
+    "allow-settings-test-diarization",
     "allow-settings-model",
     "allow-settings-choose-folder",
     "allow-settings-open-folder",

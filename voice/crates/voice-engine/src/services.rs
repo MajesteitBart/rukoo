@@ -14,6 +14,9 @@ use voice_core::local::{
 };
 use voice_core::providers::stream::{self, StreamingSpeech};
 use voice_core::providers::{Activity, ProviderConfig};
+use voice_core::speakers::pyannote::{
+    BatchDiarizer, LiveCloudDiarizer, PyannoteBatch, PyannoteConfig, PyannoteLive,
+};
 use voice_core::speakers::{Diarizer, RuntimeInfo, SpeakerLabels, SpeakerOptions, Unavailable};
 use voice_core::{ProviderError, Rewriter, SpeechToText};
 use voice_input::{BeforeKeys, InputError, InsertMode, Key, TextTarget};
@@ -161,6 +164,16 @@ pub trait Speech: Send + Sync {
     /// Whether Nemotron can run now, for Settings. Starts no process.
     fn speaker_availability(&self) -> Result<RuntimeInfo, Unavailable> {
         Err(Unavailable::Platform)
+    }
+    /// pyannoteAI's post-meeting jobs for a checked setup. Nothing goes out until a finished
+    /// track is diarized; the caller checked the user's agreement first.
+    fn cloud_batch(&self, cfg: PyannoteConfig) -> Arc<dyn BatchDiarizer> {
+        Arc::new(PyannoteBatch::new(cfg))
+    }
+    /// pyannoteAI's live stream for a checked setup, for one meeting's call. Nothing goes out
+    /// until the meeting's follower connects, which it does only while its agreement holds.
+    fn cloud_live(&self, cfg: PyannoteConfig) -> Arc<dyn LiveCloudDiarizer> {
+        Arc::new(PyannoteLive::new(cfg))
     }
     /// The realtime stream for a provider that streams.
     fn streaming(&self, _cfg: &ProviderConfig) -> Result<Arc<dyn StreamingSpeech>, ProviderError> {

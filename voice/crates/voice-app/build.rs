@@ -9,6 +9,7 @@ const COMMANDS: &[&str] = &[
     "settings_save_provider",
     "settings_remove_key",
     "settings_list_models",
+    "settings_test_diarization",
     "settings_model",
     "settings_choose_folder",
     "settings_open_folder",

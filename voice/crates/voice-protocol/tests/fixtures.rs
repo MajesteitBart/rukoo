@@ -7,7 +7,7 @@ use std::fs;
 use serde::de::DeserializeOwned;
 use serde_json::{json, Value};
 use voice_protocol::{
-    negotiate, paths, replay_plan, validate_discovery, validate_incoming,
+    negotiate, paths, replay_plan, split_reasons, validate_discovery, validate_incoming,
     validate_media_open_result, validate_split_result, validate_sync_settings_result, Discovery,
     EventBody, MediaOpenResult, Message, Platform, Replay, Reply, Side, SplitResult, PROTOCOL,
 };
@@ -92,6 +92,23 @@ fn expected_output(name: &str, input: &Value) -> Value {
         "open media with a null end, which counts as left out" => {
             object["args"].as_object_mut().unwrap().remove("end");
         }
+        // `args` holds `force` only when it is true.
+        "diarize with force false, which counts as left out"
+        | "diarize with a null force, which counts as left out" => {
+            object["args"].as_object_mut().unwrap().remove("force");
+        }
+        "status event with a null diarization, which counts as left out" => {
+            object["data"]
+                .as_object_mut()
+                .unwrap()
+                .remove("diarization");
+        }
+        "welcome with a null diarization, which counts as left out" => {
+            object["status"]
+                .as_object_mut()
+                .unwrap()
+                .remove("diarization");
+        }
         _ => {}
     }
     expected
@@ -118,6 +135,7 @@ fn assert_data_deserializes_alike(name: &str, message: &Message, input: &Value) 
         EventBody::MeetingStarting(v) => same(name, v, data),
         EventBody::MeetingState(v) => same(name, v, data),
         EventBody::Speaker(v) => same(name, v, data),
+        EventBody::SpeakerRemoved(v) => same(name, v, data),
         EventBody::Passage(v) => same(name, v, data),
         EventBody::PassageRemoved(v) => same(name, v, data),
         EventBody::Mark(v) => same(name, v, data),
@@ -128,22 +146,21 @@ fn assert_data_deserializes_alike(name: &str, message: &Message, input: &Value) 
     }
 }
 
-/// A reply doesn't say which command it answers: the replies with the id of a `speakers.split`
-/// command must hold split results, as Rukoo checks them.
-#[test]
-fn the_replies_to_a_split_hold_split_results() {
+/// The results and the `not_available` reasons of the replies with the id of a `command`
+/// command, which must hold split results, as Rukoo checks them.
+fn split_replies(command: &str) -> (Vec<SplitResult>, Vec<String>) {
     let vectors = vectors();
     let valid = section(&vectors, &["valid"]);
-    let splits: Vec<&Value> = valid
+    let ids: Vec<&Value> = valid
         .iter()
-        .filter(|v| v["message"]["command"] == "speakers.split")
+        .filter(|v| v["message"]["command"] == command)
         .map(|v| &v["message"]["id"])
         .collect();
-    assert!(!splits.is_empty(), "no split command in the vectors");
-    let mut results = Vec::new();
+    assert!(!ids.is_empty(), "no {command} command in the vectors");
+    let (mut results, mut reasons) = (Vec::new(), Vec::new());
     for vector in valid {
         let message = &vector["message"];
-        if message["type"] != "reply" || !splits.contains(&&message["id"]) {
+        if message["type"] != "reply" || !ids.contains(&&message["id"]) {
             continue;
         }
         let name = text(vector, "name");
@@ -160,17 +177,139 @@ fn the_replies_to_a_split_hold_split_results() {
                 ..
             }) => {
                 if error.code == "not_available" {
-                    assert!(error.reason.is_some(), "{name}: no reason");
+                    reasons.push(error.reason.unwrap_or_else(|| panic!("{name}: no reason")));
                 }
             }
             other => panic!("{name}: not a reply: {other:?}"),
         }
     }
+    (results, reasons)
+}
+
+/// A reply doesn't say which command it answers: the replies with the id of a `speakers.split`
+/// command must hold split results, as Rukoo checks them.
+#[test]
+fn the_replies_to_a_split_hold_split_results() {
+    let (results, _) = split_replies("speakers.split");
     assert!(results.contains(&SplitResult::Running {
         at: 412_000,
         end: 3_605_120
     }));
-    assert!(results.contains(&SplitResult::Done { voices: 3 }));
+    assert!(results.contains(&SplitResult::done(3)));
+    // `speakers.split` never names an engine, so an older Rukoo reads what it always did.
+    assert!(results.iter().all(|r| matches!(
+        r,
+        SplitResult::Running { .. }
+            | SplitResult::Done {
+                engine: None,
+                model: None,
+                ..
+            }
+    )));
+}
+
+/// The replies to `speakers.diarize` hold split results too: `done` with and without an engine and
+/// its model, and every reason a diarizer can't run for.
+#[test]
+fn the_replies_to_a_diarize_hold_split_results() {
+    let (results, reasons) = split_replies("speakers.diarize");
+    assert!(results.contains(&SplitResult::Running {
+        at: 412_000,
+        end: 3_605_120
+    }));
+    assert!(results.contains(&SplitResult::Done {
+        voices: 4,
+        engine: Some("pyannote".into()),
+        model: Some("precision-3".into()),
+    }));
+    assert!(results.contains(&SplitResult::Done {
+        voices: 2,
+        engine: Some("nemotron".into()),
+        model: None,
+    }));
+    assert!(results.contains(&SplitResult::done(1)));
+    for reason in [
+        split_reasons::KEY,
+        split_reasons::CONSENT,
+        split_reasons::CONFIG,
+        split_reasons::AUDIO,
+    ] {
+        assert!(reasons.iter().any(|r| r == reason), "no {reason} refusal");
+    }
+    let known = [
+        split_reasons::CPU,
+        split_reasons::RUNTIME,
+        split_reasons::MODEL,
+        split_reasons::AUDIO,
+        split_reasons::KEY,
+        split_reasons::CONSENT,
+        split_reasons::CONFIG,
+    ];
+    assert!(
+        reasons.iter().all(|r| known.contains(&r.as_str())),
+        "{reasons:?}"
+    );
+}
+
+#[test]
+fn every_valid_split_result_is_accepted_and_serializes_back() {
+    let vectors = vectors();
+    for vector in section(&vectors, &["splitResults", "valid"]) {
+        let name = text(vector, "name");
+        let input = vector["result"].as_object().expect("a result object");
+        let result = validate_split_result(input)
+            .unwrap_or_else(|e| panic!("{name}: rejected with reason {:?}", e.reason));
+        let mut expected = input.clone();
+        expected.retain(|_, value| !value.is_null());
+        assert_eq!(result.to_value(), Value::Object(expected), "{name}");
+    }
+}
+
+#[test]
+fn every_invalid_split_result_is_rejected_for_its_reason() {
+    let vectors = vectors();
+    for vector in section(&vectors, &["splitResults", "invalid"]) {
+        let name = text(vector, "name");
+        let input = vector["result"].as_object().expect("a result object");
+        match validate_split_result(input) {
+            Ok(result) => panic!("{name}: accepted as {result:?}"),
+            Err(invalid) => assert_eq!(invalid.reason, text(vector, "reason"), "{name}"),
+        }
+    }
+}
+
+/// Every event and command this change added has valid and invalid vectors, so Rukoo's tests,
+/// which read the same file, check them too.
+#[test]
+fn the_vectors_cover_diarization() {
+    let vectors = vectors();
+    let has = |list: &str, test: &dyn Fn(&Value) -> bool| {
+        section(&vectors, &[list])
+            .iter()
+            .any(|v| test(&v["message"]))
+    };
+    let diarize = |m: &Value| m["command"] == "speakers.diarize";
+    let removed = |m: &Value| m["event"] == "speaker.removed";
+    let diarization = |m: &Value| {
+        m["data"].get("diarization").is_some() || m["status"].get("diarization").is_some()
+    };
+    for (list, what, test) in [
+        (
+            "valid",
+            "speakers.diarize",
+            &diarize as &dyn Fn(&Value) -> bool,
+        ),
+        ("invalid", "speakers.diarize", &diarize),
+        ("valid", "speaker.removed", &removed),
+        ("invalid", "speaker.removed", &removed),
+        ("valid", "status diarization", &diarization),
+        ("invalid", "status diarization", &diarization),
+    ] {
+        assert!(has(list, test), "no {list} {what} vector");
+    }
+    let welcome_diarization = |m: &Value| m["type"] == "welcome" && diarization(m);
+    assert!(has("valid", &welcome_diarization));
+    assert!(has("invalid", &welcome_diarization));
 }
 
 /// The replies with the id of a `media.open` command hold `media.open` results, as Rukoo checks

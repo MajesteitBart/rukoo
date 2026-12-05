@@ -48,7 +48,9 @@ pub use retention::{
 pub use screen::{derived_key, ScreenDerived, ScreenFollower};
 pub use speakers::follower::FollowerTiming;
 pub use speakers::split::{
-    catch_up_split, microphone_end, send_split, split_microphone, split_voices, SplitError,
+    catch_up_diarization, catch_up_split, diarize_track, diarized_track, microphone_end,
+    send_split, send_track_diarization, split_microphone, split_microphone_with, split_voices,
+    track_end, PostDiarizer, SplitError, TrackDiarization,
 };
 pub use speakers::turns::Turn;
 pub use speakers::{LabelState, LabelStatus, Labels, StreamOptions};

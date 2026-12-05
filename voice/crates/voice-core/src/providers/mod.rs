@@ -7,10 +7,10 @@ mod cloud;
 pub(crate) mod http;
 mod models;
 mod multipart;
-mod realtime;
+pub(crate) mod realtime;
 mod rewrite;
 pub mod stream;
-mod urls;
+pub(crate) mod urls;
 mod wav;
 
 use std::fmt;

@@ -18,8 +18,12 @@
 //! - `{"op":"media","error":"not_available"}` makes the next `media.open` answer that error;
 //!   `"failed"` works too.
 //! - `{"op":"split","reason":"cpu"}` makes the next `speakers.split` answer `not_available` with
-//!   that reason (`cpu`, `runtime`, `model` or `audio`); `"reason":"failed"` makes it answer
-//!   `failed`.
+//!   that reason (`cpu`, `runtime`, `model`, `audio`, `key`, `consent` or `config`);
+//!   `"reason":"failed"` makes it answer `failed`.
+//! - `{"op":"diarize","reason":"key"}` does the same for the next `speakers.diarize`.
+//! - `{"op":"diarization","provider":"nemotron","model":"","ready":true}` puts that `diarization`
+//!   in the status from now on and sends a `status` event; without `provider` the status leaves
+//!   it out again, as it does at the start, like a Voice from before `speakers.diarize`.
 //! - `{"op":"quit"}`, or the end of stdin, stops it.
 //!
 //! Rukoo's commands reach a small scripted Voice that starts, pauses, marks and stops meetings by
@@ -43,8 +47,16 @@
 //! user didn't dictate to `mic-2` "Microphone 2", with a `speaker` event and a new revision of
 //! that passage, so `voices` is 2; a meeting without such a passage gets `voices` 1 and no
 //! events. Every later split of that meeting answers `done` with the same `voices`.
+//!
+//! `speakers.diarize` does the same on either track, as Nemotron: its `done` adds
+//! `"engine": "nemotron"`. On the call the passage goes to `call-2` "Speaker 2". It shares its
+//! result with `speakers.split`, as Voice does, so a split of a diarized microphone answers
+//! `done` at once. `force` on a track that is done starts it over, and that second run hears
+//! one voice: it moves the passage back to `mic` or `call-1` at a higher revision and sends
+//! `speaker.removed` for `mic-2` or `call-2`, so `voices` is 1. A third run hears two voices
+//! again, and so on.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io::{self, BufRead, Write};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -53,7 +65,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use serde_json::{json, Value};
 use voice_bridge::{
     BridgeServer, ControlError, EventLog, Handle, MediaKind, MediaOpenArgs, MeetingControl,
-    MeetingSummary, StartArgs, Status,
+    MeetingSummary, StartArgs, Status, StatusDiarization,
 };
 use voice_protocol::{
     events, media_read_result, new_media_id, passage_id, split_reasons, ErrorCode, MeetingId,
@@ -102,6 +114,8 @@ fn main() {
             }
             "media" => voice.fail_next_media(&request),
             "split" => voice.fail_next_split(&request),
+            "diarize" => voice.fail_next_diarize(&request),
+            "diarization" => voice.set_diarization(&request),
             "quit" => break,
             other => Err(format!("unknown op {other:?}")),
         };
@@ -269,12 +283,19 @@ struct Media {
     fail_next: Option<ErrorCode>,
 }
 
-/// The microphone splits `speakers.split` started: `None` while running, then the voices.
+/// The tracks `speakers.split` and `speakers.diarize` diarized, which share one entry per
+/// meeting and track as in Voice.
 #[derive(Default)]
 struct Splits {
-    meetings: HashMap<String, Option<u64>>,
+    /// `None` while running, then the voices.
+    tracks: HashMap<(String, Track), Option<u64>>,
+    /// The runs that finished, per meeting and track: an even run hears two voices, an odd one,
+    /// which only `force` starts, one.
+    runs: HashMap<(String, Track), u64>,
     /// The error the next `speakers.split` answers, from the `split` op.
     fail_next: Option<ControlError>,
+    /// The error the next `speakers.diarize` answers, from the `diarize` op.
+    fail_next_diarize: Option<ControlError>,
 }
 
 /// Just enough of Voice to answer Rukoo's commands with the events a real Voice would send.
@@ -284,6 +305,31 @@ struct ScriptedVoice {
     recording: Mutex<Option<String>>,
     media: Mutex<Media>,
     splits: Mutex<Splits>,
+    /// The `diarization` of the status, from the `diarization` op.
+    diarization: Mutex<Option<StatusDiarization>>,
+}
+
+/// The error the `split` and `diarize` ops ask for: `not_available` with their reason, or
+/// `failed`.
+fn refusal(request: &Value, what: &str) -> Result<ControlError, String> {
+    match request["reason"].as_str() {
+        Some("failed") => Ok(ControlError::failed("The speaker worker failed.")),
+        Some(
+            reason @ (split_reasons::CPU
+            | split_reasons::RUNTIME
+            | split_reasons::MODEL
+            | split_reasons::AUDIO
+            | split_reasons::KEY
+            | split_reasons::CONSENT
+            | split_reasons::CONFIG),
+        ) => Ok(
+            ControlError::not_available(format!("Voice can't {what} here: {reason}."))
+                .with_reason(reason),
+        ),
+        other => Err(format!(
+            "reason must be cpu, runtime, model, audio, key, consent, config or failed, not {other:?}"
+        )),
+    }
 }
 
 impl ScriptedVoice {
@@ -294,54 +340,126 @@ impl ScriptedVoice {
             recording: Mutex::new(None),
             media: Mutex::new(Media::default()),
             splits: Mutex::new(Splits::default()),
+            diarization: Mutex::new(None),
         }
     }
 
     /// The `split` op: the next `speakers.split` answers `not_available` with that reason, or
     /// `failed`.
     fn fail_next_split(&self, request: &Value) -> Result<Value, String> {
-        let error = match request["reason"].as_str() {
-            Some("failed") => ControlError::failed("The speaker worker failed."),
-            Some(
-                reason @ (split_reasons::CPU
-                | split_reasons::RUNTIME
-                | split_reasons::MODEL
-                | split_reasons::AUDIO),
-            ) => ControlError::not_available(format!("Voice can't split voices here: {reason}."))
-                .with_reason(reason),
-            other => {
-                return Err(format!(
-                    "reason must be cpu, runtime, model, audio or failed, not {other:?}"
-                ))
-            }
-        };
-        self.splits.lock().unwrap().fail_next = Some(error);
+        self.splits.lock().unwrap().fail_next = Some(refusal(request, "split voices")?);
         Ok(json!({}))
     }
 
-    /// Moves the meeting's first microphone passage the user didn't dictate to `mic-2`, as a
-    /// split that heard a second voice would. Returns the voices on the microphone.
-    fn split_microphone(&self, id: &str) -> Result<u64, ControlError> {
+    /// The `diarize` op: the next `speakers.diarize` answers `not_available` with that reason, or
+    /// `failed`.
+    fn fail_next_diarize(&self, request: &Value) -> Result<Value, String> {
+        self.splits.lock().unwrap().fail_next_diarize = Some(refusal(request, "diarize")?);
+        Ok(json!({}))
+    }
+
+    /// The `diarization` op: the status names that diarizer from now on, or none without a
+    /// `provider`, and a `status` event says so.
+    fn set_diarization(&self, request: &Value) -> Result<Value, String> {
+        let diarization = request["provider"]
+            .as_str()
+            .map(|provider| StatusDiarization {
+                provider: provider.to_owned(),
+                model: request["model"].as_str().unwrap_or("").to_owned(),
+                ready: request["ready"].as_bool().unwrap_or(true),
+            });
+        *self.diarization.lock().unwrap() = diarization;
+        let status = serde_json::to_value(self.status()).map_err(|e| e.to_string())?;
+        let seq = self
+            .log
+            .append(events::STATUS, None, status)
+            .map_err(|e| e.to_string())?;
+        Ok(json!({"seq": seq}))
+    }
+
+    /// Runs or looks up the diarization of one track of a stopped meeting: the first command
+    /// answers `running` and the next one finishes it. `force` starts a track that is done over;
+    /// while it runs, a forced command is answered like any other.
+    fn diarize(&self, id: &str, track: Track, force: bool) -> Result<SplitResult, ControlError> {
+        let (state, length) = {
+            let meetings = self.meetings.lock().unwrap();
+            let Some(meeting) = meetings.get(id) else {
+                return Err(ControlError::not_found(format!("No meeting {id}.")));
+            };
+            let end = meeting.ended_at.unwrap_or_else(now_ms);
+            (meeting.state, end.saturating_sub(meeting.started_at))
+        };
+        if !matches!(state, MeetingState::Done | MeetingState::Failed) {
+            return Err(ControlError::busy(id, "The meeting is still recording."));
+        }
+        let key = (id.to_owned(), track);
+        let mut splits = self.splits.lock().unwrap();
+        match splits.tracks.get(&key).copied() {
+            Some(Some(voices)) if !force => Ok(SplitResult::done(voices)),
+            Some(None) => {
+                let run = splits.runs.get(&key).copied().unwrap_or(0);
+                let voices = self.diarize_track(id, track, run)?;
+                splits.runs.insert(key.clone(), run + 1);
+                splits.tracks.insert(key, Some(voices));
+                Ok(SplitResult::done(voices))
+            }
+            None | Some(Some(_)) => {
+                splits.tracks.insert(key, None);
+                Ok(SplitResult::Running { at: 0, end: length })
+            }
+        }
+    }
+
+    /// Diarizes one track from the meeting's events as run number `run` hears it. An even run
+    /// hears a second voice in the track's first passage the user didn't dictate and moves it to
+    /// `mic-2` or `call-2`; an odd run hears one voice, moves that voice's passages back to `mic`
+    /// or `call-1` and removes its id. Returns the voices on the track.
+    fn diarize_track(&self, id: &str, track: Track, run: u64) -> Result<u64, ControlError> {
         let (_, stored) = self
             .log
             .meeting_events(id)
             .map_err(|e| ControlError::failed(e.to_string()))?;
         let mut passages: BTreeMap<String, Value> = BTreeMap::new();
+        let mut speakers: BTreeSet<String> = BTreeSet::new();
         for event in stored {
+            let key = event.data["id"].as_str().unwrap_or("").to_owned();
             match event.event.as_str() {
                 events::PASSAGE => {
-                    let key = event.data["id"].as_str().unwrap_or("").to_owned();
                     passages.insert(key, event.data);
                 }
                 events::PASSAGE_REMOVED => {
-                    passages.remove(event.data["id"].as_str().unwrap_or(""));
+                    passages.remove(&key);
+                }
+                events::SPEAKER => {
+                    speakers.insert(key);
+                }
+                events::SPEAKER_REMOVED => {
+                    speakers.remove(&key);
                 }
                 _ => {}
             }
         }
-        let Some(mut moved) = passages
+        let (first, second, label) = match track {
+            Track::Mic => ("mic", "mic-2", "Microphone 2"),
+            Track::Call => ("call-1", "call-2", "Speaker 2"),
+        };
+        let on_track = passages
             .into_values()
-            .filter(|p| p["track"] == "mic" && p["dictation"] == false)
+            .filter(|p| p["track"] == track.as_str());
+        let next_revision = |p: &Value| p["revision"].as_u64().unwrap_or(1) + 1;
+        if run % 2 == 1 {
+            for mut back in on_track.filter(|p| p["speaker"] == second) {
+                back["revision"] = next_revision(&back).into();
+                back["speaker"] = first.into();
+                self.append(id, events::PASSAGE, back)?;
+            }
+            if speakers.contains(second) {
+                self.append(id, events::SPEAKER_REMOVED, json!({"id": second}))?;
+            }
+            return Ok(1);
+        }
+        let Some(mut moved) = on_track
+            .filter(|p| p["dictation"] == false)
             .min_by_key(|p| p["start"].as_u64())
         else {
             return Ok(1);
@@ -349,10 +467,10 @@ impl ScriptedVoice {
         self.append(
             id,
             events::SPEAKER,
-            json!({"id": "mic-2", "track": "mic", "label": "Microphone 2"}),
+            json!({"id": second, "track": track.as_str(), "label": label}),
         )?;
-        moved["speaker"] = "mic-2".into();
-        moved["revision"] = (moved["revision"].as_u64().unwrap_or(1) + 1).into();
+        moved["speaker"] = second.into();
+        moved["revision"] = next_revision(&moved).into();
         self.append(id, events::PASSAGE, moved)?;
         Ok(2)
     }
@@ -843,29 +961,20 @@ impl MeetingControl for ScriptedVoice {
                 "Only the microphone can be split.",
             ));
         }
-        let (state, length) = {
-            let meetings = self.meetings.lock().unwrap();
-            let Some(meeting) = meetings.get(id) else {
-                return Err(ControlError::not_found(format!("No meeting {id}.")));
-            };
-            let end = meeting.ended_at.unwrap_or_else(now_ms);
-            (meeting.state, end.saturating_sub(meeting.started_at))
-        };
-        if !matches!(state, MeetingState::Done | MeetingState::Failed) {
-            return Err(ControlError::busy(id, "The meeting is still recording."));
+        Ok(self.diarize(id, Track::Mic, false)?.to_value())
+    }
+
+    fn diarize_speakers(&self, id: &str, track: Track, force: bool) -> Result<Value, ControlError> {
+        if let Some(error) = self.splits.lock().unwrap().fail_next_diarize.take() {
+            return Err(error);
         }
-        let mut splits = self.splits.lock().unwrap();
-        let result = match splits.meetings.get(id).copied() {
-            None => {
-                splits.meetings.insert(id.to_owned(), None);
-                SplitResult::Running { at: 0, end: length }
-            }
-            Some(None) => {
-                let voices = self.split_microphone(id)?;
-                splits.meetings.insert(id.to_owned(), Some(voices));
-                SplitResult::Done { voices }
-            }
-            Some(Some(voices)) => SplitResult::Done { voices },
+        let result = match self.diarize(id, track, force)? {
+            SplitResult::Done { voices, .. } => SplitResult::Done {
+                voices,
+                engine: Some("nemotron".into()),
+                model: None,
+            },
+            running => running,
         };
         Ok(result.to_value())
     }
@@ -880,6 +989,7 @@ impl MeetingControl for ScriptedVoice {
                 .and_then(MeetingId::parse),
             dictating: false,
             screen_default: Some(ScreenMode::Off),
+            diarization: self.diarization.lock().unwrap().clone(),
         }
     }
 }

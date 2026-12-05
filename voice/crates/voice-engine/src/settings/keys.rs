@@ -76,6 +76,12 @@ pub fn view(cfg: &Config, start_at_login: bool, secret_saved: bool) -> Value {
             "screen": enum_text(json!(cfg.meetings_screen)),
             "liveSpeakers": cfg.meetings_live_speakers,
             "speakersGpu": cfg.meetings_speakers_gpu,
+            // Saved as a whole with settings_save_provider (`target: "diarization"`).
+            "diarizationProvider": cfg.meetings_diarization_provider,
+            "diarizationEndpoint": cfg.meetings_diarization_endpoint,
+            "diarizationModel": cfg.meetings_diarization_model,
+            "diarizationKeySaved": saved(&cfg.meetings_diarization_api_key),
+            "diarizationConsent": super::consent_view(cfg.meetings_diarization_consent.as_ref()),
         },
         "ui": {
             "language": enum_text(json!(cfg.ui_language)),
@@ -512,6 +518,58 @@ mod tests {
         assert_eq!(view["storage"]["sync"]["bucket"], "meetings");
         assert_eq!(view["storage"]["sync"]["secret"], "");
         assert_eq!(view["storage"]["sync"]["secretSaved"], true);
+    }
+
+    #[test]
+    fn the_diarization_provider_shows_but_saves_only_as_a_form() {
+        let mut cfg = Config::defaults(true);
+        let meetings = &view(&cfg, false, false)["meetings"];
+        assert_eq!(meetings["diarizationProvider"], "nemotron");
+        assert_eq!(meetings["diarizationEndpoint"], "");
+        assert_eq!(meetings["diarizationModel"], "");
+        assert_eq!(meetings["diarizationKeySaved"], false);
+        assert_eq!(meetings["diarizationConsent"], Value::Null);
+
+        cfg.switch_diarization_provider("pyannote");
+        cfg.meetings_diarization_api_key = "pk-secret-diarization".into();
+        cfg.meetings_diarization_consent = Some(voice_core::config::Consent {
+            provider: "pyannote".into(),
+            host: "api.pyannote.ai".into(),
+            mode: voice_core::config::ConsentMode::Batch,
+        });
+        let shown = view(&cfg, false, false);
+        assert!(!shown.to_string().contains("pk-secret-diarization"));
+        let meetings = &shown["meetings"];
+        assert_eq!(meetings["diarizationProvider"], "pyannote");
+        assert_eq!(
+            meetings["diarizationEndpoint"],
+            "https://api.pyannote.ai/v1"
+        );
+        assert_eq!(meetings["diarizationModel"], "precision-3");
+        assert_eq!(meetings["diarizationKeySaved"], true);
+        assert_eq!(
+            meetings["diarizationConsent"],
+            json!({"provider": "pyannote", "host": "api.pyannote.ai", "mode": "batch"})
+        );
+        // Only the form saves them, never settings_set.
+        for key in [
+            "meetings.diarizationProvider",
+            "meetings.diarizationEndpoint",
+            "meetings.diarizationModel",
+            "meetings.diarizationKeySaved",
+            "meetings.diarizationConsent",
+            "meetings.diarizationApiKey",
+        ] {
+            assert_eq!(
+                set(&mut cfg, key, json!("nemotron")).unwrap_err().code,
+                "invalid_value",
+                "{key}"
+            );
+        }
+        // The live switch and the GPU checkbox still save on their own.
+        set(&mut cfg, "meetings.speakersGpu", json!(true)).unwrap();
+        set(&mut cfg, "meetings.liveSpeakers", json!(false)).unwrap();
+        assert!(cfg.meetings_speakers_gpu && !cfg.meetings_live_speakers);
     }
 
     #[test]

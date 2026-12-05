@@ -911,6 +911,31 @@ kbd {
   min-width: 0;
   overflow-wrap: anywhere;
 }
+/* Why the box is empty again, such as an agreement that covered uploads only while live labels are on now. */
+.consent .consent-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  color: var(--text);
+}
+.consent .consent-note svg {
+  flex: none;
+  width: 14px;
+  height: 14px;
+  margin-top: 2px;
+  color: var(--warn);
+}
+
+/* ---------- speaker diarization ---------- */
+
+/* A button with its result after it, such as pyannoteAI's Test connection. */
+.form-actions.start {
+  justify-content: flex-start;
+}
+/* Built in or not: the icon beside the title, with the lines under it. */
+.row.diarization-callout {
+  align-items: flex-start;
+}
 
 /* ---------- bucket sync ---------- */
 

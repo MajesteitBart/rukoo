@@ -26,6 +26,11 @@ pub const SCENARIOS: &[&str] = &["idle", "meeting", "dictation", "cycle", "first
 const FILLER_LANGUAGES: &[&str] = &["en", "nl", "de", "fr", "es"];
 /// Mistral's realtime models stream meetings; nothing else does.
 const REALTIME_PREFIX: &str = "voxtral-mini-transcribe-realtime";
+/// pyannoteAI's API and its post-meeting models, the recommended one first.
+const PYANNOTE_ENDPOINT: &str = "https://api.pyannote.ai/v1";
+const PYANNOTE_MODELS: [&str; 3] = ["precision-3", "precision-2", "community-1"];
+/// The key the fake's Test connection accepts, as the mock page's does.
+const PYANNOTE_TEST_KEY: &str = "pk-ok";
 const TICK: Duration = Duration::from_millis(20);
 /// The fake meeting's monitors, which the pill's screen button cycles.
 const MONITORS: &[&str] = &["DELL U2720Q", "Display 2"];
@@ -528,34 +533,58 @@ impl State {
     }
 
     /// Settings > Speaker labels as the real engine reports it, for a computer that can run
-    /// Nemotron once its model is there.
+    /// Nemotron once its model is there, and pyannoteAI as its key and agreement allow.
     fn speakers(&self) -> Value {
         let meetings = &self.settings["config"]["meetings"];
         let on = meetings["liveSpeakers"].as_bool().unwrap_or(true);
-        let mistral = meetings["provider"] == "mistral"
-            && meetings["model"]
-                .as_str()
-                .is_some_and(|m| m.starts_with(REALTIME_PREFIX));
+        let mistral = realtime(meetings);
         let installed = self.settings["models"]["nemotron"]["stage"] == "installed";
+        let cloud = Cloud::of(meetings);
+        let pyannote = meetings["diarizationProvider"] == "pyannote";
         let reason = if !on {
             Some("off")
         } else if mistral {
             (meetings["consent"]["mode"] != "stream").then_some("consent")
+        } else if pyannote {
+            cloud.reason("stream")
         } else if !installed {
             Some("model")
         } else {
             None
         };
+        let post_reason = if pyannote {
+            cloud.reason("batch")
+        } else {
+            (!installed).then_some("model")
+        };
+        let consent = |mode: &str| {
+            if !pyannote || cloud.local {
+                json!({ "state": "not_needed", "mode": null, "host": null })
+            } else {
+                let state = if cloud.agreed(mode) {
+                    "granted"
+                } else {
+                    "required"
+                };
+                json!({ "state": state, "mode": mode, "host": cloud.host })
+            }
+        };
         let ready = reason.is_none();
+        let engine = if mistral {
+            "mistral"
+        } else if pyannote {
+            "pyannote"
+        } else {
+            "nemotron"
+        };
         let live: Vec<Value> = self
             .meeting
             .iter()
             .map(|m| {
-                let (mode, state) = match (mistral, ready) {
-                    (true, true) => ("mistral", "listening"),
-                    (true, false) => ("mistral", "starting"),
-                    (false, true) => ("nemotron", "listening"),
-                    (false, false) => ("off", "off"),
+                let (mode, state) = match (engine, ready) {
+                    (_, false) if mistral => ("mistral", "starting"),
+                    (_, false) => ("off", "off"),
+                    (engine, true) => (engine, "listening"),
                 };
                 json!({
                     "meeting": m.id,
@@ -568,7 +597,8 @@ impl State {
             })
             .collect();
         json!({
-            "engine": if mistral { "mistral" } else { "nemotron" },
+            "engine": engine,
+            "builtIn": mistral,
             "ready": ready,
             "localSupported": true,
             "reason": reason,
@@ -577,7 +607,74 @@ impl State {
             "cpu": { "avx2": true, "fma": true, "f16c": true, "bmi2": true },
             "runtime": installed.then(|| json!({ "location": "voice", "commit": "97a15af", "gpu": false })),
             "live": live,
+            "postMeetingEngine": if pyannote { "pyannote" } else { "nemotron" },
+            "postMeetingReady": post_reason.is_none(),
+            "postMeetingReason": post_reason,
+            "consent": consent(live_mode(meetings)),
+            "batchConsent": consent("batch"),
         })
+    }
+
+    /// The speaker diarization form, checked and saved as the real engine does (voice/ui/API.md,
+    /// `target: "diarization"`).
+    fn save_diarization(&mut self, save: &Value) -> Result<(), ApiError> {
+        let provider = save["provider"].as_str().unwrap_or_default();
+        if !matches!(provider, "nemotron" | "pyannote") {
+            return Err(invalid(format!("Unknown diarization provider {provider}")));
+        }
+        // `null` keeps the stored agreement while provider and host stay, as in the engine.
+        let consent = match &save["consent"] {
+            Value::Null => None,
+            Value::Bool(agreed) => Some(*agreed),
+            _ => return Err(invalid("consent is true, false or null")),
+        };
+        let meetings = &mut self.settings["config"]["meetings"];
+        let mode = live_mode(meetings);
+        if provider == "nemotron" {
+            for (field, value) in [
+                ("diarizationProvider", json!("nemotron")),
+                ("diarizationEndpoint", json!("")),
+                ("diarizationModel", json!("")),
+                ("diarizationKeySaved", json!(false)),
+            ] {
+                meetings[field] = value;
+            }
+            if consent != Some(true) {
+                meetings["diarizationConsent"] = Value::Null;
+            }
+            return Ok(());
+        }
+        let endpoint = pyannote_endpoint(save["endpoint"].as_str().unwrap_or_default())?;
+        let model = match save["model"].as_str().unwrap_or_default().trim() {
+            "" => PYANNOTE_MODELS[0].to_string(),
+            model if PYANNOTE_MODELS.contains(&model) => model.to_string(),
+            model => return Err(invalid(format!("pyannoteAI doesn't offer {model}"))),
+        };
+        let before = Cloud::of(meetings);
+        let same =
+            meetings["diarizationProvider"] == "pyannote" && before.host == host_of(&endpoint);
+        let key_saved = match &save["apiKey"] {
+            Value::Null => same && before.key,
+            Value::String(key) => !key.trim().is_empty(),
+            _ => return Err(invalid("apiKey is text or null")),
+        };
+        meetings["diarizationProvider"] = json!("pyannote");
+        meetings["diarizationEndpoint"] = json!(endpoint);
+        meetings["diarizationModel"] = json!(model);
+        meetings["diarizationKeySaved"] = json!(key_saved);
+        let after = Cloud::of(meetings);
+        match consent {
+            Some(false) => meetings["diarizationConsent"] = Value::Null,
+            // What the saved settings need; a stream agreement covers uploads too.
+            Some(true) if !after.local && !after.agreed(mode) => {
+                meetings["diarizationConsent"] =
+                    json!({ "provider": "pyannote", "host": after.host, "mode": mode });
+            }
+            Some(true) => {}
+            None if same => {}
+            None => meetings["diarizationConsent"] = Value::Null,
+        }
+        Ok(())
     }
 
     /// Whether the meeting that records labels its speakers with Nemotron.
@@ -730,6 +827,94 @@ pub fn host_of(endpoint: &str) -> String {
     host.to_ascii_lowercase()
 }
 
+/// Whether the meeting model in `config.meetings` is a realtime one, which labels speakers itself.
+fn realtime(meetings: &Value) -> bool {
+    meetings["provider"] == "mistral"
+        && meetings["model"]
+            .as_str()
+            .is_some_and(|m| m.starts_with(REALTIME_PREFIX))
+}
+
+/// How pyannoteAI would get meeting audio: a `stream` while live labels are on and the meeting
+/// model has none of its own, else `batch` uploads of the meetings the user diarizes.
+fn live_mode(meetings: &Value) -> &'static str {
+    if meetings["liveSpeakers"].as_bool().unwrap_or(true) && !realtime(meetings) {
+        "stream"
+    } else {
+        "batch"
+    }
+}
+
+/// pyannoteAI as `config.meetings` saves it: where its audio would go and what was agreed to.
+struct Cloud {
+    host: String,
+    /// The endpoint is on this computer, which needs no agreement.
+    local: bool,
+    key: bool,
+    /// The agreement's host and mode, when there is one.
+    agreed: Option<(String, String)>,
+}
+
+impl Cloud {
+    fn of(meetings: &Value) -> Cloud {
+        let endpoint = match meetings["diarizationEndpoint"].as_str().unwrap_or_default() {
+            "" => PYANNOTE_ENDPOINT,
+            endpoint => endpoint,
+        };
+        let host = host_of(endpoint);
+        let consent = &meetings["diarizationConsent"];
+        Cloud {
+            local: matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1"),
+            host,
+            key: meetings["diarizationKeySaved"] == true,
+            agreed: consent["host"].as_str().map(|host| {
+                let mode = consent["mode"].as_str().unwrap_or("batch");
+                (host.to_string(), mode.to_string())
+            }),
+        }
+    }
+
+    /// Whether the agreement covers `mode` at this host: a stream agreement covers uploads too.
+    fn agreed(&self, mode: &str) -> bool {
+        self.local
+            || self.agreed.as_ref().is_some_and(|(host, agreed)| {
+                *host == self.host && (agreed == mode || agreed == "stream")
+            })
+    }
+
+    /// `key` or `consent` when pyannoteAI can't get audio in `mode`.
+    fn reason(&self, mode: &str) -> Option<&'static str> {
+        if !self.key {
+            Some("key")
+        } else if !self.agreed(mode) {
+            Some("consent")
+        } else {
+            None
+        }
+    }
+}
+
+/// pyannoteAI's endpoint as the real engine saves it: trimmed, without a trailing `/`, the
+/// default when empty, and `https`, or `http` on this computer.
+fn pyannote_endpoint(endpoint: &str) -> Result<String, ApiError> {
+    let endpoint = endpoint.trim().trim_end_matches('/');
+    if endpoint.is_empty() {
+        return Ok(PYANNOTE_ENDPOINT.to_string());
+    }
+    let lower = endpoint.to_ascii_lowercase();
+    let local = matches!(
+        host_of(endpoint).as_str(),
+        "localhost" | "127.0.0.1" | "::1"
+    );
+    if lower.starts_with("https://") || (lower.starts_with("http://") && local) {
+        Ok(endpoint.to_string())
+    } else {
+        Err(invalid(
+            "pyannoteAI's endpoint must be https://, or http:// on this computer.",
+        ))
+    }
+}
+
 fn set_path(root: &mut Value, dotted: &str, value: Value) {
     let mut node = root;
     let mut parts = dotted.split('.').peekable();
@@ -781,7 +966,10 @@ fn base_settings(data_dir: &Path, dev_mode: bool, version: &str) -> Value {
             "dictionary": { "vocabulary": ["Rukoo", "Orukeet"], "corrections": [{ "from": "rocco", "to": "Rukoo" }] },
             "fillers": { "enabled": true, "languages": ["en", "nl"], "custom": "" },
             "rewriting": { "provider": "mistral", "endpoint": "https://api.mistral.ai/v1/chat/completions", "model": "mistral-small-latest", "keySaved": false, "auto": false, "tone": "auto", "formatting": true, "instructions": "" },
-            "meetings": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "keySaved": false, "consent": null, "retention": "days7", "stopKey": "off", "screen": "off", "liveSpeakers": true, "speakersGpu": false },
+            "meetings": {
+                "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "keySaved": false, "consent": null, "retention": "days7", "stopKey": "off", "screen": "off", "liveSpeakers": true, "speakersGpu": false,
+                "diarizationProvider": "nemotron", "diarizationEndpoint": "", "diarizationModel": "", "diarizationKeySaved": false, "diarizationConsent": null
+            },
             "ui": { "language": "system", "theme": "system", "pillEdge": "bottom", "hidePillFromCapture": true },
             "updates": { "check": false },
             "storage": { "sync": { "enabled": false, "service": "upcloud", "endpoint": "", "region": "", "bucket": "", "prefix": "", "accessKeyId": "", "retention": "keep", "secretSaved": false, "tested": false, "secret": "" } }
@@ -802,6 +990,10 @@ fn base_settings(data_dir: &Path, dev_mode: bool, version: &str) -> Value {
                 { "id": "ollama", "endpoints": ["http://localhost:11434/api/chat", "https://ollama.com/api/chat"] },
                 { "id": "openrouter", "endpoints": ["https://openrouter.ai/api/v1/chat/completions"] },
                 { "id": "custom", "endpoints": ["http://localhost:1234/v1/chat/completions"] }
+            ],
+            "diarization": [
+                { "id": "nemotron", "local": true, "endpoint": "", "models": [], "defaultModel": "", "liveModel": null },
+                { "id": "pyannote", "local": false, "endpoint": PYANNOTE_ENDPOINT, "models": PYANNOTE_MODELS, "defaultModel": PYANNOTE_MODELS[0], "liveModel": "live-1" }
             ]
         },
         "dictation": { "status": "ready" },
@@ -1129,6 +1321,11 @@ impl EngineApi for FakeEngine {
     fn settings_save_provider(&self, save: Value) -> Result<(), ApiError> {
         self.apply(|st, out| {
             let target = save["target"].as_str().unwrap_or_default();
+            if target == "diarization" {
+                st.save_diarization(&save)?;
+                st.settings_changed(out);
+                return Ok(());
+            }
             let kind = match target {
                 "transcription" | "meetings" => "audio",
                 "rewriting" => "rewrite",
@@ -1212,6 +1409,11 @@ impl EngineApi for FakeEngine {
                 st.settings_changed(out);
                 return Ok(());
             }
+            if target == "diarization" {
+                st.settings["config"]["meetings"]["diarizationKeySaved"] = json!(false);
+                st.settings_changed(out);
+                return Ok(());
+            }
             if !matches!(target, "transcription" | "rewriting" | "meetings") {
                 return Err(invalid(format!("Unknown provider form {target}")));
             }
@@ -1219,6 +1421,34 @@ impl EngineApi for FakeEngine {
             st.settings_changed(out);
             Ok(())
         })
+    }
+
+    /// Accepts the key `pk-ok`, typed or saved, and refuses every other one with `auth`, as the
+    /// mock page does. Nothing goes to the network.
+    fn settings_test_diarization(
+        &self,
+        endpoint: &str,
+        api_key: Option<String>,
+    ) -> Result<Value, ApiError> {
+        let endpoint =
+            pyannote_endpoint(endpoint).map_err(|e| ApiError::new("config", e.message))?;
+        let st = self.lock();
+        let meetings = &st.settings["config"]["meetings"];
+        let saved = meetings["diarizationProvider"] == "pyannote"
+            && meetings["diarizationKeySaved"] == true
+            && Cloud::of(meetings).host == host_of(&endpoint);
+        let key = match api_key.map(|k| k.trim().to_string()) {
+            Some(key) if !key.is_empty() => key,
+            None if saved => PYANNOTE_TEST_KEY.to_string(),
+            _ => return Err(ApiError::new("config", "Enter the API key to test.")),
+        };
+        if key != PYANNOTE_TEST_KEY {
+            return Err(ApiError::new(
+                "auth",
+                "pyannoteAI refused the API key (fake engine).",
+            ));
+        }
+        Ok(json!({ "ok": true }))
     }
 
     fn settings_list_models(&self, request: Value) -> Result<Vec<String>, ApiError> {
@@ -1875,6 +2105,106 @@ pub mod tests {
         let state = engine.settings_state();
         assert_eq!(state["config"]["meetings"]["consent"]["mode"], "stream");
         assert_eq!(state["speakers"]["ready"], true);
+        engine.shutdown();
+    }
+
+    #[test]
+    fn speaker_diarization_follows_api_md() {
+        let (engine, _recorder) = engine("idle");
+        let state = engine.settings_state();
+        assert_eq!(
+            state["config"]["meetings"]["diarizationProvider"],
+            "nemotron"
+        );
+        assert_eq!(state["providers"]["diarization"][1]["liveModel"], "live-1");
+        assert_eq!(state["speakers"]["postMeetingEngine"], "nemotron");
+        assert_eq!(state["speakers"]["consent"]["state"], "not_needed");
+        let form = |key: Value, consent: bool| {
+            json!({
+                "target": "diarization", "provider": "pyannote", "endpoint": "",
+                "model": "precision-2", "apiKey": key, "consent": consent
+            })
+        };
+        assert_eq!(
+            engine
+                .settings_save_provider(json!({
+                    "target": "diarization", "provider": "pyannote",
+                    "endpoint": "http://api.pyannote.ai/v1", "model": "", "apiKey": "pk-ok", "consent": false
+                }))
+                .unwrap_err()
+                .code,
+            "invalid_value"
+        );
+        engine
+            .settings_save_provider(form(json!("pk-ok"), false))
+            .unwrap();
+        let state = engine.settings_state();
+        let meetings = &state["config"]["meetings"];
+        assert_eq!(
+            meetings["diarizationEndpoint"],
+            "https://api.pyannote.ai/v1"
+        );
+        assert_eq!(meetings["diarizationModel"], "precision-2");
+        assert_eq!(meetings["diarizationKeySaved"], true);
+        assert_eq!(state["speakers"]["engine"], "pyannote");
+        assert_eq!(state["speakers"]["reason"], "consent");
+        assert_eq!(state["speakers"]["postMeetingReason"], "consent");
+        // Agreeing with live labels on stores a stream agreement, which covers uploads too.
+        engine
+            .settings_save_provider(form(Value::Null, true))
+            .unwrap();
+        let state = engine.settings_state();
+        assert_eq!(
+            state["config"]["meetings"]["diarizationConsent"]["mode"],
+            "stream"
+        );
+        assert_eq!(state["speakers"]["ready"], true);
+        assert_eq!(state["speakers"]["postMeetingReady"], true);
+        assert_eq!(state["speakers"]["batchConsent"]["state"], "granted");
+        // A Save that leaves the checkbox alone sends `null` and keeps the agreement.
+        let mut untouched = form(Value::Null, false);
+        untouched["consent"] = Value::Null;
+        engine.settings_save_provider(untouched).unwrap();
+        assert_eq!(
+            engine.settings_state()["config"]["meetings"]["diarizationConsent"]["mode"],
+            "stream"
+        );
+        assert_eq!(
+            engine.settings_test_diarization("", None).unwrap(),
+            json!({"ok": true})
+        );
+        assert_eq!(
+            engine
+                .settings_test_diarization("", Some("pk-wrong".into()))
+                .unwrap_err()
+                .code,
+            "auth"
+        );
+        // The saved key goes only to its own host.
+        assert_eq!(
+            engine
+                .settings_test_diarization("https://eu.pyannote.example/v1", None)
+                .unwrap_err()
+                .code,
+            "config"
+        );
+        engine.settings_remove_key("diarization").unwrap();
+        let state = engine.settings_state();
+        assert_eq!(state["speakers"]["reason"], "key");
+        assert_eq!(state["speakers"]["postMeetingReason"], "key");
+        // Nemotron saves nothing of pyannoteAI's.
+        engine
+            .settings_save_provider(json!({
+                "target": "diarization", "provider": "nemotron", "endpoint": "", "model": "",
+                "apiKey": "", "consent": false
+            }))
+            .unwrap();
+        let state = engine.settings_state();
+        assert_eq!(
+            state["config"]["meetings"]["diarizationConsent"],
+            Value::Null
+        );
+        assert_eq!(state["speakers"]["engine"], "nemotron");
         engine.shutdown();
     }
 

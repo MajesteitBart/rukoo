@@ -18,6 +18,7 @@ pub mod events {
     pub const MEETING_STARTING: &str = "meeting.starting";
     pub const MEETING_STATE: &str = "meeting.state";
     pub const SPEAKER: &str = "speaker";
+    pub const SPEAKER_REMOVED: &str = "speaker.removed";
     pub const PASSAGE: &str = "passage";
     pub const PASSAGE_REMOVED: &str = "passage.removed";
     pub const MARK: &str = "mark";
@@ -33,6 +34,7 @@ pub mod events {
                 | MEETING_STARTING
                 | MEETING_STATE
                 | SPEAKER
+                | SPEAKER_REMOVED
                 | PASSAGE
                 | PASSAGE_REMOVED
                 | MARK
@@ -63,6 +65,7 @@ pub mod commands {
     pub const MEDIA_OPEN: &str = "media.open";
     pub const MEDIA_READ: &str = "media.read";
     pub const SPEAKERS_SPLIT: &str = "speakers.split";
+    pub const SPEAKERS_DIARIZE: &str = "speakers.diarize";
     pub const SYNC_PULL: &str = "sync.pull";
     pub const SYNC_SETTINGS_GET: &str = "sync.settings.get";
     pub const SYNC_SETTINGS_SET: &str = "sync.settings.set";
@@ -430,6 +433,25 @@ pub struct Status {
         skip_serializing_if = "Option::is_none"
     )]
     pub screen_default: Option<ScreenMode>,
+    /// The diarizer `speakers.diarize` would use now. An older Voice leaves it out, and Rukoo then
+    /// takes it that `speakers.diarize` isn't there and uses `speakers.split`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diarization: Option<StatusDiarization>,
+}
+
+/// `diarization` in a status: the diarizer that Rukoo's buttons to identify the speakers of a
+/// stopped meeting, or to identify them again, would use right now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusDiarization {
+    /// `nemotron`, on this computer, or `pyannote`, pyannoteAI's cloud: 1 to
+    /// [`MAX_ID_CHARS`](crate::MAX_ID_CHARS) characters.
+    pub provider: String,
+    /// The model the provider runs, such as `precision-3`, or `""` for Nemotron: at most
+    /// [`MAX_DIARIZATION_MODEL_CHARS`](crate::MAX_DIARIZATION_MODEL_CHARS) characters.
+    pub model: String,
+    /// It can run now: Nemotron runs on this computer, or pyannoteAI has an API key, settings
+    /// Voice can use and the user's agreement to upload a meeting's audio.
+    pub ready: bool,
 }
 
 /// The message Voice sends before it closes a connection it refuses.
@@ -472,6 +494,7 @@ pub enum EventBody {
     MeetingStarting(MeetingStarting),
     MeetingState(MeetingStateChange),
     Speaker(Speaker),
+    SpeakerRemoved(SpeakerRemoved),
     Passage(Passage),
     PassageRemoved(PassageRemoved),
     Mark(Mark),
@@ -502,6 +525,7 @@ impl EventBody {
             EventBody::MeetingStarting(_) => events::MEETING_STARTING,
             EventBody::MeetingState(_) => events::MEETING_STATE,
             EventBody::Speaker(_) => events::SPEAKER,
+            EventBody::SpeakerRemoved(_) => events::SPEAKER_REMOVED,
             EventBody::Passage(_) => events::PASSAGE,
             EventBody::PassageRemoved(_) => events::PASSAGE_REMOVED,
             EventBody::Mark(_) => events::MARK,
@@ -520,6 +544,7 @@ impl EventBody {
             EventBody::MeetingStarting(starting) => serde_json::to_value(starting),
             EventBody::MeetingState(state) => serde_json::to_value(state),
             EventBody::Speaker(speaker) => serde_json::to_value(speaker),
+            EventBody::SpeakerRemoved(removed) => serde_json::to_value(removed),
             EventBody::Passage(passage) => serde_json::to_value(passage),
             EventBody::PassageRemoved(removed) => serde_json::to_value(removed),
             EventBody::Mark(mark) => serde_json::to_value(mark),
@@ -590,6 +615,13 @@ pub struct Speaker {
     pub id: String,
     pub track: Track,
     pub label: String,
+}
+
+/// `speaker.removed`: diarizing a track again left this speaker without passages, so it is gone
+/// from the meeting. A later `speaker` may give the id to another voice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakerRemoved {
+    pub id: String,
 }
 
 /// `passage`: a stretch of transcript.
@@ -732,6 +764,14 @@ pub enum CommandBody {
         meeting: MeetingId,
         track: Track,
     },
+    /// Tells apart the voices on either track of a stopped meeting with the diarizer Settings
+    /// chose. `force` diarizes a track again that was diarized before; `args` holds it only when
+    /// it is `true`.
+    SpeakersDiarize {
+        meeting: MeetingId,
+        track: Track,
+        force: bool,
+    },
     /// What Rukoo owns of the meeting, for Voice to keep and upload to the user's bucket.
     MeetingDataSet {
         meeting: MeetingId,
@@ -780,6 +820,7 @@ impl CommandBody {
             CommandBody::MediaOpen(_) => commands::MEDIA_OPEN,
             CommandBody::MediaRead { .. } => commands::MEDIA_READ,
             CommandBody::SpeakersSplit { .. } => commands::SPEAKERS_SPLIT,
+            CommandBody::SpeakersDiarize { .. } => commands::SPEAKERS_DIARIZE,
             CommandBody::MeetingDataSet { .. } => commands::MEETING_DATA_SET,
             CommandBody::MediaPrefetch { .. } => commands::MEDIA_PREFETCH,
             CommandBody::MediaKeep { .. } => commands::MEDIA_KEEP,
@@ -872,6 +913,17 @@ impl CommandBody {
             CommandBody::SpeakersSplit { meeting, track } => {
                 args.insert("meeting".into(), meeting.as_str().into());
                 args.insert("track".into(), track.as_str().into());
+            }
+            CommandBody::SpeakersDiarize {
+                meeting,
+                track,
+                force,
+            } => {
+                args.insert("meeting".into(), meeting.as_str().into());
+                args.insert("track".into(), track.as_str().into());
+                if *force {
+                    args.insert("force".into(), true.into());
+                }
             }
             CommandBody::MeetingDataSet { meeting, data } => {
                 args.insert("meeting".into(), meeting.as_str().into());
@@ -1066,8 +1118,8 @@ pub struct ReplyError {
     /// For `busy`: the meeting that is recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting: Option<MeetingId>,
-    /// Why, for codes that say more: `speakers.split`'s `not_available` names one of
-    /// [`split_reasons`].
+    /// Why, for codes that say more: the `not_available` of `speakers.split` and
+    /// `speakers.diarize` names one of [`split_reasons`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -1083,7 +1135,7 @@ impl ReplyError {
     }
 }
 
-/// The `reason` of a `speakers.split` that answers `not_available`.
+/// The `reason` of a `speakers.split` or `speakers.diarize` that answers `not_available`.
 pub mod split_reasons {
     /// The processor, or the platform, can't run speaker labels.
     pub const CPU: &str = "cpu";
@@ -1093,22 +1145,57 @@ pub mod split_reasons {
     pub const MODEL: &str = "model";
     /// The track's audio is gone from this computer.
     pub const AUDIO: &str = "audio";
+    /// The cloud diarizer has no API key.
+    pub const KEY: &str = "key";
+    /// The user hasn't agreed to upload a meeting's audio to the cloud diarizer.
+    pub const CONSENT: &str = "consent";
+    /// Voice can't use the diarization settings, such as an endpoint or a model it refuses.
+    pub const CONFIG: &str = "config";
 }
 
-/// The result of `speakers.split`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// The result of `speakers.split` and `speakers.diarize`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SplitResult {
     /// Voice has labelled the track up to meeting time `at` of `end`, both in ms.
     Running { at: u64, end: u64 },
-    /// The split is done: `voices` voices are left on the track, 1 or more.
-    Done { voices: u64 },
+    /// Done: `voices` voices are left on the track, 1 or more. `engine` names the diarizer that
+    /// made the stored result, `nemotron` or `pyannote`, and `model` its model when it has one.
+    /// Each is written only when it is there, so `speakers.split`, which leaves both out,
+    /// answers what it always did.
+    Done {
+        voices: u64,
+        engine: Option<String>,
+        model: Option<String>,
+    },
 }
 
 impl SplitResult {
-    pub fn to_value(self) -> Value {
+    /// Done with `voices` voices, without `engine` and `model`.
+    pub fn done(voices: u64) -> SplitResult {
+        SplitResult::Done {
+            voices,
+            engine: None,
+            model: None,
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
         match self {
             SplitResult::Running { at, end } => json!({ "state": "running", "at": at, "end": end }),
-            SplitResult::Done { voices } => json!({ "state": "done", "voices": voices }),
+            SplitResult::Done {
+                voices,
+                engine,
+                model,
+            } => {
+                let mut value = json!({ "state": "done", "voices": voices });
+                if let Some(engine) = engine {
+                    value["engine"] = engine.as_str().into();
+                }
+                if let Some(model) = model {
+                    value["model"] = model.as_str().into();
+                }
+                value
+            }
         }
     }
 }
@@ -1303,6 +1390,80 @@ mod tests {
         assert_eq!(data, json!({ "id": "mic-000000000" }));
         let (name, data) = EventBody::MeetingRemoved { reason: None }.into_parts();
         assert_eq!((name.as_str(), data), ("meeting.removed", json!({})));
+        let (name, data) = EventBody::SpeakerRemoved(SpeakerRemoved {
+            id: "call-3".into(),
+        })
+        .into_parts();
+        assert_eq!(name, "speaker.removed");
+        assert_eq!(data, json!({ "id": "call-3" }));
+        assert!(events::is_meeting_event(events::SPEAKER_REMOVED));
+    }
+
+    #[test]
+    fn a_status_leaves_out_a_missing_diarization() {
+        let status = Status {
+            diarization: Some(StatusDiarization {
+                provider: "pyannote".into(),
+                model: "precision-3".into(),
+                ready: false,
+            }),
+            ..Status::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            json!({ "recording": null, "dictating": false,
+                    "diarization": { "provider": "pyannote", "model": "precision-3", "ready": false } })
+        );
+        assert!(serde_json::to_value(Status::default())
+            .unwrap()
+            .get("diarization")
+            .is_none());
+    }
+
+    #[test]
+    fn a_done_names_its_engine_and_model_only_when_it_has_them() {
+        // `speakers.split` answers exactly what it did before `speakers.diarize` existed.
+        assert_eq!(
+            SplitResult::done(2).to_value(),
+            json!({ "state": "done", "voices": 2 })
+        );
+        let pyannote = SplitResult::Done {
+            voices: 4,
+            engine: Some("pyannote".into()),
+            model: Some("precision-3".into()),
+        };
+        assert_eq!(
+            pyannote.to_value(),
+            json!({ "state": "done", "voices": 4, "engine": "pyannote", "model": "precision-3" })
+        );
+        let nemotron = SplitResult::Done {
+            voices: 1,
+            engine: Some("nemotron".into()),
+            model: None,
+        };
+        assert_eq!(
+            nemotron.to_value(),
+            json!({ "state": "done", "voices": 1, "engine": "nemotron" })
+        );
+    }
+
+    #[test]
+    fn a_diarize_writes_force_only_when_it_is_true() {
+        let meeting = MeetingId::parse("m-20261030-171203-4f2a").unwrap();
+        let body = |track, force| CommandBody::SpeakersDiarize {
+            meeting: meeting.clone(),
+            track,
+            force,
+        };
+        assert_eq!(body(Track::Call, false).name(), "speakers.diarize");
+        assert_eq!(
+            body(Track::Call, false).args(),
+            json!({ "meeting": "m-20261030-171203-4f2a", "track": "call" })
+        );
+        assert_eq!(
+            body(Track::Mic, true).args(),
+            json!({ "meeting": "m-20261030-171203-4f2a", "track": "mic", "force": true })
+        );
     }
 
     #[test]
