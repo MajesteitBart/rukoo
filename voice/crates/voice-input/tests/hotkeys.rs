@@ -215,6 +215,21 @@ fn samples_every_offered_key_on_every_tick() {
 }
 
 #[test]
+fn rebinding_keeps_a_held_key_until_its_release() {
+    let keyboard = Keyboard::new(1, &[Key::F13]);
+    let (tx, rx) = mpsc::channel();
+    let poller = HotkeyPoller::spawn_with(vec![Key::F13], tx, keyboard.state(), INTERVAL).unwrap();
+    assert_eq!(rx.recv_timeout(PATIENCE).unwrap(), Pressed(Key::F13));
+    poller.set_keys(vec![Key::F14]);
+    keyboard.set(Key::F13, false);
+    assert_eq!(rx.recv_timeout(PATIENCE).unwrap(), Released(Key::F13));
+    keyboard.set(Key::F13, true);
+    keyboard.set(Key::F14, true);
+    assert_eq!(rx.recv_timeout(PATIENCE).unwrap(), Pressed(Key::F14));
+    poller.join();
+}
+
+#[test]
 fn a_slow_channel_reader_still_gets_every_change_in_order() {
     let keyboard = Keyboard::new(2, &[]);
     let (tx, rx) = mpsc::channel();

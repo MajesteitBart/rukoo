@@ -266,9 +266,24 @@ pub fn start_with(
         &options.version,
         Arc::clone(&media),
         {
-            // Nemotron on this computer, for `speakers.split`, whoever transcribes the meeting.
-            let speech = Arc::clone(&services.speech);
-            Arc::new(move || speech.diarizer())
+            // The diarizer Settings choose when Rukoo asks, Nemotron or pyannoteAI, for
+            // `speakers.split` and `speakers.diarize`, whoever transcribed the meeting. The
+            // engine holds the Settings; nothing asks before it exists.
+            let engine = Arc::clone(&engine);
+            Arc::new(move || {
+                let core = engine.get().and_then(Weak::upgrade).ok_or_else(|| {
+                    voice_bridge::ControlError::failed("Voice is starting or quitting.")
+                })?;
+                // The upload checks the Settings saved by then once more before it starts.
+                let weak = Arc::downgrade(&core);
+                let current: meetings::diarization::CurrentConfig =
+                    Arc::new(move || weak.upgrade().map(|core| core.config()));
+                meetings::diarization::post_diarizer(
+                    &core.config(),
+                    core.svc.speech.as_ref(),
+                    current,
+                )
+            })
         },
     );
     let core = Arc::new(Core::new(
@@ -297,6 +312,7 @@ pub fn start_with(
 
     let cfg = core.config();
     sync::configure_sync(&core, &cfg);
+    core.svc.speech.set_speaker_gpu(cfg.meetings_speakers_gpu);
     core.svc
         .speech
         .local_configure(core.registry(&cfg), cfg.idle_timeout());

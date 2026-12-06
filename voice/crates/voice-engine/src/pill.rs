@@ -823,10 +823,14 @@ impl PillDriver {
     pub fn update<T>(&self, change: impl FnOnce(&mut Pill, Instant) -> T) -> T {
         let now = Instant::now();
         let mut pill = self.shared.lock();
+        let deadline = pill.next_deadline();
         let result = change(&mut pill, now);
         self.shared.flush(&mut pill, now);
+        let reschedule = pill.next_deadline() != deadline;
         drop(pill);
-        self.shared.wake();
+        if reschedule {
+            self.shared.wake();
+        }
         result
     }
 

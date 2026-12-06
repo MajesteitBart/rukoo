@@ -44,17 +44,17 @@ pub const DEFAULT_DELAY_MS: u32 = 480;
 const MAX_REFERENCES: usize = 8;
 
 /// The read timeout while collecting messages that already arrived after the first.
-const DRAIN: Duration = Duration::from_millis(1);
+pub(crate) const DRAIN: Duration = Duration::from_millis(1);
 
 /// How long a failed write looks for an `error` event that explains it.
-const WRITE_FAILURE_READ: Duration = Duration::from_millis(200);
+pub(crate) const WRITE_FAILURE_READ: Duration = Duration::from_millis(200);
 
 /// The longest single wait: a larger `poll` wait or connect timeout is cut to this, so adding it
 /// to the clock can't overflow.
-const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
+pub(crate) const MAX_WAIT: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// `wait` from now, with `wait` cut to [`MAX_WAIT`].
-fn deadline_after(wait: Duration) -> Instant {
+pub(crate) fn deadline_after(wait: Duration) -> Instant {
     Instant::now() + wait.min(MAX_WAIT)
 }
 
@@ -127,7 +127,7 @@ pub fn realtime_url(endpoint: &str, model: &str) -> Result<String, ProviderError
 }
 
 /// Hosts that never leave this computer: the only ones allowed an unencrypted socket.
-fn is_loopback(host: &str) -> bool {
+pub(crate) fn is_loopback(host: &str) -> bool {
     host == "localhost"
         || host == "::1"
         || host
@@ -262,28 +262,7 @@ impl MistralRealtime {
     }
 
     fn tcp(&self, url: &str) -> Result<TcpStream, ProviderError> {
-        let parts = split(url);
-        let host = parts.hostname();
-        let port = parts
-            .port()
-            .and_then(|port| port.parse::<u16>().ok())
-            .unwrap_or(if parts.scheme == "wss" { 443 } else { 80 });
-        let addresses: Vec<SocketAddr> = (host.as_str(), port)
-            .to_socket_addrs()
-            .map_err(|_| network_error(url))?
-            .collect();
-        let mut timed_out = false;
-        for address in &addresses {
-            match TcpStream::connect_timeout(address, self.connect_timeout) {
-                Ok(stream) => return Ok(stream),
-                Err(error) => timed_out |= is_timeout(&error),
-            }
-        }
-        Err(if timed_out {
-            timeout_error(LABEL, self.connect_timeout)
-        } else {
-            network_error(url)
-        })
+        connect_tcp(url, self.connect_timeout, LABEL)
     }
 
     fn handshake_error(&self, error: WsError, url: &str) -> ProviderError {
@@ -309,10 +288,50 @@ impl MistralRealtime {
     }
 }
 
+/// The blocking TCP connection for a `ws://` or `wss://` URL: each of the host's addresses in turn,
+/// each given `timeout`. Errors name the host only, never the path or query.
+pub(crate) fn connect_tcp(
+    url: &str,
+    timeout: Duration,
+    label: &str,
+) -> Result<TcpStream, ProviderError> {
+    let parts = split(url);
+    let host = parts.hostname();
+    let port = parts
+        .port()
+        .and_then(|port| port.parse::<u16>().ok())
+        .unwrap_or(if parts.scheme == "wss" { 443 } else { 80 });
+    let addresses: Vec<SocketAddr> = (host.as_str(), port)
+        .to_socket_addrs()
+        .map_err(|_| network_error(url))?
+        .collect();
+    let mut timed_out = false;
+    for address in &addresses {
+        match TcpStream::connect_timeout(address, timeout) {
+            Ok(stream) => return Ok(stream),
+            Err(error) => timed_out |= is_timeout(&error),
+        }
+    }
+    Err(if timed_out {
+        timeout_error(label, timeout)
+    } else {
+        network_error(url)
+    })
+}
+
+/// The TCP socket under a WebSocket and its TLS layer.
+pub(crate) fn socket_of(ws: &WebSocket<MaybeTlsStream<TcpStream>>) -> Option<&TcpStream> {
+    match ws.get_ref() {
+        MaybeTlsStream::Plain(socket) => Some(socket),
+        MaybeTlsStream::Rustls(tls) => Some(&tls.sock),
+        _ => None,
+    }
+}
+
 /// The body of a refused handshake as text. tungstenite hands over the bytes that came after the
 /// headers as they are, so a chunked body, which is how Mistral sends its 401, still holds the
 /// chunk sizes. They are taken out here.
-fn handshake_body(response: &Response<Option<Vec<u8>>>) -> String {
+pub(crate) fn handshake_body(response: &Response<Option<Vec<u8>>>) -> String {
     let raw = response.body().as_deref().unwrap_or_default();
     let chunked = response
         .headers()
@@ -362,7 +381,7 @@ fn dechunk(mut raw: &[u8]) -> Option<Vec<u8>> {
 
 /// Belt and braces: no message Voice builds holds the key, but a server could echo it in a
 /// refusal, an `error` event or a close reason.
-fn scrub(secret: &str, mut error: ProviderError) -> ProviderError {
+pub(crate) fn scrub(secret: &str, mut error: ProviderError) -> ProviderError {
     if !secret.is_empty() && error.message.contains(secret) {
         error.message = error.message.replace(secret, "<redacted>");
     }
@@ -477,11 +496,7 @@ impl MistralStream {
 
     /// The TCP socket under the WebSocket and its TLS layer.
     fn socket(&self) -> Option<&TcpStream> {
-        match self.ws.get_ref() {
-            MaybeTlsStream::Plain(socket) => Some(socket),
-            MaybeTlsStream::Rustls(tls) => Some(&tls.sock),
-            _ => None,
-        }
+        socket_of(&self.ws)
     }
 
     fn set_read_timeout(&self, timeout: Duration) -> io::Result<()> {
@@ -748,11 +763,11 @@ fn message_text(value: Option<&Value>) -> String {
 }
 
 /// At most 220 characters, as `describe_api_error` keeps.
-fn shorten(text: &str) -> String {
+pub(crate) fn shorten(text: &str) -> String {
     text.chars().take(220).collect()
 }
 
-fn is_timeout(error: &io::Error) -> bool {
+pub(crate) fn is_timeout(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock

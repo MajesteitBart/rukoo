@@ -5,7 +5,8 @@
 // close, keeps an event log with sequence numbers, plans the replay like Voice does and answers commands. Tests
 // script it: append events, remove old ones for a gap, change the instance, keep a command unanswered, cut a
 // connection halfway through a message, or leave a stale discovery file behind. media.open and media.read serve
-// synthetic media (syntheticMedia below), byte for byte what Voice's serve example serves.
+// synthetic media (syntheticMedia below), byte for byte what Voice's serve example serves. speakers.diarize follows a
+// script a test sets in `diarize`.
 
 const http = require('http');
 const crypto = require('crypto');
@@ -15,6 +16,10 @@ const { validate, replayPlan, PROTOCOL } = require('../../src/main/voice/protoco
 
 const GUID = '258EAFA5-E914-47DA-95CA-C5AB0DC85B11';
 const b64u = (bytes) => crypto.randomBytes(bytes).toString('base64url');
+// The speaker labelling a fake Voice's Settings chose (status.diarization), unless a test picks another or none.
+const DIARIZATION = { provider: 'nemotron', model: 'nemotron-3-diarization', ready: true };
+// How much meeting time a labelling's progress counts through (speakers.diarize's running answers).
+const DIARIZE_SPAN_MS = 60000;
 
 function frame(opcode, payload) {
   const len = payload.length;
@@ -117,8 +122,9 @@ class Peer {
 }
 
 class FakeVoice {
-  // file: where the discovery file goes. instance and token: fixed values, or fresh ones.
-  constructor({ file, instance = b64u(16), token = b64u(32), protocol = PROTOCOL, minProtocol = 1, helloTimeoutMs = 5000 } = {}) {
+  // file: where the discovery file goes. instance and token: fixed values, or fresh ones. diarization: the speaker
+  // labelling the status names, or null for an older Voice's status without it.
+  constructor({ file, instance = b64u(16), token = b64u(32), protocol = PROTOCOL, minProtocol = 1, helloTimeoutMs = 5000, diarization = DIARIZATION } = {}) {
     this.file = file;
     this.instance = instance;
     this.token = token;
@@ -127,7 +133,7 @@ class FakeVoice {
     this.helloTimeoutMs = helloTimeoutMs;
     this.events = [];
     this.head = 0;
-    this.status = { recording: null, dictating: false };
+    this.status = { recording: null, dictating: false, ...(diarization ? { diarization: { ...diarization } } : {}) };
     this.peers = new Set();
     this.hellos = [];
     this.commands = [];
@@ -154,6 +160,33 @@ class FakeVoice {
     // Where the recorded audio ends, in meeting ms: media.open cuts an audio range to it, as Voice does, and answers
     // not_found from there on. null: the audio runs on past every range.
     this.audioEndMs = null;
+    // speakers.diarize's script: {steps, voices, engine, model, events, error, stages}. steps: how many answers say
+    // running before done (a test can lower it while one runs). events(meeting, track): what Voice sends before it
+    // answers done, such as speaker, passage and speaker.removed events, called once per run with the fake as this.
+    // error: the error every answer gives, {code, reason?, message?}. stages: a cloud service's stages, such as
+    // ['uploading', 'queued', 'running']: each running answer says the next one (the last one repeats) with at and end
+    // 0, as Voice's pyannoteAI adapter does, and steps defaults to their number. Left out: done with one voice after
+    // one running answer that measures its progress, as Nemotron does.
+    this.diarize = null;
+    // speakers.split's script, the same shape, for a Voice that splits the microphone; null: an older Voice that
+    // doesn't know speakers.split, unless a test sets a handler.
+    this.split = null;
+    // The runs by command, meeting and track: {polls, done, answer}. Voice keeps them in memory: restart() drops them.
+    this.diarizeJobs = new Map();
+    // The stored result of each command's track, by the same key, as Voice keeps it on disk across a restart:
+    // {voices, engine, model, generation}.
+    this.labels = new Map();
+    // Each track's completed labellings so far, by `${meeting}:${track}`: a done answer names the count as its
+    // generation, unless namesGeneration is false for an older Voice that names none.
+    this.generations = new Map();
+    this.namesGeneration = true;
+  }
+
+  // Voice quits and starts again: the runs it held in memory are gone, the stored results stay, and the connections
+  // drop. The discovery file stays, so Rukoo connects again at once unless the test removes it first.
+  restart() {
+    this.diarizeJobs.clear();
+    this.drop();
   }
 
   async listen(port = 0) {
@@ -467,7 +500,84 @@ const DEFAULTS = {
     if (!prepared) return { error: { code: 'not_found', message: 'There is no media with that id.' } };
     if (!prepared.ready) return { error: { code: 'bad_request', message: "The media isn't ready yet." } };
     return { offset: args.offset, data: prepared.file.bytes(args.offset, args.length).toString('base64') };
+  },
+  // Labels a finished meeting's track as the script in this.diarize says: running answers while it works, then the
+  // script's events, then done. Asked again after done it answers done at once, as Voice does; force starts a new run.
+  'speakers.diarize'(args) {
+    return scripted.call(this, 'diarize', this.diarize, args);
+  },
+  // How the track's labelling stands, read only: the run Voice holds goes on (each answer counts as a poll, as time
+  // would move it), and without one the stored result, or none. Never starts a run.
+  'speakers.status'(args) {
+    return scripted.call(this, 'diarize', this.diarize, args, { status: true });
+  },
+  // Splits the microphone as the script in this.split says, the same way, without force. Without a script, an older
+  // Voice that doesn't know the command.
+  'speakers.split'(args) {
+    if (!this.split) return { error: { code: 'unknown_command', message: 'speakers.split' } };
+    return scripted.call(this, 'split', this.split, args);
   }
+};
+
+// The plan a script (this.diarize, this.split) gives, with its defaults.
+function planOf(script) {
+  const plan = { steps: 1, voices: 1, engine: null, model: null, events: null, error: null, stages: null, ...(script || {}) };
+  if (plan.stages && !(script && 'steps' in script)) plan.steps = plan.stages.length;
+  return plan;
+}
+
+// One answer of a speakers.diarize or speakers.split run, with the fake as this. command: which of the two, whose
+// done leaves out engine and model for speakers.split. status: speakers.status, which follows a run but never starts
+// one. Without a run in memory, as after restart(), a command without force answers with the stored result.
+function scripted(command, script, args, { status = false } = {}) {
+  const plan = planOf(script);
+  if (plan.error && !status) return { error: { message: "Voice can't label the voices.", ...plan.error } };
+  const snap = this.snapshot(args.meeting);
+  if (!snap) return { error: { code: 'not_found', message: 'No such meeting.' } };
+  if (!['done', 'failed'].includes(snap.meeting.state)) return { error: { code: 'busy', message: 'The meeting is still recording or processing.', meeting: args.meeting } };
+  const key = `${command}:${args.meeting}:${args.track}`;
+  let job = this.diarizeJobs.get(key);
+  const stored = this.labels.get(key);
+  if (status && !job) return stored ? doneAnswer.call(this, command, stored) : { state: 'none' };
+  if (status && plan.error) return { error: { message: "Voice can't label the voices.", ...plan.error } };
+  if (!job && stored && args.force !== true) return doneAnswer.call(this, command, stored);
+  if (!job || (args.force === true && job.done)) {
+    job = { polls: 0, done: false };
+    this.diarizeJobs.set(key, job);
+  }
+  if (!job.done && job.polls < plan.steps) {
+    job.polls += 1;
+    if (plan.stages) return { state: 'running', at: 0, end: 0, stage: plan.stages[Math.min(job.polls - 1, plan.stages.length - 1)] };
+    return { state: 'running', at: Math.floor(((job.polls - 1) / plan.steps) * DIARIZE_SPAN_MS), end: DIARIZE_SPAN_MS };
+  }
+  if (!job.done) finishRun.call(this, job, plan, args.meeting, args.track, key);
+  // The stored result: what the run found, also when a test changed the script since.
+  return doneAnswer.call(this, command, job.answer);
+}
+
+// A done answer with a stored result; the generation unless this fake plays an older Voice.
+function doneAnswer(command, { voices, engine, model, generation }) {
+  const gen = this.namesGeneration ? { generation } : {};
+  if (command === 'split') return { state: 'done', voices, ...gen };
+  return { state: 'done', voices, ...(engine ? { engine } : {}), ...(model ? { model } : {}), ...gen };
+}
+
+function finishRun(job, plan, meeting, track, key) {
+  const counted = `${meeting}:${track}`;
+  const generation = (this.generations.get(counted) || 0) + 1;
+  this.generations.set(counted, generation);
+  job.done = true;
+  job.answer = { voices: plan.voices, engine: plan.engine, model: plan.model, generation };
+  this.labels.set(key, job.answer);
+  if (plan.events) plan.events.call(this, meeting, track);
+}
+
+// Voice finishes the speakers.diarize run of a meeting's track on its own, as it does while no Rukoo is connected:
+// the run's events go into the log, and the next command without force answers done with its result.
+FakeVoice.prototype.finishDiarize = function (meeting, track) {
+  const job = this.diarizeJobs.get(`diarize:${meeting}:${track}`);
+  if (!job || job.done) throw new Error('no speakers.diarize run to finish');
+  finishRun.call(this, job, planOf(this.diarize), meeting, track, `diarize:${meeting}:${track}`);
 };
 
 // ---------- synthetic media ----------
@@ -537,4 +647,4 @@ async function startVoiceServer(options) {
 }
 
 // DEFAULTS: what each command does unless a test sets its own handler, for a handler that changes some answers only.
-module.exports = { FakeVoice, startVoiceServer, syntheticMedia, DEFAULTS };
+module.exports = { FakeVoice, startVoiceServer, syntheticMedia, DEFAULTS, DIARIZATION };

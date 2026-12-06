@@ -867,6 +867,17 @@ class Calendars extends EventEmitter {
     });
   }
 
+  // The overlap of a successful sync and the requested window, including an empty stretch after deletions.
+  syncedEvents(accountId, window) {
+    const acc = this.engine.accounts.find((a) => a.id === accountId);
+    const cache = this.caches.get(accountId);
+    if (!acc || !cache?.range || cache.error) return null;
+    const start = Math.max(window.start, cache.range.start);
+    const end = Math.min(window.end, cache.range.end);
+    if (start >= end) return null;
+    return { start, end, events: cache.events.filter((e) => overlaps(e, start, end)).map((e) => this.publicEvent(acc, e)) };
+  }
+
   async syncAll() {
     const errors = [];
     await Promise.all(this.accounts().map((a) => this.syncAccount(a.id).catch((err) => errors.push(`${a.email}: ${err.message}`))));

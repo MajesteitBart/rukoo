@@ -45,7 +45,7 @@ pub(crate) const POLL: Duration = Duration::from_millis(100);
 /// Zeros pushed once at a settled gap, so the stream commits and settles the audio before it
 /// wherever that audio ends in a chunk: a whole chunk, the frame of right context the runtime
 /// waits for, and the 0.525 s the binarizer settles behind the committed frames, in whole frames
-/// of 80 ms. 46 frames, 3.68 s.
+/// of 80 ms. At 124 frames per chunk this takes 10.56 s, within the 20 s stall guard.
 pub(crate) const PAD: u64 =
     (CHUNK_FRAMES as u64 + RIGHT_CONTEXT_FRAMES as u64 + SETTLE_FRAMES) * MODEL_FRAME_SAMPLES;
 /// The binarizer's settle lag, `max(min_on, pad_onset + min_off)` = 0.525 s, in 80 ms frames.
@@ -71,6 +71,14 @@ pub(crate) const STREAM_SPEED: f64 = 2.0;
 pub(crate) const STREAM_DRAIN: Duration = Duration::from_secs(30);
 pub(crate) const STREAM_RETRY_FIRST: Duration = Duration::from_secs(2);
 pub(crate) const STREAM_RETRY_MAX: Duration = Duration::from_secs(60);
+/// pyannoteAI's live stream: real time, at most 2 s ahead of it, so the 5 s of audio pyannoteAI
+/// buffers is never full, also while a new session catches up. A session that got no audio for
+/// 1 s ends, so a pause neither runs into pyannoteAI's 5 s idle limit nor is paid for, and it gets
+/// 10 s for its last events.
+pub(crate) const CLOUD_SPEED: f64 = 1.0;
+pub(crate) const CLOUD_HEADROOM: Duration = Duration::from_secs(2);
+pub(crate) const CLOUD_IDLE: Duration = Duration::from_secs(1);
+pub(crate) const CLOUD_DRAIN: Duration = Duration::from_secs(10);
 /// In a development copy's log: worker calls slower than this get a line of their own, a
 /// failed one comes with how long the calls before it took, and a summary comes once a minute.
 const SLOW_CALL: Duration = Duration::from_secs(1);
@@ -94,6 +102,13 @@ pub struct FollowerTiming {
     pub stream_drain: Duration,
     pub stream_retry_first: Duration,
     pub stream_retry_max: Duration,
+    /// pyannoteAI's live stream: how much faster than real time it may send, how far ahead of
+    /// real time it may get, how long a session without audio stays open and how long an ending
+    /// one gets for its last events.
+    pub cloud_speed: f64,
+    pub cloud_headroom: Duration,
+    pub cloud_idle: Duration,
+    pub cloud_drain: Duration,
     /// Logs how long the worker's calls take, in a development copy: a worker that slows down
     /// under load looks different from one that hangs.
     pub log_calls: bool,
@@ -116,6 +131,10 @@ impl Default for FollowerTiming {
             stream_drain: STREAM_DRAIN,
             stream_retry_first: STREAM_RETRY_FIRST,
             stream_retry_max: STREAM_RETRY_MAX,
+            cloud_speed: CLOUD_SPEED,
+            cloud_headroom: CLOUD_HEADROOM,
+            cloud_idle: CLOUD_IDLE,
+            cloud_drain: CLOUD_DRAIN,
             log_calls: false,
         }
     }
@@ -633,11 +652,24 @@ impl Ctx {
     }
 
     /// Pushes the padding at a gap: zeros that belong to no meeting time.
-    fn pad(&mut self, stream: &mut dyn DiarStream, labeller: &mut Labeller) -> Result<(), Fail> {
-        let (pad, push_max) = (self.timing.pad, self.timing.push_max);
-        pad_with(labeller, pad, push_max, |labeller, zeros| {
-            self.push(stream, labeller, zeros)
-        })
+    fn flush_gap(
+        &mut self,
+        stream: &mut dyn DiarStream,
+        labeller: &mut Labeller,
+        quiet: &mut SilenceGate,
+        fed: u64,
+    ) -> Result<(), Fail> {
+        pad_with(
+            labeller,
+            quiet.padding as u64,
+            self.timing.push_max,
+            |labeller, zeros| self.push(stream, labeller, zeros),
+        )?;
+        let mut batch = LabelBatch::default();
+        labeller.settle_through(fed / PER_MS, &mut batch);
+        self.record(batch, labeller)?;
+        *quiet = SilenceGate::default();
+        Ok(())
     }
 
     /// One stream, from opening it to the end of the recording or a failure.
@@ -714,6 +746,10 @@ impl Ctx {
         }
 
         let mut fed = settled_ms * PER_MS;
+        let mut quiet = SilenceGate::default();
+        if labeller.clock.last_is_real() {
+            quiet.heard(self.timing.pad); // The matching reel must also settle.
+        }
         loop {
             if self.shared.stopping() || !self.poll()? {
                 return Ok(End::Stopped);
@@ -739,16 +775,28 @@ impl Ctx {
                     continue;
                 }
                 let pcm = reader.read(fed, fed + len)?;
-                labeller.clock.append(fed, len);
-                self.push(stream.as_mut(), &mut labeller, &pcm)?;
+                let (real, padding) = quiet.parts(&pcm, self.timing.pad);
+                if real > 0 {
+                    labeller.clock.append(fed, real as u64);
+                    self.push(stream.as_mut(), &mut labeller, &pcm[..real])?;
+                }
+                if padding > 0 {
+                    labeller.clock.pad(padding as u64);
+                    self.push(stream.as_mut(), &mut labeller, &vec![0; padding])?;
+                }
                 fed += len;
+                if quiet.settled() {
+                    let mut batch = LabelBatch::default();
+                    labeller.settle_through(fed / PER_MS, &mut batch);
+                    self.record(batch, &labeller)?;
+                }
                 continue;
             }
             // `fed` is at a gap or at the end of what was recorded so far.
             match reader.next_audio(fed) {
                 Some(next) => {
-                    if next - fed >= DRIFT_GAP && labeller.clock.last_is_real() {
-                        self.pad(stream.as_mut(), &mut labeller)?;
+                    if next - fed >= DRIFT_GAP && !quiet.settled() {
+                        self.flush_gap(stream.as_mut(), &mut labeller, &mut quiet, fed)?;
                     }
                     fed = next;
                 }
@@ -757,6 +805,7 @@ impl Ctx {
                     let probs = self.timed("finish", 0, || stream.finish())?;
                     let mut batch = labeller.take(probs)?;
                     labeller.close(&mut batch);
+                    labeller.settle_through(fed / PER_MS, &mut batch);
                     // With the last turns, so a pipeline after this one knows the labels are
                     // done and opens no worker for them.
                     batch.finished = true;
@@ -765,8 +814,8 @@ impl Ctx {
                 }
                 None => {
                     let settled_gap = (paused && !open) || fed + DRIFT_GAP <= horizon;
-                    if settled_gap && labeller.clock.last_is_real() {
-                        self.pad(stream.as_mut(), &mut labeller)?;
+                    if settled_gap && !quiet.settled() {
+                        self.flush_gap(stream.as_mut(), &mut labeller, &mut quiet, fed)?;
                     } else {
                         // Everything recorded was pushed and padded: the labels wait for audio,
                         // not for the worker, however long a pause, a lost device or a break
@@ -780,6 +829,42 @@ impl Ctx {
                 }
             }
         }
+    }
+}
+
+/// Feed a second of real trailing audio, then let natural silence supply the runtime's
+/// flush padding. Short pauses therefore never add an extra chunk of inference. Padding
+/// has no meeting time; resumed audio starts a new clock piece at its recorded position.
+#[derive(Default)]
+struct SilenceGate {
+    hangover: usize,
+    padding: usize,
+}
+
+impl SilenceGate {
+    fn heard(&mut self, pad: u64) {
+        self.hangover = 16_000;
+        self.padding = pad as usize;
+    }
+
+    fn settled(&self) -> bool {
+        self.hangover == 0 && self.padding == 0
+    }
+
+    fn parts(&mut self, pcm: &[i16], pad: u64) -> (usize, usize) {
+        // Check 10 ms at a time so a brief onset isn't averaged over a whole push.
+        if pcm
+            .chunks(160)
+            .any(|frame| crate::segmentation::rms_db(frame) > crate::segmentation::SILENT_DB)
+        {
+            self.heard(pad);
+            return (pcm.len(), 0);
+        }
+        let real = pcm.len().min(self.hangover);
+        self.hangover -= real;
+        let padding = (pcm.len() - real).min(self.padding);
+        self.padding -= padding;
+        (real, padding)
     }
 }
 
@@ -924,6 +1009,13 @@ impl Labeller {
         }
         self.settle(&mut batch);
         Ok(batch)
+    }
+
+    fn settle_through(&mut self, ms: u64, batch: &mut LabelBatch) {
+        if ms > self.settled_ms {
+            self.settled_ms = ms;
+            batch.settled = Some(ms);
+        }
     }
 
     /// The stream finished: closes every turn, matches if the reel never settled, and settles

@@ -3,6 +3,7 @@
 
 pub mod bridge;
 pub mod controller;
+pub mod diarization;
 pub mod screen;
 pub mod split;
 pub mod tap;
@@ -17,7 +18,7 @@ use voice_bridge::EventLog;
 use voice_core::config::{Config, ConsentMode, Retention};
 use voice_core::consent::ConsentState;
 use voice_meetings::{LabelStatus, Pipeline, PipelineHandle};
-use voice_protocol::{MeetingState, ScreenMode, Track};
+use voice_protocol::{MeetingState, ScreenMode, Speaker, StatusDiarization, Track};
 
 pub use voice_meetings::{Library, PipelineOptions, PipelineState, Swept};
 
@@ -34,6 +35,40 @@ use self::screen::ScreenSupervisor;
 use self::split::{Diarizers, SplitService};
 use crate::media::MediaService;
 use crate::services::{AudioSink, MicStream};
+
+/// The watchdog can sleep here without keeping its owning service alive.
+struct WatchSlot<T> {
+    live: Mutex<Option<T>>,
+    changed: std::sync::Condvar,
+    stopped: AtomicBool,
+}
+
+impl<T> WatchSlot<T> {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            live: Mutex::new(None),
+            changed: Default::default(),
+            stopped: AtomicBool::new(false),
+        })
+    }
+
+    fn wait_for_live(&self) -> bool {
+        let slot = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        let _slot = self
+            .changed
+            .wait_while(slot, |slot| {
+                slot.is_none() && !self.stopped.load(Ordering::SeqCst)
+            })
+            .unwrap_or_else(PoisonError::into_inner);
+        !self.stopped.load(Ordering::SeqCst)
+    }
+
+    fn stop(&self) {
+        let _slot = self.live.lock().unwrap_or_else(PoisonError::into_inner);
+        self.stopped.store(true, Ordering::SeqCst);
+        self.changed.notify_all();
+    }
+}
 
 pub struct Meetings {
     pub controller: Arc<Controller>,
@@ -52,8 +87,9 @@ pub struct Meetings {
     replacing: Mutex<std::collections::HashSet<String>>,
 }
 
-/// What the last `status` event said: recording, dictating, the screen default.
-type Published = (Option<String>, bool, ScreenMode);
+/// What the last `status` event said: recording, dictating, the screen default, and the
+/// post-meeting diarizer.
+type Published = (Option<String>, bool, ScreenMode, Option<StatusDiarization>);
 
 impl Meetings {
     pub fn new(
@@ -297,6 +333,12 @@ impl Meetings {
     /// too, would be ignored: it gets the next revision here first, in the transcript too, so its
     /// words win everywhere and the user's correction of it stays. A passage the transcript lacks is
     /// removed. Nothing may write the transcript meanwhile. True when the log holds all of it.
+    ///
+    /// Speakers follow the same way, as a `speaker` the log didn't take back with a
+    /// `speaker.removed` counts: each speaker the transcript keeps or its passages name that
+    /// Rukoo lacks goes out before the passages, and each one Rukoo has that the transcript no
+    /// longer knows, as after the other computer diarized a track again, is removed after them.
+    /// The microphone's user, `mic`, always stays.
     pub fn reconcile_replaced(&self, id: &str) -> bool {
         let (Some(log), Some(dir)) = (&self.log, self.library().dir(id)) else {
             return false;
@@ -307,6 +349,7 @@ impl Meetings {
         let revision = |v: &serde_json::Value| v["revision"].as_u64().unwrap_or(0);
         let mut sent: std::collections::BTreeMap<String, serde_json::Value> =
             std::collections::BTreeMap::new();
+        let mut speakers_sent = std::collections::BTreeSet::new();
         for event in stored {
             let Some(passage) = event.data["id"].as_str().map(str::to_owned) else {
                 continue;
@@ -323,6 +366,12 @@ impl Meetings {
                 voice_protocol::events::PASSAGE_REMOVED => {
                     sent.remove(&passage);
                 }
+                voice_protocol::events::SPEAKER => {
+                    speakers_sent.insert(passage);
+                }
+                voice_protocol::events::SPEAKER_REMOVED => {
+                    speakers_sent.remove(&passage);
+                }
                 _ => {}
             }
         }
@@ -333,14 +382,25 @@ impl Meetings {
                 return false;
             }
         };
-        let passages = match transcript.passages() {
-            Ok(passages) => passages,
+        let (passages, kept) = match transcript
+            .passages()
+            .and_then(|p| Ok((p, transcript.speakers()?)))
+        {
+            Ok(read) => read,
             Err(e) => {
                 log::warn!("meeting: {id}: can't read the newer transcript: {e}");
                 return false;
             }
         };
         let mut ok = true;
+        let (new_speakers, gone_speakers) =
+            speaker_changes(&speakers_sent, &transcript_speakers(kept, &passages));
+        for speaker in &new_speakers {
+            if let Err(e) = log.append(voice_protocol::events::SPEAKER, Some(id), json!(speaker)) {
+                log::warn!("meeting: {id}: can't send a speaker of the newer text: {e}");
+                ok = false;
+            }
+        }
         let mut present = std::collections::HashSet::new();
         for stored in passages {
             let mut passage = stored.passage;
@@ -378,6 +438,16 @@ impl Meetings {
                 ok = false;
             }
         }
+        for speaker in &gone_speakers {
+            if let Err(e) = log.append(
+                voice_protocol::events::SPEAKER_REMOVED,
+                Some(id),
+                json!({ "id": speaker }),
+            ) {
+                log::warn!("meeting: {id}: can't send a removed speaker: {e}");
+                ok = false;
+            }
+        }
         ok
     }
 
@@ -390,6 +460,10 @@ impl Meetings {
             .filter(|m| matches!(m.state, MeetingState::Processing | MeetingState::Failed))
             .map(|m| m.id.into_string())
             .collect()
+    }
+
+    pub(crate) fn following(&self) -> bool {
+        self.lock().iter().any(|p| !p.state().is_final())
     }
 
     /// The meetings a pipeline follows now, with what each is doing.
@@ -455,7 +529,8 @@ impl Meetings {
         self.dictating.load(Ordering::SeqCst)
     }
 
-    /// A `status` event when what Voice is doing changed. The log keeps only the newest one.
+    /// A `status` event when what Voice is doing changed, or the diarizer Rukoo's post-meeting
+    /// buttons would use, or whether it can run. The log keeps only the newest one.
     pub fn publish_status(&self) {
         let Some(log) = &self.log else {
             return;
@@ -463,20 +538,21 @@ impl Meetings {
         let recording = self.controller.current().map(|r| r.id);
         let dictating = self.dictating();
         let screen = self.controller.screen_default();
+        let diarization = self.control.as_ref().and_then(|c| c.diarization());
         let mut published = self
             .published
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let now = (recording, dictating, screen);
+        let now = (recording, dictating, screen, diarization);
         if published.as_ref() == Some(&now) {
             return;
         }
+        let mut data = json!({"recording": now.0, "dictating": dictating, "screenDefault": screen});
+        if let Some(diarization) = &now.3 {
+            data["diarization"] = json!(diarization);
+        }
         if log
-            .append(
-                voice_protocol::events::STATUS,
-                None,
-                json!({"recording": now.0, "dictating": dictating, "screenDefault": screen}),
-            )
+            .append(voice_protocol::events::STATUS, None, data)
             .is_ok()
         {
             *published = Some(now);
@@ -527,6 +603,63 @@ impl Meetings {
     }
 }
 
+/// The speakers a transcript knows, by id: those it keeps, and those its passages name, with the
+/// label Voice gives each id (`mic` "You", `mic-N` "Microphone N", `call-N` "Speaker N").
+fn transcript_speakers(
+    kept: Vec<Speaker>,
+    passages: &[voice_meetings::transcript::StoredPassage],
+) -> std::collections::BTreeMap<String, Speaker> {
+    let mut speakers: std::collections::BTreeMap<String, Speaker> = kept
+        .into_iter()
+        .map(|speaker| (speaker.id.clone(), speaker))
+        .collect();
+    for id in passages.iter().filter_map(|p| p.passage.speaker.as_deref()) {
+        if !speakers.contains_key(id) {
+            if let Some(speaker) = speaker_named(id) {
+                speakers.insert(id.to_owned(), speaker);
+            }
+        }
+    }
+    speakers
+}
+
+/// What Rukoo's speakers need once newer text replaced a transcript: a `speaker` for each one the
+/// transcript knows that the log doesn't have (`logged`), and a `speaker.removed` for each logged
+/// one the transcript no longer knows. The microphone's user, `mic`, always stays.
+fn speaker_changes(
+    logged: &std::collections::BTreeSet<String>,
+    known: &std::collections::BTreeMap<String, Speaker>,
+) -> (Vec<Speaker>, Vec<String>) {
+    let new = known
+        .values()
+        .filter(|speaker| !logged.contains(&speaker.id))
+        .cloned()
+        .collect();
+    let gone = logged
+        .iter()
+        .filter(|id| *id != "mic" && !known.contains_key(*id))
+        .cloned()
+        .collect();
+    (new, gone)
+}
+
+/// The speaker event Voice sends for a speaker id it gave, or `None` for an id it never gives.
+fn speaker_named(id: &str) -> Option<Speaker> {
+    use voice_meetings::transcript::{call_number, mic_number};
+    let (track, label) = if id == "mic" {
+        (Track::Mic, "You".to_owned())
+    } else if let Some(n) = mic_number(id) {
+        (Track::Mic, format!("Microphone {n}"))
+    } else {
+        (Track::Call, format!("Speaker {}", call_number(id)?))
+    };
+    Some(Speaker {
+        id: id.to_owned(),
+        track,
+        label,
+    })
+}
+
 /// Shuts pipelines down side by side: each may wait up to 5 s for a recognition call.
 fn shutdown_all(pipelines: Vec<PipelineHandle>) {
     let waits: Vec<_> = pipelines
@@ -546,8 +679,9 @@ pub fn transcription_allowed(cfg: &Config) -> Result<(), String> {
         ConsentState::Required {
             label, host, mode, ..
         } => {
+            // Transcription never asks for `batch`, which is diarization's; it reads as sending.
             let what = match mode {
-                ConsentMode::Windows => "sending",
+                ConsentMode::Windows | ConsentMode::Batch => "sending",
                 ConsentMode::Stream => "streaming",
             };
             Err(format!(
@@ -561,6 +695,78 @@ pub fn transcription_allowed(cfg: &Config) -> Result<(), String> {
 mod tests {
     use super::*;
     use voice_core::config::{Consent, ConsentMode};
+
+    fn passage(
+        id: &str,
+        track: Track,
+        speaker: Option<&str>,
+    ) -> voice_meetings::transcript::StoredPassage {
+        voice_meetings::transcript::StoredPassage {
+            passage: voice_protocol::Passage {
+                id: id.into(),
+                track,
+                speaker: speaker.map(str::to_owned),
+                start: 0,
+                end: 1000,
+                text: "Words.".into(),
+                revision: 1,
+                dictation: false,
+                language: None,
+            },
+            tokens: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn newer_text_from_another_computer_brings_its_speakers_along() {
+        // The other computer diarized the call again: `call-1` lost its passages there, `call-3`
+        // is new, and its transcript still keeps `mic` and `call-2`.
+        let kept = vec![
+            speaker_named("mic").unwrap(),
+            speaker_named("call-2").unwrap(),
+        ];
+        let passages = [
+            passage("mic-000000000", Track::Mic, Some("mic")),
+            passage("call-000001000", Track::Call, Some("call-2")),
+            passage("call-000002000", Track::Call, Some("call-3")),
+            passage("call-000003000", Track::Call, None),
+        ];
+        let known = transcript_speakers(kept, &passages);
+        assert_eq!(
+            known.keys().map(String::as_str).collect::<Vec<_>>(),
+            ["call-2", "call-3", "mic"]
+        );
+        // Rukoo has `mic`, `call-1` and `call-2`.
+        let logged: std::collections::BTreeSet<String> = ["mic", "call-1", "call-2"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let (new, gone) = speaker_changes(&logged, &known);
+        assert_eq!(
+            new,
+            [Speaker {
+                id: "call-3".into(),
+                track: Track::Call,
+                label: "Speaker 3".into(),
+            }]
+        );
+        assert_eq!(gone, ["call-1"]);
+        // `mic` stays, also when the transcript doesn't name it.
+        let (_, gone) = speaker_changes(&logged, &Default::default());
+        assert_eq!(gone, ["call-1", "call-2"]);
+    }
+
+    #[test]
+    fn a_speaker_the_newer_text_names_gets_voice_s_label() {
+        let named = |id: &str| speaker_named(id).map(|s| (s.track, s.label));
+        assert_eq!(named("mic"), Some((Track::Mic, "You".into())));
+        assert_eq!(named("mic-3"), Some((Track::Mic, "Microphone 3".into())));
+        assert_eq!(named("call-1"), Some((Track::Call, "Speaker 1".into())));
+        assert_eq!(named("call-12"), Some((Track::Call, "Speaker 12".into())));
+        for unknown in ["mic-1", "call-0", "guest", ""] {
+            assert_eq!(named(unknown), None, "{unknown}");
+        }
+    }
 
     #[test]
     fn transcription_waits_for_consent_but_never_for_orukeet() {

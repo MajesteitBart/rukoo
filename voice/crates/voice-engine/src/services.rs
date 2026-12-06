@@ -14,6 +14,9 @@ use voice_core::local::{
 };
 use voice_core::providers::stream::{self, StreamingSpeech};
 use voice_core::providers::{Activity, ProviderConfig};
+use voice_core::speakers::pyannote::{
+    BatchDiarizer, BeforeUpload, LiveCloudDiarizer, PyannoteBatch, PyannoteConfig, PyannoteLive,
+};
 use voice_core::speakers::{Diarizer, RuntimeInfo, SpeakerLabels, SpeakerOptions, Unavailable};
 use voice_core::{ProviderError, Rewriter, SpeechToText};
 use voice_input::{BeforeKeys, InputError, InsertMode, Key, TextTarget};
@@ -153,6 +156,7 @@ pub trait Speech: Send + Sync {
         cancel: &AtomicBool,
     ) -> Result<Located, ModelError>;
     fn shutdown(&self);
+    fn set_speaker_gpu(&self, _enabled: bool) {}
     /// Nemotron on this computer, for one meeting. Never a cloud provider.
     fn diarizer(&self) -> Result<Arc<dyn Diarizer>, Unavailable> {
         Err(Unavailable::Platform)
@@ -160,6 +164,22 @@ pub trait Speech: Send + Sync {
     /// Whether Nemotron can run now, for Settings. Starts no process.
     fn speaker_availability(&self) -> Result<RuntimeInfo, Unavailable> {
         Err(Unavailable::Platform)
+    }
+    /// pyannoteAI's post-meeting jobs for a checked setup. Nothing goes out until a finished
+    /// track is diarized; the caller checked the user's agreement first, and each job asks
+    /// `before_upload` again before it asks for an upload address and right before the audio
+    /// goes out, so Settings changed meanwhile keep the audio here.
+    fn cloud_batch(
+        &self,
+        cfg: PyannoteConfig,
+        before_upload: BeforeUpload,
+    ) -> Arc<dyn BatchDiarizer> {
+        Arc::new(PyannoteBatch::new(cfg).with_before_upload(before_upload))
+    }
+    /// pyannoteAI's live stream for a checked setup, for one meeting's call. Nothing goes out
+    /// until the meeting's follower connects, which it does only while its agreement holds.
+    fn cloud_live(&self, cfg: PyannoteConfig) -> Arc<dyn LiveCloudDiarizer> {
+        Arc::new(PyannoteLive::new(cfg))
     }
     /// The realtime stream for a provider that streams.
     fn streaming(&self, _cfg: &ProviderConfig) -> Result<Arc<dyn StreamingSpeech>, ProviderError> {
@@ -431,6 +451,10 @@ impl Speech for SystemSpeech {
 
     fn diarizer(&self) -> Result<Arc<dyn Diarizer>, Unavailable> {
         self.speakers.diarizer()
+    }
+
+    fn set_speaker_gpu(&self, enabled: bool) {
+        self.speakers.set_gpu(enabled);
     }
 
     fn speaker_availability(&self) -> Result<RuntimeInfo, Unavailable> {

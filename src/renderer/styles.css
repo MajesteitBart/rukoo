@@ -2949,18 +2949,34 @@ body.dragging-mail .nav-item * {
   background: transparent;
 }
 .loading-bar {
+  position: relative;
   height: 2px;
   margin: 22px 0 0;
+  overflow: hidden;
+  background: var(--border);
+}
+.loading-bar::after {
+  content: '';
+  position: absolute;
+  inset: 0 auto 0 0;
+  width: 40%;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  background-size: 200% 100%;
-  animation: shimmer 1s linear infinite;
+  animation: shimmer 1.2s ease-in-out infinite;
+  will-change: transform;
 }
 @keyframes shimmer {
-  from {
-    background-position: 200% 0;
+  0% {
+    transform: translateX(-100%);
   }
-  to {
-    background-position: -200% 0;
+  100% {
+    transform: translateX(350%);
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .loading-bar::after {
+    width: 100%;
+    animation: none;
+    transform: none;
   }
 }
 .reader .error {
@@ -11332,7 +11348,9 @@ body.meeting-mode .titlebar-search {
   display: flex;
   flex-direction: column;
 }
+/* The pane supplies both dimensions. Appending a row need not remeasure the transcript for the outer grid. */
 .mt-scroll {
+  contain: strict;
   flex: 1;
   min-height: 0;
   overflow-y: auto;
@@ -11677,29 +11695,8 @@ body.meeting-mode .titlebar-search {
   height: 13px;
   margin: 0;
 }
-/* While Voice records the line shimmers: the transcript is still coming. */
 .mt-listening {
-  background: linear-gradient(90deg, var(--text-3) 35%, var(--text) 50%, var(--text-3) 65%);
-  background-size: 300% 100%;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  animation: mt-shimmer 2.4s linear infinite;
-}
-@keyframes mt-shimmer {
-  from {
-    background-position: 100% 0;
-  }
-  to {
-    background-position: 0 0;
-  }
-}
-@media (prefers-reduced-motion: reduce) {
-  .mt-listening {
-    animation: none;
-    background: none;
-    color: var(--text-3);
-  }
+  color: var(--text-2);
 }
 .mt-jump {
   position: absolute;
@@ -11852,7 +11849,7 @@ body.meeting-mode .titlebar-search {
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 42px;
+  min-height: 44px;
   padding: 4px 8px;
   border-radius: var(--radius);
   text-align: left;
@@ -11928,36 +11925,72 @@ button.mt-person:disabled {
 .mt-people-top .mt-card-title {
   margin: 0;
 }
+/* The group headings say which recording a row's actions work on, so they stay readable. */
 .mt-group {
   padding: 8px 8px 2px;
-  font-size: 11.5px;
+  font-size: 12.5px;
   font-weight: 500;
   color: var(--text-3);
 }
 .mt-group:first-child {
   padding-top: 0;
 }
-/* A voice's row holds its menu button and, beside the chevron, the button that opens its player. */
+/* A voice's row holds its menu button and, beside the chevron, the button that opens its player. The player button
+   takes 44 × 44 px for touch while its visible square stays the small icon button's 28 px, drawn by ::before. */
 .mt-prow {
   position: relative;
 }
 .mt-prow.has-play .mt-person-text {
-  margin-right: 30px;
+  margin-right: 38px;
+}
+.mt-prow.has-play.no-menu .mt-person-text {
+  margin-right: 40px;
 }
 .mt-prow.is-open .mt-person {
   background: var(--hover);
 }
 .mt-prow .mt-play {
   position: absolute;
-  top: 7px;
-  right: 30px;
+  top: 50%;
+  right: 24px;
+  width: 44px;
+  height: 44px;
+  margin-top: -22px;
 }
 .mt-prow.no-menu .mt-play {
-  right: 6px;
+  right: 0;
+}
+.mt-prow .mt-play::before {
+  content: '';
+  position: absolute;
+  inset: 8px;
+  border-radius: var(--radius);
+  transition: background-color 120ms ease;
+}
+.mt-prow .mt-play svg {
+  position: relative;
+}
+.mt-prow .mt-play:hover,
+.mt-prow .mt-play:active,
+.mt-prow .mt-play.on {
+  background: none;
+}
+.mt-prow .mt-play:hover::before {
+  background: var(--hover);
+}
+.mt-prow .mt-play:active::before,
+.mt-play.on::before {
+  background: var(--active);
 }
 .mt-play.on {
-  background: var(--active);
   color: var(--text);
+}
+.mt-prow .mt-play:focus-visible {
+  outline: none;
+}
+.mt-prow .mt-play:focus-visible::before {
+  outline: 2px solid var(--focus);
+  outline-offset: 1px;
 }
 .mt-quiet-btn {
   height: 24px;
@@ -12128,15 +12161,18 @@ button.mt-person:disabled {
   color: var(--danger);
 }
 /* Under the user's row: Split into voices, how a split goes, or why it can't. The dashed circle says there may be
-   more people here than the one row shows. */
-.mt-split {
+   more people here than the one row shows. Under the call's voices the same row offers Identify speakers
+   (.mt-callrow), so the two read as one family. */
+.mt-split,
+.mt-callrow {
   display: flex;
   align-items: center;
   gap: 10px;
-  min-height: 40px;
+  min-height: 44px;
   padding: 4px 8px;
 }
-.mt-split:has(> .mt-split-btn) {
+.mt-split:has(> .mt-split-btn),
+.mt-callrow:has(> .mt-split-btn) {
   padding: 0;
 }
 .mt-split-btn {
@@ -12144,7 +12180,7 @@ button.mt-person:disabled {
   align-items: center;
   gap: 10px;
   width: 100%;
-  min-height: 40px;
+  min-height: 44px;
   padding: 4px 8px;
   border-radius: var(--radius);
   text-align: left;
@@ -12179,31 +12215,61 @@ button.mt-person:disabled {
   border-color: var(--border-strong);
   border-top-color: var(--text-2);
 }
-.mt-split.is-error .mt-split-ic {
+.mt-split.is-error .mt-split-ic,
+.mt-callrow.is-error .mt-split-ic {
   color: var(--danger);
 }
+/* What an action does and what it sends are the decision itself, so its label and its line beneath read at 14 px. */
 .mt-split-text {
   flex: 1;
   min-width: 0;
   display: flex;
   flex-direction: column;
-  line-height: 1.3;
+  line-height: 1.4;
 }
 .mt-split-label {
-  font-size: 12.5px;
+  font-size: 14px;
   font-weight: 500;
   color: var(--text-2);
   text-wrap: pretty;
 }
 .mt-split.is-off .mt-split-label,
-.mt-split.is-quiet .mt-split-label {
+.mt-split.is-quiet .mt-split-label,
+.mt-callrow.is-off .mt-split-label,
+.mt-callrow.is-quiet .mt-split-label {
   font-weight: 400;
   color: var(--text-3);
 }
 .mt-split-hint {
-  font-size: 12px;
+  font-size: 14px;
   color: var(--text-3);
   text-wrap: pretty;
+}
+/* The call's row takes the keyboard when its button gives way to the labelling's progress, so it rounds its focus
+   ring like the button. */
+.mt-callrow {
+  border-radius: var(--radius);
+}
+.mt-callrow:focus-visible {
+  outline-offset: -2px;
+}
+/* Try again and Run again: a 44 px target beside the row's text. */
+.mt-split .link-btn,
+.mt-callrow .link-btn {
+  flex: none;
+  min-height: 44px;
+  padding: 0 10px;
+  /* Into the row's padding, so the row stays 44 px tall. */
+  margin: -4px -6px -4px 0;
+  border-radius: var(--radius);
+  font-size: 14px;
+  line-height: 1.4;
+}
+.mt-split .link-btn:disabled,
+.mt-callrow .link-btn:disabled {
+  color: var(--text-3);
+  text-decoration: none;
+  cursor: default;
 }
 /* The passage a player plays, marked in the transcript; three bars move in place of its time while it plays. */
 .mt-passage.is-clip {

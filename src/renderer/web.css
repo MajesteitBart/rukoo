@@ -108,17 +108,18 @@ html[data-platform='web'] .ch-tray-item.is-image.is-failed .ch-tray-x {
   right: 6px;
   margin-top: -10px;
 }
-/* A file uploading: the page learns how much went only once the server answers (chat-rich.js unmeasured), so the bar
-   runs full length with a light moving along it, as the loading bar's shimmer does. */
+/* Uploads of unknown size slide a compositor-only highlight until the server confirms receipt. */
 html[data-platform='web'] .ch-tray-item.is-unmeasured .ch-tray-bar i {
-  width: 100%;
+  width: 40%;
   background: linear-gradient(90deg, transparent, var(--accent), transparent);
-  background-size: 200% 100%;
-  animation: shimmer 1s linear infinite;
+  animation: shimmer 1.2s ease-in-out infinite;
+  will-change: transform;
 }
 @media (prefers-reduced-motion: reduce) {
   html[data-platform='web'] .ch-tray-item.is-unmeasured .ch-tray-bar i {
+    width: 100%;
     animation: none;
+    transform: none;
     background: color-mix(in srgb, var(--accent) 50%, transparent);
   }
 }

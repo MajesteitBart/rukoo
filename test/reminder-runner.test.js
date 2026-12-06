@@ -174,6 +174,127 @@ test('after sleep, a reminder of a meeting that started less than 5 minutes ago 
   assert.equal(reminderNotice(shown[0], Date.now()).body, 'Started 3 minutes ago');
 });
 
+test('a sync reads the refreshed cache, and a pending local confirmation still runs fresh', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
+  const far = event({ id: 'later', start: BASE + 10 * DAY, end: BASE + 11 * DAY });
+  const calendar = fakeCalendars([far]);
+  const { r } = runner(t, calendar);
+  r.start();
+  await settle(r);
+  calendar.events = [event(), far];
+  calendar.syncedEvents = () => ({ start: r.range.start, end: r.range.end, events: [event(), far] });
+  const reads = calendar.reads.length;
+  calendar.emit('synced', { accountId: 'a1' });
+  await advance(t, r, 3000);
+  assert.deepEqual(r.events, [event(), far]);
+  assert.equal(calendar.reads.length, reads);
+  calendar.emit('changed', { accountId: 'a1', kind: 'update', event: event() });
+  calendar.emit('synced', { accountId: 'a1' });
+  await advance(t, r, 3000);
+  assert.equal(calendar.reads.at(-1).maxAgeMs, 0);
+});
+
+test('a sync outside or partly covering the reminder horizon refreshes uncovered gaps including longer reminder offsets', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
+  const cancelledTomorrow = event({
+    id: 'tomorrow-24h',
+    uid: 'tomorrow-24h',
+    title: 'Cancelled tomorrow',
+    start: BASE + DAY + MINUTE,
+    end: BASE + DAY + 31 * MINUTE,
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 24 * 60 }] }
+  });
+  const imminent = event({
+    id: 'soon',
+    uid: 'soon',
+    title: 'Urgent call',
+    start: BASE + MINUTE,
+    end: BASE + 31 * MINUTE,
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }
+  });
+  const calendar = fakeCalendars([cancelledTomorrow]);
+  const { r, shown } = runner(t, calendar);
+  r.start();
+  await settle(r);
+  // Zero overlap (e.g. calendar view is looking at next month): the full reminder horizon refreshes so
+  // cancelled events with 24-hour reminders are cleared instead of firing stale notifications.
+  calendar.events = [imminent];
+  calendar.syncedEvents = () => null;
+  const before = calendar.reads.length;
+  calendar.emit('synced', { accountId: 'a1' });
+  await advance(t, r, 3000);
+  assert.equal(calendar.reads.length, before + 1);
+  assert.equal(calendar.reads.at(-1).start, r.range.start);
+  assert.equal(calendar.reads.at(-1).end, r.range.end);
+  await advance(t, r, 2 * MINUTE);
+  assert.deepEqual(shown.flat().map((d) => d.id), ['soon']);
+
+  // Partial overlap: synced covers [BASE + 30m, r.range.end], leaving only [r.range.start, BASE + 30m] to refresh.
+  const partial = event({
+    id: 'gap',
+    uid: 'gap',
+    title: 'Quick sync',
+    start: BASE + 3 * MINUTE,
+    end: BASE + 20 * MINUTE,
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }
+  });
+  calendar.events = [imminent, partial];
+  calendar.syncedEvents = () => ({ start: BASE + 30 * MINUTE, end: r.range.end, events: [] });
+  const beforePartial = calendar.reads.length;
+  calendar.emit('synced', { accountId: 'a1' });
+  await advance(t, r, 3000);
+  assert.equal(calendar.reads.length, beforePartial + 1);
+  assert.equal(calendar.reads.at(-1).start, r.range.start);
+  assert.equal(calendar.reads.at(-1).end, BASE + 30 * MINUTE);
+  await advance(t, r, TICK);
+  assert.deepEqual(shown.flat().map((d) => d.id), ['soon', 'gap']);
+});
+
+test('a slow periodic read running beside a gap refresh does not erase the freshly fetched reminder', async (t) => {
+  t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
+  const imminent = event({
+    id: 'race-soon',
+    uid: 'race-soon',
+    title: 'Concurrent sync',
+    start: BASE + READ_EVERY + MINUTE,
+    end: BASE + READ_EVERY + 31 * MINUTE,
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }
+  });
+  const calendar = fakeCalendars([]);
+  let releasePeriodic;
+  const origRead = calendar.read;
+  calendar.read = async (o) => {
+    if (!o.calendars && o.lastKnown && releasePeriodic) {
+      // Capture an older empty snapshot for a1 while waiting on another slow account.
+      const stale = { events: [], failed: [] };
+      await new Promise((resolve) => { releasePeriodic = resolve; });
+      return stale;
+    }
+    return origRead(o);
+  };
+  const { r, shown } = runner(t, calendar);
+  r.start();
+  await settle(r);
+  // Advance to just before the 15-minute periodic read.
+  await advance(t, r, READ_EVERY - 1000);
+  calendar.syncedEvents = () => null;
+  calendar.events = [imminent];
+  // Queue a gap refresh (2s timer), then let the periodic read start 1s later and stay in flight.
+  calendar.emit('synced', { accountId: 'a1' });
+  releasePeriodic = () => {};
+  t.mock.timers.tick(1000);
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.ok(r.running, 'periodic read is in flight');
+  // Now the 2s gap refresh timer fires while the periodic read is still waiting on its slow account.
+  t.mock.timers.tick(1500);
+  await new Promise((resolve) => setImmediate(resolve));
+  releasePeriodic();
+  releasePeriodic = null;
+  await settle(r);
+  await advance(t, r, TICK);
+  assert.deepEqual(shown.flat().map((d) => d.id), ['race-soon']);
+});
+
 test('a moved event reminds at its new time, and its account is read again fresh', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
   const before = event();

@@ -6,7 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
 const path = require('path');
-const { validate, validateMediaOpen, validateDiscovery, negotiate, replayPlan, syncSettingsResult, Invalid, PROTOCOL, MEDIA_KINDS, MEDIA_ID, MEDIA_SPAN_MAX, MEDIA_READ_MAX } = require('../src/main/voice/protocol');
+const { validate, validateSplitResult, validateMediaOpen, validateDiscovery, negotiate, replayPlan, syncSettingsResult, Invalid, PROTOCOL, MEDIA_KINDS, MEDIA_ID, MEDIA_SPAN_MAX, MEDIA_READ_MAX } = require('../src/main/voice/protocol');
 const { bridgePath, bridgePathHere } = require('../src/main/voice/paths');
 
 const VECTORS = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'voice', 'fixtures', 'protocol-vectors.json'), 'utf8'));
@@ -28,6 +28,65 @@ test('every invalid message is refused for the reason the vector gives', () => {
     const res = validate(v.from, v.message);
     assert.deepEqual({ ok: res.ok, reason: res.reason }, { ok: false, reason: v.reason }, v.name);
   }
+});
+
+test('speakers.split and speakers.diarize results match the shared splitResults vectors', () => {
+  for (const v of VECTORS.splitResults.valid) {
+    const res = validateSplitResult(v.result);
+    assert.equal(res.ok, true, `${v.name}: ${res.reason}`);
+    assert.equal(Object.values(res.result).includes(null), false, `${v.name} omits nulls`);
+  }
+  for (const v of VECTORS.splitResults.invalid) {
+    const res = validateSplitResult(v.result);
+    assert.deepEqual({ ok: res.ok, reason: res.reason }, { ok: false, reason: v.reason }, v.name);
+  }
+});
+
+test("a running result may name a cloud service's stage: uploading, queued or running, null as left out, nothing else", () => {
+  for (const stage of ['uploading', 'queued', 'running']) {
+    assert.deepEqual(validateSplitResult({ state: 'running', at: 0, end: 0, stage }), { ok: true, result: { state: 'running', at: 0, end: 0, stage } }, stage);
+  }
+  // Nemotron measures its progress and names no stage; null counts as left out, and the result leaves it out.
+  assert.deepEqual(validateSplitResult({ state: 'running', at: 1200, end: 5000 }), { ok: true, result: { state: 'running', at: 1200, end: 5000 } });
+  assert.deepEqual(validateSplitResult({ state: 'running', at: 1200, end: 5000, stage: null }), { ok: true, result: { state: 'running', at: 1200, end: 5000 } });
+  for (const stage of ['done', 'Uploading', '', 2, true, ['queued'], { name: 'queued' }]) {
+    assert.deepEqual(validateSplitResult({ state: 'running', at: 0, end: 0, stage }), { ok: false, reason: 'stage' }, JSON.stringify(stage));
+  }
+  // A done result never had a stage to check.
+  assert.deepEqual(validateSplitResult({ state: 'done', voices: 2, stage: 'queued' }), { ok: true, result: { state: 'done', voices: 2 } });
+});
+
+test('speakers.status asks about a meeting and a track, and only none is new in its answer', () => {
+  const meeting = 'm-20261030-171203-4f2a';
+  const command = (args) => validate('rukoo', { type: 'command', id: 'c-80', command: 'speakers.status', args });
+  assert.equal(command({ meeting, track: 'call' }).ok, true);
+  assert.equal(command({ meeting, track: 'mic' }).ok, true);
+  assert.deepEqual(command({ meeting }), { ok: false, reason: 'track' });
+  assert.deepEqual(command({ meeting, track: 'screen' }), { ok: false, reason: 'track' });
+  assert.deepEqual(command({ meeting, track: null }), { ok: false, reason: 'track' });
+  assert.deepEqual(command({ track: 'call' }), { ok: false, reason: 'meeting' });
+  assert.deepEqual(command({ meeting: 'm-1', track: 'call' }), { ok: false, reason: 'meeting' });
+  assert.ok(VECTORS.valid.some((v) => v.message.command === 'speakers.status'), 'the shared vectors hold speakers.status');
+
+  // none carries nothing else; running and done read as for speakers.diarize.
+  assert.deepEqual(validateSplitResult({ state: 'none' }), { ok: true, result: { state: 'none' } });
+  assert.deepEqual(validateSplitResult({ state: 'none', voices: 2 }), { ok: true, result: { state: 'none' } });
+  assert.deepEqual(validateSplitResult({ state: 'running', at: 0, end: 0, stage: 'queued' }), { ok: true, result: { state: 'running', at: 0, end: 0, stage: 'queued' } });
+  for (const state of ['None', 'NONE', '', null, 0]) assert.deepEqual(validateSplitResult({ state }), { ok: false, reason: 'state' }, JSON.stringify(state));
+});
+
+test('a done result may name its generation, a count from 1; null counts as left out, and anything else is refused', () => {
+  const done = (generation) => validateSplitResult({ state: 'done', voices: 2, engine: 'pyannote', model: 'precision-3', ...(generation === undefined ? {} : { generation }) });
+  assert.deepEqual(done(1), { ok: true, result: { state: 'done', voices: 2, engine: 'pyannote', model: 'precision-3', generation: 1 } });
+  assert.deepEqual(done(42).result.generation, 42);
+  assert.deepEqual(done(null), { ok: true, result: { state: 'done', voices: 2, engine: 'pyannote', model: 'precision-3' } });
+  assert.deepEqual(done(undefined), { ok: true, result: { state: 'done', voices: 2, engine: 'pyannote', model: 'precision-3' } });
+  for (const generation of [0, -1, 1.5, '2', true, [2], { n: 2 }]) assert.deepEqual(done(generation), { ok: false, reason: 'generation' }, JSON.stringify(generation));
+  // A running result never had a generation to check.
+  assert.deepEqual(validateSplitResult({ state: 'running', at: 1, end: 2, generation: 'x' }), { ok: true, result: { state: 'running', at: 1, end: 2 } });
+  // The shared vectors cover both ways.
+  assert.ok(VECTORS.splitResults.valid.some((v) => Number.isInteger(v.result.generation)));
+  assert.ok(VECTORS.splitResults.invalid.some((v) => v.reason === 'generation'));
 });
 
 test('the replies to a media.open hold media.open results, and a piece with more to come says so', () => {

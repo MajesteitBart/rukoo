@@ -33,7 +33,7 @@ const QUIT_GRACE: Duration = Duration::from_secs(2);
 /// The worker takes at most 10 s of audio (320,000 bytes) per request; longer pushes are split.
 const MAX_PUSH_SAMPLES: usize = 160_000;
 const SAMPLE_RATE: u32 = 16_000;
-/// Nemotron 3 Diarization's streaming setup, as Ownkey runs it live: [`CHUNK_FRAMES`] frames of
+/// Nemotron 3 Diarization's live streaming geometry: [`CHUNK_FRAMES`] frames of
 /// 80 ms per chunk and [`RIGHT_CONTEXT_FRAMES`] of right context.
 const PRESET: &str = "v3-streaming";
 
@@ -82,41 +82,140 @@ impl Diarizer for WorkerDiarizer {
             return Err(DiarError::new(DiarErrorKind::Runtime, message));
         }
 
-        let mut slot = Some(Worker::spawn(&exe, &self.labels)?);
-        call(&mut slot, "ping", json!({}), &[], opts.start_timeout)?;
-        let load = json!({
-            "runtime": self.runtime.dir.display().to_string(),
-            "dllDirs": self
-                .runtime
-                .dll_dirs()
-                .iter()
-                .map(|dir| dir.display().to_string())
-                .collect::<Vec<_>>(),
-            "model": self.model.dir.join(gguf_name(&opts.model)).display().to_string(),
-            "preset": PRESET,
-            "chunkFrames": CHUNK_FRAMES,
-            "rightContextFrames": RIGHT_CONTEXT_FRAMES,
-        });
-        let loaded = match call(&mut slot, "load", load, &[], opts.load_timeout) {
-            Ok(reply) => reply,
-            Err(error) => return Err(self.load_failed(error)),
+        let spawn = |disable_vulkan: bool| -> Result<_, DiarError> {
+            let mut slot = Some(Worker::spawn(&exe, &self.labels, disable_vulkan)?);
+            call(&mut slot, "ping", json!({}), &[], opts.start_timeout)?;
+            Ok(slot)
         };
-        let speakers = loaded.get("speakers").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let seconds_per_frame = loaded
+        let load = |slot: &mut Option<Worker>, runtime: &RuntimeInfo, gpu: bool| {
+            let request = json!({
+                "runtime": runtime.dir.display().to_string(),
+                "dllDirs": runtime.dll_dirs().iter().map(|dir| dir.display().to_string()).collect::<Vec<_>>(),
+                "model": self.model.dir.join(gguf_name(&opts.model)).display().to_string(),
+                "gpu": gpu,
+                "preset": PRESET,
+                "chunkFrames": CHUNK_FRAMES,
+                "rightContextFrames": RIGHT_CONTEXT_FRAMES,
+            });
+            call(slot, "load", request, &[], opts.load_timeout)
+        };
+        // When running on CPU, prefer a verified CPU-only runtime over a Vulkan-enabled folder so
+        // ggml never enumerates or registers Vulkan drivers on the CPU path.
+        let cpu_runtime = || -> RuntimeInfo {
+            if self.runtime.has_gpu_backend() {
+                if let Some(cpu_only) = super::runtime::locate_in(
+                    &opts.exe_dir,
+                    None,
+                    opts.ownkey_runtime.as_deref(),
+                    super::runtime::manifest(),
+                )
+                .filter(|rt| rt.dir != self.runtime.dir && !rt.has_gpu_backend())
+                {
+                    return cpu_only;
+                }
+            }
+            self.runtime.clone()
+        };
+        let want_gpu = opts.gpu && !self.labels.gpu_failed();
+        let initial_runtime = if want_gpu {
+            self.runtime.clone()
+        } else {
+            cpu_runtime()
+        };
+        let mut slot = spawn(!want_gpu)?;
+        let (loaded, active_gpu) = match load(&mut slot, &initial_runtime, want_gpu) {
+            Ok(loaded) => {
+                let using_gpu = loaded
+                    .get("gpu")
+                    .and_then(Value::as_bool)
+                    .unwrap_or(want_gpu);
+                (loaded, using_gpu)
+            }
+            Err(error) if want_gpu => {
+                // A failed model creation already retried inside the worker. A missing
+                // Vulkan loader, or a driver that killed the worker, needs a fresh CPU process.
+                let fallback = if error.kind == DiarErrorKind::Runtime
+                    && self.runtime.location == super::runtime::RuntimeLocation::Dev
+                {
+                    super::runtime::locate_in(
+                        &opts.exe_dir,
+                        None,
+                        opts.ownkey_runtime.as_deref(),
+                        super::runtime::manifest(),
+                    )
+                    .filter(|rt| rt.dir != self.runtime.dir)
+                } else if matches!(error.kind, DiarErrorKind::Crashed | DiarErrorKind::Timeout) {
+                    Some(cpu_runtime())
+                } else {
+                    None
+                };
+                let Some(runtime) = fallback else {
+                    return Err(self.load_failed(&initial_runtime, error));
+                };
+                self.labels.remember_gpu_failure();
+                eprintln!(
+                    "voice: GPU speaker worker unavailable ({}), restarting on CPU",
+                    error.message
+                );
+                drop(slot.take());
+                slot = spawn(true)?;
+                let loaded = load(&mut slot, &runtime, false)
+                    .map_err(|error| self.load_failed(&runtime, error))?;
+                (loaded, false)
+            }
+            Err(error) => return Err(self.load_failed(&initial_runtime, error)),
+        };
+        let mut speakers = loaded.get("speakers").and_then(Value::as_u64).unwrap_or(0) as usize;
+        let mut seconds_per_frame = loaded
             .get("secondsPerFrame")
             .and_then(Value::as_f64)
             .unwrap_or(0.0);
         if speakers == 0 || !(seconds_per_frame > 0.0 && seconds_per_frame.is_finite()) {
             return Err(garbage());
         }
-        call(&mut slot, "open", json!({}), &[], opts.start_timeout)?;
+        let mut using_gpu = active_gpu;
+        if let Err(error) = call(&mut slot, "open", json!({}), &[], opts.start_timeout) {
+            if using_gpu
+                && matches!(
+                    error.kind,
+                    DiarErrorKind::Crashed
+                        | DiarErrorKind::Timeout
+                        | DiarErrorKind::Runtime
+                        | DiarErrorKind::Failed
+                )
+            {
+                self.labels.remember_gpu_failure();
+                eprintln!(
+                    "voice: GPU speaker worker failed to open stream ({}), restarting on CPU",
+                    error.message
+                );
+                drop(slot.take());
+                let runtime = cpu_runtime();
+                slot = spawn(true)?;
+                let loaded = load(&mut slot, &runtime, false)
+                    .map_err(|error| self.load_failed(&runtime, error))?;
+                speakers = loaded.get("speakers").and_then(Value::as_u64).unwrap_or(0) as usize;
+                seconds_per_frame = loaded
+                    .get("secondsPerFrame")
+                    .and_then(Value::as_f64)
+                    .unwrap_or(0.0);
+                if speakers == 0 || !(seconds_per_frame > 0.0 && seconds_per_frame.is_finite()) {
+                    return Err(garbage());
+                }
+                call(&mut slot, "open", json!({}), &[], opts.start_timeout)?;
+                using_gpu = false;
+            } else {
+                return Err(error);
+            }
+        }
         Ok(Box::new(WorkerStream {
-            _labels: self.labels.clone(),
+            labels: self.labels.clone(),
             worker: slot,
             geometry: StreamGeometry {
                 speakers,
                 seconds_per_frame,
             },
+            using_gpu,
             push_timeout: opts.push_timeout,
             finish_timeout: opts.finish_timeout,
             next_frame: 0,
@@ -128,13 +227,13 @@ impl Diarizer for WorkerDiarizer {
 impl WorkerDiarizer {
     /// A load that can never work here is remembered until Voice restarts: the runtime or model
     /// refused, the processor lacks a feature, or the worker died while loading.
-    fn load_failed(&self, error: DiarError) -> DiarError {
+    fn load_failed(&self, runtime: &RuntimeInfo, error: DiarError) -> DiarError {
         let message = match error.kind {
             // Both already say what happened: the missing feature, or the worker's last words.
             DiarErrorKind::Cpu | DiarErrorKind::Crashed => error.message.clone(),
             DiarErrorKind::Runtime => format!(
                 "Couldn't load the speaker label runtime from {}: {}",
-                self.runtime.dir.display(),
+                runtime.dir.display(),
                 error.message
             ),
             DiarErrorKind::Model => {
@@ -159,10 +258,12 @@ fn gguf_name(spec: &ModelSpec) -> &str {
 /// One open stream in its own worker.
 struct WorkerStream {
     /// Keeps the kill-on-close job open while the stream lives: closing its last handle would end
-    /// this worker even when the caller has let go of the diarizer and `SpeakerLabels`.
-    _labels: SpeakerLabels,
+    /// this worker even when the caller has let go of the diarizer and `SpeakerLabels`. Also used
+    /// to record GPU inference failures so the follower's retry opens on CPU.
+    labels: SpeakerLabels,
     worker: Option<Worker>,
     geometry: StreamGeometry,
+    using_gpu: bool,
     push_timeout: Duration,
     finish_timeout: Duration,
     /// The frame after the last one returned.
@@ -231,6 +332,24 @@ impl WorkerStream {
             "This speaker label stream is finished.",
         )
     }
+
+    fn note_gpu_error(&self, err: &DiarError) {
+        if self.using_gpu
+            && matches!(
+                err.kind,
+                DiarErrorKind::Crashed
+                    | DiarErrorKind::Timeout
+                    | DiarErrorKind::Runtime
+                    | DiarErrorKind::Failed
+            )
+        {
+            self.labels.remember_gpu_failure();
+            eprintln!(
+                "voice: GPU speaker worker failed during inference ({}), falling back to CPU",
+                err.message
+            );
+        }
+    }
 }
 
 impl DiarStream for WorkerStream {
@@ -249,7 +368,13 @@ impl DiarStream for WorkerStream {
                 bytes.extend_from_slice(&sample.to_le_bytes());
             }
             let request = json!({"rate": SAMPLE_RATE, "bytes": bytes.len()});
-            let reply = call(&mut self.worker, "push", request, &bytes, self.push_timeout)?;
+            let reply = match call(&mut self.worker, "push", request, &bytes, self.push_timeout) {
+                Ok(reply) => reply,
+                Err(err) => {
+                    self.note_gpu_error(&err);
+                    return Err(err);
+                }
+            };
             self.take_frames(&reply, &mut probs)?;
         }
         Ok(probs)
@@ -260,13 +385,19 @@ impl DiarStream for WorkerStream {
             return Err(WorkerStream::finished_error());
         }
         self.finished = true;
-        let reply = call(
+        let reply = match call(
             &mut self.worker,
             "finish",
             json!({}),
             &[],
             self.finish_timeout,
-        )?;
+        ) {
+            Ok(reply) => reply,
+            Err(err) => {
+                self.note_gpu_error(&err);
+                return Err(err);
+            }
+        };
         let mut probs = self.empty();
         self.take_frames(&reply, &mut probs)?;
         Ok(probs)
@@ -319,12 +450,23 @@ struct Worker {
 }
 
 impl Worker {
-    fn spawn(exe: &Path, labels: &SpeakerLabels) -> Result<Worker, DiarError> {
+    fn spawn(
+        exe: &Path,
+        labels: &SpeakerLabels,
+        disable_vulkan: bool,
+    ) -> Result<Worker, DiarError> {
         let mut command = Command::new(exe);
         command
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        if disable_vulkan {
+            // Suppress Vulkan driver loading and ggml Vulkan device registration on CPU retries
+            // so a broken Vulkan driver cannot crash device enumeration inside a Vulkan build.
+            command
+                .env("GGML_VK_VISIBLE_DEVICES", "")
+                .env("VK_LOADER_DRIVERS_DISABLE", "*");
+        }
         #[cfg(target_os = "macos")]
         {
             use std::os::unix::process::CommandExt;

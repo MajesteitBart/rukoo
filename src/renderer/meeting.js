@@ -49,8 +49,9 @@ const KEEP_POLL_MS = 1000;
 const M = {
   open: false,
   // What main says about Rukoo Voice (voiceState in main.js). screenDefault: the screen a meeting records when
-  // Rukoo doesn't choose, from Voice's Settings, or null when Voice didn't say.
-  voice: { status: 'absent', reason: 'none', voiceVersion: null, older: null, recording: null, dictating: false, hidden: false, canHide: false, screenDefault: null },
+  // Rukoo doesn't choose, from Voice's Settings, or null when Voice didn't say. diarization: the speaker labelling
+  // Voice's Settings chose, {provider, model, ready}, or null from a Voice that doesn't say.
+  voice: { status: 'absent', reason: 'none', voiceVersion: null, older: null, recording: null, dictating: false, hidden: false, canHide: false, screenDefault: null, diarization: null },
   // Whether main said how Voice is yet: until then the sidebar doesn't say why Record is off.
   voiceKnown: false,
   // While Check again waits for main, and while Check for updates asks GitHub.
@@ -497,8 +498,9 @@ function setVoice(state) {
       // Frame images come from Voice: rows that waited for it load now, and the others say why they can't.
       if (before.status !== M.voice.status) redrawFrames();
       if (before.status !== M.voice.status) openedMedia(M.id);
-      // Clips and the split come from Voice too, and no clip plays while a meeting records.
-      if (before.status !== M.voice.status || before.recording !== M.voice.recording) renderPeople();
+      // Clips and the split come from Voice too, and no clip plays while a meeting records. The call's row names the
+      // model Voice's Settings chose, so a change there shows here at once.
+      if (before.status !== M.voice.status || before.recording !== M.voice.recording || diarizerKey(before) !== diarizerKey(M.voice)) renderPeople();
     } else renderView();
   }
 }
@@ -549,7 +551,7 @@ function applyDelta(p) {
     }
   }
   if (Array.isArray(p.frames)) {
-    d.frames = d.frames || [];
+    d.frames = (d.frames || []).slice();
     for (const f of p.frames) {
       const i = d.frames.findIndex((y) => y.id === f.id);
       if (i >= 0) d.frames[i] = f;
@@ -560,6 +562,7 @@ function applyDelta(p) {
   }
   if (Array.isArray(p.speakers)) d.speakers = p.speakers;
   if (p.mic) d.mic = p.mic;
+  if (p.call) d.call = p.call;
   if (p.notes) notesArrived(p.notes, p.notesOther);
   if (!M.open) return;
   renderHead();
@@ -568,10 +571,10 @@ function applyDelta(p) {
     renderPeople();
     renderTranscript(true);
   } else {
-    updateRows(changed, removed.map((id) => `p:${id}`));
-    // A split's progress shows under the user's row; new passages can give a voice its first clip, or the open
-    // player another one.
-    if (p.mic || P.open || stateChanged || ((Array.isArray(p.pieces) || changed.some((k) => k.startsWith('p:'))) && hearableSig() !== P.sig)) renderPeople();
+    updateRows(changed);
+    // A split's progress shows under the user's row, a labelling's under the call's voices; new passages can give a
+    // voice its first clip, or the open player another one.
+    if (p.mic || p.call || P.open || stateChanged || ((Array.isArray(p.pieces) || changed.some((k) => k.startsWith('p:'))) && hearableSig() !== P.sig)) renderPeople();
   }
   renderLive();
   if (listChanged) ctx.agentSync?.();
@@ -1257,6 +1260,10 @@ function passageHtml(p) {
   </li>`;
 }
 
+function groupButton(f, count) {
+  return `<button class="mt-frame-count" data-mt="frame-group" aria-expanded="${M.groupOpen.has(f.id)}" aria-label="${esc(t('meeting.frame.group', { count }))}">+${count}</button>`;
+}
+
 // A moment the screen changed: a thumbnail, filled in from Voice once the row comes into view (fillFrames), and the
 // first line of the text Voice read on the screen. A click on the thumbnail or the toggle, or Enter on the row,
 // opens it: the image at the row's width and all of its text. The text is whatever was on the screen: esc() only.
@@ -1283,10 +1290,17 @@ function frameHtml(f, group = [f]) {
     <time class="mt-at">${esc(clock(f.at))}</time>
     <div class="mt-main">
       <button class="mt-shot" data-mt="frame" aria-expanded="${open}" aria-label="${label}" style="--ar: ${ratio}"${fetching ? ' aria-busy="true"' : ''}>${fetching ? '<span class="spinner" aria-hidden="true"></span>' : icons.monitor}<img alt="${label}" loading="lazy" decoding="async" hidden></button>
-      <div class="mt-frame-body">${first}${note ? `<div class="mt-frame-note">${esc(note)}</div>` : ''}${rest}${group.length > 1 ? `<button class="mt-frame-count" data-mt="frame-group" aria-expanded="${M.groupOpen.has(f.id)}" aria-label="${esc(t('meeting.frame.group', { count: group.length - 1 }))}">+${group.length - 1}</button>` : ''}</div>
+      <div class="mt-frame-body">${first}${note ? `<div class="mt-frame-note">${esc(note)}</div>` : ''}${rest}${group.length > 1 ? groupButton(f, group.length - 1) : ''}</div>
       ${group.length > 1 ? `<ol class="mt-frame-strip" ${M.groupOpen.has(f.id) ? '' : 'hidden'}>${group.slice(1).map((x) => frameHtml(x)).join('')}</ol>` : ''}
     </div>
   </li>`;
+}
+
+// Deltas replace the frame array only when frames change. Passage and image updates reuse its groups.
+const groupCache = new WeakMap();
+function frameGroups(frames) {
+  if (!groupCache.has(frames)) groupCache.set(frames, foldFrames(frames));
+  return groupCache.get(frames);
 }
 
 // Marks before a passage that starts at the same moment. A dictation stretch whose words are in the transcript
@@ -1296,18 +1310,69 @@ function items(d) {
   const dictated = (k) => d.passages.some((p) => p.dictation && p.start < (Number.isFinite(k.until) ? k.until : Infinity) && p.end > k.at);
   for (const k of d.marks) if (!(k.kind === 'dictation' && dictated(k))) out.push({ key: `k:${k.id}`, at: k.at, order: 0, html: () => markHtml(k) });
   // A frame sits at the moment the screen changed, after a mark and before a passage that start then.
-  if (M.showFrames) for (const group of foldFrames(d.frames || [])) {
+  if (M.showFrames) for (const group of frameGroups(d.frames)) {
     const f = group[0];
-    out.push({ key: `f:${f.id}`, at: f.at, order: 0.5, html: () => frameHtml(f, group) });
+    out.push({ key: `f:${f.id}`, at: f.at, order: 0.5, group, html: () => frameHtml(f, group) });
   }
   for (const p of d.passages) out.push({ key: `p:${p.id}`, at: p.start, order: 1, html: () => passageHtml(p) });
   return out.sort((a, b) => a.at - b.at || a.order - b.order || (a.key < b.key ? -1 : 1));
 }
-const rowKey = (el) => [Number(el.dataset.at), el.classList.contains('mt-mark') ? 0 : el.classList.contains('mt-frame') ? 0.5 : 1, el.dataset.key];
-const before = (a, b) => a[0] - b[0] || a[1] - b[1] || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0);
-
 const scroller = () => $('.meeting .mt-scroll');
 const atBottom = (el) => !el || el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+
+function captureFocus(list) {
+  const active = list.contains(document.activeElement) ? document.activeElement : null;
+  if (!active) return null;
+  let control = null;
+  if (active.classList.contains('mt-frame-toggle')) control = ':scope > .mt-main > .mt-frame-body > .mt-frame-toggle';
+  else if (active.classList.contains('mt-shot')) control = ':scope > .mt-main > .mt-shot';
+  else if (active.classList.contains('mt-edit')) control = '.mt-edit';
+  else if (active.dataset.mt === 'frame-group') control = ':scope > .mt-main > .mt-frame-body > [data-mt="frame-group"]';
+  else if (active.dataset.mt) control = '[data-mt="' + CSS.escape(active.dataset.mt) + '"]';
+  return {
+    active,
+    focusKey: active.closest('[data-key]')?.dataset.key || null,
+    focusFrame: active.closest('.mt-frame')?.dataset.id || null,
+    control,
+    selectionStart: control === '.mt-edit' ? active.selectionStart : null,
+    selectionEnd: control === '.mt-edit' ? active.selectionEnd : null
+  };
+}
+
+function visibleFocusTarget(el) {
+  if (!el || !el.isConnected) return null;
+  const hiddenStrip = el.closest('.mt-frame-strip[hidden]');
+  if (hiddenStrip) {
+    const owner = hiddenStrip.closest('.mt-frame');
+    return owner?.querySelector(':scope > .mt-main > .mt-frame-body > [data-mt="frame-group"]')
+      || owner?.querySelector(':scope > .mt-main > .mt-shot')
+      || owner;
+  }
+  return el.closest('[hidden]') ? null : el;
+}
+
+function restoreFocus(list, saved) {
+  if (!saved) return;
+  if (document.activeElement === saved.active && !saved.active.closest('[hidden]')) return;
+  if (saved.active.isConnected) {
+    visibleFocusTarget(saved.active)?.focus({ preventScroll: true });
+    return;
+  }
+  const { focusFrame, focusKey, control } = saved;
+  if (!focusFrame && !focusKey) return;
+  const target = (focusFrame && list.querySelector('[data-id="' + CSS.escape(focusFrame) + '"]'))
+    || (focusKey && list.querySelector('[data-key="' + CSS.escape(focusKey) + '"]'));
+  if (!target) return;
+  const candidate = control
+    ? (target.querySelector(control) || (control.includes('mt-frame-toggle') ? target.querySelector(':scope > .mt-main > .mt-shot') : null))
+    : target;
+  const next = visibleFocusTarget(candidate || target);
+  if (!next) return;
+  next.focus({ preventScroll: true });
+  if (control === '.mt-edit' && next.classList.contains('mt-edit') && Number.isInteger(saved.selectionStart) && Number.isInteger(saved.selectionEnd)) {
+    next.setSelectionRange(saved.selectionStart, saved.selectionEnd);
+  }
+}
 
 // The whole transcript, drawn again: when the meeting opens and when names change.
 function renderTranscript(full, { bottom = false } = {}) {
@@ -1318,10 +1383,12 @@ function renderTranscript(full, { bottom = false } = {}) {
   const sc = scroller();
   const stick = bottom || atBottom(sc);
   const top = sc ? sc.scrollTop : 0;
-  const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const savedFocus = captureFocus(list);
   const draft = list.querySelector('.mt-edit');
   const draftText = draft ? draft.value : null;
-  list.innerHTML = items(d)
+  const entries = items(d);
+  groupsByList.set(list, new Map(entries.filter((item) => item.group).map((item) => [item.key, item.group])));
+  list.innerHTML = entries
     .map((x) => x.html())
     .join('');
   continuations();
@@ -1339,7 +1406,7 @@ function renderTranscript(full, { bottom = false } = {}) {
       }
     } else M.editing = null;
   }
-  if (focusKey) list.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  restoreFocus(list, savedFocus);
   if (sc) {
     if (stick) sc.scrollTop = sc.scrollHeight;
     else sc.scrollTop = top;
@@ -1348,51 +1415,122 @@ function renderTranscript(full, { bottom = false } = {}) {
   markClip();
 }
 
-// Rows that changed or arrived go in their place by time; the rest stay, so focus and selection survive.
-function updateRows(keys, removedKeys) {
+const groupsByList = new WeakMap();
+
+// Release only detached rows. Other thumbnails keep their image and observer registration.
+function removeRow(row) {
+  if (row.matches('.mt-frame')) {
+    F.io?.unobserve(row);
+    for (const member of row.querySelectorAll('.mt-frame')) F.io?.unobserve(member);
+  }
+  row.remove();
+}
+
+function makeRow(html) {
+  const tmp = document.createElement('template');
+  tmp.innerHTML = html.trim();
+  return tmp.content.firstElementChild;
+}
+
+// Only the frame count and strip change when another capture matches the slide on screen.
+function updateGroup(row, group, changed, fresh) {
+  const body = row.querySelector('.mt-frame-body');
+  let button = body.querySelector('.mt-frame-count');
+  let strip = row.querySelector('.mt-frame-strip');
+  if (group.length === 1) {
+    button?.remove();
+    if (strip) {
+      for (const member of [...strip.children]) removeRow(member);
+      strip.remove();
+    }
+    return;
+  }
+  if (!button) {
+    body.insertAdjacentHTML('beforeend', groupButton(group[0], group.length - 1));
+    strip = document.createElement('ol');
+    strip.className = 'mt-frame-strip';
+    strip.hidden = !M.groupOpen.has(group[0].id);
+    body.after(strip);
+  } else {
+    const count = group.length - 1;
+    button.textContent = '+' + count;
+    button.setAttribute('aria-label', t('meeting.frame.group', { count }));
+  }
+  const old = new Map([...strip.children].map((el) => [el.dataset.id, el]));
+  const wantedIds = new Set(group.slice(1).map((f) => f.id));
+  // Drop obsolete members first so retained siblings stay in place and keep keyboard focus.
+  for (const [id, member] of old) {
+    if (!wantedIds.has(id)) {
+      removeRow(member);
+      old.delete(id);
+    }
+  }
+  let next = null;
+  for (let i = group.length - 1; i > 0; i--) {
+    const f = group[i];
+    let member = old.get(f.id);
+    old.delete(f.id);
+    if (!member || changed.has('f:' + f.id)) {
+      if (member) removeRow(member);
+      member = makeRow(frameHtml(f));
+      fresh.push(member);
+    }
+    if (member.parentNode !== strip || member.nextElementSibling !== next) strip.insertBefore(member, next);
+    next = member;
+  }
+}
+
+// Walk the sorted timeline backwards once. The next row is already in place, even for an out-of-order delta.
+function updateRows(keys) {
   const list = $('.meeting .mt-transcript');
   const d = M.data;
   if (!list || !d) return;
   forgetFrames(d.meeting.id);
   const sc = scroller();
   const stick = atBottom(sc);
-  for (const key of removedKeys) list.querySelector(`[data-key="${CSS.escape(key)}"]`)?.remove();
-  const byKey = new Map(items(d).map((x) => [x.key, x]));
-  // A new frame can change an earlier group's count or split it after OCR arrives.
-  if (keys.some((key) => key.startsWith('f:'))) keys = [...keys, ...[...byKey.keys()].filter((key) => key.startsWith('f:'))];
-  // A row whose item is gone, such as a dictation mark once its words arrived.
-  for (const row of [...list.children]) if (!byKey.has(row.dataset.key)) row.remove();
-  let added = false;
-  for (const key of new Set(keys)) {
-    const item = byKey.get(key);
-    if (!item) continue;
-    if (key === `p:${M.editing}`) continue;
-    const tmp = document.createElement('template');
-    tmp.innerHTML = item.html().trim();
-    const row = tmp.content.firstElementChild;
-    const old = list.querySelector(`[data-key="${CSS.escape(key)}"]`);
-    const hadFocus = old && old === document.activeElement;
-    const active = old?.contains(document.activeElement) ? document.activeElement : null;
-    const activeFrame = active?.closest('.mt-frame')?.dataset.id;
-    const activeAction = active?.dataset.mt;
-    if (old) old.remove();
-    else added = true;
-    const k = rowKey(row);
-    // Passages mostly arrive in order: look from the end.
-    let next = null;
-    for (let el = list.lastElementChild; el; el = el.previousElementSibling) {
-      if (before(rowKey(el), k) <= 0) break;
-      next = el;
-    }
-    list.insertBefore(row, next);
-    if (hadFocus) row.focus({ preventScroll: true });
-    else if (activeFrame && activeAction) {
-      const frame = row.dataset.id === activeFrame ? row : row.querySelector(`[data-id="${CSS.escape(activeFrame)}"]`);
-      frame?.querySelector(`[data-mt="${CSS.escape(activeAction)}"]`)?.focus({ preventScroll: true });
+  const changed = new Set(keys);
+  const frameChanged = keys.some((key) => key.startsWith('f:'));
+  const displayedGroups = groupsByList.get(list) || new Map();
+  groupsByList.set(list, displayedGroups);
+  const entries = items(d);
+  const old = new Map([...list.children].map((row) => [row.dataset.key, row]));
+  const wanted = new Set(entries.map((x) => x.key));
+  const savedFocus = captureFocus(list);
+  for (const [key, row] of old) {
+    if (!wanted.has(key)) {
+      removeRow(row);
+      old.delete(key);
+      displayedGroups.delete(key);
+    } else if (changed.has(key) && key !== 'p:' + M.editing) {
+      // Detach a retimed row before placing its neighbours so their selection and focus survive.
+      removeRow(row);
     }
   }
+  const fresh = [];
+  let added = false;
+  let next = null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i];
+    const { key, group } = item;
+    let row = old.get(key);
+    if (!row?.parentNode) {
+      if (!row) added = true;
+      row = makeRow(item.html());
+      if (group) fresh.push(row, ...row.querySelectorAll('.mt-frame'));
+    } else if (group && frameChanged) {
+      const previous = displayedGroups.get(key);
+      if (previous !== group || group.length > 1) {
+        const resized = previous?.length !== group.length;
+        if (resized || group.some((f, j) => previous[j] !== f || changed.has('f:' + f.id))) updateGroup(row, group, changed, fresh);
+      }
+    }
+    if (group) displayedGroups.set(key, group);
+    if (row.parentNode !== list || row.nextElementSibling !== next) list.insertBefore(row, next);
+    next = row;
+  }
+  restoreFocus(list, savedFocus);
   continuations();
-  fillFrames();
+  if (fresh.length) fillFrames(fresh);
   if (sc && stick) sc.scrollTop = sc.scrollHeight;
   else if (added) $('.meeting .mt-jump')?.removeAttribute('hidden');
   markClip();
@@ -1548,17 +1686,17 @@ function showImage(row, url) {
 }
 
 // After the transcript drew: rows whose image Rukoo has get it, the others are watched until they come into view.
-function fillFrames() {
+function fillFrames(rows = null) {
   const list = $('.meeting .mt-transcript');
   if (!list || !M.data) return;
   const sc = scroller();
-  if (F.io) F.io.disconnect();
+  if (!rows || F.root !== sc) F.io?.disconnect();
   if (F.root !== sc) F.io = null;
   if (!F.io && sc && typeof IntersectionObserver === 'function') {
     F.root = sc;
     F.io = new IntersectionObserver(framesSeen, { root: sc, rootMargin: FRAME_MARGIN });
   }
-  for (const row of list.querySelectorAll('.mt-frame:not(.has-image)')) {
+  for (const row of rows || list.querySelectorAll('.mt-frame:not(.has-image)')) {
     const entry = F.cache.get(row.dataset.id);
     if (entry && entry.url) {
       remember(F.meeting, row.dataset.id, entry);
@@ -1570,8 +1708,8 @@ function fillFrames() {
 
 function framesSeen(seen) {
   for (const e of seen) {
-    if (!e.isIntersecting) continue;
-    F.io.unobserve(e.target);
+    if (!e.isIntersecting || !e.target.isConnected) continue;
+    F.io?.unobserve(e.target);
     loadFrame(e.target.dataset.id);
   }
 }
@@ -1597,7 +1735,7 @@ async function loadFrame(frameId, tries = 0) {
     // Stays in F.loading meanwhile, so the observer doesn't ask a second time.
     const first = !F.pending.has(frameId);
     F.pending.add(frameId);
-    if (first && row()) updateRows([`f:${frameId}`], []);
+    if (first && row()) updateRows([`f:${frameId}`]);
     // Away from the meetings nothing is asked: the image stays pending, and show() asks again.
     if (!M.open) {
       F.loading.delete(frameId);
@@ -1625,7 +1763,7 @@ async function loadFrame(frameId, tries = 0) {
   if (!el || !M.data || M.data.meeting.id !== meetingId) return;
   // The image goes in place; a note or text that just arrived, or the end of a fetch, draws the row again.
   if (entry.url && frameText(f, null) !== null && !was && !el.querySelector('.mt-frame-note')) showImage(el, entry.url);
-  else updateRows([`f:${frameId}`], []);
+  else updateRows([`f:${frameId}`]);
 }
 
 // Voice came or went: rows that couldn't ask it try again, and the notes follow.
@@ -1712,7 +1850,7 @@ async function closeEditor(save) {
 }
 
 function redrawRow(id) {
-  updateRows([`p:${id}`], []);
+  updateRows([`p:${id}`]);
   $('.meeting .mt-transcript')?.querySelector(`[data-key="p:${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -1843,20 +1981,25 @@ function renderPeople() {
     P.open = null;
   }
   if (head) head.innerHTML = hearEachHtml();
-  if (!speakers.length) {
+  const active = box.contains(document.activeElement) ? document.activeElement : null;
+  // The call's row itself holds the keyboard while a labelling runs: its button takes it back once it is done.
+  const focus = active ? (active.classList.contains('mt-callrow') ? ['diarize-call', null] : ['data-mt', 'data-speaker'].map((a) => active.getAttribute(a))) : null;
+  // A finished call that Voice didn't label while it recorded can still have its voices told apart.
+  const labelRow = diarizeCallHtml();
+  if (!speakers.length && !labelRow) {
     box.innerHTML = d.meeting.removed ? '' : `<p class="mt-quiet">${esc(t('meeting.speakers.none'))}</p>`;
     return;
   }
-  const active = box.contains(document.activeElement) ? document.activeElement : null;
-  const focus = active ? ['data-mt', 'data-speaker'].map((a) => active.getAttribute(a)) : null;
   P.sig = hearableSig();
   const mic = speakers.filter((s) => s.track === 'mic');
   const call = speakers.filter((s) => s.track !== 'mic');
   const group = (key) => `<div class="mt-group">${esc(t(key))}</div>`;
-  box.innerHTML = [mic.length ? group('meeting.speakers.atMic') : '', ...mic.map(personHtml), splitHtml(), call.length ? group('meeting.speakers.onCall') : '', ...call.map(personHtml)].join('');
+  box.innerHTML = [mic.length ? group('meeting.speakers.atMic') : '', ...mic.map(personHtml), splitHtml(), call.length || labelRow ? group('meeting.speakers.onCall') : '', ...call.map(personHtml), labelRow].join('');
   if (focus && focus[0]) {
     const sel = `[data-mt="${CSS.escape(focus[0])}"]${focus[1] ? `[data-speaker="${CSS.escape(focus[1])}"]` : ''}`;
-    (box.querySelector(sel) || (focus[1] && box.querySelector(`[data-speaker="${CSS.escape(focus[1])}"]`)))?.focus({ preventScroll: true });
+    // Identify speakers gives way to its progress: the keyboard stays on that row.
+    const row = focus[0] === 'diarize-call' ? box.querySelector('.mt-callrow') : null;
+    (box.querySelector(sel) || (focus[1] && box.querySelector(`[data-speaker="${CSS.escape(focus[1])}"]`)) || row)?.focus({ preventScroll: true });
   }
   clipProgress();
   markClip();
@@ -1938,29 +2081,161 @@ function splitHtml() {
   if (d.meeting.removed || !d.speakers.some((s) => s.track === 'mic')) return '';
   const row = (ic, label, hint = '', extra = '', cls = '') =>
     `<div class="mt-split ${cls}"><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${label}</span>${hint ? `<span class="mt-split-hint">${hint}</span>` : ''}</span>${extra}</div>`;
-  if (m.state === 'running') {
-    const pct = m.end > 0 ? Math.min(99, Math.floor((m.at / m.end) * 100)) : null;
-    return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(pct === null ? t('meeting.split.starting') : t('meeting.split.running', { percent: pct }))}</span>`, '', '', 'is-busy');
-  }
+  // A cloud service gets the microphone's audio when the user splits it: each action that sends it says so.
+  const model = diarizerName();
+  const sends = isCloudDiarizer() && model ? t('meeting.split.sends', { model }) : '';
+  if (m.state === 'running') return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(progressText('split', m))}</span>`, '', '', 'is-busy');
   if (m.state === 'error') {
+    // The recording is gone: asking again gives the same answer, so the row says how to get it back instead.
+    if (m.code === 'not_available' && m.reason === 'audio') return row(icons.warning, esc(t('meeting.split.noAudio')), esc(t('meeting.speakers.noAudioHelp')), '', 'is-error');
     // After an update of Voice, a fixed connection or a failed worker, the user can ask again.
     const again = m.code !== 'busy' ? `<button class="link-btn" data-mt="split">${esc(t('meeting.split.again'))}</button>` : '';
-    return row(icons.warning, esc(splitError(m)), '', again, 'is-error');
+    return row(icons.warning, esc(splitError(m)), again ? esc(sends) : '', again, 'is-error');
   }
   if (m.split && m.joined) return `<div class="mt-split"><button class="mt-split-btn" data-mt="unjoin"><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.unjoin'))}</span></span></button></div>`;
   if (m.split) return '';
   if (m.voices === 1) return row(icons.mic, esc(t('meeting.split.one')), '', '', 'is-quiet');
   if (!['done', 'failed'].includes(d.meeting.state)) return row(icons.people, esc(t('meeting.split.action')), esc(t('meeting.split.later')), '', 'is-off');
   const off = M.voice.status !== 'connected' ? `disabled title="${esc(notReadyText() || '')}"` : '';
-  return `<div class="mt-split"><button class="mt-split-btn" data-mt="split" ${off}><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.action'))}</span><span class="mt-split-hint">${esc(t('meeting.split.hint'))}</span></span></button></div>`;
+  const hint = sends ? t('meeting.split.hintSends', { model }) : t('meeting.split.hint');
+  return `<div class="mt-split"><button class="mt-split-btn" data-mt="split" ${off}><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.action'))}</span><span class="mt-split-hint">${esc(hint)}</span></span></button></div>`;
 }
+
+// The People card's progress words, by kind (diarize: the call, split: the microphone). stage: where a cloud labelling
+// stands (the running answer's stage), with the service's name or without it when Voice didn't say which.
+const PROGRESS = {
+  diarize: {
+    starting: () => t('meeting.diarize.starting'),
+    percent: (percent) => t('meeting.diarize.running', { percent }),
+    uploading: (provider) => (provider ? t('meeting.diarize.stage.uploading', { provider }) : t('meeting.diarize.stage.uploadingPlain')),
+    queued: (provider) => (provider ? t('meeting.diarize.stage.queued', { provider }) : t('meeting.diarize.stage.queuedPlain')),
+    running: (provider) => (provider ? t('meeting.diarize.stage.running', { provider }) : t('meeting.diarize.stage.runningPlain'))
+  },
+  split: {
+    starting: () => t('meeting.split.starting'),
+    percent: (percent) => t('meeting.split.running', { percent }),
+    uploading: (provider) => (provider ? t('meeting.split.stage.uploading', { provider }) : t('meeting.split.stage.uploadingPlain')),
+    queued: (provider) => (provider ? t('meeting.split.stage.queued', { provider }) : t('meeting.split.stage.queuedPlain')),
+    running: (provider) => (provider ? t('meeting.split.stage.running', { provider }) : t('meeting.split.stage.runningPlain'))
+  }
+};
+const STAGES = ['uploading', 'queued', 'running'];
+
+// A labelling's or split's progress (kind: diarize or split): a cloud service's stage without a percentage, which it
+// can't measure, or Nemotron's measured percentage. An older Voice with a cloud service names no stage, and its at and
+// end measure nothing: at 0 of a known end while it uploads the track (which would read as 0%), the end of the track
+// as soon as its job waits in the queue (99%). A cloud service never shows a percentage: at 0 reads as uploading, the
+// rest as the service working. At 0 of no end is Rukoo's own wait for Voice's first answer, as for Nemotron.
+function progressText(kind, job) {
+  const words = PROGRESS[kind];
+  const cloud = isCloudDiarizer();
+  let stage = STAGES.includes(job.stage) ? job.stage : null;
+  if (!stage && cloud && job.end > 0) stage = job.at > 0 ? 'running' : 'uploading';
+  else if (!stage && cloud && job.at > 0) stage = 'running';
+  if (stage) return words[stage](cloud ? diarizerBrand() : null);
+  if (cloud) return words.starting();
+  return job.end > 0 ? words.percent(Math.min(99, Math.floor((job.at / job.end) * 100))) : words.starting();
+}
+
+// The service Voice's Settings chose for speaker labels can lack an API key, the user's consent to send it audio, or
+// settings that work: Voice says which (not_available's reason), and the fix is in Voice's Settings.
+const SETUP_REASONS = { key: 'meeting.diarize.needsKey', consent: 'meeting.diarize.needsConsent', config: 'meeting.diarize.needsConfig' };
 
 function splitError(m) {
   if (m.code === 'unknown_command') return t('meeting.split.update');
   if (m.code === 'busy') return t('meeting.split.later');
+  if (m.code === 'not_available' && SETUP_REASONS[m.reason]) return t(SETUP_REASONS[m.reason]);
   if (m.code === 'not_available') return m.reason === 'audio' ? t('meeting.split.noAudio') : t('meeting.split.cantRun');
   if (m.code === 'offline' || m.code === 'timeout') return t('meeting.split.offline');
   return t('meeting.split.failed');
+}
+
+// Brand names of the speaker labelling services Voice offers, as their makers write them. Voice names pyannoteAI's
+// cloud service pyannote (voice/PROTOCOL.md, status.diarization).
+const DIARIZERS = { pyannoteai: 'pyannoteAI', pyannote: 'pyannoteAI', nemotron: 'Nemotron', sortformer: 'Sortformer' };
+// The services that label on this computer. Any other gets the meeting's audio, so a service Rukoo doesn't know yet
+// counts as one that does, and the People card says what it sends.
+const LOCAL_DIARIZERS = new Set(['nemotron', 'sortformer']);
+
+const diarizerProvider = (dz) => (dz && typeof dz.provider === 'string' && dz.provider.trim() ? dz.provider.trim() : null);
+
+// The service's name alone, for the progress: "pyannoteAI". null when Voice didn't say.
+function diarizerBrand(dz = M.voice.diarization) {
+  const provider = diarizerProvider(dz);
+  return provider ? DIARIZERS[provider.toLowerCase()] || provider : null;
+}
+
+// Whether the speaker labelling Voice's Settings chose sends the audio to a service outside this computer.
+function isCloudDiarizer(dz = M.voice.diarization) {
+  const provider = diarizerProvider(dz);
+  return Boolean(provider && !LOCAL_DIARIZERS.has(provider.toLowerCase()));
+}
+
+// The speaker labelling Voice's Settings chose, in a few words for the People card: "pyannoteAI · precision-3", or
+// only the service when its model name just repeats it ("Nemotron" for nemotron-3-diarization). null when Voice
+// didn't say.
+function diarizerName(dz = M.voice.diarization) {
+  const provider = diarizerProvider(dz);
+  if (!provider) return null;
+  const brand = diarizerBrand(dz);
+  const model = typeof dz.model === 'string' ? dz.model.trim() : '';
+  if (!model || model.toLowerCase().startsWith(provider.toLowerCase())) return brand;
+  return `${brand} · ${model}`;
+}
+const diarizerKey = (v) => (v && v.diarization ? `${v.diarization.provider}|${v.diarization.model}|${v.diarization.ready}` : '');
+
+// Under the call's voices once the meeting ended: Identify speakers, or Re-identify speakers with the model Voice's
+// Settings chose now, how a labelling goes, or why it can't. Absent for a meeting that recorded no call.
+function diarizeCallHtml() {
+  const d = M.data;
+  if (!d || d.meeting.removed || !(d.meeting.tracks || []).includes('call')) return '';
+  const c = d.call || { state: 'none', voices: null };
+  // Without Voice nothing can run: the buttons wait for it and say why.
+  const off = M.voice.status !== 'connected' ? ` disabled title="${esc(notReadyText() || '')}"` : '';
+  const row = (ic, label, hint = '', extra = '', cls = '') =>
+    `<div class="mt-callrow ${cls}" tabindex="-1"><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${label}</span>${hint ? `<span class="mt-split-hint">${hint}</span>` : ''}</span>${extra}</div>`;
+  const button = (ic, label, hint) =>
+    `<div class="mt-callrow" tabindex="-1"><button class="mt-split-btn" data-mt="diarize-call"${off}><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${esc(label)}</span><span class="mt-split-hint">${esc(hint)}</span></span></button></div>`;
+  const finished = ['done', 'failed'].includes(d.meeting.state);
+  if (c.state === 'running') return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(progressText('diarize', c))}</span>`, '', '', 'is-busy');
+  // An older Voice has no speakers.diarize and its status names no labelling: nothing here can run until an update.
+  if (M.voice.status === 'connected' && !M.voice.diarization && finished) return row(icons.info, esc(t('meeting.diarize.update')), '', '', 'is-quiet');
+  const model = diarizerName();
+  const cloud = isCloudDiarizer() && Boolean(model);
+  // A cloud service gets the call's audio: every action that starts it says so, retries included.
+  const sends = cloud ? t('meeting.diarize.sends', { model }) : '';
+  if (c.state === 'error') {
+    // The recording is gone: asking again gives the same answer, so the row says how to get it back instead.
+    if (c.code === 'not_available' && c.reason === 'audio') return row(icons.warning, esc(t('meeting.diarize.noAudio')), esc(t('meeting.speakers.noAudioHelp')), '', 'is-error');
+    // After an update of Voice, a change in its Settings, a fixed connection or a failed worker, the user can ask again.
+    const again = c.code !== 'busy' ? `<button class="link-btn" data-mt="diarize-call"${off}>${esc(t('meeting.diarize.again'))}</button>` : '';
+    return row(icons.warning, esc(diarizeError(c)), again ? esc(sends) : '', again, 'is-error');
+  }
+  if (!finished) return row(icons.people, esc(t('meeting.diarize.action')), esc(t('meeting.diarize.later')), '', 'is-off');
+  const call = d.speakers.filter((s) => s.track !== 'mic');
+  const setUp = model && M.voice.diarization.ready === false;
+  const setUpHint = () => (cloud ? t('meeting.diarize.setUpSends', { model }) : t('meeting.diarize.setUp', { model }));
+  if (call.length > 1 || (c.voices || 0) > 1) {
+    // A new run numbers the voices anew: say what changes and what stays.
+    const hint = setUp ? setUpHint() : cloud ? t('meeting.diarize.reidentifySends', { model }) : model ? t('meeting.diarize.reidentifyUses', { model }) : t('meeting.diarize.reidentifyHint');
+    return button(icons.sync, t('meeting.diarize.reidentify'), hint);
+  }
+  if (c.voices === 1) {
+    const title = model ? ` title="${esc(t('meeting.diarize.againWith', { model }))}"` : '';
+    return row(icons.people, esc(t('meeting.diarize.one')), esc(sends), `<button class="link-btn" data-mt="diarize-call"${off || title}>${esc(t('meeting.diarize.runAgain'))}</button>`, 'is-quiet');
+  }
+  const hint = setUp ? setUpHint() : cloud ? sends : model ? t('meeting.diarize.uses', { model }) : t('meeting.diarize.hint');
+  return button(icons.people, t('meeting.diarize.action'), hint);
+}
+
+function diarizeError(c) {
+  if (c.code === 'unknown_command') return t('meeting.diarize.update');
+  if (c.code === 'busy') return t('meeting.diarize.busy');
+  if (c.code === 'not_found') return t('meeting.diarize.notFound');
+  if (c.code === 'not_available' && SETUP_REASONS[c.reason]) return t(SETUP_REASONS[c.reason]);
+  if (c.code === 'not_available') return c.reason === 'audio' ? t('meeting.diarize.noAudio') : t('meeting.diarize.cantRun');
+  if (c.code === 'offline' || c.code === 'timeout') return t('meeting.diarize.offline');
+  return t('meeting.diarize.failed');
 }
 
 // ---------- the player ----------
@@ -2319,6 +2594,23 @@ async function splitMic() {
   }
 }
 
+// Identify speakers, Re-identify speakers and Run again: Voice labels the call's voices with the model its Settings
+// chose now, also over labels the call already has (force). Main answers with the call's state at once; the voices and
+// passages Voice changes come as deltas.
+async function diarizeCall() {
+  if (!M.data) return;
+  const id = M.data.meeting.id;
+  try {
+    const call = await api('meetingDiarize', id, 'call', true);
+    if (call && M.data && M.data.meeting.id === id) {
+      M.data.call = call;
+      renderPeople();
+    }
+  } catch (err) {
+    toast(voiceError(err), 6000);
+  }
+}
+
 // Main answers with the microphone's state; the meeting comes again with its voices and passages (micView).
 async function micCall(method, ...args) {
   if (!M.data) return;
@@ -2611,7 +2903,6 @@ async function onClick(e) {
       else M.groupOpen.add(id);
       row.querySelector('.mt-frame-strip').hidden = !M.groupOpen.has(id);
       b.setAttribute('aria-expanded', String(M.groupOpen.has(id)));
-      fillFrames();
       return;
     }
     case 'frame':
@@ -2640,6 +2931,8 @@ async function onClick(e) {
       return speakerMenu(b, { advance: true });
     case 'split':
       return splitMic();
+    case 'diarize-call':
+      return diarizeCall();
     case 'unjoin':
       return joinMic(false);
     case 'event':

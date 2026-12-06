@@ -169,6 +169,13 @@ pub fn hotkeys(cfg: &Config, dev_mode: bool) -> (HotkeyConfig, Option<Key>) {
     (HotkeyConfig { dictate, rewrite }, stop)
 }
 
+fn bound_keys(keys: HotkeyConfig, stop: Option<Key>) -> Vec<Key> {
+    [Some(keys.dictate), keys.rewrite, stop]
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
 /// What a finished recording shows.
 enum Outcome {
     Inserted {
@@ -271,8 +278,7 @@ impl Dictation {
         }
     }
 
-    /// Starts the worker and the hotkey poller. The poller polls every offered key, so a
-    /// Settings change never needs a new one (ownkey-dictation.md 3.4).
+    /// Starts the worker and samples the configured bindings.
     pub fn start(core: &Arc<Core>) -> Result<(), String> {
         let this = &core.dictation;
         let (tx, rx) = mpsc::channel();
@@ -290,14 +296,15 @@ impl Dictation {
                 on_hotkey(&core, event);
             }
         };
+        let keys = bound_keys(lock(&this.ptt).config(), *lock(&this.stop_key));
         let poller = match core.svc.key_state.clone() {
             Some(state) => HotkeyPoller::spawn_handler_with(
-                Key::ALL.to_vec(),
+                keys,
                 move |key| state(key),
                 core.svc.hotkey_interval,
                 handler,
             ),
-            None => HotkeyPoller::spawn_handler(Key::ALL.to_vec(), handler),
+            None => HotkeyPoller::spawn_handler(keys, handler),
         }
         .map_err(|e| e.to_string())?;
         *lock(&this.poller) = Some(poller);
@@ -310,6 +317,9 @@ impl Dictation {
         let (keys, stop) = hotkeys(cfg, dev_mode);
         lock(&self.ptt).set_config(keys);
         *lock(&self.stop_key) = stop;
+        if let Some(poller) = lock(&self.poller).as_ref() {
+            poller.set_keys(bound_keys(keys, stop));
+        }
     }
 
     pub fn mic_error(&self) -> Option<String> {
@@ -353,7 +363,7 @@ fn on_hotkey(core: &Arc<Core>, event: HotkeyEvent) {
         // A locked screen or a session switched out: whoever pressed the key isn't the user at
         // this session, and nothing they say should be recorded, sent or inserted.
         //
-        // The poller reads every known key, so only a configured hotkey is worth a line here:
+        // Only a configured dictation or rewrite hotkey is worth a line here:
         // at the lock screen every key of a password would otherwise be logged with its time.
         let hotkey = configured_hotkey(lock(&this.ptt).config(), key);
         if !(core.svc.at_console)() {
@@ -368,8 +378,7 @@ fn on_hotkey(core: &Arc<Core>, event: HotkeyEvent) {
         }
     }
     // On macOS, one line per press and release of a configured hotkey, so a check at the
-    // keyboard can see which key Voice read. The poller reads every known key,
-    // but only these are worth a log line; a right-hand modifier that macOS
+    // keyboard can see which key Voice read. A right-hand modifier that macOS
     // folds onto the left-hand code shows up here as the right-hand key.
     if cfg!(target_os = "macos") && lock(&this.ptt).config().mode_for(event.key()).is_some() {
         match event {

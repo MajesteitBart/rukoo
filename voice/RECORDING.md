@@ -299,7 +299,7 @@ A frames meeting with one slide change, locked for a minute, the heartbeats left
 
 ### Writing, in crash-safe order
 
-- A frame's JPEG is written to `<name>.jpg.tmp`, synced and renamed; only then is it read and its `frame` line written. A JPEG that no `frame` line names, left by a crash, is read and journaled by `--resume` or `finalize`, with `t` from its name.
+- A frame's JPEG is written to `<name>.jpg.tmp`, closed and renamed; only then is it read and its `frame` line written. A JPEG that no `frame` line names, left by a crash, is read and journaled by `--resume` or `finalize`, with `t` from its name.
 - A video file is created with fail-if-exists, so a number is never used twice; numbering continues across sessions. It is fragmented MP4: `ftyp` and `moov`, then a `moof` and `mdat` pair per fragment of 1 to 2 s, and `mfra` once the file is finalized. A hard kill leaves a file that plays to its last complete fragment.
 - `--resume` and `finalize` truncate the newest video file after its last complete `moof` and `mdat` pair, and write `video_end` with reason `crash` when it has none.
 - A clip is written to `<name>.mp4.tmp`, synced and renamed, under a lock per clip path in the app; a cut that runs out of time leaves no file. Its name holds the requested start and end and the video file it was cut from, so the same request finds the same file. The app deletes clips an hour after their last use.
@@ -308,7 +308,7 @@ A frames meeting with one slide change, locked for a minute, the heartbeats left
 
 - Video is H.264 at up to 15 frames per second, from a hardware encoder. A fragment ends at the first keyframe once it holds a second of video, and the sample after that second is always a keyframe. A frame goes to the encoder while the screen changes. One that changed next to nothing since the last frame sent waits, as Windows can hand over unchanged frames at 15 a second: after a quarter second without a sample the newest waiting frame goes in at its capture time, or else the last picture again. So a still screen records about four frames a second, a small change such as typed text shows within half a second, and fragments are 1 to 2 s long. The cursor isn't recorded.
 - A video file has the monitor's own size when each side is at most 4096 and the picture at most 36,864 macroblocks of 16 x 16, else it is scaled by one factor to fit both. Both sides are then rounded down to even, so a portrait 1440 x 2560 monitor keeps its size and 5120 x 1440 becomes 4096 x 1152.
-- A frame is saved when at least 1% of a 1/8-scale picture changed noticeably since the last saved frame, once the screen is still for 0.7 s or 3 s after the change began, at most one every 2 s, and one every 10 s after 10 saves in a row at that pace. One is always saved at the start of a capture, after a monitor switch, an unlock and a resume.
+- A frame is saved when at least 4% of a 1/8-scale picture changed noticeably since the last saved frame, or 1% changed across at least half its width or height, once the screen is still for 0.7 s or 3 s after the change began, at most one every 3 s, and one every 15 s after 10 saves in a row at that pace. One is always saved at the start of a capture, after a monitor switch, an unlock and a resume.
 - Frames are JPEG at quality 0.75 with the longest side at most 2560 pixels. Their text is read on this computer by the platform's text reader, Windows' OCR on Windows and Vision on macOS, in the user's language when it reads that language.
 
 ### Readers

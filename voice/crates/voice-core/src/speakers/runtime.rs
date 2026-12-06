@@ -51,6 +51,22 @@ impl RuntimeInfo {
             RuntimeLocation::Voice | RuntimeLocation::Dev => Vec::new(),
         }
     }
+
+    /// Whether this runtime folder carries a GPU backend library alongside the CPU backend.
+    pub fn has_gpu_backend(&self) -> bool {
+        #[cfg(windows)]
+        {
+            self.dir.join("ggml-vulkan.dll").is_file()
+        }
+        #[cfg(target_os = "macos")]
+        {
+            self.dir.join("libggml-metal.dylib").is_file()
+        }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
+            false
+        }
+    }
 }
 
 /// voice/nemo-runtime/manifest.json: the files of Voice's own runtime build and their hashes.
@@ -672,6 +688,29 @@ mod tests {
             assert!(sha
                 .chars()
                 .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        }
+    }
+
+    #[test]
+    fn gpu_backend_detection_checks_runtime_folder() {
+        let temp = TempDir::new("rt-gpu");
+        let dir = temp.join("nemo");
+        runtime_folder(&dir);
+        let info = RuntimeInfo {
+            dir: dir.clone(),
+            location: RuntimeLocation::Dev,
+            commit: String::new(),
+        };
+        assert!(!info.has_gpu_backend());
+        #[cfg(windows)]
+        {
+            fs::write(dir.join("ggml-vulkan.dll"), b"stub").unwrap();
+            assert!(info.has_gpu_backend());
+        }
+        #[cfg(target_os = "macos")]
+        {
+            fs::write(dir.join("libggml-metal.dylib"), b"stub").unwrap();
+            assert!(info.has_gpu_backend());
         }
     }
 }

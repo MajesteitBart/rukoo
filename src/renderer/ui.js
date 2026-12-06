@@ -43,7 +43,34 @@ export function afterDrag(done) {
 // for an invalid date, and one thrown while the list is drawn stops every redraw of that list.
 const isDate = (ts) => ts !== null && ts !== undefined && ts !== '' && Number.isFinite(new Date(ts).getTime());
 
-const dateFormat = (ts, options) => (isDate(ts) ? new Intl.DateTimeFormat(getLocale(), options).format(new Date(ts)) : '');
+const dateOptions = {
+  time: { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' },
+  monthDay: { day: 'numeric', month: 'short' },
+  weekday: { weekday: 'long' },
+  longMonthDay: { day: 'numeric', month: 'long' },
+  monthYear: { month: 'long', year: 'numeric' },
+  fullDate: { day: 'numeric', month: 'long', year: 'numeric' },
+  numeric: { day: '2-digit', month: '2-digit', year: 'numeric' },
+  reader: { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' },
+  seconds: { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }
+};
+const formatters = new Map();
+let formatterZone = '';
+
+export function dateFormat(ts, style) {
+  if (ts === null || ts === undefined || ts === '') return '';
+  const d = new Date(ts);
+  if (!Number.isFinite(d.getTime())) return '';
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  if (zone !== formatterZone) {
+    formatters.clear();
+    formatterZone = zone;
+  }
+  const locale = getLocale();
+  const key = `${locale}/${style}`;
+  if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat(locale, dateOptions[style]));
+  return formatters.get(key).format(d);
+}
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -54,7 +81,7 @@ function startOfDay(d) {
 }
 
 export function hhmm(ts) {
-  return dateFormat(ts, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return dateFormat(ts, 'time');
 }
 
 // List time: "14:45" today, "5 okt." this year, "05-10-2025" before that.
@@ -62,7 +89,7 @@ export function listTime(ts, now = Date.now()) {
   if (!isDate(ts)) return '';
   const d = new Date(ts);
   if (startOfDay(ts) === startOfDay(now)) return hhmm(ts);
-  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, { day: 'numeric', month: 'short' });
+  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, 'monthDay');
   return numericDate(ts);
 }
 
@@ -73,18 +100,18 @@ export function groupLabel(ts, now = Date.now()) {
   if (diff <= 0) return t('common.dates.today');
   if (diff === 1) return t('common.dates.yesterday');
   const d = new Date(ts);
-  if (diff < 7) return dateFormat(ts, { weekday: 'long' }).replace(/^./, (c) => c.toUpperCase());
-  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, { day: 'numeric', month: 'long' });
-  return dateFormat(ts, { month: 'long', year: 'numeric' }).replace(/^./, (c) => c.toUpperCase());
+  if (diff < 7) return dateFormat(ts, 'weekday').replace(/^./, (c) => c.toUpperCase());
+  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, 'longMonthDay');
+  return dateFormat(ts, 'monthYear').replace(/^./, (c) => c.toUpperCase());
 }
 
 export function longDate(ts) {
   if (!isDate(ts)) return '';
-  return `${dateFormat(ts, { day: 'numeric', month: 'long', year: 'numeric' })}  ${hhmm(ts)}`;
+  return `${dateFormat(ts, 'fullDate')}  ${hhmm(ts)}`;
 }
 
 export function numericDate(ts) {
-  return dateFormat(ts, { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return dateFormat(ts, 'numeric');
 }
 
 export function quoteDate(ts) {
@@ -119,7 +146,7 @@ export function readerDate(ts, now = Date.now()) {
   const diff = Math.round((startOfDay(now) - startOfDay(ts)) / 86400000);
   if (diff === 0) return `${t('common.dates.today')} ${hhmm(ts)}`;
   if (diff === 1) return `${t('common.dates.yesterday')} ${hhmm(ts)}`;
-  return `${dateFormat(ts, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}, ${hhmm(ts)}`;
+  return `${dateFormat(ts, 'reader')}, ${hhmm(ts)}`;
 }
 
 // ---------- previews ----------

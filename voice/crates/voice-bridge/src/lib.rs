@@ -29,7 +29,7 @@ pub use log::{EventLog, LogError, Stored, DB_FILE};
 pub use server::{BridgeServer, Client, Clients, Handle, Options, Refused};
 pub use voice_protocol::{
     split_reasons, sync_reasons, ErrorCode, MediaKind, MediaOpenArgs, MeetingSummary, SplitResult,
-    StartArgs, Status, SyncSettings, Track,
+    SplitStage, StartArgs, Status, StatusDiarization, SyncSettings, Track,
 };
 
 /// What the bridge asks of the app when Rukoo sends a command.
@@ -164,6 +164,36 @@ pub trait MeetingControl: Send + Sync {
         ))
     }
 
+    /// `speakers.diarize`: as `speakers.split`, on either track and with the diarizer Settings
+    /// chose now, and `done` adds `engine` and `model` ([`SplitResult::Done`]). A track diarized
+    /// before answers `done` with the stored result once its owed events are out, unless `force`
+    /// asks to run it again; that run replaces the track's speakers and sends `speaker.removed`
+    /// for each id left without passages. `not_available` with a [`split_reasons`] reason when
+    /// the diarizer can't run. A Voice that doesn't diarize answers `not_available`.
+    fn diarize_speakers(
+        &self,
+        _id: &str,
+        _track: Track,
+        _force: bool,
+    ) -> Result<Value, ControlError> {
+        Err(ControlError::not_available(
+            "This Voice doesn't diarize meeting tracks.",
+        ))
+    }
+
+    /// `speakers.status`: how the track's diarization stands, read only. `running` as
+    /// `speakers.diarize` answers it while a run goes on, `done` with the stored result once its
+    /// owed events are out, with `engine`, `model` and `generation`, and `{ state: "none" }`
+    /// ([`SplitResult::None`]) when no run goes on and none was stored. It never chooses a
+    /// diarizer, starts a run or reads audio. A run that failed answers its error once, as
+    /// `speakers.diarize` would. `not_found` for a meeting Voice doesn't have, and `busy` while
+    /// newer text from another computer replaces the meeting's transcript.
+    fn speakers_status(&self, _id: &str, _track: Track) -> Result<Value, ControlError> {
+        Err(ControlError::not_available(
+            "This Voice doesn't say how a track's diarization stands.",
+        ))
+    }
+
     /// `sync.pull`: look in the bucket for meetings from the user's other computers now. Nothing
     /// happens without bucket sync.
     fn pull_meetings(&self) {}
@@ -222,7 +252,8 @@ pub struct ControlError {
     pub message: String,
     /// For `busy`: the meeting that is recording.
     pub meeting: Option<String>,
-    /// Why, for an error that says more, as `speakers.split`'s `not_available` does.
+    /// Why, for an error that says more, as the `not_available` of `speakers.split` and
+    /// `speakers.diarize` does.
     pub reason: Option<String>,
 }
 

@@ -8,9 +8,9 @@
 //! against the log itself, so nothing is sent twice, even after a crash between the two writes.
 //!
 //! With speaker labels, the call track has its own follower thread that stores who spoke when
-//! (`speakers/`). The pipeline then cuts call windows only up to the follower's settled position,
-//! splits a window's words by speaker before it commits them, and later names passages it had to
-//! commit without a speaker.
+//! (`speakers/`): Nemotron on this computer or pyannoteAI's live service. The pipeline then cuts
+//! call windows only up to the follower's settled position, splits a window's words by speaker
+//! before it commits them, and later names passages it had to commit without a speaker.
 
 use std::collections::{HashMap, HashSet, VecDeque};
 use std::fmt;
@@ -22,7 +22,7 @@ use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
-use voice_bridge::{EventLog, LogError};
+use voice_bridge::{EventLog, LogError, Stored};
 use voice_core::{Hints, LocalEngine, ProviderError, SpeechToText};
 use voice_protocol::{
     events, passage_id, MeetingState, MeetingStateChange, Passage, Speaker, Track,
@@ -38,6 +38,7 @@ use crate::segmentation::{
 use crate::speakers::follower::{
     Follower, FollowerHandle, FollowerShared, FollowerTiming, Snapshot,
 };
+use crate::speakers::pyannote_follower::{self, PyannoteFollower};
 use crate::speakers::split::{mic_pieces, mic_voice};
 use crate::speakers::stream::StreamFollower;
 use crate::speakers::turns::{
@@ -74,6 +75,10 @@ const TURN_MARGIN_MS: u64 = 2_000;
 /// The [`Labels::Off`] reason of a meeting provider that streams: the stream labels the call.
 /// Without a stream in the options too, the stream couldn't be set up yet.
 pub const STREAM_REASON: &str = "stream";
+/// Why a meeting labelled by one diarizer has no labels in a pipeline that was given the other,
+/// as after Settings switched between Nemotron and pyannoteAI while it recorded: it keeps its
+/// mode, as a meeting keeps it whatever the switch says, and goes on as after a lost follower.
+const SWITCHED_REASON: &str = "config";
 
 /// The reader for one track of a meeting folder, from the timeline read so far. `lengths` keeps
 /// the samples of segments that ended, which can't change any more.
@@ -187,6 +192,7 @@ impl fmt::Debug for PipelineOptions {
         let labels = match &self.labels {
             Labels::Off { reason } => format!("off ({reason})"),
             Labels::Local { .. } => "nemotron".to_owned(),
+            Labels::Cloud { .. } => pyannote_follower::ENGINE.to_owned(),
         };
         f.debug_struct("PipelineOptions")
             .field("timed", &self.timed.is_some())
@@ -610,6 +616,13 @@ enum Run {
         follower: Option<FollowerHandle>,
         lost: bool,
     },
+    /// pyannoteAI's live service, which stores turns as Nemotron's follower does, with the same
+    /// `follower` and `lost`; `lost` also when pyannoteAI can't run now, as without a key or
+    /// consent.
+    Pyannote {
+        follower: Option<FollowerHandle>,
+        lost: bool,
+    },
     /// Mistral's realtime stream, one follower per track. `lost` when this pipeline has no stream
     /// for it: the rest is transcribed with the pipeline's recognizer, as after a failed
     /// follower.
@@ -618,6 +631,31 @@ enum Run {
         diarize: bool,
         lost: bool,
     },
+}
+
+impl Run {
+    /// Whether the call's words get their speakers from stored turns, Nemotron's or
+    /// pyannoteAI's.
+    fn by_turns(&self) -> bool {
+        matches!(self, Run::Nemotron { .. } | Run::Pyannote { .. })
+    }
+
+    /// The follower that stores the call's turns, while one runs.
+    fn turn_follower(&self) -> Option<&FollowerHandle> {
+        match self {
+            Run::Nemotron { follower, .. } | Run::Pyannote { follower, .. } => follower.as_ref(),
+            _ => None,
+        }
+    }
+
+    /// Whether this pipeline has no labeller for a meeting whose call it labels by turns, which
+    /// counts as a failed follower.
+    fn lost(&self) -> bool {
+        matches!(
+            self,
+            Run::Nemotron { lost: true, .. } | Run::Pyannote { lost: true, .. }
+        )
+    }
 }
 
 /// A track's gate: how far its windows may go.
@@ -648,7 +686,7 @@ pub fn speaker_of(track: Track) -> Speaker {
 }
 
 /// A labelled call speaker: `call-N` is "Speaker N".
-fn call_speaker(id: &str) -> Speaker {
+pub(crate) fn call_speaker(id: &str) -> Speaker {
     Speaker {
         id: id.to_owned(),
         track: Track::Call,
@@ -676,15 +714,29 @@ pub(crate) fn logged_keys(
     meeting: &str,
 ) -> Result<Option<HashMap<String, u64>>, LogError> {
     let (_, stored) = log.meeting_events(meeting)?;
+    Ok(event_keys(&stored))
+}
+
+/// [`logged_keys`] of a meeting's events, oldest first. A speaker that a later
+/// `speaker.removed` took away counts as never sent, so it goes out again before a passage that
+/// names it.
+pub(crate) fn event_keys(stored: &[Stored]) -> Option<HashMap<String, u64>> {
     if stored.iter().any(|e| e.event == events::MEETING_REMOVED) {
-        return Ok(None);
+        return None;
     }
-    Ok(Some(
-        stored
-            .iter()
-            .filter_map(|e| Some((event_key(&e.event, &e.data)?, e.seq)))
-            .collect(),
-    ))
+    let mut keys = HashMap::new();
+    for e in stored {
+        if e.event == events::SPEAKER_REMOVED {
+            if let Some(id) = e.data["id"].as_str() {
+                keys.remove(&format!("speaker:{id}"));
+            }
+            continue;
+        }
+        if let Some(key) = event_key(&e.event, &e.data) {
+            keys.insert(key, e.seq);
+        }
+    }
+    Some(keys)
 }
 
 /// Sends a meeting event unless `emitted` says the log has it, and notes its key in
@@ -758,7 +810,17 @@ fn parse_taken(value: Option<String>) -> (u64, u64) {
         .unwrap_or((0, 0))
 }
 
+#[derive(PartialEq)]
+struct PendingWindow {
+    cursor: u64,
+    read_end: u64,
+    owned_end: u64,
+    last: bool,
+    cuts: Vec<usize>,
+}
+
 struct Worker {
+    pending_windows: HashMap<Track, PendingWindow>,
     dir: MeetingDir,
     id: String,
     file: MeetingFile,
@@ -834,6 +896,7 @@ impl Worker {
             hints: opts.hints.clone(),
             allowed: opts.transcription_allowed.clone(),
             timing: opts.timing.clone(),
+            pending_windows: HashMap::new(),
             lengths: HashMap::new(),
             stretches: Vec::new(),
             failure: None,
@@ -911,7 +974,7 @@ impl Worker {
         match &self.run {
             Run::Off | Run::Undecided => true,
             Run::Mistral { diarize, .. } => !diarize,
-            Run::Nemotron { .. } => false,
+            Run::Nemotron { .. } | Run::Pyannote { .. } => false,
         }
     }
 
@@ -953,10 +1016,13 @@ impl Worker {
                 } else {
                     match &self.labels {
                         Labels::Off { reason } => ("off", Some(reason.clone())),
-                        Labels::Local { .. } if !self.tracks.contains(&Track::Call) => {
+                        Labels::Local { .. } | Labels::Cloud { .. }
+                            if !self.tracks.contains(&Track::Call) =>
+                        {
                             ("off", Some("noCall".to_owned()))
                         }
                         Labels::Local { .. } => ("nemotron", None),
+                        Labels::Cloud { .. } => (pyannote_follower::ENGINE, None),
                     }
                 };
                 if let Some(reason) = &reason {
@@ -983,6 +1049,21 @@ impl Worker {
         // Nemotron heard the whole call after the stop. The meeting can still wait for its
         // transcription, as for consent, through many Voice starts.
         let labelled = self.transcript.meta_get(LABELLED_KEY)?.as_deref() == Some("1");
+        // A meeting whose labels can't go on in this pipeline: lost while its call still needs
+        // them, finished otherwise.
+        let without = |mode: &str, reason: &str| {
+            let lost = !finished && !failed && !labelled;
+            shared.set_labels(LabelView::Fixed(fixed_status(
+                mode,
+                if lost {
+                    LabelState::Failed
+                } else {
+                    LabelState::Finished
+                },
+                lost.then(|| reason.to_owned()),
+            )));
+            lost
+        };
         self.run = match mode.as_str() {
             "nemotron" => match &self.labels {
                 // No follower for a meeting that ended `done` or `failed`, such as one restored
@@ -1011,22 +1092,51 @@ impl Worker {
                         lost: false,
                     }
                 }
-                Labels::Off { reason } => {
-                    let lost = !finished && !failed && !labelled;
+                Labels::Off { reason } => Run::Nemotron {
+                    follower: None,
+                    lost: without("nemotron", reason),
+                },
+                Labels::Cloud { .. } => Run::Nemotron {
+                    follower: None,
+                    lost: without("nemotron", SWITCHED_REASON),
+                },
+            },
+            pyannote_follower::ENGINE => match &self.labels {
+                // As for Nemotron: a finished meeting, or one whose call is labelled to its
+                // end, keeps its ids and opens no session.
+                Labels::Cloud { .. } if finished || failed || labelled => {
                     shared.set_labels(LabelView::Fixed(fixed_status(
-                        "nemotron",
-                        if lost {
-                            LabelState::Failed
-                        } else {
-                            LabelState::Finished
-                        },
-                        lost.then(|| reason.clone()),
+                        pyannote_follower::ENGINE,
+                        LabelState::Finished,
+                        None,
                     )));
-                    Run::Nemotron {
+                    Run::Pyannote {
                         follower: None,
-                        lost,
+                        lost: false,
                     }
                 }
+                Labels::Cloud { diarizer, allowed } => {
+                    let follower = PyannoteFollower::start(
+                        self.dir.clone(),
+                        diarizer.clone(),
+                        allowed.clone(),
+                        self.speaker_timing.clone(),
+                        shared.follower(pyannote_follower::ENGINE),
+                    );
+                    shared.set_labels(LabelView::Live(follower.shared().clone()));
+                    Run::Pyannote {
+                        follower: Some(follower),
+                        lost: false,
+                    }
+                }
+                Labels::Off { reason } => Run::Pyannote {
+                    follower: None,
+                    lost: without(pyannote_follower::ENGINE, reason),
+                },
+                Labels::Local { .. } => Run::Pyannote {
+                    follower: None,
+                    lost: without(pyannote_follower::ENGINE, SWITCHED_REASON),
+                },
             },
             "mistral" => {
                 let diarize = self.transcript.meta_get(DIARIZE_KEY)?.as_deref() == Some("1");
@@ -1146,6 +1256,9 @@ impl Worker {
         match std::mem::replace(&mut self.run, Run::Undecided) {
             Run::Nemotron {
                 follower: Some(f), ..
+            }
+            | Run::Pyannote {
+                follower: Some(f), ..
             } => f.stop(),
             Run::Mistral { followers, .. } => {
                 for (_, f) in followers {
@@ -1169,12 +1282,7 @@ impl Worker {
         self.poll_screen()?;
         self.follow_new_tracks(shared)?;
         self.flag_dictation()?;
-        self.snapshot = match &self.run {
-            Run::Nemotron {
-                follower: Some(f), ..
-            } => Some(f.shared().snapshot()),
-            _ => None,
-        };
+        self.snapshot = self.run.turn_follower().map(|f| f.shared().snapshot());
         self.switch_to_off_if_failed(shared)?;
         self.backfill_speakers()?;
         let stop = self.watcher.mapper().stop().cloned();
@@ -1363,30 +1471,45 @@ impl Worker {
         )?))
     }
 
-    /// A Nemotron meeting whose labeller failed before any call speaker reached Rukoo goes on
-    /// as a meeting without labels. The gate held the call's windows, so usually no call passage
-    /// exists yet; those a stalled labeller let through without a speaker get `call-1` too.
+    /// A Nemotron or pyannoteAI meeting whose labeller failed before any call speaker reached
+    /// Rukoo goes on as a meeting without labels. The gate held the call's windows, so usually no
+    /// call passage exists yet; those a stalled labeller let through without a speaker get
+    /// `call-1` too.
     ///
     /// A Mistral meeting never switches: its stream transcribes as well as labels, and the
     /// recorded windows can't go to a realtime model. One whose stream can't be set up now, as
     /// without an API key, keeps its mode, its windows wait, and a pipeline that has the stream
     /// again streams the rest.
     fn switch_to_off_if_failed(&mut self, shared: &Shared) -> Result<(), Error> {
-        let failed = match &self.run {
-            Run::Nemotron {
-                follower: Some(_), ..
-            } => self
+        let failed = match self.run.turn_follower() {
+            Some(_) => self
                 .snapshot
                 .as_ref()
                 .is_some_and(|s| s.state == LabelState::Failed),
-            Run::Nemotron { lost, .. } => *lost,
-            _ => false,
+            None => self.run.lost(),
         };
         if !failed || self.call_emitted() {
             return Ok(());
         }
         let reason = match (&self.run, &self.labels) {
-            (Run::Nemotron { lost: true, .. }, Labels::Off { reason }) => reason.clone(),
+            (Run::Nemotron { lost: true, .. }, Labels::Off { reason })
+            | (Run::Pyannote { lost: true, .. }, Labels::Off { reason }) => reason.clone(),
+            (Run::Nemotron { lost: true, .. }, Labels::Cloud { .. })
+            | (Run::Pyannote { lost: true, .. }, Labels::Local { .. }) => {
+                SWITCHED_REASON.to_owned()
+            }
+            // pyannoteAI's follower says why: its sessions kept failing, its key was refused, its
+            // settings can't be used or the consent was taken back.
+            (
+                Run::Pyannote {
+                    follower: Some(f), ..
+                },
+                _,
+            ) => f
+                .shared()
+                .status()
+                .reason
+                .unwrap_or_else(|| pyannote_follower::STREAM_FAILED.to_owned()),
             _ => "runtimeFailed".to_owned(),
         };
         if let Some(error) = self.snapshot.as_ref().and_then(|s| s.error.clone()) {
@@ -1429,7 +1552,7 @@ impl Worker {
     /// Names call passages that were committed without a speaker, once the turns over them are
     /// settled and exactly one speaker overlaps them. A named passage never changes its speaker.
     fn backfill_speakers(&mut self) -> Result<(), Error> {
-        if !matches!(self.run, Run::Nemotron { .. }) {
+        if !self.run.by_turns() {
             return Ok(());
         }
         let settled = self.transcript.meta_u64(SETTLED_KEY)?.unwrap_or(0);
@@ -1484,6 +1607,9 @@ impl Worker {
         match &self.run {
             Run::Nemotron {
                 follower: Some(_), ..
+            }
+            | Run::Pyannote {
+                follower: Some(_), ..
             } if track == Track::Call => {
                 let Some(snapshot) = &self.snapshot else {
                     return Gate::Open;
@@ -1523,9 +1649,9 @@ impl Worker {
         }
     }
 
-    /// Whether the call's words get their speakers from Nemotron's turns.
+    /// Whether the call's words get their speakers from Nemotron's or pyannoteAI's turns.
     fn labels_by_turns(&self, track: Track) -> bool {
-        track == Track::Call && matches!(self.run, Run::Nemotron { .. })
+        track == Track::Call && self.run.by_turns()
     }
 
     /// Transcribes the track's next window, or moves past a gap.
@@ -1584,13 +1710,24 @@ impl Worker {
         let read_end = (cursor + (CORE_LIMIT + RIGHT_CONTEXT) as u64).min(limit);
         // The window ends by the gate; the audio after it still gives recognition its context.
         let owned_end = gate.map_or(read_end, |g| g.min(read_end));
-        let data = reader.read(left, read_end)?;
         let from = (cursor - left) as usize;
         let last = read_end == limit && owned_end == read_end && (stopped || gap_ahead);
         let cuts = self.speaker_cuts(track, cursor, owned_end)?;
+        let window = PendingWindow {
+            cursor,
+            read_end,
+            owned_end,
+            last,
+            cuts,
+        };
+        if self.pending_windows.get(&track) == Some(&window) {
+            return Ok(Advance::Waiting);
+        }
+        let data = reader.read(left, read_end)?;
         let Some(boundary) =
-            next_boundary_with(&data[from..(owned_end - left) as usize], last, &cuts)
+            next_boundary_with(&data[from..(owned_end - left) as usize], last, &window.cuts)
         else {
+            self.pending_windows.insert(track, window);
             return Ok(Advance::Waiting);
         };
         let until = from + boundary.end;

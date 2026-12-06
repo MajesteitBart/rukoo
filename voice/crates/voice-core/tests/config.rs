@@ -12,7 +12,7 @@ use voice_core::config::{
     RewriteTone, ScreenMode, Theme, UiLanguage,
 };
 use voice_core::consent::ConsentState;
-use voice_core::providers::Purpose;
+use voice_core::providers::{ErrorKind, Purpose};
 
 fn load(value: Value) -> Config {
     Config::from_value(&value, false)
@@ -911,4 +911,432 @@ fn the_stream_disclosure_says_what_streaming_sends() {
     let windows = batch.meeting_disclosure().unwrap();
     assert_eq!(windows.mode, ConsentMode::Windows);
     assert!(windows.intro.contains("windows of up to 28 seconds"));
+}
+
+#[test]
+fn diarization_defaults_to_nemotron_on_this_computer() {
+    let cfg = Config::defaults(false);
+    assert_eq!(cfg.meetings_diarization_provider, "nemotron");
+    assert_eq!(cfg.meetings_diarization_api_key, "");
+    assert_eq!(cfg.meetings_diarization_endpoint, "");
+    assert_eq!(cfg.meetings_diarization_model, "");
+    assert_eq!(cfg.meetings_diarization_consent, None);
+    let diarization = cfg.diarization_config();
+    assert!(!diarization.is_cloud());
+    assert_eq!(diarization.pyannote().unwrap_err().kind, ErrorKind::Config);
+    assert_eq!(cfg.diarization_consent(), ConsentState::NotNeeded);
+    assert_eq!(cfg.diarization_batch_consent(), ConsentState::NotNeeded);
+    // A config from before diarization providers existed loads the same.
+    assert_eq!(load(json!({})), cfg);
+}
+
+#[test]
+fn diarization_settings_are_normalized() {
+    // Nemotron has no endpoint and no model, whatever is stored.
+    let cfg = load(json!({
+        "meetings_diarization_provider": " Nemotron ",
+        "meetings_diarization_api_key": " pa-key ",
+        "meetings_diarization_endpoint": "https://api.pyannote.ai/v1",
+        "meetings_diarization_model": "precision-2"
+    }));
+    assert_eq!(cfg.meetings_diarization_provider, "nemotron");
+    assert_eq!(cfg.meetings_diarization_api_key, "pa-key");
+    assert_eq!(cfg.meetings_diarization_endpoint, "");
+    assert_eq!(cfg.meetings_diarization_model, "");
+
+    // pyannoteAI gets its defaults where nothing usable is stored.
+    let cfg = load(json!({
+        "meetings_diarization_provider": "PYANNOTE",
+        "meetings_diarization_api_key": 5,
+        "meetings_diarization_endpoint": "  ",
+        "meetings_diarization_model": "live-1"
+    }));
+    assert_eq!(cfg.meetings_diarization_provider, "pyannote");
+    assert_eq!(cfg.meetings_diarization_api_key, "");
+    assert_eq!(
+        cfg.meetings_diarization_endpoint,
+        "https://api.pyannote.ai/v1"
+    );
+    assert_eq!(cfg.meetings_diarization_model, "precision-3");
+
+    let cfg = load(json!({
+        "meetings_diarization_provider": "pyannote",
+        "meetings_diarization_api_key": " pa-key\n",
+        "meetings_diarization_endpoint": " https://eu.pyannote.example/v1 ",
+        "meetings_diarization_model": " Community-1 "
+    }));
+    assert_eq!(cfg.meetings_diarization_api_key, "pa-key");
+    assert_eq!(
+        cfg.meetings_diarization_endpoint,
+        "https://eu.pyannote.example/v1"
+    );
+    assert_eq!(cfg.meetings_diarization_model, "community-1");
+    let pyannote = cfg.diarization_config().pyannote().unwrap();
+    assert_eq!(pyannote.api_key, "pa-key");
+    assert_eq!(pyannote.endpoint, "https://eu.pyannote.example/v1");
+    assert_eq!(pyannote.model, "community-1");
+
+    // An unknown provider is Nemotron; a key alone isn't enough to use the cloud.
+    let cfg = load(json!({
+        "meetings_diarization_provider": "pyannote-cloud",
+        "meetings_diarization_api_key": "pa-key"
+    }));
+    assert_eq!(cfg.meetings_diarization_provider, "nemotron");
+    assert_eq!(cfg.meetings_diarization_endpoint, "");
+
+    // A plain http endpoint survives the load but not the check before use.
+    let cfg = load(json!({
+        "meetings_diarization_provider": "pyannote",
+        "meetings_diarization_api_key": "pa-key",
+        "meetings_diarization_endpoint": "http://api.pyannote.ai/v1"
+    }));
+    let error = cfg.diarization_config().pyannote().unwrap_err();
+    assert_eq!(error.kind, ErrorKind::Config);
+    let no_key = load(json!({"meetings_diarization_provider": "pyannote"}));
+    assert_eq!(
+        no_key.diarization_config().pyannote().unwrap_err().kind,
+        ErrorKind::Config
+    );
+}
+
+#[test]
+fn diarization_settings_survive_a_save() {
+    let dir = TempDir::new("config-diarization");
+    let mut cfg = Config::defaults(false);
+    cfg.switch_diarization_provider("pyannote");
+    cfg.meetings_diarization_api_key = "pa-saved-key".into();
+    cfg.meetings_diarization_model = "precision-2".into();
+    cfg.meetings_diarization_consent = Some(Consent {
+        provider: "pyannote".into(),
+        host: "api.pyannote.ai".into(),
+        mode: ConsentMode::Batch,
+    });
+    cfg.save(dir.path()).unwrap();
+    let saved: Value =
+        serde_json::from_slice(&std::fs::read(dir.join("config.json")).unwrap()).unwrap();
+    assert_eq!(saved["meetings_diarization_provider"], "pyannote");
+    assert_eq!(
+        saved["meetings_diarization_consent"],
+        json!({"provider": "pyannote", "host": "api.pyannote.ai", "mode": "batch"})
+    );
+    assert_eq!(Config::load_as(dir.path(), false).unwrap(), cfg);
+}
+
+#[test]
+fn the_diarization_key_is_a_secret() {
+    assert!(voice_core::config::SECRET_KEYS.contains(&"meetings_diarization_api_key"));
+    let mut cfg = Config::defaults(false);
+    cfg.switch_diarization_provider("pyannote");
+    cfg.meetings_diarization_api_key = "pa-diarization-secret".into();
+    let text = format!(
+        "{cfg:?} {:?} {:?}",
+        cfg.diarization_config(),
+        cfg.diarization_config().pyannote().unwrap()
+    );
+    assert!(!text.contains("pa-diarization-secret"), "{text}");
+    assert!(text.contains("<redacted>"), "{text}");
+}
+
+#[test]
+fn switching_the_diarization_provider_resets_its_settings() {
+    let mut cfg = Config::defaults(false);
+    let agreement = Consent {
+        provider: "pyannote".into(),
+        host: "api.pyannote.ai".into(),
+        mode: ConsentMode::Stream,
+    };
+    cfg.meetings_diarization_consent = Some(agreement.clone());
+    cfg.switch_diarization_provider(" PyAnnote ");
+    assert_eq!(cfg.meetings_diarization_provider, "pyannote");
+    assert_eq!(
+        cfg.meetings_diarization_endpoint,
+        "https://api.pyannote.ai/v1"
+    );
+    assert_eq!(cfg.meetings_diarization_model, "precision-3");
+    cfg.meetings_diarization_api_key = "pa-key".into();
+    cfg.meetings_diarization_model = "community-1".into();
+
+    cfg.switch_diarization_provider("nemotron");
+    assert_eq!(cfg.meetings_diarization_provider, "nemotron");
+    assert_eq!(
+        cfg.meetings_diarization_api_key, "",
+        "the key never follows"
+    );
+    assert_eq!(cfg.meetings_diarization_endpoint, "");
+    assert_eq!(cfg.meetings_diarization_model, "");
+    // The agreement names its own provider and host, so it stays.
+    assert_eq!(cfg.meetings_diarization_consent, Some(agreement));
+
+    cfg.switch_diarization_provider("something else");
+    assert_eq!(cfg.meetings_diarization_provider, "nemotron");
+}
+
+/// pyannoteAI at `endpoint`, with live labels on or off.
+fn pyannote(endpoint: &str, live: bool) -> Config {
+    let mut cfg = Config::defaults(false);
+    cfg.switch_diarization_provider("pyannote");
+    cfg.meetings_diarization_api_key = "pa-key".into();
+    cfg.meetings_diarization_endpoint = endpoint.into();
+    cfg.meetings_live_speakers = live;
+    cfg
+}
+
+fn required(host: &str, mode: ConsentMode) -> ConsentState {
+    ConsentState::Required {
+        provider: "pyannote".into(),
+        label: "pyannoteAI".into(),
+        host: host.into(),
+        mode,
+    }
+}
+
+#[test]
+fn diarization_on_this_computer_needs_no_agreement() {
+    for endpoint in [
+        "http://localhost:8000/v1",
+        "http://127.0.0.1:8000/v1",
+        "http://127.0.0.5:8000/v1",
+        "http://[::1]:8000/v1",
+    ] {
+        for live in [true, false] {
+            let mut cfg = pyannote(endpoint, live);
+            assert_eq!(
+                cfg.diarization_consent(),
+                ConsentState::NotNeeded,
+                "{endpoint}"
+            );
+            assert_eq!(cfg.diarization_batch_consent(), ConsentState::NotNeeded);
+            assert!(!cfg.grant_diarization_consent());
+            assert_eq!(cfg.meetings_diarization_consent, None);
+        }
+    }
+    // Nemotron never sends audio anywhere, whatever is stored.
+    let mut cfg = Config::defaults(false);
+    cfg.meetings_diarization_consent = Some(Consent {
+        provider: "pyannote".into(),
+        host: "api.pyannote.ai".into(),
+        mode: ConsentMode::Batch,
+    });
+    assert_eq!(cfg.diarization_consent(), ConsentState::NotNeeded);
+    assert!(!cfg.grant_diarization_consent());
+}
+
+#[test]
+fn live_cloud_labels_need_a_stream_agreement_which_covers_uploads() {
+    let mut cfg = pyannote("https://api.pyannote.ai/v1", true);
+    assert_eq!(
+        cfg.diarization_consent(),
+        required("api.pyannote.ai", ConsentMode::Stream)
+    );
+    assert_eq!(
+        cfg.diarization_batch_consent(),
+        required("api.pyannote.ai", ConsentMode::Batch)
+    );
+    assert!(cfg.grant_diarization_consent());
+    assert_eq!(
+        cfg.meetings_diarization_consent,
+        Some(Consent {
+            provider: "pyannote".into(),
+            host: "api.pyannote.ai".into(),
+            mode: ConsentMode::Stream,
+        })
+    );
+    assert_eq!(cfg.diarization_consent(), ConsentState::Granted);
+    assert_eq!(cfg.diarization_batch_consent(), ConsentState::Granted);
+
+    // Turning live labels off keeps the stream agreement: it covers uploads too.
+    cfg.meetings_live_speakers = false;
+    assert_eq!(cfg.diarization_consent(), ConsentState::Granted);
+    assert!(cfg.grant_diarization_consent());
+    assert_eq!(
+        cfg.meetings_diarization_consent.as_ref().unwrap().mode,
+        ConsentMode::Stream
+    );
+
+    // Another host needs the question again.
+    cfg.meetings_live_speakers = true;
+    cfg.meetings_diarization_endpoint = "https://eu.pyannote.example/v1".into();
+    assert_eq!(
+        cfg.diarization_consent(),
+        required("eu.pyannote.example", ConsentMode::Stream)
+    );
+    assert_eq!(
+        cfg.diarization_batch_consent(),
+        required("eu.pyannote.example", ConsentMode::Batch)
+    );
+}
+
+#[test]
+fn an_upload_agreement_never_covers_live_labels() {
+    let mut cfg = pyannote("https://api.pyannote.ai/v1", false);
+    assert_eq!(
+        cfg.diarization_consent(),
+        required("api.pyannote.ai", ConsentMode::Batch)
+    );
+    assert!(cfg.grant_diarization_consent());
+    assert_eq!(
+        cfg.meetings_diarization_consent.as_ref().unwrap().mode,
+        ConsentMode::Batch
+    );
+    assert_eq!(cfg.diarization_consent(), ConsentState::Granted);
+    assert_eq!(cfg.diarization_batch_consent(), ConsentState::Granted);
+
+    // Live labels on: uploads stay allowed, the stream asks.
+    cfg.meetings_live_speakers = true;
+    assert_eq!(
+        cfg.diarization_consent(),
+        required("api.pyannote.ai", ConsentMode::Stream)
+    );
+    assert_eq!(cfg.diarization_batch_consent(), ConsentState::Granted);
+    assert!(cfg.grant_diarization_consent());
+    assert_eq!(
+        cfg.meetings_diarization_consent.as_ref().unwrap().mode,
+        ConsentMode::Stream
+    );
+    assert_eq!(cfg.diarization_consent(), ConsentState::Granted);
+}
+
+#[test]
+fn a_meeting_model_that_labels_speakers_leaves_pyannote_the_uploads() {
+    // Mistral's realtime model labels the meeting live, so pyannoteAI only gets uploads.
+    let mut cfg = realtime("api.mistral.ai");
+    cfg.switch_diarization_provider("pyannote");
+    cfg.meetings_diarization_api_key = "pa-key".into();
+    assert!(cfg.meetings_live_speakers);
+    assert_eq!(
+        cfg.diarization_consent(),
+        required("api.pyannote.ai", ConsentMode::Batch)
+    );
+    // Mistral's batch model doesn't, so live labels stream to pyannoteAI.
+    cfg.meetings_audio_model = "voxtral-mini-latest".into();
+    assert_eq!(
+        cfg.diarization_consent(),
+        required("api.pyannote.ai", ConsentMode::Stream)
+    );
+    // The diarization agreement and the transcription agreement are separate.
+    cfg.meetings_transcription_consent = Some(Consent {
+        provider: "mistral".into(),
+        host: "api.mistral.ai".into(),
+        mode: ConsentMode::Stream,
+    });
+    assert!(matches!(
+        cfg.diarization_consent(),
+        ConsentState::Required { .. }
+    ));
+}
+
+#[test]
+fn an_agreement_for_another_provider_or_host_doesnt_count() {
+    let mut cfg = pyannote("https://api.pyannote.ai/v1", true);
+    for (provider, host) in [
+        ("mistral", "api.pyannote.ai"),
+        ("pyannote", "api.mistral.ai"),
+        ("pyannote", ""),
+    ] {
+        cfg.meetings_diarization_consent = Some(Consent {
+            provider: provider.into(),
+            host: host.into(),
+            mode: ConsentMode::Stream,
+        });
+        assert_eq!(
+            cfg.diarization_consent(),
+            required("api.pyannote.ai", ConsentMode::Stream),
+            "{provider} {host}"
+        );
+    }
+    // Neither does one for recorded windows.
+    cfg.meetings_diarization_consent = Some(Consent {
+        provider: "pyannote".into(),
+        host: "api.pyannote.ai".into(),
+        mode: ConsentMode::Windows,
+    });
+    assert_eq!(
+        cfg.diarization_batch_consent(),
+        required("api.pyannote.ai", ConsentMode::Batch)
+    );
+}
+
+#[test]
+fn stored_diarization_agreements_are_checked_on_load() {
+    let stored = |consent: Value| {
+        load(json!({
+            "meetings_diarization_provider": "pyannote",
+            "meetings_diarization_consent": consent
+        }))
+        .meetings_diarization_consent
+    };
+    let agreement = |mode| Consent {
+        provider: "pyannote".into(),
+        host: "api.pyannote.ai".into(),
+        mode,
+    };
+    assert_eq!(
+        stored(json!({"provider": " PyAnnote ", "host": " API.pyannote.ai ", "mode": " STREAM "})),
+        Some(agreement(ConsentMode::Stream))
+    );
+    // Anything but an explicit stream agreement is one for uploads.
+    for mode in [Value::Null, json!("batch"), json!("windows"), json!(1)] {
+        let mut consent = json!({"provider": "pyannote", "host": "api.pyannote.ai"});
+        if !mode.is_null() {
+            consent["mode"] = mode.clone();
+        }
+        assert_eq!(
+            stored(consent),
+            Some(agreement(ConsentMode::Batch)),
+            "{mode}"
+        );
+    }
+    for dropped in [
+        json!({"provider": "mistral", "host": "api.pyannote.ai", "mode": "stream"}),
+        json!({"provider": "pyannote", "host": " ", "mode": "stream"}),
+        json!({"provider": "pyannote"}),
+        json!("pyannote"),
+        json!(null),
+    ] {
+        assert_eq!(stored(dropped.clone()), None, "{dropped}");
+    }
+}
+
+#[test]
+fn the_batch_mode_reads_and_writes_as_batch() {
+    assert_eq!(serde_json::to_value(ConsentMode::Batch).unwrap(), "batch");
+    assert_eq!(
+        serde_json::from_value::<ConsentMode>(json!("batch")).unwrap(),
+        ConsentMode::Batch
+    );
+    assert_eq!(
+        serde_json::to_value(required("api.pyannote.ai", ConsentMode::Batch)).unwrap(),
+        json!({
+            "state": "required",
+            "provider": "pyannote",
+            "label": "pyannoteAI",
+            "host": "api.pyannote.ai",
+            "mode": "batch"
+        })
+    );
+    // The transcription agreement keeps its own rule: anything but stream is for windows.
+    let cfg = load(json!({
+        "meetings_transcription_consent": {"provider": "mistral", "host": "api.mistral.ai", "mode": "batch"}
+    }));
+    assert_eq!(
+        cfg.meetings_transcription_consent.unwrap().mode,
+        ConsentMode::Windows
+    );
+}
+
+#[test]
+fn only_mistrals_realtime_model_has_built_in_diarization() {
+    use voice_core::providers::stream::has_built_in_diarization;
+    assert!(has_built_in_diarization(
+        &realtime("api.mistral.ai").meeting_audio()
+    ));
+    let mut batch = realtime("api.mistral.ai");
+    batch.meetings_audio_model = "voxtral-mini-latest".into();
+    assert!(!has_built_in_diarization(&batch.meeting_audio()));
+    assert!(!has_built_in_diarization(
+        &Config::defaults(false).meeting_audio()
+    ));
+    let mut other = realtime("api.openai.com");
+    other.meetings_audio_provider = "openai".into();
+    assert!(!has_built_in_diarization(&other.meeting_audio()));
 }

@@ -24,6 +24,7 @@ use crate::api::{
 use crate::dictation::Dictation;
 use crate::media::MediaService;
 use crate::meetings::controller::{CallSound, Change, NOTIFY_MEETING};
+use crate::meetings::diarization::{self, CurrentConfig, PostMeeting};
 use crate::meetings::screen::ScreenChange;
 use crate::meetings::{Meetings, PipelineOptions};
 #[cfg(target_os = "macos")]
@@ -199,6 +200,7 @@ impl Core {
     }
 
     fn apply(&self, old: &Config, new: &Config) {
+        self.svc.speech.set_speaker_gpu(new.meetings_speakers_gpu);
         self.dictation.apply(new, self.opts.dev_mode);
         self.svc
             .speech
@@ -266,6 +268,10 @@ impl Core {
         if self.shutting_down() {
             return;
         }
+        // Whatever changed Settings can change the diarizer Rukoo's post-meeting buttons would
+        // use, or whether it runs: a provider, key or agreement, a model downloaded or removed.
+        // The status goes out only when it differs.
+        self.meetings.publish_status();
         let _emitting = lock(&self.emitting);
         self.settings_seq.fetch_add(1, Ordering::SeqCst);
         self.sink
@@ -290,6 +296,12 @@ impl Core {
 
     pub fn looks(&self) -> Looks {
         looks(&self.opts, &self.svc, &self.config())
+    }
+
+    /// The diarizer `speakers.diarize` would use with the Settings saved now, and why it can't
+    /// run: Settings' `speakers.postMeeting*` and the bridge's `status.diarization`.
+    pub fn post_meeting(&self) -> PostMeeting {
+        diarization::post_meeting(&self.config(), &self.svc.speech.speaker_availability())
     }
 
     /// Re-reads the system's theme and language for the Settings that follow them. The pill and
@@ -351,7 +363,9 @@ impl Core {
         opts.hints = cfg.meeting_hints();
         // A development copy logs how long the speaker worker's calls take (spec 7).
         opts.speakers.log_calls = self.opts.dev_mode;
-        let labels = meeting_labels(&cfg, self.svc.speech.as_ref());
+        let weak = Arc::downgrade(self);
+        let current: CurrentConfig = Arc::new(move || weak.upgrade().map(|core| core.config()));
+        let labels = meeting_labels(&cfg, &self.svc.speech, current);
         opts.labels = labels.labels;
         opts.live_speakers = labels.live_speakers;
         match labels.stream {
@@ -937,14 +951,20 @@ pub(crate) struct MeetingLabels {
 }
 
 /// The label choice for a meeting started now. The meeting provider alone decides whether
-/// Mistral's stream transcribes and labels it; otherwise Nemotron labels on this computer when
-/// the switch is on and it can run, and else the whole call is one speaker. Neither engine
-/// ever stands in for the other. Nemotron's diarizer comes with the switch off too: a meeting
-/// that started with labels keeps them when its pipeline starts again (Settings: "Applies to
-/// meetings you start from now on"), and the pipeline gives a new meeting none.
-pub(crate) fn meeting_labels(cfg: &Config, speech: &dyn Speech) -> MeetingLabels {
+/// Mistral's stream transcribes and labels it; otherwise the diarization provider labels when
+/// the switch is on and it can: Nemotron on this computer, or pyannoteAI's live stream with a
+/// key, valid settings and the user's agreement to stream, which the stream reads again from
+/// `current` at every step. Else the whole call is one speaker. No engine ever stands in for
+/// another. The diarizer comes with the switch off too: a meeting that started with labels keeps
+/// them when its pipeline starts again (Settings: "Applies to meetings you start from now on"),
+/// and the pipeline gives a new meeting none.
+pub(crate) fn meeting_labels(
+    cfg: &Config,
+    speech: &Arc<dyn Speech>,
+    current: CurrentConfig,
+) -> MeetingLabels {
     let audio = cfg.meeting_audio();
-    if stream::streams(&audio) {
+    if stream::has_built_in_diarization(&audio) {
         let hints = cfg.meeting_hints();
         let stream = speech.streaming(&audio).map(|speech| StreamOptions {
             speech,
@@ -963,11 +983,15 @@ pub(crate) fn meeting_labels(cfg: &Config, speech: &dyn Speech) -> MeetingLabels
             stream: Some(stream),
         };
     }
-    let labels = match speech.diarizer() {
-        Ok(diarizer) => Labels::Local { diarizer },
-        Err(unavailable) => Labels::Off {
-            reason: unavailable.code().into(),
-        },
+    let labels = if cfg.diarization_config().is_cloud() {
+        diarization::cloud_labels(cfg, speech, current)
+    } else {
+        match speech.diarizer() {
+            Ok(diarizer) => Labels::Local { diarizer },
+            Err(unavailable) => Labels::Off {
+                reason: unavailable.code().into(),
+            },
+        }
     };
     MeetingLabels {
         labels,
@@ -983,6 +1007,8 @@ pub(crate) fn meeting_labels(cfg: &Config, speech: &dyn Speech) -> MeetingLabels
 pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
     let mut swept = Instant::now();
     let mut minute = Instant::now();
+    let mut last_status = None;
+    let mut was_active = false;
     loop {
         thread::sleep(WATCH_POLL);
         let Some(core) = core.upgrade() else {
@@ -991,8 +1017,25 @@ pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
         if core.shutting_down() {
             return;
         }
+        // Keep connection and handshake-refusal status responsive even when idle.
         core.rukoo_changed();
-        core.labels_changed();
+        let active = core.meetings.following()
+            || core
+                .meetings
+                .bridge
+                .as_ref()
+                .is_some_and(|bridge| bridge.rukoo_clients() > 0);
+        if active
+            || was_active
+            || last_status.is_none_or(|at: Instant| at.elapsed() >= Duration::from_secs(10))
+        {
+            core.labels_changed();
+            // Nemotron can stop being able to run without a Settings change, as when its worker
+            // failed to load: Rukoo hears it in the next status.
+            core.meetings.publish_status();
+            last_status = Some(Instant::now());
+        }
+        was_active = active;
         if swept.elapsed() >= SWEEP_EVERY
             || (swept.elapsed() >= RESWEEP_AFTER && core.sync_rt.take_resweep())
         {
@@ -1009,6 +1052,9 @@ pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
         let Some(log) = core.meetings.log.as_ref() else {
             return;
         };
+        if seq == log.head() {
+            continue;
+        }
         for stored in log.after(seq).unwrap_or_default() {
             seq = stored.seq;
             if stored.event != voice_protocol::events::MEETING_STATE {
@@ -1161,6 +1207,14 @@ impl EngineApi for EngineImpl {
 
     fn settings_list_models(&self, request: Value) -> Result<Vec<String>, ApiError> {
         crate::settings::list_models(&self.0, request)
+    }
+
+    fn settings_test_diarization(
+        &self,
+        endpoint: &str,
+        api_key: Option<String>,
+    ) -> Result<Value, ApiError> {
+        crate::settings::test_diarization(&self.0, endpoint, api_key)
     }
 
     fn settings_model(&self, model: &str, action: &str) -> Result<(), ApiError> {
@@ -1371,11 +1425,13 @@ mod drop_tests {
 mod tests {
     use std::sync::atomic::AtomicUsize;
 
+    use voice_core::config::{Consent, ConsentMode};
     use voice_core::local::{
         LocalStatus, Located, ModelError, ModelErrorKind, ModelSpec, Progress,
     };
     use voice_core::providers::stream::{SpeechStream, StreamSession, StreamingSpeech};
     use voice_core::providers::{Activity, ProviderConfig};
+    use voice_core::speakers::pyannote::{LiveCloudDiarizer, LiveCloudStream, PyannoteConfig};
     use voice_core::speakers::{
         DiarError, DiarErrorKind, DiarStream, Diarizer, RuntimeInfo, Unavailable as NotAvailable,
     };
@@ -1388,6 +1444,15 @@ mod tests {
     impl Diarizer for NoDiarizer {
         fn open(&self) -> Result<Box<dyn DiarStream>, DiarError> {
             Err(DiarError::new(DiarErrorKind::Runtime, "not in this test"))
+        }
+    }
+
+    /// pyannoteAI's live service that is never reached in these tests.
+    struct NoCloud;
+
+    impl LiveCloudDiarizer for NoCloud {
+        fn connect(&self) -> Result<Box<dyn LiveCloudStream>, ProviderError> {
+            Err(ProviderError::provider("not in this test"))
         }
     }
 
@@ -1405,6 +1470,8 @@ mod tests {
         refuse: Option<NotAvailable>,
         diarizers: AtomicUsize,
         streams: AtomicUsize,
+        /// The pyannoteAI setups the live service was built with.
+        clouds: Mutex<Vec<PyannoteConfig>>,
     }
 
     impl Speech for Labelling {
@@ -1457,13 +1524,149 @@ mod tests {
             self.streams.fetch_add(1, Ordering::SeqCst);
             Ok(Arc::new(NoStream))
         }
+        fn cloud_live(&self, cfg: PyannoteConfig) -> Arc<dyn LiveCloudDiarizer> {
+            lock(&self.clouds).push(cfg);
+            Arc::new(NoCloud)
+        }
     }
 
     fn off_reason(labels: &Labels) -> Option<&str> {
         match labels {
             Labels::Off { reason } => Some(reason),
-            Labels::Local { .. } => None,
+            Labels::Local { .. } | Labels::Cloud { .. } => None,
         }
+    }
+
+    /// Settings as a test changes them while a meeting's labels run.
+    fn saved(cfg: &Config) -> (Arc<Mutex<Config>>, CurrentConfig) {
+        let saved = Arc::new(Mutex::new(cfg.clone()));
+        let reader = Arc::clone(&saved);
+        let current: CurrentConfig = Arc::new(move || Some(Arc::new(lock(&reader).clone())));
+        (saved, current)
+    }
+
+    fn meeting_labels(cfg: &Config, speech: &Arc<Labelling>) -> MeetingLabels {
+        super::meeting_labels(cfg, &as_speech(speech), saved(cfg).1)
+    }
+
+    fn as_speech(speech: &Arc<Labelling>) -> Arc<dyn Speech> {
+        Arc::clone(speech) as Arc<dyn Speech>
+    }
+
+    /// pyannoteAI chosen with a key, and agreed to in `mode`.
+    fn pyannote(mode: Option<ConsentMode>) -> Config {
+        let mut cfg = Config::defaults(false);
+        cfg.switch_diarization_provider("pyannote");
+        cfg.meetings_diarization_api_key = "pk-test-0123456789".into();
+        cfg.meetings_diarization_consent = mode.map(|mode| Consent {
+            provider: "pyannote".into(),
+            host: "api.pyannote.ai".into(),
+            mode,
+        });
+        cfg
+    }
+
+    #[test]
+    fn pyannote_streams_the_call_while_its_agreement_holds() {
+        let speech = Arc::new(Labelling::default());
+        let cfg = pyannote(Some(ConsentMode::Stream));
+        let (live, current) = saved(&cfg);
+        let chosen = super::meeting_labels(&cfg, &as_speech(&speech), current);
+        let Labels::Cloud { allowed, .. } = chosen.labels else {
+            panic!("pyannoteAI labels the call");
+        };
+        assert!(chosen.stream.is_none());
+        assert_eq!(speech.diarizers.load(Ordering::SeqCst), 0, "not Nemotron");
+        let clouds = lock(&speech.clouds).clone();
+        assert_eq!(clouds.len(), 1);
+        assert_eq!(clouds[0].endpoint, "https://api.pyannote.ai/v1");
+        assert_eq!(allowed(), Ok(()));
+        // Taken back in Settings: the stream stops at its next step.
+        lock(&live).meetings_diarization_consent = None;
+        assert!(allowed().unwrap_err().contains("api.pyannote.ai"));
+        // Agreed again, then another provider chosen: it stops too.
+        lock(&live).meetings_diarization_consent = cfg.meetings_diarization_consent.clone();
+        assert_eq!(allowed(), Ok(()));
+        lock(&live).switch_diarization_provider("nemotron");
+        assert!(allowed().is_err());
+    }
+
+    #[test]
+    fn each_live_session_sends_the_key_saved_when_it_opens() {
+        let speech = Arc::new(Labelling::default());
+        let cfg = pyannote(Some(ConsentMode::Stream));
+        let (live, current) = saved(&cfg);
+        let chosen = super::meeting_labels(&cfg, &as_speech(&speech), current);
+        let Labels::Cloud { diarizer, .. } = chosen.labels else {
+            panic!("pyannoteAI labels the call");
+        };
+        // The same key: the service built at the start serves the session.
+        assert!(diarizer.connect().is_err(), "the fake service refuses");
+        assert_eq!(lock(&speech.clouds).len(), 1);
+        // A key replaced during the meeting: the next session is set up with it.
+        lock(&live).meetings_diarization_api_key = "pk-replaced-0123456789".into();
+        assert!(diarizer.connect().is_err());
+        let clouds = lock(&speech.clouds).clone();
+        assert_eq!(clouds.len(), 2);
+        assert_eq!(clouds[1].api_key, "pk-replaced-0123456789");
+        // A key removed during the meeting is never sent again: labels stop with `key`.
+        lock(&live).meetings_diarization_api_key.clear();
+        let error = diarizer.connect().err().expect("refused");
+        assert_eq!(error.kind, voice_core::ErrorKind::Auth);
+        assert!(!error.message.contains("pk-"), "{error:?}");
+        assert_eq!(lock(&speech.clouds).len(), 2, "no service for no key");
+    }
+
+    #[test]
+    fn pyannote_without_a_key_settings_or_a_stream_agreement_labels_nothing() {
+        let speech = Arc::new(Labelling::default());
+        let mut keyless = pyannote(Some(ConsentMode::Stream));
+        keyless.meetings_diarization_api_key.clear();
+        assert_eq!(
+            off_reason(&meeting_labels(&keyless, &speech).labels),
+            Some("key")
+        );
+        let mut broken = pyannote(Some(ConsentMode::Stream));
+        broken.meetings_diarization_endpoint = "http://api.pyannote.ai/v1".into();
+        assert_eq!(
+            off_reason(&meeting_labels(&broken, &speech).labels),
+            Some("config")
+        );
+        let unagreed = pyannote(None);
+        assert_eq!(
+            off_reason(&meeting_labels(&unagreed, &speech).labels),
+            Some("consent")
+        );
+        // An agreement to upload finished meetings doesn't cover streaming.
+        let batch = pyannote(Some(ConsentMode::Batch));
+        assert_eq!(
+            off_reason(&meeting_labels(&batch, &speech).labels),
+            Some("consent")
+        );
+        assert!(lock(&speech.clouds).is_empty(), "no stream was built");
+        assert_eq!(
+            speech.diarizers.load(Ordering::SeqCst),
+            0,
+            "Nemotron never stands in"
+        );
+        // A server on this computer needs no agreement.
+        let mut local = pyannote(None);
+        local.meetings_diarization_endpoint = "http://127.0.0.1:8080/v1".into();
+        assert!(matches!(
+            meeting_labels(&local, &speech).labels,
+            Labels::Cloud { .. }
+        ));
+    }
+
+    #[test]
+    fn a_realtime_meeting_provider_labels_even_with_pyannote_chosen() {
+        let speech = Arc::new(Labelling::default());
+        let mut cfg = pyannote(Some(ConsentMode::Stream));
+        realtime(&mut cfg);
+        let chosen = meeting_labels(&cfg, &speech);
+        assert_eq!(off_reason(&chosen.labels), Some("stream"));
+        assert!(chosen.stream.is_some());
+        assert!(lock(&speech.clouds).is_empty());
     }
 
     fn realtime(cfg: &mut Config) {
@@ -1474,7 +1677,7 @@ mod tests {
 
     #[test]
     fn nemotron_labels_when_the_switch_is_on_and_it_can_run() {
-        let speech = Labelling::default();
+        let speech = Arc::new(Labelling::default());
         let cfg = Config::defaults(false);
         assert!(cfg.meetings_live_speakers, "on by default");
         let chosen = meeting_labels(&cfg, &speech);
@@ -1485,7 +1688,7 @@ mod tests {
 
     #[test]
     fn the_switch_off_keeps_the_diarizer_for_meetings_that_label() {
-        let speech = Labelling::default();
+        let speech = Arc::new(Labelling::default());
         let mut cfg = Config::defaults(false);
         assert!(meeting_labels(&cfg, &speech).live_speakers);
         cfg.meetings_live_speakers = false;
@@ -1500,12 +1703,12 @@ mod tests {
 
     #[test]
     fn nemotron_that_can_t_run_leaves_the_call_one_speaker_and_never_streams() {
-        let speech = Labelling {
+        let speech = Arc::new(Labelling {
             refuse: Some(NotAvailable::Cpu {
                 missing: vec!["bmi2".into()],
             }),
             ..Labelling::default()
-        };
+        });
         // A Mistral key for dictation changes nothing: only the meeting provider streams.
         let mut cfg = Config::defaults(false);
         cfg.switch_audio_provider("mistral");
@@ -1518,7 +1721,7 @@ mod tests {
 
     #[test]
     fn a_realtime_meeting_provider_streams_and_labels_without_nemotron() {
-        let speech = Labelling::default();
+        let speech = Arc::new(Labelling::default());
         let mut cfg = Config::defaults(false);
         realtime(&mut cfg);
         cfg.language = "nl".into();
@@ -1543,7 +1746,7 @@ mod tests {
 
     #[test]
     fn a_batch_mistral_model_is_labelled_by_nemotron() {
-        let speech = Labelling::default();
+        let speech = Arc::new(Labelling::default());
         let mut cfg = Config::defaults(false);
         realtime(&mut cfg);
         cfg.meetings_audio_model = "voxtral-mini-latest".into();

@@ -50,6 +50,7 @@ enum Dispatch {
 #[derive(Debug, Default)]
 struct Shared {
     stopped: Mutex<bool>,
+    pending_keys: Mutex<Option<Vec<Key>>>,
     wake: Condvar,
     /// The dispatcher's queue for [`InOrder`]. Stopping drops it, so the
     /// dispatcher ends once the polling thread has dropped its sender too.
@@ -229,6 +230,16 @@ impl HotkeyPoller {
         Stopper(Arc::clone(&self.shared))
     }
 
+    /// Change the bindings on the next sample. Continue watching a removed key until
+    /// its physical release so a recording started with the old binding can finish.
+    pub fn set_keys(&self, keys: Vec<Key>) {
+        *self
+            .shared
+            .pending_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(keys);
+    }
+
     /// Whether the polling thread is still running.
     pub fn is_running(&self) -> bool {
         self.poller
@@ -269,31 +280,45 @@ where
     S: FnMut(Key) -> bool + Send + 'static,
     T: FnMut(HotkeyEvent) -> bool + Send + 'static,
 {
-    let mut unique = Vec::with_capacity(keys.len());
-    for key in keys {
-        if !unique.contains(&key) {
-            unique.push(key);
-        }
-    }
     let shared = Arc::clone(shared);
     thread::Builder::new()
         .name("hotkeys".into())
-        .spawn(move || poll(&unique, key_state, interval, send, &shared))
+        .spawn(move || poll(keys, key_state, interval, send, &shared))
         .map_err(thread_error)
 }
 
 /// Reads every key each `interval` and sends each change; `send` returns
 /// `false` once nobody listens.
-fn poll<S, T>(keys: &[Key], mut key_state: S, interval: Duration, mut send: T, shared: &Shared)
-where
+fn poll<S, T>(
+    mut keys: Vec<Key>,
+    mut key_state: S,
+    interval: Duration,
+    mut send: T,
+    shared: &Shared,
+) where
     S: FnMut(Key) -> bool,
     T: FnMut(HotkeyEvent) -> bool,
 {
     // Starts with nothing held, so a key that is already down counts as a
     // press, as key repeat did for Ownkey's old hook.
-    let mut held = vec![false; keys.len()];
+    let mut sampled: Vec<(Key, bool)> = Vec::new();
     loop {
-        for (&key, was_down) in keys.iter().zip(held.iter_mut()) {
+        if let Some(new) = shared
+            .pending_keys
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take()
+        {
+            keys = new;
+        }
+        sampled.retain(|(key, down)| *down || keys.contains(key));
+        for &key in &keys {
+            if !sampled.iter().any(|(k, _)| *k == key) {
+                sampled.push((key, false));
+            }
+        }
+        for (key, was_down) in &mut sampled {
+            let key = *key;
             let down = key_state(key);
             if down == *was_down {
                 continue;

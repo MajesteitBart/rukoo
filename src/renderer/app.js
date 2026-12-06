@@ -4544,7 +4544,7 @@ window.addEventListener('beforeunload', (e) => {
 });
 
 // Scrollbars show while scrolling and fade after.
-const scrolling = new Map();
+const scrolling = new WeakMap();
 document.addEventListener(
   'scroll',
   (e) => {
@@ -4552,7 +4552,10 @@ document.addEventListener(
     if (!(el instanceof Element)) return;
     el.classList.add('is-scrolling');
     clearTimeout(scrolling.get(el));
-    scrolling.set(el, setTimeout(() => el.classList.remove('is-scrolling'), 900));
+    scrolling.set(el, setTimeout(() => {
+      el.classList.remove('is-scrolling');
+      scrolling.delete(el);
+    }, 900));
   },
   true
 );

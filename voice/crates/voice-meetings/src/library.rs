@@ -417,6 +417,12 @@ impl Snapshot {
                     }
                 }
             }
+            // A diarization that ran again left the speaker without passages.
+            events::SPEAKER_REMOVED => {
+                if let Some(id) = id() {
+                    self.speakers.retain(|(known, _)| *known != id);
+                }
+            }
             events::PASSAGE => {
                 if let Some(id) = id() {
                     let revision = |v: &Value| v["revision"].as_u64().unwrap_or(0);
