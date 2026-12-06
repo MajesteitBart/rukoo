@@ -106,8 +106,8 @@ class ReminderRunner {
   }
 
   // The sync covered the calendar view, which may be narrower than the reminder horizon.
-  // Merge what it covered; if the imminent window (where a new reminder could expire before the next
-  // 15-minute read) wasn't covered, refresh only those uncovered slices.
+  // Merge what it covered; if any slice of the reminder horizon (which covers supported reminder
+  // offsets up to four weeks ahead) wasn't covered, refresh only those uncovered slices.
   synced(accountId) {
     if (!this.range) return;
     const fresh = typeof this.calendars.syncedEvents === 'function' ? this.calendars.syncedEvents(accountId, this.range) : null;
@@ -117,16 +117,14 @@ class ReminderRunner {
         (!ids.has(e.id) && (e.end <= fresh.start || e.start >= fresh.end)));
       this.events = this.events.concat(fresh.events);
     }
-    const now = this.now();
-    const nearStart = Math.max(this.range.start, now - LOOK_BACK);
-    const nearEnd = Math.min(this.range.end, now + READ_EVERY + 60 * MINUTE);
-    if (nearStart >= nearEnd) return;
+    const { start: needStart, end: needEnd } = this.range;
+    if (needStart >= needEnd) return;
     const gaps = [];
-    if (!fresh || fresh.end <= nearStart || fresh.start >= nearEnd) {
-      gaps.push({ start: nearStart, end: nearEnd });
+    if (!fresh || fresh.end <= needStart || fresh.start >= needEnd) {
+      gaps.push({ start: needStart, end: needEnd });
     } else {
-      if (fresh.start > nearStart) gaps.push({ start: nearStart, end: fresh.start });
-      if (fresh.end < nearEnd) gaps.push({ start: fresh.end, end: nearEnd });
+      if (fresh.start > needStart) gaps.push({ start: needStart, end: fresh.start });
+      if (fresh.end < needEnd) gaps.push({ start: fresh.end, end: needEnd });
     }
     if (gaps.length && !this.rereads.has(accountId)) this.rereadGaps(accountId, gaps);
   }

@@ -46,26 +46,41 @@ async function writeBatch(id, writes, state) {
 
 if (workerData === 'voice-store-writer') {
   let activeState = null;
+  const queue = [];
+  let draining = false;
   process.on('exit', () => {
     if (!activeState) return;
     Atomics.store(activeState, 0, ABORTED);
     Atomics.notify(activeState, 0);
     activeState = null;
   });
-  parentPort.on('message', async ({ id, writes, state }) => {
-    if (Atomics.compareExchange(state, 0, QUEUED, WRITING) !== QUEUED) return;
-    activeState = state;
-    let error = null;
+  async function drain() {
+    if (draining) return;
+    draining = true;
     try {
-      await writeBatch(id, writes, state);
-    } catch (err) {
-      error = err.message;
+      while (queue.length) {
+        const { id, writes, state } = queue.shift();
+        if (Atomics.compareExchange(state, 0, QUEUED, WRITING) !== QUEUED) continue;
+        activeState = state;
+        let error = null;
+        try {
+          await writeBatch(id, writes, state);
+        } catch (err) {
+          error = err.message;
+        } finally {
+          activeState = null;
+          const ended = Atomics.compareExchange(state, 0, WRITING, FINISHED);
+          Atomics.notify(state, 0);
+          if (ended === WRITING) parentPort.postMessage({ id, error });
+        }
+      }
     } finally {
-      activeState = null;
-      const ended = Atomics.compareExchange(state, 0, WRITING, FINISHED);
-      Atomics.notify(state, 0);
-      if (ended === WRITING) parentPort.postMessage({ id, error });
+      draining = false;
     }
+  }
+  parentPort.on('message', (job) => {
+    queue.push(job);
+    drain();
   });
 }
 

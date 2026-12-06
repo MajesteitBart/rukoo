@@ -1471,3 +1471,32 @@ test("the track a speaker or passage event changes is known before it applies, a
   assert.equal(at('mark', { id: 'k-3' }), null);
   assert.equal(s.eventTrack(ev('speaker.removed', OTHER, { id: 'call-1' })), null, 'a meeting Rukoo does not have');
 });
+
+test('store-writer serializes overlapping batches so the newest snapshot stays on disk', async () => {
+  const { submit } = require('../src/main/voice/store-writer');
+  const dir = tempDir('rukoo-store-writer-serial-');
+  const target = path.join(dir, 'index.json');
+  const filler = path.join(dir, 'filler.json');
+  const big = 'x'.repeat(256 * 1024);
+  for (let round = 0; round < 5; round++) {
+    const order = [];
+    const first = new Promise((resolve, reject) => {
+      submit(
+        [
+          { file: filler, data: { round, pad: big } },
+          { file: target, data: { round, version: 'older' } }
+        ],
+        (err) => (err ? reject(new Error(err)) : (order.push('first'), resolve()))
+      );
+    });
+    const second = new Promise((resolve, reject) => {
+      submit(
+        [{ file: target, data: { round, version: 'newer' } }],
+        (err) => (err ? reject(new Error(err)) : (order.push('second'), resolve()))
+      );
+    });
+    await Promise.all([first, second]);
+    assert.deepEqual(order, ['first', 'second']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(target, 'utf8')), { round, version: 'newer' });
+  }
+});

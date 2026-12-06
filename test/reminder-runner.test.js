@@ -182,11 +182,11 @@ test('a sync reads the refreshed cache, and a pending local confirmation still r
   r.start();
   await settle(r);
   calendar.events = [event(), far];
-  calendar.syncedEvents = () => ({ start: BASE - DAY, end: BASE + DAY, events: [event()] });
+  calendar.syncedEvents = () => ({ start: r.range.start, end: r.range.end, events: [event(), far] });
   const reads = calendar.reads.length;
   calendar.emit('synced', { accountId: 'a1' });
   await advance(t, r, 3000);
-  assert.deepEqual(r.events, [far, event()]);
+  assert.deepEqual(r.events, [event(), far]);
   assert.equal(calendar.reads.length, reads);
   calendar.emit('changed', { accountId: 'a1', kind: 'update', event: event() });
   calendar.emit('synced', { accountId: 'a1' });
@@ -194,8 +194,16 @@ test('a sync reads the refreshed cache, and a pending local confirmation still r
   assert.equal(calendar.reads.at(-1).maxAgeMs, 0);
 });
 
-test('a sync outside or partly covering the imminent window refreshes only the uncovered gap and fires imminent reminders', async (t) => {
+test('a sync outside or partly covering the reminder horizon refreshes uncovered gaps including longer reminder offsets', async (t) => {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout', 'Date'], now: BASE });
+  const cancelledTomorrow = event({
+    id: 'tomorrow-24h',
+    uid: 'tomorrow-24h',
+    title: 'Cancelled tomorrow',
+    start: BASE + DAY + MINUTE,
+    end: BASE + DAY + 31 * MINUTE,
+    reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 24 * 60 }] }
+  });
   const imminent = event({
     id: 'soon',
     uid: 'soon',
@@ -204,36 +212,39 @@ test('a sync outside or partly covering the imminent window refreshes only the u
     end: BASE + 31 * MINUTE,
     reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }
   });
-  const calendar = fakeCalendars([]);
+  const calendar = fakeCalendars([cancelledTomorrow]);
   const { r, shown } = runner(t, calendar);
   r.start();
   await settle(r);
-  // Zero overlap (e.g. calendar view is looking at next month): only the imminent window is refreshed.
+  // Zero overlap (e.g. calendar view is looking at next month): the full reminder horizon refreshes so
+  // cancelled events with 24-hour reminders are cleared instead of firing stale notifications.
   calendar.events = [imminent];
   calendar.syncedEvents = () => null;
   const before = calendar.reads.length;
   calendar.emit('synced', { accountId: 'a1' });
   await advance(t, r, 3000);
   assert.equal(calendar.reads.length, before + 1);
-  assert.ok(calendar.reads.at(-1).end - calendar.reads.at(-1).start < 3 * HOUR, 'only refreshes the imminent slice, not the full 32-day horizon');
-  await advance(t, r, TICK);
+  assert.equal(calendar.reads.at(-1).start, r.range.start);
+  assert.equal(calendar.reads.at(-1).end, r.range.end);
+  await advance(t, r, 2 * MINUTE);
   assert.deepEqual(shown.flat().map((d) => d.id), ['soon']);
 
-  // Partial overlap: synced starts at BASE + 30m, leaving only [now - 15m, BASE + 30m] to refresh.
+  // Partial overlap: synced covers [BASE + 30m, r.range.end], leaving only [r.range.start, BASE + 30m] to refresh.
   const partial = event({
     id: 'gap',
     uid: 'gap',
     title: 'Quick sync',
-    start: BASE + 2 * MINUTE,
+    start: BASE + 3 * MINUTE,
     end: BASE + 20 * MINUTE,
     reminders: { useDefault: false, overrides: [{ method: 'popup', minutes: 10 }] }
   });
   calendar.events = [imminent, partial];
-  calendar.syncedEvents = () => ({ start: BASE + 30 * MINUTE, end: BASE + DAY, events: [] });
+  calendar.syncedEvents = () => ({ start: BASE + 30 * MINUTE, end: r.range.end, events: [] });
   const beforePartial = calendar.reads.length;
   calendar.emit('synced', { accountId: 'a1' });
   await advance(t, r, 3000);
   assert.equal(calendar.reads.length, beforePartial + 1);
+  assert.equal(calendar.reads.at(-1).start, r.range.start);
   assert.equal(calendar.reads.at(-1).end, BASE + 30 * MINUTE);
   await advance(t, r, TICK);
   assert.deepEqual(shown.flat().map((d) => d.id), ['soon', 'gap']);

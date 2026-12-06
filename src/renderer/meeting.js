@@ -1326,13 +1326,16 @@ function captureFocus(list) {
   let control = null;
   if (active.classList.contains('mt-frame-toggle')) control = ':scope > .mt-main > .mt-frame-body > .mt-frame-toggle';
   else if (active.classList.contains('mt-shot')) control = ':scope > .mt-main > .mt-shot';
+  else if (active.classList.contains('mt-edit')) control = '.mt-edit';
   else if (active.dataset.mt === 'frame-group') control = ':scope > .mt-main > .mt-frame-body > [data-mt="frame-group"]';
   else if (active.dataset.mt) control = '[data-mt="' + CSS.escape(active.dataset.mt) + '"]';
   return {
     active,
     focusKey: active.closest('[data-key]')?.dataset.key || null,
     focusFrame: active.closest('.mt-frame')?.dataset.id || null,
-    control
+    control,
+    selectionStart: control === '.mt-edit' ? active.selectionStart : null,
+    selectionEnd: control === '.mt-edit' ? active.selectionEnd : null
   };
 }
 
@@ -1363,7 +1366,12 @@ function restoreFocus(list, saved) {
   const candidate = control
     ? (target.querySelector(control) || (control.includes('mt-frame-toggle') ? target.querySelector(':scope > .mt-main > .mt-shot') : null))
     : target;
-  visibleFocusTarget(candidate || target)?.focus({ preventScroll: true });
+  const next = visibleFocusTarget(candidate || target);
+  if (!next) return;
+  next.focus({ preventScroll: true });
+  if (control === '.mt-edit' && next.classList.contains('mt-edit') && Number.isInteger(saved.selectionStart) && Number.isInteger(saved.selectionEnd)) {
+    next.setSelectionRange(saved.selectionStart, saved.selectionEnd);
+  }
 }
 
 // The whole transcript, drawn again: when the meeting opens and when names change.
