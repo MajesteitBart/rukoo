@@ -530,7 +530,8 @@ test('a failed transcript is transcribed again from the header or the sidebar me
   const refusals = [
     [{ code: 'unknown_command', message: 'meeting.retry' }, 'Update Rukoo Voice to transcribe a meeting again.'],
     [{ code: 'not_available', message: 'gone', reason: 'audio' }, "The audio of this meeting is no longer on this computer, so Rukoo Voice can't transcribe it again."],
-    [{ code: 'not_available', message: 'consent', reason: 'settings' }, "Rukoo Voice can't transcribe now. Check Meetings › Transcription in Rukoo Voice's Settings."]
+    [{ code: 'not_available', message: 'consent', reason: 'settings' }, "Rukoo Voice can't transcribe now. Check Meetings › Transcription in Rukoo Voice's Settings."],
+    [{ code: 'busy', message: 'diarizing', meeting: id }, "Rukoo Voice is still busy with this meeting, for example identifying its speakers. Transcribe it again once that's done."]
   ];
   for (const [error, text] of refusals) {
     voice.handlers['meeting.retry'] = () => ({ error });
@@ -545,7 +546,7 @@ test('a failed transcript is transcribed again from the header or the sidebar me
   await expect(retry()).toHaveCount(0);
   await shot('meeting-retry-processing');
   await expect(state()).toHaveCount(0);
-  expect(voice.commands.filter((c) => c.command === 'meeting.retry').map((c) => c.args)).toEqual(Array(4).fill({ meeting: id }));
+  expect(voice.commands.filter((c) => c.command === 'meeting.retry').map((c) => c.args)).toEqual(Array(5).fill({ meeting: id }));
 
   // The sidebar's menu offers it for a failed meeting only, and the state survives a restart.
   const other = voiceStarts({ title: 'Second try' });

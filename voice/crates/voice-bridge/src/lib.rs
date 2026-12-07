@@ -55,7 +55,8 @@ pub trait MeetingControl: Send + Sync {
 
     /// `meeting.retry`: transcribes a `failed` meeting again. Must answer quickly; the pipeline
     /// runs on its own thread and sends `meeting.state` `processing` with the reason `retry`.
-    /// `busy` while it records or pauses, `not_available` for a `done` meeting or with a
+    /// `busy` while it records or pauses or a diarization of it runs, `not_available` for a
+    /// `done` meeting or with a
     /// [`retry_reasons`] reason when it can't transcribe. A meeting that already transcribes
     /// answers `{}`. A Voice that can't retry answers `unknown_command`.
     fn retry(&self, _id: &str) -> Result<(), ControlError> {

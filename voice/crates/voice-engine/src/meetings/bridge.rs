@@ -112,6 +112,14 @@ impl Control {
                 return Err(ControlError::busy(id, "The meeting is still recording."))
             }
         }
+        // A diarization of the meeting writes its transcript, as the pipeline would: `speakers.split`
+        // and `speakers.diarize` wait for a processing meeting the same way.
+        if self.split.runs_for(id) {
+            return Err(ControlError::busy(
+                id,
+                "Voice is still telling the meeting's voices apart.",
+            ));
+        }
         if !dir.audio_dir().is_dir() {
             return Err(ControlError::not_available(
                 "The meeting's audio is no longer on this computer.",

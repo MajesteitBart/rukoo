@@ -958,6 +958,7 @@ async function retryMeeting(id) {
 
 function retryError(err) {
   if (err.voice === 'unknown_command') return t('meeting.retry.updateVoice');
+  if (err.voice === 'busy') return t('meeting.retry.busy');
   if (err.voice === 'not_available' && err.voiceReason === 'audio') return t('meeting.retry.noAudio');
   if (err.voice === 'not_available' && err.voiceReason === 'settings') return t('meeting.retry.settings');
   return voiceError(err);

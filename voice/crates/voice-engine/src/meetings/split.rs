@@ -438,6 +438,14 @@ impl SplitService {
             .remove(meeting);
     }
 
+    /// Whether a diarization of either track of the meeting runs now: it writes the meeting's
+    /// transcript until it stored its result, so no pipeline may take the meeting up meanwhile.
+    pub fn runs_for(&self, meeting: &str) -> bool {
+        self.lock()
+            .iter()
+            .any(|((m, _), job)| m == meeting && matches!(job, Job::Running { .. }))
+    }
+
     /// Whether Nemotron diarizes a track now, so its model stays. A run with pyannoteAI doesn't
     /// count: it uses no model on this computer.
     pub fn running(&self) -> bool {
@@ -859,6 +867,21 @@ mod tests {
             && answer["at"] == 0
             && answer["end"] == 0
             && matches!(answer["stage"].as_str(), Some("uploading" | "queued"))
+    }
+
+    /// A running diarization holds its meeting, so `meeting.retry` waits instead of starting a
+    /// pipeline that writes the same transcript; another meeting, and the finished run, don't.
+    #[test]
+    fn a_running_diarization_holds_its_meeting() {
+        let fx = Fixture::new("holds", false);
+        assert!(!fx.service.runs_for(&fx.id));
+        let running = fx.diarize(false);
+        assert!(is_cloud_running(&running), "{running}");
+        assert!(fx.service.runs_for(&fx.id));
+        assert!(!fx.service.runs_for("m-20000101-000000-0000"));
+        fx.gate.open();
+        wait_until("the run to finish", || !fx.job_is_running());
+        assert!(!fx.service.runs_for(&fx.id));
     }
 
     /// A poll without `force` that passed `known` just before another connection started a forced

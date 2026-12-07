@@ -2812,6 +2812,7 @@
   "meeting.delete.updateVoice": "Werk Rukoo Voice bij om meetings te verwijderen.",
   "meeting.actions.retry": "Opnieuw uitschrijven",
   "meeting.retry.updateVoice": "Werk Rukoo Voice bij om een meeting opnieuw uit te schrijven.",
+  "meeting.retry.busy": "Rukoo Voice is nog bezig met deze meeting, bijvoorbeeld met het herkennen van de sprekers. Schrijf hem opnieuw uit zodra dat klaar is.",
   "meeting.retry.noAudio": "De audio van deze meeting staat niet meer op deze computer, dus Rukoo Voice kan hem niet opnieuw uitschrijven.",
   "meeting.retry.settings": "Rukoo Voice kan nu niet uitschrijven. Kijk bij Vergaderingen › Transcriptie in de instellingen van Rukoo Voice.",
   "meeting.actions.stopConfirm": "Opname stoppen?",
