@@ -151,7 +151,7 @@ impl PyannoteConfig {
     /// The client for the API itself, with pyannoteAI's meaning of 402 and 429, without
     /// redirects and with `secrets` scrubbed from its answers.
     fn http(&self, timeout: Duration, secrets: &[String]) -> Http {
-        Http::no_redirects(timeout, LABEL)
+        Http::new(timeout, LABEL)
             .with_status_errors(api_status_error)
             .with_secrets(secrets)
     }
@@ -493,7 +493,7 @@ impl PyannoteBatch {
         // Asking for the address took a while: what the user allowed then may not hold now.
         self.may_upload()?;
         // The presigned URL is its own permission: the key never goes to the storage.
-        Http::no_redirects(self.cfg.timeout, LABEL)
+        Http::new(self.cfg.timeout, LABEL)
             .with_status_errors(upload_status_error)
             .with_secrets(secrets)
             .put_file(&upload, &[], "application/octet-stream", wav)?;
@@ -525,7 +525,7 @@ impl PyannoteBatch {
         progress: &mut dyn FnMut(BatchStage),
         secrets: &[String],
     ) -> Result<Vec<RawTurn>, ProviderError> {
-        let api = Http::no_redirects(self.cfg.timeout, LABEL)
+        let api = Http::new(self.cfg.timeout, LABEL)
             .with_status_errors(poll_status_error)
             .with_secrets(secrets);
         let auth = self.cfg.auth();
