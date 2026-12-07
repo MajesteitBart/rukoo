@@ -641,10 +641,19 @@ function builtInCard(pending) {
 }
 
 function noBuiltInRow(pending) {
+  const mistral = state.config.meetings.provider === 'mistral';
+  const title = mistral ? 'settings.diarization.noneLive' : 'settings.diarization.none';
+  const desc = mistral
+    ? pending
+      ? 'settings.diarization.noneHelpMistralSaved'
+      : 'settings.diarization.noneHelpMistral'
+    : pending
+      ? 'settings.diarization.noneHelpSaved'
+      : 'settings.diarization.noneHelp';
   return row({
     lead: `<span class="lead top">${icons.info}</span>`,
-    title: t('settings.diarization.none'),
-    desc: t(pending ? 'settings.diarization.noneHelpSaved' : 'settings.diarization.noneHelp'),
+    title: t(title),
+    desc: t(desc),
     below: notes(pending && t('settings.diarization.unsaved')),
     cls: 'diarization-callout'
   });
@@ -1114,8 +1123,10 @@ function providerForm(target) {
 // section below keeps to the saved settings until then (transcriptionPending).
 function builtInLine() {
   const builtIn = formBuiltIn();
+  const mistral = formValue('meetings', 'provider') === 'mistral';
+  const key = builtIn ? 'settings.diarization.builtIn' : mistral ? 'settings.diarization.noneMistral' : 'settings.diarization.none';
   return `<p class="builtin-line" data-built-in="${builtIn}" role="status">${builtIn ? icons.check : icons.info}<span>${esc(
-    t(builtIn ? 'settings.diarization.builtIn' : 'settings.diarization.none')
+    t(key)
   )}</span></p>`;
 }
 

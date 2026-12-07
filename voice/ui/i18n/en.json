@@ -1276,6 +1276,22 @@
     "message": "The saved transcription model doesn't tell voices apart. The provider below labels the speakers, during the meeting or afterwards when you start it.",
     "description": "Settings > Meeting transcription: text under No built-in speaker diarization while the transcription form above has an unsaved change, such as a realtime model typed and not saved; it names the saved model so it isn't read as the one in the form. voice/ui/settings.js (noBuiltInRow)."
   },
+  "settings.diarization.noneLive": {
+    "message": "No built-in live diarization",
+    "description": "Settings > Meeting transcription: title of the callout when the saved Mistral offline model uses a separate provider for live speaker labels in Voice. voice/ui/settings.js (noBuiltInRow)."
+  },
+  "settings.diarization.noneMistral": {
+    "message": "Built-in live diarization uses voxtral-mini-transcribe-realtime-3. Offline models use Nemotron or pyannoteAI below.",
+    "description": "Settings > Meeting transcription: line directly under Model when Mistral is chosen with an offline model. voice/ui/settings.js (builtInLine)."
+  },
+  "settings.diarization.noneHelpMistral": {
+    "message": "Built-in live diarization works with voxtral-mini-transcribe-realtime-3. Offline models use the provider below during the meeting or afterwards when you start it.",
+    "description": "Settings > Meeting transcription: text under No built-in live diarization when Mistral is saved with an offline model. voice/ui/settings.js (noBuiltInRow)."
+  },
+  "settings.diarization.noneHelpMistralSaved": {
+    "message": "Built-in live diarization works with voxtral-mini-transcribe-realtime-3. The saved offline model uses the provider below during the meeting or afterwards when you start it.",
+    "description": "Settings > Meeting transcription: text under No built-in live diarization while the transcription form above has an unsaved change and Mistral is saved with an offline model. voice/ui/settings.js (noBuiltInRow)."
+  },
   "settings.diarization.unsaved": {
     "message": "Speaker labels follow the saved transcription. Save the meeting transcription above to apply its changes.",
     "description": "Settings > Meeting transcription: note in the diarization callout while the transcription form above has an unsaved provider, server or model that would change whether speakers come built in or where the audio goes. The callout, audio route, live switch and status below keep describing the saved transcription until that form is saved. voice/ui/settings.js (builtInCard, noBuiltInRow)."

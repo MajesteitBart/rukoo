@@ -596,12 +596,20 @@ check('Meeting transcription says whether the meeting model labels speakers itse
   // A batch model and Orukeet don't, so the provider labels during meetings too. Under Mistral's batch model the route
   // right above the switch already says where the audio goes, so the switch says only what it does and when; with
   // Orukeet nothing leaves the computer, no route shows, and the switch names Nemotron and where it runs.
-  for (const [model, help] of [
-    ['batch', /^Identify speakers during meetings\s+Labels the voices while a meeting records\. Applies to meetings you start from now on\.$/],
-    ['orukeet', /Nemotron labels the voices on this computer while a meeting records\./]
+  for (const [model, calloutPattern, help] of [
+    [
+      'batch',
+      /No built-in live diarization[\s\S]*Built-in live diarization works with voxtral-mini-transcribe-realtime-3\. Offline models use the provider below/,
+      /^Identify speakers during meetings\s+Labels the voices while a meeting records\. Applies to meetings you start from now on\.$/
+    ],
+    [
+      'orukeet',
+      /No built-in speaker diarization[\s\S]*doesn't tell voices apart/,
+      /Nemotron labels the voices on this computer while a meeting records\./
+    ]
   ]) {
     await open(`settings.html?mock=1&lang=en&page=meetingTranscription&meetingModel=${model}&diarization=nemotron`);
-    assert.match(await page.locator(DIARIZATION).innerText(), /No built-in speaker diarization[\s\S]*doesn't tell voices apart/, model);
+    assert.match(await page.locator(DIARIZATION).innerText(), calloutPattern, model);
     assert.doesNotMatch(await page.locator(DIARIZATION_PROVIDER).innerText(), /Post-meeting diarization/, model);
     const toggle = page.locator(`${DIARIZATION_PROVIDER} [data-a="toggle:meetings.liveSpeakers"]`);
     assert.match((await toggle.innerText()).trim(), help, model);
@@ -656,7 +664,10 @@ check('the line under Model follows the model while it is typed; speaker diariza
   const pending = /Speaker labels follow the saved transcription\. Save the meeting transcription above to apply its changes\./;
   // The answer shows right under the Model field, which it follows.
   const line = page.locator('[data-form="meetings"] .builtin-line');
-  assert.equal(await line.innerText(), 'No built-in speaker diarization');
+  assert.equal(
+    await line.innerText(),
+    'Built-in live diarization uses voxtral-mini-transcribe-realtime-3. Offline models use Nemotron or pyannoteAI below.'
+  );
   assert.equal(
     await page.evaluate(() => document.querySelector('[data-field="meetings.model"]').closest('label').nextElementSibling?.classList.contains('builtin-line')),
     true,
@@ -672,7 +683,10 @@ check('the line under Model follows the model while it is typed; speaker diariza
   assert.equal(await model.inputValue(), 'voxtral-mini-transcribe-realtime-3');
   // Below, the saved batch model still decides: no built-in callout or switch, and a note that Save applies the change.
   // Its help names the saved model, so it isn't read as the one just typed.
-  assert.match(await callout(), /^No built-in speaker diarization\s+The saved transcription model doesn't tell voices apart\./);
+  assert.match(
+    await callout(),
+    /^No built-in live diarization\s+Built-in live diarization works with voxtral-mini-transcribe-realtime-3\. The saved offline model uses the provider below/
+  );
   assert.match(await callout(), pending);
   assert.equal(await page.locator(`${DIARIZATION} [data-a="toggle:meetings.liveSpeakers"]`).count(), 0, 'no built-in switch before Save');
   assert.equal(await page.locator(LIVE).count(), 1, "the saved provider's switch stays");
@@ -681,11 +695,25 @@ check('the line under Model follows the model while it is typed; speaker diariza
   await page.keyboard.press('Backspace');
   await page.keyboard.type('x');
   assert.equal(await line.innerText(), 'Built-in speaker diarization', 'still the realtime prefix');
+  // An offline Voxtral 3 model keeps the Mistral clarification; switching to OpenAI uses the generic line.
+  await model.fill('voxtral-mini-transcribe-3');
+  await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="false"]');
+  assert.equal(
+    await line.innerText(),
+    'Built-in live diarization uses voxtral-mini-transcribe-realtime-3. Offline models use Nemotron or pyannoteAI below.'
+  );
+  await page.selectOption('[data-field="meetings.provider"]', 'openai');
+  await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="false"]');
+  assert.equal(await line.innerText(), 'No built-in speaker diarization');
+  await page.selectOption('[data-field="meetings.provider"]', 'mistral');
   // The saved model typed again: nothing waits, and the note goes.
   await model.fill('voxtral-mini-latest');
   await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="false"]');
   assert.doesNotMatch(await callout(), pending);
-  assert.match(await callout(), /This transcription model doesn't tell voices apart\./);
+  assert.match(
+    await callout(),
+    /Built-in live diarization works with voxtral-mini-transcribe-realtime-3\. Offline models use the provider below/
+  );
   // Orukeet picked and not saved: it never labels speakers itself and transcribes here, yet the route below still
   // names the saved Mistral until the form is saved.
   await page.selectOption('[data-field="meetings.provider"]', 'orukeet');
@@ -695,7 +723,7 @@ check('the line under Model follows the model while it is typed; speaker diariza
   // Saved, the state agrees: the built-in callout with its switch, and the note goes.
   await page.selectOption('[data-field="meetings.provider"]', 'mistral');
   await page.fill('[data-field="meetings.model"]', 'voxtral-mini-transcribe-realtime-3');
-  assert.match(await callout(), /^No built-in speaker diarization[\s\S]*Speaker labels follow the saved transcription/);
+  assert.match(await callout(), /^No built-in live diarization[\s\S]*Speaker labels follow the saved transcription/);
   await page.locator('[data-field="meetings.consent"]').check();
   await page.click('[data-a="save:meetings"]');
   await page.waitForSelector('[data-form="meetings"] .form-status.ok');
@@ -705,12 +733,16 @@ check('the line under Model follows the model while it is typed; speaker diariza
   assert.doesNotMatch(await page.locator(DIARIZATION).innerText(), pending);
   // Dutch.
   await open('settings.html?mock=1&lang=nl&page=meetingTranscription&meetingModel=batch&diarization=nemotron');
+  assert.equal(
+    await page.locator('[data-form="meetings"] .builtin-line').innerText(),
+    'Ingebouwde live sprekerherkenning gebruikt voxtral-mini-transcribe-realtime-3. Offline modellen gebruiken Nemotron of pyannoteAI hieronder.'
+  );
   await page.fill('[data-field="meetings.model"]', 'voxtral-mini-transcribe-realtime-3');
   await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="true"]');
   assert.equal(await page.locator('[data-form="meetings"] .builtin-line').innerText(), 'Ingebouwde sprekerherkenning');
   assert.match(
     await callout(),
-    /^Geen ingebouwde sprekerherkenning[\s\S]*Sprekerlabels volgen de opgeslagen transcriptie\. Sla de vergadertranscriptie hierboven op om de wijzigingen toe te passen\./
+    /^Geen ingebouwde live sprekerherkenning[\s\S]*Ingebouwde live sprekerherkenning werkt met voxtral-mini-transcribe-realtime-3\. Het opgeslagen offline model gebruikt de provider hieronder[\s\S]*Sprekerlabels volgen de opgeslagen transcriptie\. Sla de vergadertranscriptie hierboven op om de wijzigingen toe te passen\./
   );
 });
 
@@ -1102,7 +1134,7 @@ check('Speaker labels shows the same diarization settings and leads back to Meet
   assert.equal(await page.locator('h1').innerText(), 'Speaker labels');
   const link = page.locator('[data-section="transcription"] [data-a="go:meetingTranscription"]');
   assert.match(await link.innerText(), /Meeting transcription[\s\S]*Mistral · voxtral-mini-latest/);
-  assert.match(await page.locator(DIARIZATION).innerText(), /No built-in speaker diarization/);
+  assert.match(await page.locator(DIARIZATION).innerText(), /No built-in live diarization/);
   assert.equal(await page.inputValue('[data-field="diarization.provider"]'), 'pyannote');
   assert.equal(await page.locator(`${DIARIZATION_PROVIDER} .key-saved`).count(), 1);
   await link.click();
@@ -1242,7 +1274,7 @@ check('an unsaved realtime model shows Built-in under Model, while the live swit
   await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="true"]');
   assert.equal(await page.locator('[data-form="meetings"] .builtin-line').innerText(), 'Built-in speaker diarization', 'the line under Model answers at once');
   // Below, the saved transcription decides: pyannoteAI labels, and its switch, off as saved, says what it does.
-  assert.match(await page.locator(`${DIARIZATION} .diarization-callout`).innerText(), /^No built-in speaker diarization[\s\S]*Speaker labels follow the saved transcription\./);
+  assert.match(await page.locator(`${DIARIZATION} .diarization-callout`).innerText(), /^No built-in live diarization[\s\S]*Speaker labels follow the saved transcription\./);
   assert.equal(await page.locator(`${DIARIZATION} [data-a="toggle:meetings.liveSpeakers"]`).count(), 0, 'no Mistral switch before Save');
   const live = page.locator(LIVE);
   const route = page.locator(`${DIARIZATION_PROVIDER} .route`);
