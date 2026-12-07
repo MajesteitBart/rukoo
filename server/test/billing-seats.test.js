@@ -106,6 +106,28 @@ describe('a member joins', () => {
   });
 });
 
+describe('an agent', () => {
+  it('is no seat: making one changes nothing at Stripe, and removing it leaves no vacant seat', async () => {
+    const ws = await newWorkspace();
+    const { subscription } = await subscribe(ws);
+    await settle(ws.id, async () => (await billingRow(ws.id)).syncAt === null);
+    const before = seatChanges(subscription).length;
+    const made = await api('POST', `/v1/workspaces/${ws.id}/agents`, { token: ws.person.token, body: { name: 'Clark', answers: 'everyone' } });
+    expect(made.status).toBe(201);
+    await settle(ws.id, async () => true, 3);
+    expect((await billing(ws.person, ws.id)).body.billing).toMatchObject({ members: 1, seats: 1 });
+    expect(seatChanges(subscription).length).toBe(before);
+    expect(quantity(subscription)).toBe(1);
+    // A person who joins next is the second seat.
+    await newMember(ws, 'Mila');
+    expect(await settle(ws.id, () => quantity(subscription) === 2)).toBe(true);
+    expect((await api('DELETE', `/v1/workspaces/${ws.id}/agents/${made.body.agent.id}`, { token: ws.person.token })).status).toBe(204);
+    await settle(ws.id, async () => true, 3);
+    expect((await billing(ws.person, ws.id)).body.billing).toMatchObject({ members: 2, seats: 2 });
+    expect((await billingRow(ws.id)).trimBy).toBeNull();
+  });
+});
+
 describe('a member leaves', () => {
   it('leaves a vacant seat that a newcomer takes without a new charge', async () => {
     const ws = await newWorkspace();
