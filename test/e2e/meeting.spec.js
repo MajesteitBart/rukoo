@@ -3393,10 +3393,12 @@ test('on a Mac, turning hiding off and on during a meeting tells Voice each time
   confirm([rukooPid]);
   await expect(view().locator('.mt-visible')).toHaveText('Visible in screen recordings');
 
-  // Settings › Meetings says the same as the header: confirmed, then pending once the switch changes.
+  // Settings › Meetings & Voice says the same as the header: confirmed, then pending once the switch changes. Only
+  // Voice's status changes between some of these lines, so the section redraws for what Voice confirms.
   await win.evaluate(() => document.querySelector('[data-action="settings"]').click());
-  await win.locator('[data-a="mtset-open"]').click();
-  const now = win.locator('.page.settings .mtset-now');
+  await win.click('.page.settings [data-section="meetings"]');
+  await expect(win.locator('.page.settings [data-section="meetings"]')).toHaveAttribute('aria-selected', 'true');
+  const now = win.locator('.page.settings [data-pane="meetings"] .mtset-now');
   await expect(now).toHaveText("Rukoo shows in this meeting's screen recording now.");
   await setHide(true);
   await expect(now).toHaveText("Hiding Rukoo from this meeting's screen recording…");
@@ -3406,8 +3408,9 @@ test('on a Mac, turning hiding off and on during a meeting tells Voice each time
   await expect(now).toHaveText("Showing Rukoo in this meeting's screen recording…");
   confirm([rukooPid]);
   await expect(now).toHaveText("Rukoo shows in this meeting's screen recording now.");
+  // The section is on the overview, so one Back closes Settings.
   await win.click('.page.settings [data-a="back"]');
-  await win.click('.page.settings [data-a="back"]');
+  await expect(win.locator('.page.settings')).toHaveCount(0);
 
   // A Voice from before windows.hide leaves Rukoo out whatever the switch says, and Rukoo says so.
   voice.handlers['windows.hide'] = () => ({ error: { code: 'unknown_command', message: "Voice doesn't know the command `windows.hide`." } });

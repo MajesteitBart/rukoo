@@ -143,8 +143,9 @@ export function meetingSettingsPages({ row, rerender, current }) {
   let checking = false;
   let updating = false;
   // What the section shows of Voice's state, as last drawn. Main sends the state again whenever the Rukoo account
-  // syncs, mostly unchanged, and a redraw replaces the rows of every section on the overview.
-  const shown = (v) => JSON.stringify(v ? [v.status, v.voiceVersion || null, Boolean(v.recording), v.older || null, Boolean(v.hidden), v.share || null] : null);
+  // syncs, mostly unchanged, and a redraw replaces the rows of every section on the overview. The hide switch's lines
+  // (nowLine and the older-Voice warning) follow what a Mac Voice confirms, so its fields count too.
+  const shown = (v) => JSON.stringify(v ? [v.status, v.voiceVersion || null, Boolean(v.recording), v.older || null, Boolean(v.hidden), v.share || null, Boolean(v.alwaysHidden), Boolean(v.meetingHidden), v.inRecording ?? null, Boolean(v.wantHidden), Boolean(v.recordsScreen)] : null);
   let drawn = null;
 
   // The status card's buttons, under its help (voiceSteps in voice-links.js): get Voice, check again, or check for a

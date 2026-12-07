@@ -11935,7 +11935,7 @@
   },
   "settings.meetings.hideHelpMac": {
     "message": "While a meeting records, Rukoo Voice and older screen recorders leave Rukoo's windows out. On macOS 15 and later, other apps' screen shares still show them.",
-    "description": "Settings > Meetings on macOS: what hiding from screen recordings does and does not cover. src/renderer/meeting-settings.js"
+    "description": "Settings > Meetings & Voice on macOS: what hiding from screen recordings does and does not cover. src/renderer/meeting-settings.js"
   },
   "settings.meetings.hideHelpLinux": {
     "message": "Linux has no way to hide a window from screen recordings. Keep Rukoo on a monitor you don't share or record.",
@@ -11951,23 +11951,23 @@
   },
   "settings.meetings.hiding": {
     "message": "Hiding Rukoo from this meeting's screen recording…",
-    "description": "Settings > Meetings on macOS: line while Rukoo Voice is taking Rukoo out of the recording meeting's screen recording and hasn't confirmed it yet. src/renderer/meeting-settings.js (nowLine)"
+    "description": "Settings > Meetings & Voice on macOS: line while Rukoo Voice is taking Rukoo out of the recording meeting's screen recording and hasn't confirmed it yet. src/renderer/meeting-settings.js (nowLine)"
   },
   "settings.meetings.showing": {
     "message": "Showing Rukoo in this meeting's screen recording…",
-    "description": "Settings > Meetings on macOS: line while Rukoo Voice is taking Rukoo into the recording meeting's screen recording and hasn't confirmed it yet. src/renderer/meeting-settings.js (nowLine)"
+    "description": "Settings > Meetings & Voice on macOS: line while Rukoo Voice is taking Rukoo into the recording meeting's screen recording and hasn't confirmed it yet. src/renderer/meeting-settings.js (nowLine)"
   },
   "settings.meetings.visibleNow": {
     "message": "Rukoo shows in this meeting's screen recording now.",
-    "description": "Settings > Meetings on macOS: line once Rukoo Voice confirmed Rukoo is in the recording meeting's screen recording. src/renderer/meeting-settings.js (nowLine)"
+    "description": "Settings > Meetings & Voice on macOS: line once Rukoo Voice confirmed Rukoo is in the recording meeting's screen recording. src/renderer/meeting-settings.js (nowLine)"
   },
   "settings.meetings.hideOldScreen": {
     "message": "The meeting that is recording now started in an older Rukoo Voice, which leaves Rukoo out of its recording until the meeting ends, even with this switch off.",
-    "description": "Settings > Meetings on macOS: second line of the hide switch's description while the screen recorder of the meeting recording now came from an older Rukoo Voice. src/renderer/meeting-settings.js"
+    "description": "Settings > Meetings & Voice on macOS: second line of the hide switch's description while the screen recorder of the meeting recording now came from an older Rukoo Voice. src/renderer/meeting-settings.js"
   },
   "settings.meetings.hideOldVoice": {
     "message": "This version of Rukoo Voice always leaves Rukoo out of its recordings, even with this switch off. Update Rukoo Voice to show Rukoo in them.",
-    "description": "Settings > Meetings on macOS: second line of the hide switch's description when the connected Rukoo Voice is too old to show Rukoo in its screen recording. src/renderer/meeting-settings.js"
+    "description": "Settings > Meetings & Voice on macOS: second line of the hide switch's description when the connected Rukoo Voice is too old to show Rukoo in its screen recording. src/renderer/meeting-settings.js"
   },
   "settings.meetings.agents": {
     "message": "Agents can read meetings",
