@@ -15,6 +15,7 @@ pub struct Report {
     /// Frames the stream returned over all pushes and the finish.
     pub frames: u64,
     pub segments: usize,
+    pub gpu: bool,
     pub load_ms: u64,
     /// Seconds of audio per second of pushing and finishing, without the load.
     pub realtime_factor: f64,
@@ -22,6 +23,7 @@ pub struct Report {
 
 #[derive(Debug, PartialEq)]
 pub struct Options {
+    pub gpu: bool,
     pub runtime: PathBuf,
     pub model: PathBuf,
     pub wav: PathBuf,
@@ -29,13 +31,18 @@ pub struct Options {
 }
 
 pub const USAGE: &str =
-    "rukoo-voice-speakers --self-test --runtime <dir> --model <gguf> --wav <16 kHz mono wav> [--report <json>]";
+    "rukoo-voice-speakers --self-test --runtime <dir> --model <gguf> --wav <16 kHz mono wav> [--report <json>] [--gpu]";
 
 pub fn parse(args: &[OsString]) -> Result<Options, String> {
     let (mut runtime, mut model, mut wav, mut report) = (None, None, None, None);
+    let mut gpu = false;
     let mut args = args.iter();
     while let Some(name) = args.next() {
         let slot = match name.to_str() {
+            Some("--gpu") => {
+                gpu = true;
+                continue;
+            }
             Some("--runtime") => &mut runtime,
             Some("--model") => &mut model,
             Some("--wav") => &mut wav,
@@ -50,6 +57,7 @@ pub fn parse(args: &[OsString]) -> Result<Options, String> {
     let need =
         |value: Option<PathBuf>, name: &str| value.ok_or_else(|| format!("{name} is missing"));
     Ok(Options {
+        gpu,
         runtime: need(runtime, "--runtime")?,
         model: need(model, "--model")?,
         wav: need(wav, "--wav")?,
@@ -123,7 +131,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
         PRESET,
         CHUNK_FRAMES,
         RIGHT_CONTEXT_FRAMES,
-        false,
+        options.gpu,
     )
     .map_err(failed)?;
     let load_ms = started.elapsed().as_millis() as u64;
@@ -163,6 +171,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
         0.0
     };
     Ok(Report {
+        gpu: model.gpu,
         speakers: distinct.len(),
         frames,
         segments: segments.len(),
@@ -249,9 +258,13 @@ mod tests {
                 runtime: "rt".into(),
                 model: "m.gguf".into(),
                 wav: "a.wav".into(),
+                gpu: false,
                 report: None
             }
         );
+        let mut gpu_args = args.clone();
+        gpu_args.insert(2, "--gpu".into());
+        assert!(parse(&gpu_args).unwrap().gpu);
         assert!(parse(&args[..4]).unwrap_err().contains("--wav"));
         assert!(parse(&[OsString::from("--runtime")])
             .unwrap_err()

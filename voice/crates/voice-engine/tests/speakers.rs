@@ -365,6 +365,7 @@ impl Labelling {
     /// Nemotron can run, from Voice's own runtime.
     fn ready(&self) {
         *lock(&self.availability) = Ok(RuntimeInfo {
+            gpu_dir: None,
             dir: PathBuf::from("nemo_speech"),
             location: RuntimeLocation::Voice,
             commit: COMMIT.into(),

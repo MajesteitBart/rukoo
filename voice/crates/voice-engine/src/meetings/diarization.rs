@@ -391,6 +391,7 @@ mod tests {
 
     fn runtime() -> Result<RuntimeInfo, Unavailable> {
         Ok(RuntimeInfo {
+            gpu_dir: None,
             dir: PathBuf::from("nemo_speech"),
             location: RuntimeLocation::Voice,
             commit: "97a15af".into(),

@@ -40,9 +40,9 @@
 //!   stream), `behind` (the runtime dropped frames the worker hadn't returned) or `failed`.
 //!   `error` carries `nemo_speech_asr_last_error()` when the runtime gave one.
 //!
-//! `--self-test --runtime <dir> --model <gguf> --wav <16 kHz mono wav> [--report <json>]` labels
+//! `--self-test --runtime <dir> --model <gguf> --wav <16 kHz mono wav> [--report <json>] [--gpu]` labels
 //! the file in 1 s pushes and prints `{"speakers":n,"frames":f,"segments":s,"loadMs":l,
-//! "realtimeFactor":r}`, with `speakers` counted from the runtime's own segments. `--version`
+//! "gpu":b,"realtimeFactor":r}`, with `speakers` counted from the runtime's own segments. `--version`
 //! prints the version.
 
 mod backend;

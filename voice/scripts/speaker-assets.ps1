@@ -8,13 +8,15 @@ hash is kept. Nothing is read from or written to Ownkey's folders.
 
   <Out>\nemo_speech\                              -Runtime: the published NeMo-Speech.cpp runtime of
                                                   voice/nemo-runtime/manifest.json, every file checked
+  <Out>\nemo_speech_vulkan\                       -Vulkan: the runtime pinned by manifest-vulkan.json
   <Out>\nemotron\Nemotron-3-Diarization.q8_0.gguf -Model: NVIDIA Nemotron 3 Diarization, the pin of
                                                   voice-core's ModelSpec::nemotron()
   <Out>\ami\                                      -Ami: the three files of voice/fixtures/ami/manifest.json
 
-Without a switch it fetches all three. Until the runtime is published, its manifest has no archive and -Runtime says
-so and skips it. At the end it prints the values for RUKOO_VOICE_TEST_NEMO_DIR, RUKOO_VOICE_TEST_NEMOTRON and
-RUKOO_VOICE_TEST_AMI, the variables the runtime tests read.
+Without switches it fetches the CPU runtime, model and AMI excerpt. An unpublished runtime is skipped.
+-Runtime -Vulkan fetches both folders. RUKOO_VOICE_TEST_NEMO_DIR names the CPU folder and
+RUKOO_VOICE_TEST_NEMO_VULKAN_DIR names the Vulkan folder. With -Vulkan alone, RUKOO_VOICE_TEST_NEMO_DIR
+names the Vulkan folder for the runtime tests. -Model and -Ami print RUKOO_VOICE_TEST_NEMOTRON and RUKOO_VOICE_TEST_AMI.
 
 .EXAMPLE
 powershell -File voice\scripts\speaker-assets.ps1 -Out tmp\speaker-assets -Model -Ami
@@ -23,6 +25,7 @@ powershell -File voice\scripts\speaker-assets.ps1 -Out tmp\speaker-assets -Model
 param(
   [Parameter(Mandatory = $true)][string]$Out,
   [switch]$Runtime,
+  [switch]$Vulkan,
   [switch]$Model,
   [switch]$Ami
 )
@@ -33,7 +36,7 @@ Set-StrictMode -Version 2.0
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-if (-not ($Runtime -or $Model -or $Ami)) { $Runtime = $true; $Model = $true; $Ami = $true }
+if (-not ($Runtime -or $Vulkan -or $Model -or $Ami)) { $Runtime = $true; $Model = $true; $Ami = $true }
 
 $Voice = Split-Path -Parent $PSScriptRoot
 if (-not [IO.Path]::IsPathRooted($Out)) { $Out = Join-Path (Get-Location).Path $Out }
@@ -68,10 +71,15 @@ function Get-Pinned {
   }
   New-Item -ItemType Directory -Force -Path (Split-Path -Parent $Path) | Out-Null
   $part = "$Path.part"
+  $source = [uri]$Url
   for ($attempt = 1; ; $attempt++) {
     Write-Host ("  {0}: downloading {1:N0} bytes" -f $name, $Size)
     try {
-      Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $part
+      if ($source.IsFile) {
+        Copy-Item -LiteralPath $source.LocalPath -Destination $part -Force
+      } else {
+        Invoke-WebRequest -UseBasicParsing -Uri $Url -OutFile $part
+      }
       break
     } catch {
       if ($attempt -ge 3) { throw "Could not download ${Url}: $($_.Exception.Message)" }
@@ -110,30 +118,43 @@ function Test-RuntimeFolder {
   return $null
 }
 
-$variables = [ordered]@{}
-
-if ($Runtime) {
-  $manifest = Get-Content -LiteralPath (Join-Path $Voice 'nemo-runtime\manifest.json') -Raw | ConvertFrom-Json
+function Get-RuntimeFolder {
+  param([string]$ManifestName, [string]$Folder, [switch]$GpuBackend)
+  $manifest = Get-Content -LiteralPath (Join-Path $Voice "nemo-runtime\$manifestName") -Raw | ConvertFrom-Json
   Write-Host "Runtime $($manifest.name)"
   if (-not $manifest.archive) {
-    Write-Host '  not published yet: voice/nemo-runtime/manifest.json has no archive, so the runtime is skipped'
+    Write-Host "  not published yet: voice/nemo-runtime/$manifestName has no archive, so the runtime is skipped"
+    return
+  }
+  if ($GpuBackend -and $manifest.files.path -notcontains 'ggml-vulkan.dll') { throw "$manifestName must include ggml-vulkan.dll" }
+  $dir = Join-Path $Out $folder
+  if ((Test-Path -LiteralPath $dir) -and -not (Test-RuntimeFolder $manifest $dir)) {
+    Write-Host "  $folder is there"
   } else {
-    $dir = Join-Path $Out 'nemo_speech'
-    if ((Test-Path -LiteralPath $dir) -and -not (Test-RuntimeFolder $manifest $dir)) {
-      Write-Host '  nemo_speech is there'
-    } else {
-      $zip = Join-Path $Out (Split-Path -Leaf ([uri]$manifest.archive.url).AbsolutePath)
-      Get-Pinned $manifest.archive.url $zip $manifest.archive.size $manifest.archive.sha256
-      $staging = "$dir.staging"
-      if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
-      Expand-Archive -LiteralPath $zip -DestinationPath $staging
-      $problem = Test-RuntimeFolder $manifest $staging
-      if ($problem) { throw "The runtime archive doesn't match voice/nemo-runtime/manifest.json: $problem" }
-      if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
-      Move-Item -LiteralPath $staging -Destination $dir
-      Write-Host '  nemo_speech checked'
-    }
-    $variables['RUKOO_VOICE_TEST_NEMO_DIR'] = $dir
+    $zip = Join-Path $Out (Split-Path -Leaf ([uri]$manifest.archive.url).LocalPath)
+    Get-Pinned $manifest.archive.url $zip $manifest.archive.size $manifest.archive.sha256
+    $staging = "$dir.staging"
+    if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
+    Expand-Archive -LiteralPath $zip -DestinationPath $staging
+    $problem = Test-RuntimeFolder $manifest $staging
+    if ($problem) { throw "The runtime archive doesn't match voice/nemo-runtime/${manifestName}: $problem" }
+    if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
+    Move-Item -LiteralPath $staging -Destination $dir
+    Write-Host "  $folder checked"
+  }
+  return $dir
+}
+
+$variables = [ordered]@{}
+if ($Runtime) {
+  $cpuDir = Get-RuntimeFolder 'manifest.json' 'nemo_speech'
+  if ($cpuDir) { $variables['RUKOO_VOICE_TEST_NEMO_DIR'] = $cpuDir }
+}
+if ($Vulkan) {
+  $gpuDir = Get-RuntimeFolder 'manifest-vulkan.json' 'nemo_speech_vulkan' -GpuBackend
+  if ($gpuDir) {
+    $variable = if ($Runtime) { 'RUKOO_VOICE_TEST_NEMO_VULKAN_DIR' } else { 'RUKOO_VOICE_TEST_NEMO_DIR' }
+    $variables[$variable] = $gpuDir
   }
 }
 

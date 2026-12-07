@@ -46,7 +46,7 @@ use std::sync::Arc;
 
 use voice_bridge::{EventLog, LogError};
 use voice_core::speakers::pyannote::BatchDiarizer;
-use voice_core::speakers::{DiarError, DiarStream, Diarizer};
+use voice_core::speakers::{DiarError, DiarErrorKind, DiarStream, Diarizer};
 use voice_core::ProviderError;
 use voice_protocol::{SplitStage, Track};
 
@@ -833,7 +833,8 @@ impl Heard {
 }
 
 /// Feeds the whole recorded track to one diarizer stream, as fast as it takes it, silent inside
-/// the bleed gate's stretches.
+/// the bleed gate's stretches. If a GPU stream fails during inference, retries once so the
+/// diarizer can complete the pass on CPU.
 fn listen(
     dir: &MeetingDir,
     reader: &TrackReader,
@@ -843,9 +844,48 @@ fn listen(
     stop: &AtomicBool,
     progress: &dyn Fn(u64, u64),
 ) -> Result<Heard, SplitError> {
+    let mut retried = false;
+    loop {
+        let mut stream = diarizer.open()?;
+        let using_gpu = stream.using_gpu();
+        match listen_stream(dir, reader, gate, stream.as_mut(), timing, stop, progress) {
+            Ok(heard) => return Ok(heard),
+            Err(SplitError::Worker(err))
+                if !retried
+                    && using_gpu
+                    && !stop.load(Ordering::SeqCst)
+                    && dir.path().is_dir()
+                    && matches!(
+                        err.kind,
+                        DiarErrorKind::Crashed
+                            | DiarErrorKind::Timeout
+                            | DiarErrorKind::Runtime
+                            | DiarErrorKind::Failed
+                    ) =>
+            {
+                retried = true;
+                eprintln!(
+                    "voice-meetings: {}: GPU diarization failed ({}), retrying on CPU",
+                    dir.id(),
+                    err.message
+                );
+            }
+            Err(err) => return Err(err),
+        }
+    }
+}
+
+fn listen_stream(
+    dir: &MeetingDir,
+    reader: &TrackReader,
+    gate: &[(u64, u64)],
+    stream: &mut dyn DiarStream,
+    timing: &FollowerTiming,
+    stop: &AtomicBool,
+    progress: &dyn Fn(u64, u64),
+) -> Result<Heard, SplitError> {
     let stopped = || stop.load(Ordering::SeqCst) || !dir.path().is_dir();
     let end_ms = reader.end().div_ceil(PER_MS);
-    let mut stream = diarizer.open()?;
     let mut labeller = Labeller::fresh(LABEL_PREFIX, stream.geometry());
     let mut heard = Heard::default();
     let mut open = HashSet::new();
@@ -871,7 +911,7 @@ fn listen(
             let mut pcm = reader.read(fed, fed + len)?;
             gated += mute(&mut pcm, fed, gate);
             labeller.clock.append(fed, len);
-            push(stream.as_mut(), &mut labeller, &pcm)?;
+            push(stream, &mut labeller, &pcm)?;
             fed += len;
             progress(fed / PER_MS, end_ms);
             continue;
@@ -881,7 +921,7 @@ fn listen(
                 // A gap, as the follower pads one, so the stream commits the audio before it.
                 if next - fed >= DRIFT_GAP && labeller.clock.last_is_real() {
                     pad_with(&mut labeller, timing.pad, push_max, |labeller, zeros| {
-                        push(stream.as_mut(), labeller, zeros)
+                        push(stream, labeller, zeros)
                     })?;
                 }
                 fed = next;
@@ -892,7 +932,7 @@ fn listen(
     // The end of the track, padded as the follower pads the end of what was recorded.
     if labeller.clock.last_is_real() {
         pad_with(&mut labeller, timing.pad, push_max, |labeller, zeros| {
-            push(stream.as_mut(), labeller, zeros)
+            push(stream, labeller, zeros)
         })?;
     }
     if stopped() {
@@ -1491,5 +1531,146 @@ mod tests {
         let mut open = vec![7i16; 16];
         assert_eq!(mute(&mut open, 0, &[]), 0);
         assert_eq!(open, [7; 16]);
+    }
+
+    #[test]
+    fn gpu_inference_failure_retries_batch_diarization_once_on_cpu() {
+        use std::sync::atomic::AtomicUsize;
+        use voice_core::speakers::{Probs, StreamGeometry};
+
+        struct FakeStream {
+            gpu: bool,
+            fail_push: bool,
+            fail_finish: bool,
+            frames: u64,
+        }
+        impl DiarStream for FakeStream {
+            fn geometry(&self) -> StreamGeometry {
+                StreamGeometry {
+                    speakers: 2,
+                    seconds_per_frame: 0.08,
+                }
+            }
+            fn push(&mut self, pcm: &[i16]) -> Result<Probs, DiarError> {
+                if self.fail_push {
+                    return Err(DiarError::new(
+                        DiarErrorKind::Failed,
+                        "Vulkan dispatch failed",
+                    ));
+                }
+                let frames = pcm.len() / 1280;
+                let first_frame = self.frames;
+                self.frames += frames as u64;
+                let mut values = Vec::with_capacity(frames * 2);
+                for _ in 0..frames {
+                    values.extend_from_slice(&[0.95, 0.05]);
+                }
+                Ok(Probs {
+                    first_frame,
+                    frames,
+                    speakers: 2,
+                    values,
+                })
+            }
+            fn finish(&mut self) -> Result<Probs, DiarError> {
+                if self.fail_finish {
+                    return Err(DiarError::new(
+                        DiarErrorKind::Crashed,
+                        "Vulkan worker crashed",
+                    ));
+                }
+                Ok(Probs {
+                    first_frame: self.frames,
+                    frames: 0,
+                    speakers: 2,
+                    values: Vec::new(),
+                })
+            }
+            fn using_gpu(&self) -> bool {
+                self.gpu
+            }
+        }
+        struct FakeDiarizer {
+            opens: AtomicUsize,
+            fail_on_finish: bool,
+        }
+        impl Diarizer for FakeDiarizer {
+            fn open(&self) -> Result<Box<dyn DiarStream>, DiarError> {
+                let first = self.opens.fetch_add(1, Ordering::SeqCst) == 0;
+                Ok(Box::new(FakeStream {
+                    gpu: first,
+                    fail_push: first && !self.fail_on_finish,
+                    fail_finish: first && self.fail_on_finish,
+                    frames: 0,
+                }))
+            }
+        }
+
+        let tmp = crate::test_support::TempDir::new("split-gpu-retry");
+        let dir = tmp.path().join("m-20261207-120000-4f2a");
+        std::fs::create_dir_all(&dir).unwrap();
+        let meeting = MeetingDir::at(&dir).unwrap();
+        let file = voice_recorder::meeting::segment_file("call", 1);
+        let path = meeting.path().join(&file);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        let mut w = voice_audio::SegmentWriter::create(&path).unwrap();
+        w.append(&vec![100i16; 16_000]).unwrap();
+        let seg = voice_recorder::timeline::SegmentRecord {
+            track: "call".into(),
+            seq: 1,
+            t: 0,
+            file,
+            ended: Some(w.close().unwrap()),
+        };
+        let reader = TrackReader::new(meeting.path(), "call", &[seg]);
+        let stop = AtomicBool::new(false);
+        let timing = FollowerTiming::default();
+
+        for fail_on_finish in [false, true] {
+            let diarizer = FakeDiarizer {
+                opens: AtomicUsize::new(0),
+                fail_on_finish,
+            };
+            let heard = listen(
+                &meeting,
+                &reader,
+                &[],
+                &diarizer,
+                &timing,
+                &stop,
+                &|_, _| {},
+            )
+            .expect("CPU retry should complete batch diarization");
+            assert_eq!(diarizer.opens.load(Ordering::SeqCst), 2);
+            assert!(!heard.turns.is_empty());
+        }
+
+        // A CPU stream failure is not retried.
+        struct CpuFailingDiarizer(AtomicUsize);
+        impl Diarizer for CpuFailingDiarizer {
+            fn open(&self) -> Result<Box<dyn DiarStream>, DiarError> {
+                self.0.fetch_add(1, Ordering::SeqCst);
+                Ok(Box::new(FakeStream {
+                    gpu: false,
+                    fail_push: true,
+                    fail_finish: false,
+                    frames: 0,
+                }))
+            }
+        }
+        let cpu_only = CpuFailingDiarizer(AtomicUsize::new(0));
+        assert!(matches!(
+            listen(
+                &meeting,
+                &reader,
+                &[],
+                &cpu_only,
+                &timing,
+                &stop,
+                &|_, _| {},
+            ),
+            Err(SplitError::Worker(_))
+        ));
+        assert_eq!(cpu_only.0.load(Ordering::SeqCst), 1);
     }
 }
