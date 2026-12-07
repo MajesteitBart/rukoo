@@ -1222,6 +1222,25 @@ test('lines that arrive while Calendar is open show when the meeting view comes 
   say(id, 'mic', 13000, 'Agreed.');
   await expect(rows()).toHaveCount(4);
   await expect(rows().nth(3).locator('.mt-text')).toHaveText('Agreed.');
+
+  // A snapshot/refetch update (such as synced data from another computer) while hidden also redraws on return.
+  await win.keyboard.press('Control+2');
+  await expect(view()).toBeHidden();
+  say(id, 'call', 16000, 'Sending the recap now.');
+  const desktop = 'b'.repeat(32);
+  voice.append('meeting.data', id, { writer: 'a'.repeat(32), data: { v: 1, device: desktop, name: 'Desktop', fields: { notes: { v: 'Follow up Friday.', at: Date.now() + 1000, by: desktop, base: 0 } } } });
+  await expect.poll(() => app.evaluate((_, id) => {
+    const v = global.__semVoice;
+    const m = v.store.meeting(id);
+    return Boolean(m && m.passages.length === 5 && m.notes?.text === 'Follow up Friday.' && !v.deltaTimer);
+  }, id)).toBe(true);
+  // First roundtrip waits for the refetch delta to reach the hidden view; second waits for its meetingGet to finish while still hidden.
+  await win.evaluate(() => window.mail.call('voiceState'));
+  await win.evaluate(() => window.mail.call('voiceState'));
+  await win.keyboard.press('Control+3');
+  await expect(rows()).toHaveCount(5);
+  await expect(rows().nth(4).locator('.mt-text')).toHaveText('Sending the recap now.');
+  await expect(view().locator('.mt-notes-input')).toHaveText('Follow up Friday.');
 });
 
 test('a meeting Rukoo Voice starts during the Stand-up stays unlinked until you link it, hides Rukoo, and the names picked from its guests survive a restart', async () => {

@@ -472,6 +472,7 @@ async function fetchMeeting(id) {
   M.data = data;
   M.fetched = id;
   if (data && data.meeting) upsertSummary(data.meeting);
+  if (!M.open && data) M.behind = true;
   renderView({ fetched: true });
   ctx.agentSync?.();
   if (data && data.meeting) openedMedia(id);
@@ -640,9 +641,11 @@ function renderView({ fetched = false } = {}) {
     notesMenu = editMenu(area);
     fillNotes(d);
     renderTranscript(true, { bottom: true });
+    M.behind = false;
   } else if (fetched || M.behind) {
     renderTranscript(true);
     if (d.notes) notesArrived(d.notes, d.notesOther ?? null);
+    M.behind = false;
   }
   el.dataset.tab = M.tab;
   renderHead();
@@ -1384,7 +1387,6 @@ function renderTranscript(full, { bottom = false } = {}) {
   const list = $('.meeting .mt-transcript');
   const d = M.data;
   if (!list || !d || !full) return;
-  M.behind = false;
   forgetFrames(d.meeting.id);
   const sc = scroller();
   const stick = bottom || atBottom(sc);
