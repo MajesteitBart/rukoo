@@ -293,9 +293,12 @@ function Assert-NemoRuntime {
 function Read-RuntimeManifest {
   param([string]$Path, [switch]$Vulkan)
   $manifest = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-  $hasArchive = [bool]($manifest.PSObject.Properties['archive'] -and $null -ne $manifest.archive)
-  $hasFiles = [bool]($manifest.PSObject.Properties['files'] -and @($manifest.files).Count -gt 0)
-  if ($Vulkan -and -not $hasArchive -and -not $hasFiles) {
+  $hasArchiveProp = [bool]$manifest.PSObject.Properties['archive']
+  $hasFilesProp = [bool]$manifest.PSObject.Properties['files']
+  $hasArchive = $hasArchiveProp -and ($null -ne $manifest.archive)
+  $filesArray = $hasFilesProp -and ($manifest.files -is [Array])
+  $hasFiles = $filesArray -and ($manifest.files.Count -gt 0)
+  if ($Vulkan -and $hasArchiveProp -and $filesArray -and -not $hasArchive -and ($manifest.files.Count -eq 0)) {
     Write-Host "The Windows Vulkan runtime is not published yet. Packaging CPU only."
     return
   }
