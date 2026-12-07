@@ -291,12 +291,12 @@ fn file_matches(path: &Path, size: u64, sha256: &str) -> bool {
     actual.eq_ignore_ascii_case(sha256.trim())
 }
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 #[rustfmt::skip]
 #[path = "../../../../test-support/tempdir.rs"]
 mod runtime_test_dir;
 
-#[cfg(test)]
+#[cfg(all(test, not(target_os = "macos")))]
 mod tests {
     use super::runtime_test_dir::TempDir;
     use super::*;
@@ -316,7 +316,6 @@ mod tests {
         Manifest { format: 1, commit: OWNKEY_COMMIT.into(), files: Some(files.collect()) }
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn windows_manifests_pin_the_same_source_commit() {
         let parse = |text| serde_json::from_str::<Manifest>(text).unwrap();
@@ -326,7 +325,6 @@ mod tests {
         assert_eq!(gpu.commit, cpu.commit);
     }
 
-    #[cfg(not(target_os = "macos"))]
     #[test]
     fn only_a_verified_vulkan_sibling_is_selected() {
         let temp = TempDir::new("runtime-dual");

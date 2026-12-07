@@ -250,6 +250,7 @@ test.describe('Team chat', () => {
       await openChat(win);
       await expect(pane().locator('.ch-title')).toHaveText('general', { timeout: 15000 });
       await connected(win);
+      await directoryIn(app, win);
     }
 
     async function write(text, { thread = false, send = true } = {}) {
@@ -308,6 +309,7 @@ test.describe('Team chat', () => {
       await openChat(win);
       await expect(pane().locator('.ch-title')).toHaveText('general', { timeout: 15000 });
       await connected(win);
+      await directoryIn(app, win);
     }
 
     async function write(text, { send = true } = {}) {
