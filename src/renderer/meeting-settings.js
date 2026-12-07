@@ -72,7 +72,7 @@ function hideHelp(platform) {
 
 // What the screen recording does with Rukoo now, as the meeting header says it. A Mac Voice that reports it confirms
 // it, and until it has applied the switch the line says Hiding… or Showing…. Elsewhere, whether Rukoo hides its windows.
-function nowLine(v, wantHidden) {
+function nowLine(v, wantHidden, platform) {
   const line = (key, cls = '') => `<span class="mtset-now${cls}">${esc(t(key))}</span>`;
   if (!v) return '';
   if (v.recording && v.recordsScreen && typeof v.inRecording === 'boolean') {
@@ -80,6 +80,9 @@ function nowLine(v, wantHidden) {
     if (v.alwaysHidden || v.meetingHidden) return '';
     return wantHidden ? line('settings.meetings.hiddenNow') : line('settings.meetings.showing', ' is-pending');
   }
+  // On macOS, ScreenCaptureKit ignores Electron's content protection; while disconnected from Voice during a screen
+  // recording, don't claim Rukoo is hidden until Voice reconnects and confirms its capture filter.
+  if (platform === 'darwin' && v.recording && v.recordsScreen && v.status !== 'connected') return '';
   return v.hidden ? line('settings.meetings.hiddenNow') : '';
 }
 
@@ -183,8 +186,8 @@ export function meetingSettingsPages({ row, rerender, current }) {
     const note = !voice ? null : voice.alwaysHidden ? 'settings.meetings.hideOldVoice' : voice.meetingHidden ? 'settings.meetings.hideOldScreen' : null;
     const voiceHides = note ? `<span class="mtset-warn">${esc(t(note))}</span>` : '';
     const hide = canHide
-      ? row({ title: esc(t('settings.meetings.hide')), desc: `${esc(hideHelp(platform))}${voiceHides}${nowLine(voice, s.meetingHideWindow !== false)}`, action: 'toggle:meetingHideWindow', toggle: s.meetingHideWindow !== false })
-      : `<div class="row static"><div class="text"><div class="title">${esc(t('settings.meetings.hide'))}</div><div class="desc">${esc(hideHelp(platform))}${nowLine(voice, s.meetingHideWindow !== false)}</div></div></div>`;
+      ? row({ title: esc(t('settings.meetings.hide')), desc: `${esc(hideHelp(platform))}${voiceHides}${nowLine(voice, s.meetingHideWindow !== false, platform)}`, action: 'toggle:meetingHideWindow', toggle: s.meetingHideWindow !== false })
+      : `<div class="row static"><div class="text"><div class="title">${esc(t('settings.meetings.hide'))}</div><div class="desc">${esc(hideHelp(platform))}${nowLine(voice, s.meetingHideWindow !== false, platform)}</div></div></div>`;
     // The section's heading names Voice, and so does the card's headline: the card needs no heading of its own.
     return `
         <div class="card">

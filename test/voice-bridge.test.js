@@ -206,6 +206,26 @@ test("the heartbeat's status.get reply is checked as a status event is: a broken
   reply = { recording: null, dictating: false, rukooWindows: { shown: [4821], canShow: true } };
   await until(() => heard.length > 0, 'a good status');
   assert.deepEqual(heard[0].rukooWindows, { shown: [4821], canShow: true });
+  // A malformed optional diarization is cleared instead of dropping valid recording and window updates.
+  reply = { recording: M1, dictating: false, diarization: { provider: 7 }, rukooWindows: { shown: [4821], canShow: true } };
+  await until(() => heard.some((s) => s.recording === M1), 'recording update with cleared diarization');
+  const last = heard[heard.length - 1];
+  assert.equal(last.recording, M1);
+  assert.equal(last.diarization, null);
+  assert.deepEqual(last.rukooWindows, { shown: [4821], canShow: true });
+});
+
+test('a single status event that changes both recording and rukooWindows emits one combined state snapshot', async (t) => {
+  const { dir, file, voice } = await setup(t);
+  voice.status = { recording: null, dictating: false, rukooWindows: { shown: [], canShow: true } };
+  voice.writeDiscovery();
+  const s = service(t, dir, file, { hide: () => false, bridge: MAC_BRIDGE }).init();
+  await until(() => s.connected && s.state().inRecording === false, 'initial status');
+  const states = [];
+  s.on('state', (st) => states.push({ recording: st.recording, inRecording: st.inRecording }));
+  voice.append('status', null, { recording: M1, dictating: false, rukooWindows: { shown: [4821], canShow: true } });
+  await until(() => s.state().recording === M1 && s.state().inRecording === true, 'combined status');
+  assert.deepEqual(states, [{ recording: M1, inRecording: true }]);
 });
 
 test('off a Mac Rukoo sends no pid, no hideWindows and no windows.hide: Voice there relies on content protection', async (t) => {

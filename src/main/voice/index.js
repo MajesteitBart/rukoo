@@ -498,7 +498,7 @@ class VoiceService extends EventEmitter {
     const before = this.revOf(ev.meeting);
     const was = this.store.status();
     // A live status says what the screen recording does with Rukoo's windows now; one in the replay is history.
-    if (ev.event === 'status' && !this.store.isReplay(ev.seq) && this.setWindows(ev.data)) this.emit('state', this.state());
+    const windows = ev.event === 'status' && !this.store.isReplay(ev.seq) && this.setWindows(ev.data);
     let change = null;
     try {
       // Read before the event applies: a removal takes the voice or passage, and with it the track it was on.
@@ -538,9 +538,11 @@ class VoiceService extends EventEmitter {
     const moved = now.recording !== was.recording || now.dictating !== was.dictating;
     if (!change) {
       if (moved) this.statusChanged();
+      else if (windows) this.emit('state', this.state());
       return;
     }
     if (moved || screenChange || change.kind === 'status' || ev.event === 'meeting.state' || ev.event === 'meeting.removed') this.statusChanged();
+    else if (windows) this.emit('state', this.state());
     if (change.meeting) this.note(change, before);
     // A meeting Voice starts on its own stays without a calendar event: a guess from the time can put a recording on
     // the wrong meeting (#362). The person links one from the meeting view; a start from an event card links that one.

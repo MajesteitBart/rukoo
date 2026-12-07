@@ -365,8 +365,13 @@ class VoiceBridge extends EventEmitter {
     this.heartbeatTimer = setInterval(() => {
       this.command('status.get', {})
         .then((status) => {
-          // Checked as a status event is: a reply that breaks the rules says nothing.
-          const checked = validateStatus(status);
+          // Checked as a status event is: a reply that breaks the rules says nothing. A malformed optional diarization
+          // is cleared so valid recording and window-visibility updates still apply.
+          let checked = validateStatus(status);
+          if (!checked.ok && checked.reason === 'diarization') {
+            status = { ...status, diarization: null };
+            checked = validateStatus(status);
+          }
           if (checked.ok) this.emit('status', status);
           else this.log('bridge', `Voice's status had an invalid ${checked.reason}`);
         })

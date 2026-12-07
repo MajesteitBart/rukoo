@@ -55,7 +55,7 @@ const M = {
   // inRecording: whether a Mac Voice confirmed its screen recording has Rukoo's windows in it, or null when it doesn't
   // say. meetingHidden: the screen recorder of this meeting came from an older Voice and leaves Rukoo out until it ends.
   // wantHidden: the Settings switch, so a state Voice hasn't confirmed yet shows as pending.
-  voice: { status: 'absent', reason: 'none', voiceVersion: null, older: null, recording: null, dictating: false, hidden: false, canHide: false, alwaysHidden: false, inRecording: null, meetingHidden: false, wantHidden: true, screenDefault: null, diarization: null },
+  voice: { status: 'absent', reason: 'none', voiceVersion: null, older: null, recording: null, dictating: false, hidden: false, canHide: false, alwaysHidden: false, inRecording: null, meetingHidden: false, wantHidden: true, recordsScreen: false, screenDefault: null, diarization: null },
   // Whether main said how Voice is yet: until then the sidebar doesn't say why Record is off.
   voiceKnown: false,
   // While Check again waits for main, and while Check for updates asks GitHub.
@@ -854,6 +854,10 @@ function screenChip(s, screen) {
     if (v.meetingHidden) return hidden(t('meeting.head.hiddenThisMeetingHelp'));
     return v.wantHidden ? hidden(hiddenHelp()) : chip('mt-hidden mt-pending', icons.eye, 'meeting.head.showing', t('meeting.head.hiddenPendingHelp'));
   }
+  // On macOS, ScreenCaptureKit ignores Electron's content protection; while disconnected from Voice, leave the state
+  // unconfirmed rather than claiming Hidden or Visible from v.hidden (another client may also enable screen capture
+  // while disconnected, which v.recordsScreen already accounts for).
+  if ((screen || (v.recording === s.id && v.recordsScreen)) && window.mail.platform === 'darwin' && v.status !== 'connected') return '';
   if (screen && v.canHide && !v.hidden && !v.alwaysHidden) return visible();
   if (v.hidden) return hidden(hiddenHelp());
   return screen && v.alwaysHidden ? hidden(t('meeting.head.hiddenByVoiceHelp')) : '';
