@@ -1,8 +1,9 @@
+// @ts-check
 // What people read on booking pages (design 3.7), in English and Dutch. Agent-facing text (llms.txt, JSON and MCP
 // messages) stays English and lives in agent-text.js and api.js; the pages only link to llms.txt.
 //
 // Values are plain text with {name} placeholders. text() fills them in as text; html() escapes the catalog's own text
-// and puts in values the caller has already made safe, for the few sentences that hold a link. test/booking-text.test.js
+// and puts in values the caller has already made safe, for the few sentences that hold a link. test/booking-pages.test.js
 // checks that both languages have the same keys with the same placeholders.
 
 import { escape } from './page.js';
@@ -13,6 +14,7 @@ export const LANGUAGE_NAMES = { en: 'English', nl: 'Nederlands' };
 // The locale times are written in when the browser names none for the page's language.
 export const DEFAULT_LOCALES = { en: 'en-GB', nl: 'nl-NL' };
 
+/** @type {Record<string, Record<string, string>>} */
 export const TEXT = {
   en: {
     'page.title': 'Book a meeting with {host}',
@@ -289,29 +291,26 @@ export const TEXT = {
   }
 };
 
+const PLACEHOLDER = /\{(\w+)\}/g;
+
 // The {name} placeholders in a catalog value, sorted.
+/** @param {string} value */
 export function params(value) {
-  return [...new Set([...value.matchAll(/\{(\w+)\}/g)].map((m) => m[1]))].sort();
+  return [...new Set([...value.matchAll(PLACEHOLDER)].map((m) => m[1]))].sort();
 }
 
-function lookup(lang, key) {
+// Plain text with the values filled in, after encode() for the catalog's own text (English when lang has no such
+// key). A missing value stays visible as its placeholder rather than "undefined".
+/** @param {string} lang @param {string} key @param {Record<string, unknown>} [values] @param {(text: string) => string} [encode] */
+export function text(lang, key, values = {}, encode = (value) => value) {
   const value = TEXT[lang]?.[key] ?? TEXT.en[key];
   if (value === undefined) throw new Error(`Unknown booking text: ${key}`);
-  return value;
+  return encode(value).replace(PLACEHOLDER, (m, name) => (name in values ? String(values[name]) : m));
 }
 
-// Plain text with the values filled in. A missing value stays visible as its placeholder rather than "undefined".
-export function text(lang, key, values = {}) {
-  return lookup(lang, key).replace(/\{(\w+)\}/g, (m, name) => (name in values ? String(values[name]) : m));
-}
-
-// HTML: the catalog's text escaped, values put in as they are. Callers escape values or pass markup they built.
+// HTML: the catalog's text escaped, values put in as they are; callers escape values or pass markup they built.
+// Escaping first leaves the placeholders alone: no entity holds a word character between braces.
+/** @param {string} lang @param {string} key @param {Record<string, unknown>} [values] */
 export function html(lang, key, values = {}) {
-  return lookup(lang, key)
-    .split(/(\{\w+\})/)
-    .map((part) => {
-      const m = part.match(/^\{(\w+)\}$/);
-      return m && m[1] in values ? String(values[m[1]]) : escape(part);
-    })
-    .join('');
+  return text(lang, key, values, escape);
 }

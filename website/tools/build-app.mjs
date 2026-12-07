@@ -1,14 +1,8 @@
 // node tools/build-app.mjs [--watch] [-- <command> <args…>]
 //
-// Assembles Rukoo in the browser into site/app/, which the site Worker serves at rukoo.io/app/ (cloudflare/web-app.js).
-// The folder is generated and gitignored; every file in it comes from the desktop sources:
-//   index.html                 src/web/index.html
-//   i18n/en.js nl.js index.js  src/i18n, as they are
-//   styles.css, chat.js, …     src/renderer, as it is, without the agent gallery (a desktop development page)
-//   web/bridge.js              esbuild, with webBuildOptions from src/web/build-options.mjs: window.mail, the chat
-//   web/argon2-worker.js       engine from src/main/workspaces and the account, bundled for the browser
-//   web/sql-wasm.wasm …        webAssets from the same file: SQLite for the chat engine (sql.js) and its license
-//
+// Assembles Rukoo in the browser into site/app/ (generated, gitignored), which cloudflare/web-app.js serves at /app/.
+// README.md, "Rukoo in the browser", says what comes from where: src/web/index.html, src/renderer and src/i18n as they
+// are, the bundles and files src/web/build-options.mjs names, and the emoji data scripts/emoji-data.js writes.
 // A missing source stops the build with an error that names it, so a deploy never goes out without the app.
 // --watch keeps the folder up to date while you work. Anything after -- runs once the first build is done, and the
 // watcher stops when it exits: npm run app:dev uses this to run both Workers (README.md, Running the app locally).
@@ -24,14 +18,16 @@ const WEBSITE = fileURLToPath(new URL('..', import.meta.url));
 const ROOT = path.resolve(WEBSITE, '..');
 
 const I18N = ['en.js', 'nl.js', 'index.js'];
+// The team chat's emoji data isn't in Git: scripts/emoji-data.js writes it from emojibase-data, a devDependency of
+// both the app and this website, so the website's CI job builds it without the root packages.
+const EMOJI = ['emoji/data-en.js', 'emoji/data-nl.js', 'emoji/LICENSE'];
 // The files the app can't start without, checked after every full build.
-const REQUIRED = ['index.html', 'styles.css', 'web.css', 'web-shell.js', ...I18N.map((f) => `i18n/${f}`), 'web/bridge.js', 'web/argon2-worker.js', 'web/sql-wasm.wasm'];
+const REQUIRED = ['index.html', 'styles.css', 'web.css', 'web-shell.js', ...I18N.map((f) => `i18n/${f}`), ...EMOJI, 'web/bridge.js', 'web/argon2-worker.js', 'web/sql-wasm.wasm'];
 
-// Renderer files that stay out of the app. The renderer's own index.html is the desktop window's; the app has its own.
+// Renderer files that stay out of the app: the agent gallery (a desktop development page) and the desktop window's
+// own index.html, as the app has its own.
 export function rendererFile(relative) {
-  const name = relative.split(/[\\/]/).pop();
-  if (/^agent-gallery\./.test(name)) return false;
-  return relative !== 'index.html';
+  return relative !== 'index.html' && !/^agent-gallery\./.test(relative.split(/[\\/]/).pop());
 }
 
 export function sources({ root = ROOT, website = WEBSITE } = {}) {
@@ -41,12 +37,32 @@ export function sources({ root = ROOT, website = WEBSITE } = {}) {
     renderer: path.join(root, 'src', 'renderer'),
     i18n: path.join(root, 'src', 'i18n'),
     index: path.join(root, 'src', 'web', 'index.html'),
-    options: path.join(root, 'src', 'web', 'build-options.mjs')
+    options: path.join(root, 'src', 'web', 'build-options.mjs'),
+    emoji: path.join(root, 'scripts', 'emoji-data.js')
   };
 }
 
 function missing(files) {
   return files.filter((file) => !existsSync(file));
+}
+
+// Resolves with a child process's exit code, 1 when a signal ended it.
+function exitCode(child) {
+  return new Promise((resolve, reject) => {
+    child.on('error', reject);
+    child.on('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
+  });
+}
+
+// Writes the emoji data into out/emoji with the generator, which finds emojibase-data in the root's node_modules or,
+// through NODE_PATH, in the website's own.
+async function writeEmoji(src, out) {
+  const paths = [path.join(src.website, 'node_modules'), path.join(src.root, 'node_modules'), process.env.NODE_PATH];
+  const env = { ...process.env, NODE_PATH: paths.filter(Boolean).join(path.delimiter) };
+  const child = spawn(process.execPath, [src.emoji, path.join(out, 'emoji')], { env, stdio: ['ignore', 'ignore', 'pipe'] });
+  let errors = '';
+  child.stderr.on('data', (chunk) => (errors += chunk));
+  if ((await exitCode(child)) !== 0) throw new Error(`build-app: ${src.emoji} failed: ${errors.trim()}`);
 }
 
 // The page's own addresses (src and href), relative to the app folder. Absolute paths such as /img/… are site files.
@@ -80,14 +96,9 @@ async function plan(src, out) {
   return { options: options.map((one) => ({ logLevel: 'warning', ...one })), assets };
 }
 
-async function copyRenderer(src, out) {
-  await cp(src.renderer, out, {
-    recursive: true,
-    filter: (from) => from === src.renderer || rendererFile(path.relative(src.renderer, from))
-  });
-}
-
-async function copyStatic(src, out, assets) {
+async function copySources(src, out, assets) {
+  const filter = (from) => from === src.renderer || rendererFile(path.relative(src.renderer, from));
+  await cp(src.renderer, out, { recursive: true, filter });
   await mkdir(path.join(out, 'i18n'), { recursive: true });
   for (const file of I18N) await copyFile(path.join(src.i18n, file), path.join(out, 'i18n', file));
   await copyFile(src.index, path.join(out, 'index.html'));
@@ -110,7 +121,7 @@ function guardOut(src, out) {
 export async function buildApp({ root = ROOT, website = WEBSITE, out = path.join(website, 'site', 'app'), watch = false, log = console.log } = {}) {
   const src = sources({ root, website });
   out = path.resolve(out);
-  const absent = missing([src.renderer, ...I18N.map((f) => path.join(src.i18n, f)), src.index, src.options]);
+  const absent = missing([src.renderer, ...I18N.map((f) => path.join(src.i18n, f)), src.index, src.options, src.emoji]);
   if (absent.length) throw new Error(`build-app: missing ${absent.join(', ')}`);
   guardOut(src, out);
   const { options, assets } = await plan(src, out);
@@ -120,8 +131,8 @@ export async function buildApp({ root = ROOT, website = WEBSITE, out = path.join
   const contexts = [];
   try {
     await mkdir(out, { recursive: true });
-    await copyRenderer(src, out);
-    await copyStatic(src, out, assets);
+    await copySources(src, out, assets);
+    await writeEmoji(src, out);
     if (!watch) {
       for (const one of options) await esbuild.build(one);
       await checkOutput(out);
@@ -151,12 +162,6 @@ export async function buildApp({ root = ROOT, website = WEBSITE, out = path.join
 function watchSources(src, out, log) {
   const pending = new Map();
   let timer = null;
-  const queue = (from, to) => {
-    pending.set(from, to);
-    clearTimeout(timer);
-    // Editors write a file in several steps; copy once they are done.
-    timer = setTimeout(flush, 60);
-  };
   const flush = async () => {
     const jobs = [...pending];
     pending.clear();
@@ -178,18 +183,23 @@ function watchSources(src, out, log) {
       }
     }
   };
+  // Each watched folder, whether it is watched with its subfolders, and the copy a changed name maps to, if any.
+  const folders = [
+    [src.renderer, true, (name) => rendererFile(name) && [path.join(src.renderer, name), path.join(out, name)]],
+    [src.i18n, false, (name) => I18N.includes(name) && [path.join(src.i18n, name), path.join(out, 'i18n', name)]],
+    [path.dirname(src.index), false, (name) => name === path.basename(src.index) && [src.index, path.join(out, 'index.html')]]
+  ];
   // Windows reports changes under the folder's long name; watching a short name (C:\Users\ABCDEF~1\…) crashes libuv.
-  const real = (dir) => realpathSync.native(dir);
-  const renderer = watchFiles(real(src.renderer), { recursive: true }, (event, name) => {
-    if (name && rendererFile(name)) queue(path.join(src.renderer, name), path.join(out, name));
-  });
-  const i18n = watchFiles(real(src.i18n), (event, name) => {
-    if (I18N.includes(name)) queue(path.join(src.i18n, name), path.join(out, 'i18n', name));
-  });
-  const page = watchFiles(real(path.dirname(src.index)), (event, name) => {
-    if (name === path.basename(src.index)) queue(src.index, path.join(out, 'index.html'));
-  });
-  return [renderer, i18n, page];
+  return folders.map(([dir, recursive, copyOf]) =>
+    watchFiles(realpathSync.native(dir), { recursive }, (event, name) => {
+      const job = name && copyOf(name);
+      if (!job) return;
+      pending.set(...job);
+      clearTimeout(timer);
+      // Editors write a file in several steps; copy once they are done.
+      timer = setTimeout(flush, 60);
+    })
+  );
 }
 
 // Runs the command after --, with this Node for `node`, and resolves with its exit code.
@@ -200,10 +210,7 @@ function run(command) {
   const ignore = () => {};
   process.on('SIGINT', ignore);
   process.on('SIGTERM', ignore);
-  return new Promise((resolve, reject) => {
-    child.on('error', reject);
-    child.on('exit', (code, signal) => resolve(code ?? (signal ? 1 : 0)));
-  });
+  return exitCode(child);
 }
 
 async function main(argv) {

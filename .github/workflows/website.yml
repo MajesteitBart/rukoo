@@ -15,6 +15,8 @@ on:
       - 'src/i18n/**'
       - 'src/web/**'
       - 'src/main/workspaces/**'
+      - 'src/main/window-values.js'
+      - 'scripts/emoji-data.js'
       - 'server/src/**'
       - 'server/wrangler.jsonc'
       - 'server/package-lock.json'
@@ -38,6 +40,11 @@ on:
       - 'src/i18n/**'
       - 'src/web/**'
       - 'src/main/workspaces/**'
+      - 'src/main/window-values.js'
+      - 'src/main/account/key-format.js'
+      - 'src/main/account/session-rules.js'
+      - 'src/main/account/wire.js'
+      - 'scripts/emoji-data.js'
       - '.github/workflows/website.yml'
   workflow_dispatch:
 
@@ -81,6 +88,8 @@ jobs:
       - run: npm run help:test
       - run: npx playwright install --with-deps chromium
       - run: npm run test:browser
+        env:
+          RUKOO_WEB_PREBUILT: '1'
       # The deploy job takes the app and the help center from here, so they are the builds these tests ran against.
       - uses: actions/upload-artifact@v7
         with:

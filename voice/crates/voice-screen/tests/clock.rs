@@ -1,6 +1,4 @@
-//! The screen process's meeting time against the recorder's own (spec 2.4): mapped through the
-//! recorder's `boot` anchors, a moment read between two interrupt-time readings must fall within
-//! 2 ms of the recorder's `status.t`, also after the recorder was killed and resumed.
+//! Compare the native screen clock with the recorder before and after a hard-killed session resumes.
 
 mod common;
 
@@ -32,30 +30,19 @@ mod tests {
         while !heartbeat {
             for line in follower.poll().unwrap() {
                 match &line {
-                    TimelineLine::Session {
-                        session: s, boot, ..
-                    } => {
+                    TimelineLine::Session { session: s, boot, .. } => {
                         in_session = *s == session;
-                        assert!(
-                            boot.is_some(),
-                            "the recorder writes no boot in its session line"
-                        );
+                        assert!(boot.is_some(), "the recorder writes no boot in its session line");
                     }
                     TimelineLine::Heartbeat { boot, .. } if in_session => {
-                        assert!(
-                            boot.is_some(),
-                            "the recorder writes no boot in its heartbeats"
-                        );
+                        assert!(boot.is_some(), "the recorder writes no boot in its heartbeats");
                         heartbeat = true;
                     }
                     _ => {}
                 }
                 clock.feed(&line, platform_clock::now());
             }
-            assert!(
-                Instant::now() < deadline,
-                "no heartbeat of session {session}"
-            );
+            assert!(Instant::now() < deadline, "no heartbeat of session {session}");
             std::thread::sleep(Duration::from_millis(20));
         }
         assert!(clock.uses_boot(), "the mapping fell back to the wall clock");
@@ -73,21 +60,10 @@ mod tests {
             let b1 = platform_clock::boot_100ns();
             let recorder_t = status["t"].as_u64().unwrap();
             let wall = platform_clock::wall_ms();
-            let early = clock
-                .at(Now {
-                    boot: Some(b0),
-                    wall,
-                })
-                .unwrap();
-            let late = clock
-                .at(Now {
-                    boot: Some(b1),
-                    wall,
-                })
-                .unwrap();
+            let early = clock.at(Now { boot: Some(b0), wall }).unwrap();
+            let late = clock.at(Now { boot: Some(b1), wall }).unwrap();
             assert!(
-                early.saturating_sub(TOLERANCE_MS) <= recorder_t
-                    && recorder_t <= late + TOLERANCE_MS,
+                early.saturating_sub(TOLERANCE_MS) <= recorder_t && recorder_t <= late + TOLERANCE_MS,
                 "session {session}: the recorder says {recorder_t}, the mapping {early}..{late}"
             );
             std::thread::sleep(Duration::from_millis(150));

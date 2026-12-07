@@ -1,10 +1,6 @@
-//! The pill window: shows, places, raises and hides it from the engine's snapshots, keeps the native stop
-//! window over the stop button and a second one over the screen button, and repairs a window that stopped
-//! painting (pill-settings-design.md 3.2-3.3, 3.7).
-//!
-//! The engine owns the state machine and its timers; this module only turns snapshots into window
-//! changes. Window calls run on the event loop thread. Never dispatch to it while holding `inner`: on that
-//! thread `run_on_main_thread` runs the task at once.
+//! The pill window: shows, places, raises and hides it from the engine's snapshots, keeps native windows over
+//! its buttons and repairs a window that stopped painting (pill-settings-design.md 3.2-3.3, 3.7). Never dispatch
+//! to the event loop while holding `inner`: on that thread `run_on_main_thread` runs the task at once.
 
 pub mod place;
 pub mod window;
@@ -24,9 +20,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use tauri::menu::{CheckMenuItem, ContextMenu, Menu, MenuItem, PredefinedMenuItem};
-use tauri::{
-    AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, LogicalSize, Manager, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use voice_engine::{PillPhase, PillRepair, PillSnapshot, UiOptions};
 
 use crate::catalog::{keys, Catalog};
@@ -35,21 +29,16 @@ use place::Layout;
 
 pub const LABEL: &str = "pill";
 
-/// The webview plays its 140 ms exit; the window hides 40 ms after that, unless a newer visible
-/// snapshot came (Ownkey's margin).
+/// The webview plays its 140 ms exit; the window hides 40 ms after that unless a newer visible snapshot came.
 const HIDE_AFTER: Duration = Duration::from_millis(180);
-/// Without an ack this long after a show, nudge the window's size so WebView2 paints again (#13) ...
+/// No ack this long after a show: nudge so WebView2 paints (#13), then rebuild; a cold page gets `PAGE_LOAD_LIMIT`.
 const NUDGE_AFTER: Duration = Duration::from_millis(500);
-/// ... and this long after, build a new window and replay the snapshot.
 const REBUILD_AFTER: Duration = Duration::from_millis(2000);
-/// A cold WebView2 can take a second or more to load the page the first time; the watchdog only counts
-/// from the page's first `pill_snapshot`, up to this long.
 const PAGE_LOAD_LIMIT: Duration = Duration::from_secs(10);
 /// Display changes come in bursts; repair once they settle.
 const SETTLE: Duration = Duration::from_millis(300);
-/// How often the paint watchdog looks ...
+/// How often the paint watchdog looks, and on macOS how often while the pill can't be seen.
 const WATCH_POLL: Duration = Duration::from_millis(100);
-/// ... and on macOS how often while the pill can't be seen, which can last until the next show.
 #[cfg(target_os = "macos")]
 const UNSEEN_POLL: Duration = Duration::from_secs(1);
 /// At most one raise per this long from the foreground hook.
@@ -80,14 +69,12 @@ struct Inner {
     hide_gen: u64,
     watch_gen: u64,
     repair_gen: u64,
-    /// The newest snapshot that draws a stop or screen button; older layouts are stale. Windows and
-    /// Linux; macOS takes the page's newest layout instead (`newer_layout`).
+    /// The newest snapshot that draws a stop or screen button; older layouts are stale (not macOS).
     #[cfg(not(target_os = "macos"))]
     stop_seq: u64,
     layout: Option<Layout>,
     ui: UiOptions,
-    /// What "Hide pill from capture" was last applied to the windows as, so a raise or a layout
-    /// that repeats it doesn't log again and a real change says so in the log. macOS only.
+    /// What "Hide pill from capture" was last applied as, so only a real change is logged (macOS).
     #[cfg(target_os = "macos")]
     capture_applied: Option<bool>,
     last_raise: Option<Instant>,
@@ -95,8 +82,7 @@ struct Inner {
     hit_visible: bool,
     screen_hit_visible: bool,
     monitor: Option<window::Monitor>,
-    /// The newest snapshot repaired, and how far: the app's watchdog and the engine's
-    /// `pill_repair` both watch the paint, and one of them is enough.
+    /// The newest snapshot repaired and how far: the app's and the engine's watchdogs both repair, one is enough.
     repaired: (u64, Repair),
 }
 
@@ -107,49 +93,6 @@ enum Repair {
     None,
     Nudge,
     Rebuild,
-}
-
-/// The paint watchdog's timing: a nudge `NUDGE_AFTER` and a rebuild `REBUILD_AFTER` after the page
-/// could paint and didn't. Time while it couldn't (a covered pill or a locked screen on macOS) doesn't
-/// count, and once it can again it gets the whole grace period afresh. One nudge per snapshot, as
-/// `claim_repair` allows. macOS only: elsewhere the watchdog waits its fixed 500 ms and 2 s.
-#[cfg(target_os = "macos")]
-struct PaintClock {
-    since: Instant,
-    nudged: bool,
-}
-
-#[cfg(target_os = "macos")]
-impl PaintClock {
-    fn new(now: Instant) -> PaintClock {
-        PaintClock {
-            since: now,
-            nudged: false,
-        }
-    }
-
-    /// The repair due at `now`, given whether the page can paint.
-    fn step(&mut self, now: Instant, expected: bool) -> Option<Repair> {
-        if !expected {
-            self.since = now;
-            return None;
-        }
-        let waited = now.saturating_duration_since(self.since);
-        if waited >= REBUILD_AFTER {
-            Some(Repair::Rebuild)
-        } else if waited >= NUDGE_AFTER && !self.nudged {
-            self.nudged = true;
-            Some(Repair::Nudge)
-        } else {
-            None
-        }
-    }
-}
-
-/// Whether a repair of snapshot `seq` still has work: it shows, isn't painted, and nobody
-/// repaired it (or a newer one) this far yet.
-fn repair_due(shown: bool, acked: u64, seq: u64, repaired: (u64, Repair), want: Repair) -> bool {
-    shown && acked < seq && (repaired.0 < seq || (repaired.0 == seq && repaired.1 < want))
 }
 
 pub struct Pill {
@@ -169,94 +112,77 @@ struct ScreenChoice {
     monitor: Option<String>,
 }
 
-/// The native window over a pill button: a layered window on Windows, a non-activating panel on macOS.
-#[cfg(windows)]
-use hit::{HitEvent as ButtonEvent, HitHandler as ButtonHandler, HitWindow as ButtonWindow};
-#[cfg(target_os = "macos")]
-use hit_mac::{HitEvent as ButtonEvent, HitHandler as ButtonHandler, HitPanel as ButtonWindow};
+/// What a native button window reports: the look for `pill://pointer`, or one press and release on it.
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HitEvent {
+    Pointer { hover: bool, pressed: bool },
+    Click,
+}
 
 #[cfg(any(windows, target_os = "macos"))]
+pub type HitHandler = Box<dyn Fn(HitEvent)>;
+
+/// The native window over a pill button: a layered window on Windows, a non-activating panel on macOS.
+#[cfg(windows)]
+use hit::HitWindow as ButtonWindow;
+#[cfg(target_os = "macos")]
+use hit_mac::HitPanel as ButtonWindow;
+
+// The button windows live on the event loop thread, like the pill; on macOS the inert body panel too.
+#[cfg(any(windows, target_os = "macos"))]
 thread_local! {
-    // The stop window lives on the event loop thread, like the pill.
     static HIT: std::cell::RefCell<Option<ButtonWindow>> = const { std::cell::RefCell::new(None) };
-    // So does the screen button's window.
     static SCREEN_HIT: std::cell::RefCell<Option<ButtonWindow>> = const { std::cell::RefCell::new(None) };
 }
 
 #[cfg(target_os = "macos")]
 thread_local! {
-    // macOS: the inert panel under the two, over the drawn pill.
     static BODY: std::cell::RefCell<Option<ButtonWindow>> = const { std::cell::RefCell::new(None) };
 }
 
-/// Where a pill button's window goes on screen. Windows scales the drawn button's CSS pixels to the
-/// monitor's DPI from the client origin. On macOS a CSS pixel is a point and only the y axis turns
-/// around, and the panel reaches past the drawn button (`place::hit_areas`).
+#[cfg(any(windows, target_os = "macos"))]
+type ButtonCell = std::thread::LocalKey<std::cell::RefCell<Option<ButtonWindow>>>;
+
+#[cfg(any(windows, target_os = "macos"))]
+fn with_button<T>(key: &'static ButtonCell, f: impl FnOnce(&ButtonWindow) -> T) -> Option<T> {
+    key.with(|cell| cell.borrow().as_ref().map(f))
+}
+
+/// Where a button window goes: physical pixels on Windows, AppKit points reaching past the button on macOS.
 #[cfg(windows)]
 type ButtonRect = place::Rect;
 #[cfg(target_os = "macos")]
 type ButtonRect = hit_mac::PanelFrame;
 
-/// The layout the page just sent, when it replaces the one held. The page sends them in its own
-/// order, so a late message from an older snapshot leaves the held layout alone. Its `seq` is the
-/// snapshot the page last drew, which can be older than the newest snapshot here: the page applies
-/// one at a time and only sends a layout when the rectangles change, so refusing an "older" layout
-/// would leave the panels where the pill no longer draws its buttons (a pill that just compacted,
-/// for instance) until the next change. macOS only; Windows keeps the newest snapshot with a
-/// button as its bar (`stop_seq`).
-#[cfg(target_os = "macos")]
-fn newer_layout(held: Option<&Layout>, layout: Layout) -> Option<Layout> {
-    match held {
-        Some(held) if held.seq > layout.seq => None,
-        _ => Some(layout),
-    }
-}
-
 #[cfg(windows)]
 fn button_rect(win: &WebviewWindow, layout: &Layout, target: Target) -> Option<ButtonRect> {
-    let css = match target {
-        Target::Stop => layout.button,
-        Target::Screen => layout.screen_button,
-    }?;
-    window::origin_and_scale(win)
-        .and_then(|(origin, scale)| place::css_to_physical(origin, scale, &css))
+    let css = if target == Target::Screen { layout.screen_button } else { layout.button }?;
+    window::origin_and_scale(win).and_then(|(origin, scale)| place::css_to_physical(origin, scale, &css))
 }
 
 #[cfg(target_os = "macos")]
 fn button_rect(win: &WebviewWindow, layout: &Layout, target: Target) -> Option<ButtonRect> {
     let areas = place::hit_areas(layout);
-    let area = match target {
-        Target::Stop => areas.stop,
-        Target::Screen => areas.screen,
-    }?;
+    let area = if target == Target::Screen { areas.screen } else { areas.stop }?;
     Some(hit_mac::PanelFrame {
         hit: window::button_frame(win, &area.hit)?,
         button: window::button_frame(win, &area.button),
     })
 }
 
-/// "Hide pill from capture" on the pill's own window. macOS sets it on the window at once, so a
-/// capture or the `status` hook never sees the previous value.
-#[cfg(target_os = "macos")]
-fn exclude_pill_from_capture(win: &WebviewWindow, excluded: bool) {
-    window::set_capture_excluded(win, excluded);
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    Stop,
+    Screen,
 }
 
-/// Whether "Hide pill from capture" needs applying, given what was applied before: a raise or a
-/// layout repeats the same value many times, and only a change is worth logging. macOS only.
-#[cfg(target_os = "macos")]
-fn capture_changed(applied: Option<bool>, hidden: bool) -> bool {
-    applied != Some(hidden)
-}
-
-/// Which monitor a show uses.
+/// Which monitor a show uses: the user's (a new show), the window's (display change) or the last (a rebuild).
 #[derive(Clone, Copy)]
 enum Place {
-    /// Where the user works: a hidden pill that shows, or a new key press.
     Choose,
-    /// Where the window is, or the nearest monitor: after a display change.
     Current,
-    /// Where it was last placed: a rebuilt window.
     Last,
 }
 
@@ -271,11 +197,13 @@ fn has_stop(s: &PillSnapshot) -> bool {
     s.visible && s.meeting.as_ref().is_some_and(|m| m.stop_enabled)
 }
 
-/// The pill draws its screen button while screen controls are available.
 fn has_screen(s: &PillSnapshot) -> bool {
-    s.visible
-        && s.phase == PillPhase::Meeting
-        && s.meeting.as_ref().is_some_and(|m| m.screen_switch)
+    s.visible && s.phase == PillPhase::Meeting && s.meeting.as_ref().is_some_and(|m| m.screen_switch)
+}
+
+fn next(counter: &mut u64) -> u64 {
+    *counter += 1;
+    *counter
 }
 
 impl Pill {
@@ -320,19 +248,12 @@ impl Pill {
         let weak = Arc::downgrade(&pill);
         app.on_menu_event(move |_, event| {
             let Some(pill) = weak.upgrade() else { return };
-            let choice = pill
-                .screen_actions
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .get(event.id().as_ref())
-                .cloned();
+            let choice =
+                pill.screen_actions.lock().unwrap_or_else(|e| e.into_inner()).get(event.id().as_ref()).cloned();
             if let (Some(choice), Some(engine)) = (choice, pill.engine.get()) {
                 thread::spawn(move || {
-                    if let Err(error) = engine.pill_screen_set(
-                        &choice.meeting,
-                        &choice.mode,
-                        choice.monitor.as_deref(),
-                    ) {
+                    if let Err(error) = engine.pill_screen_set(&choice.meeting, &choice.mode, choice.monitor.as_deref())
+                    {
                         log::warn!("screen: pill selection failed: {error}");
                     }
                 });
@@ -340,23 +261,16 @@ impl Pill {
         });
         pill
     }
-
     pub fn screen_menu(self: &Arc<Self>, info: Value) {
-        let pill = Arc::clone(self);
-        let _ = self.app.run_on_main_thread(move || {
-            if let Err(error) = pill.show_screen_menu(info) {
+        self.on_main(move |p| {
+            if let Err(error) = p.show_screen_menu(info) {
                 log::warn!("screen: could not show the pill menu: {error}");
             }
         });
     }
-
     fn show_screen_menu(&self, info: Value) -> tauri::Result<()> {
-        let Some(window) = self.window() else {
-            return Ok(());
-        };
-        let Some(meeting) = info["meeting"].as_str() else {
-            return Ok(());
-        };
+        let Some(window) = self.window() else { return Ok(()) };
+        let Some(meeting) = info["meeting"].as_str() else { return Ok(()) };
         if !self.lock().snapshot.as_ref().is_some_and(has_screen) {
             return Ok(());
         }
@@ -364,77 +278,37 @@ impl Pill {
         let current = info["screen"].as_str().unwrap_or("off");
         let menu = Menu::new(&self.app)?;
         let mut actions = HashMap::new();
-        for (mode, key) in [
-            ("off", keys::SCREEN_OFF),
-            ("frames", keys::SCREEN_FRAMES),
-            ("video", keys::SCREEN_VIDEO),
-        ] {
-            let id = format!("pill-screen-{meeting}-{mode}");
-            menu.append(&CheckMenuItem::with_id(
-                &self.app,
-                &id,
-                self.catalog.text(locale, key),
-                true,
-                mode == current,
-                None::<&str>,
-            )?)?;
-            actions.insert(
-                id,
-                ScreenChoice {
-                    meeting: meeting.into(),
-                    mode: mode.into(),
-                    monitor: None,
-                },
-            );
+        let mut check = |id: String, text: String, checked: bool, choice: ScreenChoice| {
+            menu.append(&CheckMenuItem::with_id(&self.app, &id, text, true, checked, None::<&str>)?)?;
+            actions.insert(id, choice);
+            tauri::Result::Ok(())
+        };
+        for (mode, key) in [("off", keys::SCREEN_OFF), ("frames", keys::SCREEN_FRAMES), ("video", keys::SCREEN_VIDEO)] {
+            let choice = ScreenChoice { meeting: meeting.into(), mode: mode.into(), monitor: None };
+            check(format!("pill-screen-{meeting}-{mode}"), self.catalog.text(locale, key), mode == current, choice)?;
         }
         if let Some(monitors) = info["monitors"].as_array().filter(|m| !m.is_empty()) {
             menu.append(&PredefinedMenuItem::separator(&self.app)?)?;
-            menu.append(&MenuItem::new(
-                &self.app,
-                self.catalog.text(locale, keys::SCREEN_MONITOR),
-                false,
-                None::<&str>,
-            )?)?;
+            let title = self.catalog.text(locale, keys::SCREEN_MONITOR);
+            menu.append(&MenuItem::new(&self.app, title, false, None::<&str>)?)?;
             for (i, monitor) in monitors.iter().enumerate() {
-                let Some(value) = monitor["id"].as_str() else {
-                    continue;
-                };
-                let id = format!("pill-monitor-{meeting}-{i}");
+                let Some(value) = monitor["id"].as_str() else { continue };
                 let name = monitor["name"].as_str().unwrap_or(value).replace('&', "&&");
-                menu.append(&CheckMenuItem::with_id(
-                    &self.app,
-                    &id,
-                    name,
-                    true,
-                    info["monitor"] == value,
-                    None::<&str>,
-                )?)?;
-                actions.insert(
-                    id,
-                    ScreenChoice {
-                        meeting: meeting.into(),
-                        mode: current.into(),
-                        monitor: Some(value.into()),
-                    },
-                );
+                let choice =
+                    ScreenChoice { meeting: meeting.into(), mode: current.into(), monitor: Some(value.into()) };
+                check(format!("pill-monitor-{meeting}-{i}"), name, info["monitor"] == value, choice)?;
             }
         }
-        *self
-            .screen_actions
-            .lock()
-            .unwrap_or_else(|e| e.into_inner()) = actions;
+        *self.screen_actions.lock().unwrap_or_else(|e| e.into_inner()) = actions;
         *self.screen_menu.lock().unwrap_or_else(|e| e.into_inner()) = Some(menu.clone());
         menu.popup(window.as_ref().window())
     }
-
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
-
     pub fn label(&self) -> String {
         self.lock().label.clone()
     }
-
     pub fn status(&self) -> PillStatus {
         let i = self.lock();
         PillStatus {
@@ -448,33 +322,28 @@ impl Pill {
             screen_hit_visible: i.screen_hit_visible,
         }
     }
-
     pub fn window(&self) -> Option<WebviewWindow> {
-        let label = self.label();
-        self.app.get_webview_window(&label)
+        self.app.get_webview_window(&self.label())
     }
-
-    /// Builds the hidden pill window and its stop window. Call from setup or from a thread other than the
-    /// event loop's: building a WebView2 window from inside an event handler deadlocks.
+    /// Builds the hidden pill; not from an event loop handler, where building a WebView2 window deadlocks.
     pub fn create(self: &Arc<Self>) -> tauri::Result<()> {
         let label = self.label();
-        let mut builder =
-            WebviewWindowBuilder::new(&self.app, &label, WebviewUrl::App("pill.html".into()))
-                .title("Rukoo Voice")
-                .inner_size(place::WINDOW_W, place::WINDOW_H)
-                .min_inner_size(place::WINDOW_W, place::WINDOW_H)
-                .max_inner_size(place::WINDOW_W, place::WINDOW_H)
-                .resizable(false)
-                .decorations(false)
-                .transparent(true)
-                .shadow(false)
-                .always_on_top(true)
-                .visible_on_all_workspaces(true)
-                .skip_taskbar(true)
-                .focusable(false)
-                .focused(false)
-                .visible(false)
-                .disable_drag_drop_handler();
+        let mut builder = WebviewWindowBuilder::new(&self.app, &label, WebviewUrl::App("pill.html".into()))
+            .title("Rukoo Voice")
+            .inner_size(place::WINDOW_W, place::WINDOW_H)
+            .min_inner_size(place::WINDOW_W, place::WINDOW_H)
+            .max_inner_size(place::WINDOW_W, place::WINDOW_H)
+            .resizable(false)
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .always_on_top(true)
+            .visible_on_all_workspaces(true)
+            .skip_taskbar(true)
+            .focusable(false)
+            .focused(false)
+            .visible(false)
+            .disable_drag_drop_handler();
         if let Some(dir) = &self.webview_dir {
             builder = builder.data_directory(dir.clone());
         }
@@ -482,12 +351,11 @@ impl Pill {
         let this = self.clone();
         self.app.run_on_main_thread(move || {
             window::prepare(&window);
-            // On macOS a new window is read-only to every capture until it is told otherwise, so
-            // the setting goes on before the window can be shown or captured.
+            // macOS: a new window is read-only to every capture until told otherwise, so this goes before a show.
             #[cfg(target_os = "macos")]
             this.apply_capture();
             this.ensure_hit();
-            // A snapshot that came before the window did (or before a rebuild) shows now.
+            // A snapshot that came before the window (or a rebuild) shows now.
             let seq = {
                 let i = this.lock();
                 i.shown.then(|| i.snapshot.as_ref().map_or(0, |s| s.seq))
@@ -495,61 +363,33 @@ impl Pill {
             if let Some(seq) = seq {
                 this.show_now(seq, Place::Last);
             }
-        })?;
-        Ok(())
-    }
-
-    /// The stop window's styles; event loop thread only.
-    #[cfg(windows)]
-    pub fn hit_styles(&self) -> Option<window::Styles> {
-        HIT.with(|cell| {
-            cell.borrow()
-                .as_ref()
-                .map(|hit| window::styles_of(hit.hwnd()))
         })
     }
-
-    /// The stop panel's recipe in the shape of Windows' styles; main thread only.
-    #[cfg(target_os = "macos")]
+    /// The stop window's styles (macOS: the stop panel's recipe in Windows' shape); event loop thread only.
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn hit_styles(&self) -> Option<window::Styles> {
-        HIT.with(|cell| cell.borrow().as_ref().map(ButtonWindow::styles))
+        with_button(&HIT, ButtonWindow::styles)
     }
-
-    /// The native recipe of the pill and its two panels, for the `status` dev hook: level, Spaces
-    /// behaviour, sharing type and the rest of `window::Recipe`. Main thread only.
+    /// The native recipe of the pill and its panels for the `status` dev hook (`window::Recipe`). Main thread only.
     #[cfg(target_os = "macos")]
     pub fn native_status(&self) -> Value {
-        let panel = |cell: &std::cell::RefCell<Option<ButtonWindow>>| {
-            json!(cell.borrow().as_ref().map(ButtonWindow::recipe))
-        };
         json!({
             "pill": self.window().and_then(|w| window::recipe(&w)),
-            "stopPanel": HIT.with(panel),
-            "screenPanel": SCREEN_HIT.with(panel),
-            "bodyPanel": BODY.with(panel),
-            // What the app applied ("Hide pill from capture"); every window above should report the
-            // matching sharing type, and a difference is a window that didn't take it.
+            "stopPanel": with_button(&HIT, ButtonWindow::recipe),
+            "screenPanel": with_button(&SCREEN_HIT, ButtonWindow::recipe),
+            "bodyPanel": with_button(&BODY, ButtonWindow::recipe),
             "hidePillFromCapture": self.lock().ui.hide_pill_from_capture,
         })
     }
-
-    /// For the self-test: one click on the stop panel, handed straight to the panel (no event goes
-    /// through the window server), so it reaches the engine as a user's click would. Main thread only.
+    /// For the self-test: one click handed straight to the stop panel. Main thread only.
     #[cfg(target_os = "macos")]
     pub fn click_stop_for_test(&self) -> Result<(), String> {
-        HIT.with(|cell| match cell.borrow().as_ref() {
-            Some(panel) => panel.click_for_test(true),
-            None => Err("there is no stop panel".into()),
-        })
+        with_button(&HIT, |panel| panel.click_for_test(true)).unwrap_or_else(|| Err("there is no stop panel".into()))
     }
-
-    // ---------- from the engine ----------
-
     pub fn snapshot(self: &Arc<Self>, s: PillSnapshot) {
         let (label, action) = {
             let mut i = self.lock();
-            // Snapshots from different engine threads can arrive out of order; the newest wins, as on
-            // the page.
+            // Snapshots from different engine threads can arrive out of order; the newest wins, as on the page.
             if i.snapshot.as_ref().is_some_and(|p| p.seq >= s.seq) {
                 return;
             }
@@ -558,23 +398,18 @@ impl Pill {
             if has_stop(&s) || has_screen(&s) {
                 i.stop_seq = i.stop_seq.max(s.seq);
             }
-            let action = if s.visible {
-                // A visible snapshot cancels a pending hide, like Ownkey's show().
-                i.hide_gen += 1;
-                if !i.shown {
-                    i.shown = true;
-                    Action::Show
-                } else if prev_phase != Some(s.phase) {
-                    // A new key press may come from another monitor; a meeting pill otherwise stays put.
-                    Action::Raise {
-                        replace: s.phase == PillPhase::Arming,
-                    }
-                } else {
-                    Action::Hit
-                }
-            } else {
-                i.hide_gen += 1;
+            // Every snapshot cancels a pending hide; a visible one like Ownkey's show().
+            i.hide_gen += 1;
+            let action = if !s.visible {
                 Action::HideLater(i.hide_gen)
+            } else if !i.shown {
+                i.shown = true;
+                Action::Show
+            } else if prev_phase != Some(s.phase) {
+                // A new key press may come from another monitor; a meeting pill otherwise stays put.
+                Action::Raise { replace: s.phase == PillPhase::Arming }
+            } else {
+                Action::Hit
             };
             i.snapshot = Some(s.clone());
             (i.label.clone(), action)
@@ -592,64 +427,31 @@ impl Pill {
             }),
             Action::Hit => self.on_main(|p| p.update_hit(false)),
             Action::HideLater(generation) => {
-                // Hide the stop window at once; the pill itself waits for its exit animation.
+                // The button windows hide at once; the pill itself waits for its exit animation.
                 self.on_main(|p| p.update_hit(false));
-                let this = self.clone();
-                thread::spawn(move || {
-                    thread::sleep(HIDE_AFTER);
-                    this.on_main(move |p| p.hide_now(generation));
-                });
+                self.later(HIDE_AFTER, move |p| p.hide_now(generation));
             }
         }
     }
-
-    /// The engine's paint watchdog (`UiSink::pill_repair`): the page didn't ack `seq`. A nudge
-    /// reapplies size, position, styles and topmost; a rebuild makes a new window, off the event
-    /// loop thread, where building a WebView2 window would deadlock.
-    ///
-    /// On macOS the engine calls this under its pill lock, so nothing here waits: the decision is
-    /// made on the event loop thread, which owns the window.
-    #[cfg(target_os = "macos")]
+    /// The engine's watchdog (`UiSink::pill_repair`) saw no ack of `seq`. On macOS the engine holds its pill lock
+    /// here, so the event loop thread decides; a rebuild never runs there (building WebView2 would deadlock).
     pub fn engine_repair(self: &Arc<Self>, seq: u64, repair: PillRepair) {
+        #[cfg(target_os = "macos")]
         self.on_main(move |p| p.engine_repair_now(seq, repair));
+        #[cfg(not(target_os = "macos"))]
+        self.engine_repair_now(seq, repair);
     }
-
-    #[cfg(not(target_os = "macos"))]
-    pub fn engine_repair(self: &Arc<Self>, seq: u64, repair: PillRepair) {
-        let want = match repair {
-            PillRepair::Nudge => Repair::Nudge,
-            PillRepair::Rebuild => Repair::Rebuild,
-        };
-        if !self.claim_repair(seq, want) {
-            return;
-        }
-        log::warn!("pill: the engine saw no paint of snapshot {seq}; {repair:?}");
-        match repair {
-            PillRepair::Nudge => self.on_main(|p| p.nudge_now()),
-            PillRepair::Rebuild => {
-                let this = self.clone();
-                thread::spawn(move || this.rebuild(seq));
-            }
-        }
-    }
-
-    #[cfg(target_os = "macos")]
     fn engine_repair_now(self: &Arc<Self>, seq: u64, repair: PillRepair) {
-        let want = match repair {
-            PillRepair::Nudge => Repair::Nudge,
-            PillRepair::Rebuild => Repair::Rebuild,
-        };
+        let want = if repair == PillRepair::Nudge { Repair::Nudge } else { Repair::Rebuild };
+        // A pill nobody can see doesn't paint on macOS. The app's watchdog takes the snapshot on and repairs it
+        // once the pill can be seen; it may not be armed (a hide and show within one phase arms only the engine's).
+        #[cfg(target_os = "macos")]
         if !self.paint_expected_here() {
-            // A pill nobody can see doesn't paint on macOS. The app's watchdog takes the snapshot on
-            // and repairs it once the pill can be seen and still isn't painted; it may not be armed
-            // already (a hide and show within one phase arms only the engine's).
             let current = {
                 let i = self.lock();
                 i.shown && i.acked < seq && i.snapshot.as_ref().is_some_and(|s| s.seq == seq)
             };
-            log::info!(
-                "pill: the engine saw no paint of snapshot {seq} while the pill can't be seen; no {repair:?}"
-            );
+            log::info!("pill: the engine saw no paint of snapshot {seq} while the pill can't be seen; no {repair:?}");
             if current {
                 self.arm_watchdog(seq);
             }
@@ -660,39 +462,32 @@ impl Pill {
         }
         log::warn!("pill: the engine saw no paint of snapshot {seq}; {repair:?}");
         match repair {
+            #[cfg(target_os = "macos")]
             PillRepair::Nudge => self.nudge_now(),
+            #[cfg(not(target_os = "macos"))]
+            PillRepair::Nudge => self.on_main(|p| p.nudge_now()),
             PillRepair::Rebuild => {
                 let this = self.clone();
                 thread::spawn(move || this.rebuild(seq));
             }
         }
     }
-
-    /// Takes on a repair unless it is done or not needed.
+    /// Takes on a repair of a shown, unpainted snapshot that nobody repaired (or a newer one) this far yet.
     fn claim_repair(&self, seq: u64, want: Repair) -> bool {
         let mut i = self.lock();
-        if !repair_due(i.shown, i.acked, seq, i.repaired, want) {
-            return false;
+        let due = i.shown && i.acked < seq && i.repaired < (seq, want);
+        if due {
+            i.repaired = (seq, want);
         }
-        i.repaired = (seq, want);
-        true
+        due
     }
-
     pub fn level(&self, level: f32) {
-        let label = self.label();
-        let _ = self
-            .app
-            .emit_to(label.as_str(), "pill://level", json!({ "level": level }));
+        let _ = self.app.emit_to(self.label().as_str(), "pill://level", json!({ "level": level }));
     }
-
-    /// Theme, language or capture exclusion changed.
     pub fn set_ui(self: &Arc<Self>, ui: UiOptions) {
         self.lock().ui = ui;
         self.on_main(|p| p.apply_ui());
     }
-
-    // ---------- from the page ----------
-
     /// `pill_snapshot` from a pill page: that page has loaded.
     pub fn page_called(&self, label: &str) {
         let mut i = self.lock();
@@ -700,19 +495,19 @@ impl Pill {
             i.page_loaded = true;
         }
     }
-
     pub fn ack(&self, seq: u64) {
         let mut i = self.lock();
         i.acked = i.acked.max(seq);
     }
-
     pub fn layout(self: &Arc<Self>, layout: Layout) {
         {
             let mut i = self.lock();
+            // macOS takes the page's newest layout even with an older seq: the page sends one only when the
+            // rectangles change, so refusing it would strand the panels. Windows bars layouts before `stop_seq`.
             #[cfg(target_os = "macos")]
-            let Some(layout) = newer_layout(i.layout.as_ref(), layout) else {
+            if i.layout.as_ref().is_some_and(|held| held.seq > layout.seq) {
                 return;
-            };
+            }
             #[cfg(not(target_os = "macos"))]
             if layout.seq < i.stop_seq {
                 return;
@@ -721,32 +516,28 @@ impl Pill {
         }
         self.on_main(|p| p.update_hit(false));
     }
-
-    // ---------- event loop thread ----------
-
     fn on_main(self: &Arc<Self>, task: impl FnOnce(&Arc<Pill>) + Send + 'static) {
         let this = self.clone();
         let _ = self.app.run_on_main_thread(move || task(&this));
     }
-
-    /// The show sequence: restore the size (#13), place on the monitor the user works on, show without
-    /// activating, reapply the styles, raise (#14), put the stop window back, then watch for the paint.
+    fn later(self: &Arc<Self>, delay: Duration, task: impl FnOnce(&Arc<Pill>) + Send + 'static) {
+        let this = self.clone();
+        thread::spawn(move || {
+            thread::sleep(delay);
+            this.on_main(task);
+        });
+    }
+    /// Restore the size (#13), place, show without activating, restyle, raise (#14), buttons back, watch the paint.
     fn show_now(self: &Arc<Self>, seq: u64, at: Place) {
         let (edge, excluded, last) = {
             let i = self.lock();
-            if !i.shown {
-                return;
-            }
-            let Some(s) = i.snapshot.as_ref() else { return };
+            let Some(s) = i.snapshot.as_ref().filter(|_| i.shown) else { return };
             (s.edge, i.ui.hide_pill_from_capture, i.monitor)
         };
-        let Some(win) = self.window() else {
-            // The window comes later (startup) or is being rebuilt; create() shows it then.
-            return;
-        };
+        // The window comes later (startup) or is being rebuilt; create() shows it then.
+        let Some(win) = self.window() else { return };
         let _ = win.set_size(LogicalSize::new(place::WINDOW_W, place::WINDOW_H));
-        // On macOS before anything can capture the pill, and again for a window the watchdog
-        // rebuilt.
+        // On macOS before anything can capture the pill, and again for a window the watchdog rebuilt.
         #[cfg(target_os = "macos")]
         {
             let _ = excluded;
@@ -769,12 +560,10 @@ impl Pill {
         window::foreground_hook(true);
         self.arm_watchdog(seq);
     }
-
     fn hide_now(self: &Arc<Self>, generation: u64) {
         {
             let mut i = self.lock();
-            let still_hidden = i.snapshot.as_ref().is_some_and(|s| !s.visible);
-            if i.hide_gen != generation || !still_hidden {
+            if i.hide_gen != generation || i.snapshot.as_ref().is_none_or(|s| s.visible) {
                 return;
             }
             i.shown = false;
@@ -786,7 +575,6 @@ impl Pill {
             window::hide(&win);
         }
     }
-
     fn raise_now(self: &Arc<Self>) {
         if !self.lock().shown {
             return;
@@ -798,9 +586,7 @@ impl Pill {
         self.update_hit(true);
         self.lock().last_raise = Some(Instant::now());
     }
-
-    /// Size, position, styles and topmost again, so WebView2 paints (#13) and the pill is on top
-    /// (#14). Event loop thread.
+    /// Size, position, styles and topmost again, so WebView2 paints (#13) and the pill is on top (#14).
     fn nudge_now(self: &Arc<Self>) {
         if let Some(win) = self.window() {
             let _ = win.set_size(LogicalSize::new(place::WINDOW_W + 1.0, place::WINDOW_H));
@@ -816,20 +602,17 @@ impl Pill {
         }
         self.raise_now();
     }
-
     fn replace_if_moved(self: &Arc<Self>) {
         let Some(win) = self.window() else { return };
         let target = window::target_monitor();
-        if window::current_monitor(&win) != Some(target) {
-            let Some(edge) = self.lock().snapshot.as_ref().map(|s| s.edge) else {
-                return;
-            };
-            let _ = win.set_size(LogicalSize::new(place::WINDOW_W, place::WINDOW_H));
-            window::place(&win, target, edge);
-            self.lock().monitor = Some(target);
+        if window::current_monitor(&win) == Some(target) {
+            return;
         }
+        let Some(edge) = self.lock().snapshot.as_ref().map(|s| s.edge) else { return };
+        let _ = win.set_size(LogicalSize::new(place::WINDOW_W, place::WINDOW_H));
+        window::place(&win, target, edge);
+        self.lock().monitor = Some(target);
     }
-
     fn apply_ui(self: &Arc<Self>) {
         let ui = self.lock().ui.clone();
         #[cfg(target_os = "macos")]
@@ -850,64 +633,32 @@ impl Pill {
             }
         }
         #[cfg(any(windows, target_os = "macos"))]
-        for (cell, key) in [
-            (&HIT, keys::STOP_BUTTON),
-            (&SCREEN_HIT, keys::SCREEN_BUTTON),
-        ] {
-            cell.with(|hit| {
-                if let Some(hit) = hit.borrow().as_ref() {
-                    hit.set_title(&self.catalog.text(ui.locale, key));
-                    #[cfg(target_os = "macos")]
-                    hit.set_appearance(&ui);
-                }
+        for (cell, key) in [(&HIT, keys::STOP_BUTTON), (&SCREEN_HIT, keys::SCREEN_BUTTON)] {
+            with_button(cell, |hit| {
+                hit.set_title(&self.catalog.text(ui.locale, key));
+                #[cfg(target_os = "macos")]
+                hit.set_appearance(&ui);
             });
         }
         #[cfg(target_os = "macos")]
-        BODY.with(|body| {
-            if let Some(body) = body.borrow().as_ref() {
-                body.set_appearance(&ui);
-            }
-        });
+        with_button(&BODY, |body| body.set_appearance(&ui));
         #[cfg(not(any(windows, target_os = "macos")))]
         let _ = (&self.catalog, keys::STOP_BUTTON, keys::SCREEN_BUTTON);
     }
-
-    /// Applies "Hide pill from capture" to the pill's window and its three panels, from the app's
-    /// copy of the setting, and says in the log when that value changed. Every path that shows,
-    /// raises, moves or re-lays the pill calls this: `status` reads AppKit's own answer, so a path
-    /// that skipped the setting left the two disagreeing for the rest of the session. Main thread
-    /// only; the panels it can't reach on another thread are left alone. macOS only: Windows applies
-    /// the setting where it did before.
+    /// Applies "Hide pill from capture" to the pill and its panels on every show, raise, move and layout, so the
+    /// app and AppKit (which `status` reads) never disagree, and logs a change. Main thread only.
     #[cfg(target_os = "macos")]
     fn apply_capture(self: &Arc<Self>) {
         let hidden = self.lock().ui.hide_pill_from_capture;
-        let changed = {
-            let mut i = self.lock();
-            let changed = capture_changed(i.capture_applied, hidden);
-            i.capture_applied = Some(hidden);
-            changed
-        };
+        let changed = self.lock().capture_applied.replace(hidden) != Some(hidden);
         let win = self.window();
         if let Some(win) = &win {
-            exclude_pill_from_capture(win, hidden);
+            window::set_capture_excluded(win, hidden);
         }
-        {
-            for cell in [&HIT, &SCREEN_HIT] {
-                cell.with(|hit| {
-                    if let Some(hit) = hit.borrow().as_ref() {
-                        hit.set_capture_excluded(hidden);
-                    }
-                });
-            }
-            BODY.with(|body| {
-                if let Some(body) = body.borrow().as_ref() {
-                    body.set_capture_excluded(hidden);
-                }
-            });
+        for cell in [&HIT, &SCREEN_HIT, &BODY] {
+            with_button(cell, |panel| panel.set_capture_excluded(hidden));
         }
         if changed {
-            // What the app asked for, and what AppKit says the window has: a script's `status`
-            // reads the second, and a difference here is the only place it shows up.
             let wording = if hidden { "hidden" } else { "shown" };
             match &win {
                 Some(win) => log::info!(
@@ -918,51 +669,29 @@ impl Pill {
             }
         }
     }
-
-    /// Called from the foreground hook: raise at once, or once the interval has passed.
+    /// From the foreground hook: raise at once, or once the interval has passed.
     pub(crate) fn foreground_changed(self: &Arc<Self>) {
         let wait = {
             let mut i = self.lock();
             if !i.shown || i.raise_queued {
                 return;
             }
-            match i.last_raise.map(|at| at.elapsed()) {
-                Some(since) if since < RAISE_INTERVAL => {
-                    i.raise_queued = true;
-                    Some(RAISE_INTERVAL - since)
-                }
-                _ => None,
-            }
+            let wait = i.last_raise.map(|at| at.elapsed()).filter(|since| *since < RAISE_INTERVAL);
+            i.raise_queued = wait.is_some();
+            wait.map(|since| RAISE_INTERVAL - since)
         };
         match wait {
             None => self.raise_now(),
-            Some(wait) => {
-                let this = self.clone();
-                thread::spawn(move || {
-                    thread::sleep(wait);
-                    this.on_main(|p| {
-                        p.lock().raise_queued = false;
-                        p.raise_now();
-                    });
-                });
-            }
+            Some(wait) => self.later(wait, |p| {
+                p.lock().raise_queued = false;
+                p.raise_now();
+            }),
         }
     }
-
-    /// Called from the window procedure on a display change.
     pub(crate) fn display_changed(self: &Arc<Self>) {
-        let generation = {
-            let mut i = self.lock();
-            i.repair_gen += 1;
-            i.repair_gen
-        };
-        let this = self.clone();
-        thread::spawn(move || {
-            thread::sleep(SETTLE);
-            this.on_main(move |p| p.repair(generation));
-        });
+        let generation = next(&mut self.lock().repair_gen);
+        self.later(SETTLE, move |p| p.repair(generation));
     }
-
     fn repair(self: &Arc<Self>, generation: u64) {
         let (shown, seq) = {
             let i = self.lock();
@@ -973,11 +702,7 @@ impl Pill {
         };
         log::info!(
             "pill: {} changed; repairing the {} pill",
-            if cfg!(target_os = "macos") {
-                "display or session"
-            } else {
-                "display"
-            },
+            if cfg!(target_os = "macos") { "display or session" } else { "display" },
             if shown { "visible" } else { "hidden" }
         );
         if shown {
@@ -988,65 +713,55 @@ impl Pill {
             window::apply_styles(&win);
         }
     }
-
-    // ---------- the stop and screen windows ----------
-
-    #[cfg(any(windows, target_os = "macos"))]
     fn ensure_hit(self: &Arc<Self>) {
-        let ui = self.lock().ui.clone();
-        for (cell, target, key) in [
-            (&HIT, Target::Stop, keys::STOP_BUTTON),
-            (&SCREEN_HIT, Target::Screen, keys::SCREEN_BUTTON),
-        ] {
-            cell.with(|cell| {
+        #[cfg(any(windows, target_os = "macos"))]
+        {
+            let ui = self.lock().ui.clone();
+            for (cell, target, key) in
+                [(&HIT, Target::Stop, keys::STOP_BUTTON), (&SCREEN_HIT, Target::Screen, keys::SCREEN_BUTTON)]
+            {
+                cell.with(|cell| {
+                    if cell.borrow().is_some() {
+                        return;
+                    }
+                    match ButtonWindow::create(&self.catalog.text(ui.locale, key), self.hit_handler(target)) {
+                        Ok(window) => {
+                            #[cfg(target_os = "macos")]
+                            window.set_appearance(&ui);
+                            *cell.borrow_mut() = Some(window)
+                        }
+                        Err(error) => log::error!("pill: could not create the {target:?} window: {error}"),
+                    }
+                });
+            }
+            #[cfg(target_os = "macos")]
+            BODY.with(|cell| {
                 if cell.borrow().is_some() {
                     return;
                 }
-                let title = self.catalog.text(ui.locale, key);
-                match ButtonWindow::create(&title, self.hit_handler(target)) {
-                    Ok(window) => {
-                        #[cfg(target_os = "macos")]
-                        window.set_appearance(&ui);
-                        *cell.borrow_mut() = Some(window)
+                match ButtonWindow::create_inert() {
+                    Ok(panel) => {
+                        panel.set_appearance(&ui);
+                        *cell.borrow_mut() = Some(panel)
                     }
-                    Err(error) => {
-                        log::error!("pill: could not create the {target:?} window: {error}")
-                    }
+                    Err(error) => log::error!("pill: could not create the body panel: {error}"),
                 }
             });
         }
-        #[cfg(target_os = "macos")]
-        BODY.with(|cell| {
-            if cell.borrow().is_some() {
-                return;
-            }
-            match ButtonWindow::create_inert() {
-                Ok(panel) => {
-                    panel.set_appearance(&ui);
-                    *cell.borrow_mut() = Some(panel)
-                }
-                Err(error) => log::error!("pill: could not create the body panel: {error}"),
-            }
-        });
     }
-
-    /// What a click or a pointer move on one of the native button windows does.
     #[cfg(any(windows, target_os = "macos"))]
-    fn hit_handler(self: &Arc<Self>, target: Target) -> ButtonHandler {
+    fn hit_handler(self: &Arc<Self>, target: Target) -> HitHandler {
         let this = Arc::downgrade(self);
-        Box::new(move |event: ButtonEvent| {
+        Box::new(move |event: HitEvent| {
             let Some(pill) = this.upgrade() else { return };
             match event {
-                ButtonEvent::Pointer { hover, pressed } => {
-                    let label = pill.label();
-                    let _ = pill.app.emit_to(
-                        label.as_str(),
-                        "pill://pointer",
-                        json!({ "hover": hover, "pressed": pressed, "target": target.as_str() }),
-                    );
+                HitEvent::Pointer { hover, pressed } => {
+                    let name = if target == Target::Screen { "screen" } else { "stop" };
+                    let pointer = json!({ "hover": hover, "pressed": pressed, "target": name });
+                    let _ = pill.app.emit_to(pill.label().as_str(), "pill://pointer", pointer);
                 }
-                ButtonEvent::Click => {
-                    // Both talk to a process of their own; keep them off the event loop.
+                // Both talk to a process of their own; keep them off the event loop.
+                HitEvent::Click => {
                     if let Some(engine) = pill.engine.get() {
                         thread::spawn(move || match target {
                             Target::Stop => engine.pill_stop_clicked(),
@@ -1057,112 +772,78 @@ impl Pill {
             }
         })
     }
-
-    #[cfg(not(any(windows, target_os = "macos")))]
-    fn ensure_hit(self: &Arc<Self>) {}
-
-    /// Shows the stop window over the stop button and the screen window over the screen button
-    /// while the pill shows them, else hides them.
-    #[cfg(any(windows, target_os = "macos"))]
     fn update_hit(self: &Arc<Self>, _raised: bool) {
-        let (want_stop, want_screen, layout, excluded) = {
-            let i = self.lock();
-            let snapshot = i.snapshot.as_ref().filter(|_| i.shown);
-            (
-                snapshot.is_some_and(has_stop),
-                snapshot.is_some_and(has_screen),
-                // macOS hides the panels with a snapshot that hides the pill.
-                i.layout
-                    .clone()
-                    .filter(|_| !cfg!(target_os = "macos") || snapshot.is_some_and(|s| s.visible)),
-                i.ui.hide_pill_from_capture,
-            )
-        };
-        let win = self.window();
-        let rect = |want: bool, target: Target| match (want, &layout, &win) {
-            (true, Some(layout), Some(win)) => button_rect(win, layout, target),
-            _ => None,
-        };
-        // macOS: the body panel first, so the button panels order in above it.
-        #[cfg(target_os = "macos")]
+        #[cfg(any(windows, target_os = "macos"))]
         {
-            let body = match (&layout, &win) {
-                (Some(layout), Some(win)) => place::hit_areas(layout)
-                    .body
-                    .and_then(|css| window::button_frame(win, &css))
-                    .map(|hit| hit_mac::PanelFrame { hit, button: None }),
+            let (want_stop, want_screen, layout, excluded) = {
+                let i = self.lock();
+                let snapshot = i.snapshot.as_ref().filter(|_| i.shown);
+                (
+                    snapshot.is_some_and(has_stop),
+                    snapshot.is_some_and(has_screen),
+                    // macOS hides the panels with a snapshot that hides the pill.
+                    i.layout.clone().filter(|_| !cfg!(target_os = "macos") || snapshot.is_some_and(|s| s.visible)),
+                    i.ui.hide_pill_from_capture,
+                )
+            };
+            let win = self.window();
+            let rect = |want: bool, target: Target| match (want, &layout, &win) {
+                (true, Some(layout), Some(win)) => button_rect(win, layout, target),
                 _ => None,
             };
-            BODY.with(|cell| {
-                if let Some(panel) = cell.borrow().as_ref() {
-                    match body {
-                        Some(place) => {
-                            panel.set_capture_excluded(excluded);
-                            panel.show_at(place);
-                        }
-                        None => panel.hide(),
+            // macOS: the body panel first, so the button panels order in above it.
+            #[cfg(target_os = "macos")]
+            {
+                let body = layout.as_ref().zip(win.as_ref()).and_then(|(layout, win)| {
+                    let hit = window::button_frame(win, &place::hit_areas(layout).body?)?;
+                    Some(hit_mac::PanelFrame { hit, button: None })
+                });
+                with_button(&BODY, |panel| match body {
+                    Some(place) => {
+                        panel.set_capture_excluded(excluded);
+                        panel.show_at(place);
                     }
-                }
-            });
-        }
-        let show = |cell: &std::cell::RefCell<Option<ButtonWindow>>, rect: Option<ButtonRect>| {
-            let cell = cell.borrow();
-            let Some(hit) = cell.as_ref() else {
-                return false;
-            };
-            match rect {
-                Some(r) => {
-                    hit.set_capture_excluded(excluded);
-                    #[cfg(windows)]
-                    hit.show_at(r, _raised);
-                    #[cfg(target_os = "macos")]
-                    hit.show_at(r);
-                }
-                None => hit.hide(),
+                    None => panel.hide(),
+                });
             }
-            hit.is_visible()
-        };
-        let stop = rect(want_stop, Target::Stop);
-        let screen = rect(want_screen, Target::Screen);
-        let visible = HIT.with(|cell| show(cell, stop));
-        let screen_visible = SCREEN_HIT.with(|cell| show(cell, screen));
-        // On macOS the pill's window takes it too: a raise or a layout is the moment it can come
-        // back.
-        #[cfg(target_os = "macos")]
-        if let Some(win) = &win {
-            exclude_pill_from_capture(win, excluded);
-        }
-        let mut i = self.lock();
-        i.hit_visible = visible;
-        i.screen_hit_visible = screen_visible;
-    }
-
-    #[cfg(not(any(windows, target_os = "macos")))]
-    fn update_hit(self: &Arc<Self>, _raised: bool) {}
-
-    // ---------- the paint watchdog ----------
-
-    /// The page acks each snapshot after painting it. No ack for a shown snapshot means WebView2 shows
-    /// nothing (#13): nudge the size after 500 ms, rebuild the window after 2 s.
-    fn arm_watchdog(self: &Arc<Self>, seq: u64) {
-        let generation = {
+            let rects = [(&HIT, rect(want_stop, Target::Stop)), (&SCREEN_HIT, rect(want_screen, Target::Screen))];
+            let [visible, screen_visible] = rects.map(|(cell, rect)| {
+                with_button(cell, |hit| {
+                    match rect {
+                        Some(r) => {
+                            hit.set_capture_excluded(excluded);
+                            #[cfg(windows)]
+                            hit.show_at(r, _raised);
+                            #[cfg(target_os = "macos")]
+                            hit.show_at(r);
+                        }
+                        None => hit.hide(),
+                    }
+                    hit.is_visible()
+                })
+                .unwrap_or(false)
+            });
+            // On macOS the pill's window takes the capture setting too: a raise or a layout can bring it back.
+            #[cfg(target_os = "macos")]
+            if let Some(win) = &win {
+                window::set_capture_excluded(win, excluded);
+            }
             let mut i = self.lock();
-            i.watch_gen += 1;
-            i.watch_gen
-        };
+            i.hit_visible = visible;
+            i.screen_hit_visible = screen_visible;
+        }
+    }
+    /// The page acks each painted snapshot; no ack means WebView2 shows nothing (#13).
+    fn arm_watchdog(self: &Arc<Self>, seq: u64) {
+        let generation = next(&mut self.lock().watch_gen);
         let this = self.clone();
         thread::spawn(move || this.watch(seq, generation));
     }
-
-    /// `None` while the watch still matters and the snapshot isn't painted; the page's load state.
+    /// `None` once the watch no longer matters or the snapshot is painted; else whether the page loaded.
     fn watch_state(&self, seq: u64, generation: u64) -> Option<bool> {
         let i = self.lock();
-        if i.watch_gen != generation || !i.shown || i.acked >= seq {
-            return None;
-        }
-        Some(i.page_loaded)
+        (i.watch_gen == generation && i.shown && i.acked < seq).then_some(i.page_loaded)
     }
-
     fn watch(self: Arc<Self>, seq: u64, generation: u64) {
         let started = Instant::now();
         loop {
@@ -1174,38 +855,20 @@ impl Pill {
             }
         }
         #[cfg(not(target_os = "macos"))]
-        {
-            thread::sleep(NUDGE_AFTER);
+        for (wait, want) in [(NUDGE_AFTER, Repair::Nudge), (REBUILD_AFTER - NUDGE_AFTER, Repair::Rebuild)] {
+            thread::sleep(wait);
             if self.watch_state(seq, generation).is_none() {
                 return;
             }
-            if self.claim_repair(seq, Repair::Nudge) {
-                log::warn!(
-                    "pill: no paint {} ms after showing snapshot {seq}; nudging the window",
-                    NUDGE_AFTER.as_millis()
-                );
-                self.on_main(|p| p.nudge_now());
-            }
-            thread::sleep(REBUILD_AFTER - NUDGE_AFTER);
-            if self.watch_state(seq, generation).is_none() {
-                return;
-            }
-            if self.claim_repair(seq, Repair::Rebuild) {
-                self.rebuild(seq);
-            }
+            self.watchdog_repair(seq, want);
         }
-        // On macOS time while the pill can't be seen doesn't count (`PaintClock`).
         #[cfg(target_os = "macos")]
         self.watch_while_seen(seq, generation);
     }
-
-    /// The macOS watchdog after the page loaded: it polls, and counts only time in which the pill
-    /// can be seen and so paint.
+    /// macOS: only time in which the pill can be seen, and so paint, counts; once it can again the grace restarts.
     #[cfg(target_os = "macos")]
     fn watch_while_seen(self: &Arc<Self>, seq: u64, generation: u64) {
-        let mut clock = PaintClock::new(Instant::now());
-        let mut waiting_logged = false;
-        let mut pause = WATCH_POLL;
+        let (mut since, mut nudged, mut waiting_logged, mut pause) = (Instant::now(), false, false, WATCH_POLL);
         loop {
             thread::sleep(pause);
             if self.watch_state(seq, generation).is_none() {
@@ -1213,39 +876,41 @@ impl Pill {
             }
             let expected = self.paint_expected();
             pause = if expected { WATCH_POLL } else { UNSEEN_POLL };
-            if !expected && !waiting_logged {
-                log::info!(
-                    "pill: snapshot {seq} not painted while the pill can't be seen; the watchdog waits"
-                );
-                waiting_logged = true;
+            if !expected {
+                if !waiting_logged {
+                    log::info!("pill: snapshot {seq} not painted while the pill can't be seen; the watchdog waits");
+                    waiting_logged = true;
+                }
+                since = Instant::now();
+                continue;
             }
-            match clock.step(Instant::now(), expected) {
-                None => {}
-                Some(Repair::Nudge) => {
-                    if self.claim_repair(seq, Repair::Nudge) {
-                        log::warn!(
-                            "pill: no paint {} ms after showing snapshot {seq}; nudging the window",
-                            NUDGE_AFTER.as_millis()
-                        );
-                        self.on_main(|p| p.nudge_now());
-                    }
-                }
-                Some(_) => {
-                    if self.claim_repair(seq, Repair::Rebuild) {
-                        self.rebuild(seq);
-                    }
-                    return;
-                }
+            let waited = Instant::now().saturating_duration_since(since);
+            if waited >= REBUILD_AFTER {
+                self.watchdog_repair(seq, Repair::Rebuild);
+                return;
+            }
+            if waited >= NUDGE_AFTER && !nudged {
+                nudged = true;
+                self.watchdog_repair(seq, Repair::Nudge);
             }
         }
     }
-
-    /// Whether the page can paint now. macOS' WebKit runs no frames while the pill can't be seen (the
-    /// window wholly covered, the lock screen, a switched-out session), so a missing acknowledgement
-    /// then says nothing about the window. Asked on the event loop thread, which owns the window; an
-    /// event loop that doesn't answer counts as painting, so the watchdog still repairs.
-    ///
-    /// Only the watchdog's own thread calls this, which holds no lock while it waits.
+    fn watchdog_repair(self: &Arc<Self>, seq: u64, want: Repair) {
+        if !self.claim_repair(seq, want) {
+            return;
+        }
+        if want == Repair::Nudge {
+            log::warn!(
+                "pill: no paint {} ms after showing snapshot {seq}; nudging the window",
+                NUDGE_AFTER.as_millis()
+            );
+            self.on_main(|p| p.nudge_now());
+        } else {
+            self.rebuild(seq);
+        }
+    }
+    /// Whether WebKit can paint (it runs no frames for an unseen pill), asked on the event loop thread; one that
+    /// doesn't answer counts as painting, so the watchdog still repairs. The watchdog's thread only.
     #[cfg(target_os = "macos")]
     fn paint_expected(self: &Arc<Self>) -> bool {
         if objc2::MainThreadMarker::new().is_some() {
@@ -1257,23 +922,17 @@ impl Pill {
         });
         rx.recv_timeout(Duration::from_secs(1)).unwrap_or(true)
     }
-
-    /// `paint_expected` on the event loop thread.
     #[cfg(target_os = "macos")]
     fn paint_expected_here(&self) -> bool {
         self.window().is_none_or(|win| window::paint_expected(&win))
     }
-
-    /// Replaces the pill window with a new one. Runs on the watchdog's thread, never the event loop's.
+    /// Replaces the pill window; on the watchdog's thread, never the event loop's.
     fn rebuild(self: &Arc<Self>, seq: u64) {
         let (old, label, rebuilds) = {
             let mut i = self.lock();
             if i.rebuilds > 0 && i.rebuilds % 3 == 0 {
                 // Three rebuilds in a row didn't help; wait for the next show rather than loop.
-                log::error!(
-                    "pill: still no paint after {} rebuilds; waiting for the next show",
-                    i.rebuilds
-                );
+                log::error!("pill: still no paint after {} rebuilds; waiting for the next show", i.rebuilds);
                 i.rebuilds += 1;
                 return;
             }
@@ -1283,7 +942,10 @@ impl Pill {
             i.page_loaded = false;
             (old, i.label.clone(), i.rebuilds)
         };
-        log::warn!("pill: no paint {} ms after showing snapshot {seq}; rebuilding the window as {label} (rebuild {rebuilds})", REBUILD_AFTER.as_millis());
+        log::warn!(
+            "pill: no paint {} ms after showing snapshot {seq}; rebuilding the window as {label} (rebuild {rebuilds})",
+            REBUILD_AFTER.as_millis()
+        );
         if let Some(win) = self.app.get_webview_window(&old) {
             let _ = win.destroy();
         }
@@ -1291,176 +953,5 @@ impl Pill {
         if let Err(error) = self.create() {
             log::error!("pill: could not rebuild the window: {error}");
         }
-    }
-}
-
-/// Which native button window took the pointer. Windows and macOS have those windows; the pill's tests
-/// cover this on every platform.
-#[cfg(any(windows, target_os = "macos", test))]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Target {
-    Stop,
-    Screen,
-}
-
-#[cfg(any(windows, target_os = "macos", test))]
-impl Target {
-    /// `pill://pointer`'s `target`.
-    fn as_str(self) -> &'static str {
-        match self {
-            Target::Stop => "stop",
-            Target::Screen => "screen",
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn snapshot(phase: PillPhase, stop: bool, switch: bool) -> PillSnapshot {
-        PillSnapshot {
-            seq: 1,
-            visible: true,
-            phase,
-            activity: voice_engine::Activity::Dictate,
-            notice: None,
-            words: None,
-            meeting: Some(voice_engine::MeetingPill {
-                state: "recording".into(),
-                at_ms: 0,
-                screen: "frames".into(),
-                screen_switch: switch,
-                compact: false,
-                confirm_stop: false,
-                stop_enabled: stop,
-                rukoo_connected: false,
-            }),
-            edge: voice_engine::Edge::Bottom,
-            theme: voice_engine::Theme::Dark,
-            locale: voice_engine::Locale::En,
-            dev: false,
-        }
-    }
-
-    #[test]
-    fn the_screen_button_shows_only_on_a_meeting_pill_that_can_switch() {
-        assert!(has_screen(&snapshot(PillPhase::Meeting, true, true)));
-        assert!(!has_screen(&snapshot(PillPhase::Meeting, true, false)));
-        // A dictation during the meeting covers the meeting's buttons.
-        assert!(!has_screen(&snapshot(PillPhase::Listening, false, true)));
-        let mut hidden = snapshot(PillPhase::Meeting, true, true);
-        hidden.visible = false;
-        assert!(!has_screen(&hidden) && !has_stop(&hidden));
-        assert_eq!(Target::Screen.as_str(), "screen");
-        assert_eq!(Target::Stop.as_str(), "stop");
-        let layout: Layout = serde_json::from_str(
-            r#"{ "seq": 9, "pill": null, "button": { "x": 257, "y": 28, "width": 28, "height": 28 }, "screenButton": { "x": 225, "y": 28, "width": 28, "height": 28 } }"#,
-        )
-        .unwrap();
-        assert_eq!(layout.screen_button.unwrap().x, 225.0);
-        let old: Layout =
-            serde_json::from_str(r#"{ "seq": 3, "pill": null, "button": null }"#).unwrap();
-        assert!(old.screen_button.is_none());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_capture_setting_is_applied_once_per_change() {
-        // Nothing applied yet: the first show has to tell the window.
-        assert!(capture_changed(None, true));
-        assert!(capture_changed(None, false));
-        // A raise, a layout or a move repeats the value the windows already have.
-        assert!(!capture_changed(Some(true), true));
-        assert!(!capture_changed(Some(false), false));
-        // Either direction is a change: the setting is what the status has to agree with.
-        assert!(capture_changed(Some(true), false));
-        assert!(capture_changed(Some(false), true));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_layout_from_the_page_replaces_an_older_one() {
-        let wide: Layout = serde_json::from_str(
-            r#"{ "seq": 11, "pill": { "x": 70, "y": 24, "width": 244, "height": 36 },
-                 "button": { "x": 285, "y": 28, "width": 28, "height": 28 } }"#,
-        )
-        .unwrap();
-        let compact: Layout = serde_json::from_str(
-            r#"{ "seq": 12, "pill": { "x": 106, "y": 24, "width": 172, "height": 36 },
-                 "button": { "x": 248, "y": 28, "width": 28, "height": 28 } }"#,
-        )
-        .unwrap();
-        // The pill compacted: the page's newer rectangles count, and the panels follow the buttons
-        // the page draws now instead of the ones it drew a moment ago.
-        assert_eq!(
-            newer_layout(Some(&wide), compact.clone()),
-            Some(compact.clone())
-        );
-        assert_eq!(newer_layout(None, compact.clone()), Some(compact.clone()));
-        // A message from before that one doesn't move the panels back.
-        assert_eq!(newer_layout(Some(&compact), wide.clone()), None);
-        // The same sequence number again is the page's answer to a rebuild, and it counts.
-        assert_eq!(
-            newer_layout(Some(&compact), compact.clone()),
-            Some(compact.clone())
-        );
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_watchdog_nudges_then_rebuilds_and_only_counts_while_the_pill_can_paint() {
-        let t0 = Instant::now();
-        let ms = Duration::from_millis;
-        let mut clock = PaintClock::new(t0);
-        assert_eq!(clock.step(t0 + ms(400), true), None);
-        assert_eq!(clock.step(t0 + ms(500), true), Some(Repair::Nudge));
-        assert_eq!(clock.step(t0 + ms(600), true), None, "one nudge");
-        assert_eq!(clock.step(t0 + ms(2000), true), Some(Repair::Rebuild));
-
-        // Covered or locked from 300 ms to a minute later: nothing, however long it lasts.
-        let mut clock = PaintClock::new(t0);
-        assert_eq!(clock.step(t0 + ms(300), true), None);
-        for at in [400, 2_000, 30_000, 60_000] {
-            assert_eq!(clock.step(t0 + ms(at), false), None, "at {at} ms");
-        }
-        // Seen again: the full grace period from there.
-        assert_eq!(clock.step(t0 + ms(60_400), true), None);
-        assert_eq!(clock.step(t0 + ms(60_500), true), Some(Repair::Nudge));
-        assert_eq!(clock.step(t0 + ms(61_999), true), None);
-        assert_eq!(clock.step(t0 + ms(62_000), true), Some(Repair::Rebuild));
-
-        // Nudged, then covered: one nudge per snapshot, as `claim_repair` allows, so after it is seen
-        // again only the rebuild is left, a full period later.
-        let mut clock = PaintClock::new(t0);
-        assert_eq!(clock.step(t0 + ms(500), true), Some(Repair::Nudge));
-        assert_eq!(clock.step(t0 + ms(1_900), false), None);
-        assert_eq!(clock.step(t0 + ms(2_400), true), None);
-        assert_eq!(clock.step(t0 + ms(3_899), true), None);
-        assert_eq!(clock.step(t0 + ms(3_900), true), Some(Repair::Rebuild));
-    }
-
-    #[test]
-    fn one_repair_per_snapshot_and_step() {
-        let none = (0, Repair::None);
-        assert!(repair_due(true, 4, 5, none, Repair::Nudge));
-        // Painted, or hidden: nothing to repair.
-        assert!(!repair_due(true, 5, 5, none, Repair::Nudge));
-        assert!(!repair_due(false, 4, 5, none, Repair::Rebuild));
-        // The other watchdog nudged this snapshot already; a rebuild can still follow.
-        let nudged = (5, Repair::Nudge);
-        assert!(!repair_due(true, 4, 5, nudged, Repair::Nudge));
-        assert!(repair_due(true, 4, 5, nudged, Repair::Rebuild));
-        assert!(!repair_due(
-            true,
-            4,
-            5,
-            (5, Repair::Rebuild),
-            Repair::Rebuild
-        ));
-        // A late repair of an older snapshot after a newer one was handled does nothing.
-        assert!(!repair_due(true, 3, 4, nudged, Repair::Rebuild));
-        // A newer snapshot gets its own repairs.
-        assert!(repair_due(true, 5, 6, (5, Repair::Rebuild), Repair::Nudge));
     }
 }

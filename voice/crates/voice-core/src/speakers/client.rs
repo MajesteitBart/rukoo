@@ -1,35 +1,27 @@
 //! The client for the `rukoo-voice-speakers` worker: one process per stream, in the kill-on-close
-//! job on Windows and watching its parent on macOS, at below-normal priority.
-//!
-//! The protocol is voice-local's framing: one JSON request per line on stdin, raw audio bytes
-//! after a request that names `bytes`, one JSON reply line per request on stdout, and the
-//! worker's logs on stderr. A worker that crashes, hangs or answers garbage is ended, and the
-//! stream reports why; the follower in voice-meetings decides whether to start a new one.
+//! job on Windows and watching its parent on macOS, at below-normal priority. The protocol is
+//! voice-local's framing: a JSON request line on stdin (raw audio bytes after one that names
+//! `bytes`), a JSON reply line per request on stdout, logs on stderr. A worker that crashes, hangs
+//! or answers garbage is ended; the follower in voice-meetings decides whether to start a new one.
 
-use std::collections::VecDeque;
-use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
-use std::sync::{Arc, Mutex, PoisonError};
-use std::thread;
-use std::time::{Duration, Instant};
+use std::process::{Command, Stdio};
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::RecvTimeoutError;
+use std::time::Duration;
 
 use base64::Engine as _;
 use serde_json::{json, Value};
 
 use super::api::{
-    DiarError, DiarErrorKind, DiarStream, Diarizer, Probs, StreamGeometry, CHUNK_FRAMES,
-    RIGHT_CONTEXT_FRAMES,
+    DiarError, DiarErrorKind, DiarStream, Diarizer, Probs, StreamGeometry, CHUNK_FRAMES, RIGHT_CONTEXT_FRAMES,
 };
 use super::availability::SpeakerLabels;
-use super::runtime::RuntimeInfo;
+use super::runtime::{locate_in, manifest, RuntimeInfo};
 use crate::local::{Located, ModelErrorKind, ModelSpec};
 use crate::providers::http::seconds_text;
+use crate::worker_process::WorkerProcess;
 
-const STDERR_LINES: usize = 20;
-const QUIT_GRACE: Duration = Duration::from_secs(2);
 /// The worker takes at most 10 s of audio (320,000 bytes) per request; longer pushes are split.
 const MAX_PUSH_SAMPLES: usize = 160_000;
 const SAMPLE_RATE: u32 = 16_000;
@@ -52,20 +44,13 @@ impl Diarizer for WorkerDiarizer {
         }
         let missing = opts.cpu.missing();
         if !missing.is_empty() {
-            return Err(DiarError::new(
-                DiarErrorKind::Cpu,
-                format!("This processor lacks {}.", missing.join(", ")),
-            ));
+            return Err(DiarError::new(DiarErrorKind::Cpu, format!("This processor lacks {}.", missing.join(", "))));
         }
         // Hashed once, then trusted through the stamp while the file stays the same.
-        if let Err(error) = opts
-            .registry
-            .verify(&opts.model, &self.model, &AtomicBool::new(false))
-        {
+        if let Err(error) = opts.registry.verify(&opts.model, &self.model, &AtomicBool::new(false)) {
             return Err(match error.kind {
                 ModelErrorKind::Damaged => {
-                    self.labels
-                        .remember_damaged_model(&opts.model, &self.model, &error.message);
+                    self.labels.remember_damaged_model(&opts.model, &self.model, &error.message);
                     DiarError::new(DiarErrorKind::Model, error.message)
                 }
                 ModelErrorKind::Missing => DiarError::new(DiarErrorKind::Model, error.message),
@@ -74,14 +59,11 @@ impl Diarizer for WorkerDiarizer {
         }
         let exe = opts.worker().unwrap_or_default();
         if !exe.is_file() {
-            let message = format!(
-                "Voice's speaker label worker is missing ({}). Reinstall Rukoo Voice.",
-                exe.display()
-            );
+            let message =
+                format!("Voice's speaker label worker is missing ({}). Reinstall Rukoo Voice.", exe.display());
             self.labels.remember_runtime_failure(&message);
             return Err(DiarError::new(DiarErrorKind::Runtime, message));
         }
-
         let spawn = |disable_vulkan: bool| -> Result<_, DiarError> {
             let mut slot = Some(Worker::spawn(&exe, &self.labels, disable_vulkan)?);
             call(&mut slot, "ping", json!({}), &[], opts.start_timeout)?;
@@ -99,132 +81,73 @@ impl Diarizer for WorkerDiarizer {
             });
             call(slot, "load", request, &[], opts.load_timeout)
         };
-        // When running on CPU, prefer a verified CPU-only runtime over a Vulkan-enabled folder so
-        // ggml never enumerates or registers Vulkan drivers on the CPU path.
+        let locate = || locate_in(&opts.exe_dir, None, opts.ownkey_runtime.as_deref(), manifest());
+        // On CPU, prefer a verified CPU-only runtime over a Vulkan-enabled folder so ggml never
+        // enumerates or registers Vulkan drivers on the CPU path: the CPU folder next to a Vulkan
+        // sibling, else another verified folder without a GPU backend.
         let cpu_runtime = || -> RuntimeInfo {
             if self.runtime.gpu_dir.is_some() {
                 return self.runtime.cpu_runtime();
             }
             if self.runtime.has_gpu_backend() {
-                if let Some(cpu_only) = super::runtime::locate_in(
-                    &opts.exe_dir,
-                    None,
-                    opts.ownkey_runtime.as_deref(),
-                    super::runtime::manifest(),
-                )
-                .map(|rt| rt.cpu_runtime())
-                .filter(|rt| rt.dir != self.runtime.dir && !rt.has_gpu_backend())
-                {
+                let cpu_only = locate().map(|rt| rt.cpu_runtime());
+                if let Some(cpu_only) = cpu_only.filter(|rt| rt.dir != self.runtime.dir && !rt.has_gpu_backend()) {
                     return cpu_only;
                 }
             }
             self.runtime.clone()
         };
-        let want_gpu = opts.gpu && !self.labels.gpu_failed();
-        let initial_runtime = if want_gpu {
-            self.runtime.gpu_runtime()
-        } else {
-            cpu_runtime()
+        // Remembers the GPU failure and loads `runtime` in a fresh CPU worker.
+        let restart_on_cpu = |slot: &mut Option<Worker>, why: String, runtime: RuntimeInfo| {
+            self.labels.remember_gpu_failure();
+            eprintln!("{why}");
+            drop(slot.take());
+            *slot = spawn(true)?;
+            load(slot, &runtime, false).map_err(|error| self.load_failed(&runtime, error))
         };
+        let want_gpu = opts.gpu && !self.labels.gpu_failed();
+        let initial_runtime = if want_gpu { self.runtime.gpu_runtime() } else { cpu_runtime() };
         let mut slot = spawn(!want_gpu)?;
-        let (loaded, active_gpu) = match load(&mut slot, &initial_runtime, want_gpu) {
+        let (loaded, mut using_gpu) = match load(&mut slot, &initial_runtime, want_gpu) {
             Ok(loaded) => {
-                let using_gpu = loaded
-                    .get("gpu")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(want_gpu);
-                if want_gpu && !using_gpu {
-                    let fallback_cpu = cpu_runtime();
-                    if fallback_cpu.dir != initial_runtime.dir {
-                        self.labels.remember_gpu_failure();
-                        eprintln!(
-                            "voice: GPU speaker initialization fell back to CPU, restarting on CPU runtime"
-                        );
-                        drop(slot.take());
-                        slot = spawn(true)?;
-                        let loaded = load(&mut slot, &fallback_cpu, false)
-                            .map_err(|error| self.load_failed(&fallback_cpu, error))?;
-                        (loaded, false)
-                    } else {
-                        (loaded, false)
+                let using_gpu = loaded.get("gpu").and_then(Value::as_bool).unwrap_or(want_gpu);
+                // A worker that fell back to CPU inside the Vulkan folder moves to the CPU folder.
+                match (want_gpu && !using_gpu).then(cpu_runtime).filter(|rt| rt.dir != initial_runtime.dir) {
+                    Some(runtime) => {
+                        let why = "voice: GPU speaker initialization fell back to CPU, restarting on CPU runtime";
+                        (restart_on_cpu(&mut slot, why.into(), runtime)?, false)
                     }
-                } else {
-                    (loaded, using_gpu)
+                    None => (loaded, using_gpu),
                 }
             }
             Err(error) if want_gpu => {
-                // A failed model creation already retried inside the worker. A missing
-                // Vulkan loader, or a driver that killed the worker, needs a fresh CPU process.
-                let fallback_cpu = cpu_runtime();
-                let retry = (error.kind == DiarErrorKind::Runtime
-                    && fallback_cpu.dir != initial_runtime.dir)
-                    || matches!(error.kind, DiarErrorKind::Crashed | DiarErrorKind::Timeout);
+                // A failed model creation already retried inside the worker. A missing Vulkan
+                // loader needs the CPU folder, and a driver that killed the worker a fresh CPU process.
+                let runtime = cpu_runtime();
+                let retry = matches!(error.kind, DiarErrorKind::Crashed | DiarErrorKind::Timeout)
+                    || (error.kind == DiarErrorKind::Runtime && runtime.dir != initial_runtime.dir);
                 if !retry {
                     return Err(self.load_failed(&initial_runtime, error));
                 }
-                self.labels.remember_gpu_failure();
-                eprintln!(
-                    "voice: GPU speaker worker unavailable ({}), restarting on CPU",
-                    error.message
-                );
-                drop(slot.take());
-                slot = spawn(true)?;
-                let loaded = load(&mut slot, &fallback_cpu, false)
-                    .map_err(|error| self.load_failed(&fallback_cpu, error))?;
-                (loaded, false)
+                let why = format!("voice: GPU speaker worker unavailable ({}), restarting on CPU", error.message);
+                (restart_on_cpu(&mut slot, why, runtime)?, false)
             }
             Err(error) => return Err(self.load_failed(&initial_runtime, error)),
         };
-        let mut speakers = loaded.get("speakers").and_then(Value::as_u64).unwrap_or(0) as usize;
-        let mut seconds_per_frame = loaded
-            .get("secondsPerFrame")
-            .and_then(Value::as_f64)
-            .unwrap_or(0.0);
-        if speakers == 0 || !(seconds_per_frame > 0.0 && seconds_per_frame.is_finite()) {
-            return Err(garbage());
-        }
-        let mut using_gpu = active_gpu;
+        let mut geometry = geometry_of(&loaded)?;
         if let Err(error) = call(&mut slot, "open", json!({}), &[], opts.start_timeout) {
-            if using_gpu
-                && matches!(
-                    error.kind,
-                    DiarErrorKind::Crashed
-                        | DiarErrorKind::Timeout
-                        | DiarErrorKind::Runtime
-                        | DiarErrorKind::Failed
-                )
-            {
-                self.labels.remember_gpu_failure();
-                eprintln!(
-                    "voice: GPU speaker worker failed to open stream ({}), restarting on CPU",
-                    error.message
-                );
-                drop(slot.take());
-                let runtime = cpu_runtime();
-                slot = spawn(true)?;
-                let loaded = load(&mut slot, &runtime, false)
-                    .map_err(|error| self.load_failed(&runtime, error))?;
-                speakers = loaded.get("speakers").and_then(Value::as_u64).unwrap_or(0) as usize;
-                seconds_per_frame = loaded
-                    .get("secondsPerFrame")
-                    .and_then(Value::as_f64)
-                    .unwrap_or(0.0);
-                if speakers == 0 || !(seconds_per_frame > 0.0 && seconds_per_frame.is_finite()) {
-                    return Err(garbage());
-                }
-                call(&mut slot, "open", json!({}), &[], opts.start_timeout)?;
-                using_gpu = false;
-            } else {
+            if !(using_gpu && gpu_suspect(&error)) {
                 return Err(error);
             }
+            let why = format!("voice: GPU speaker worker failed to open stream ({}), restarting on CPU", error.message);
+            geometry = geometry_of(&restart_on_cpu(&mut slot, why, cpu_runtime())?)?;
+            call(&mut slot, "open", json!({}), &[], opts.start_timeout)?;
+            using_gpu = false;
         }
         Ok(Box::new(WorkerStream {
             labels: self.labels.clone(),
             worker: slot,
-            geometry: StreamGeometry {
-                speakers,
-                seconds_per_frame,
-            },
+            geometry,
             using_gpu,
             push_timeout: opts.push_timeout,
             finish_timeout: opts.finish_timeout,
@@ -241,14 +164,10 @@ impl WorkerDiarizer {
         let message = match error.kind {
             // Both already say what happened: the missing feature, or the worker's last words.
             DiarErrorKind::Cpu | DiarErrorKind::Crashed => error.message.clone(),
-            DiarErrorKind::Runtime => format!(
-                "Couldn't load the speaker label runtime from {}: {}",
-                runtime.dir.display(),
-                error.message
-            ),
-            DiarErrorKind::Model => {
-                format!("Couldn't load the speaker model: {}", error.message)
+            DiarErrorKind::Runtime => {
+                format!("Couldn't load the speaker label runtime from {}: {}", runtime.dir.display(), error.message)
             }
+            DiarErrorKind::Model => format!("Couldn't load the speaker model: {}", error.message),
             _ => return error,
         };
         self.labels.remember_runtime_failure(&message);
@@ -256,20 +175,33 @@ impl WorkerDiarizer {
     }
 }
 
+fn geometry_of(loaded: &Value) -> Result<StreamGeometry, DiarError> {
+    let speakers = loaded.get("speakers").and_then(Value::as_u64).unwrap_or(0) as usize;
+    let seconds_per_frame = loaded.get("secondsPerFrame").and_then(Value::as_f64).unwrap_or(0.0);
+    if speakers == 0 || !(seconds_per_frame > 0.0 && seconds_per_frame.is_finite()) {
+        return Err(garbage());
+    }
+    Ok(StreamGeometry { speakers, seconds_per_frame })
+}
+
+/// A failure a GPU worker may have caused, so a CPU worker is worth a try.
+fn gpu_suspect(error: &DiarError) -> bool {
+    matches!(
+        error.kind,
+        DiarErrorKind::Crashed | DiarErrorKind::Timeout | DiarErrorKind::Runtime | DiarErrorKind::Failed
+    )
+}
+
 /// The model file the worker loads: the GGUF of the spec.
 fn gguf_name(spec: &ModelSpec) -> &str {
-    spec.files
-        .iter()
-        .find(|file| file.name.ends_with(".gguf"))
-        .or(spec.files.first())
-        .map_or("", |file| file.name.as_str())
+    let gguf = spec.files.iter().find(|file| file.name.ends_with(".gguf"));
+    gguf.or(spec.files.first()).map_or("", |file| file.name.as_str())
 }
 
 /// One open stream in its own worker.
 struct WorkerStream {
-    /// Keeps the kill-on-close job open while the stream lives: closing its last handle would end
-    /// this worker even when the caller has let go of the diarizer and `SpeakerLabels`. Also used
-    /// to record GPU inference failures so the follower's retry opens on CPU.
+    /// Keeps the kill-on-close job open while the stream lives, even when the caller has let go of
+    /// the diarizer, and records GPU failures so the follower's retry opens on CPU.
     labels: SpeakerLabels,
     worker: Option<Worker>,
     geometry: StreamGeometry,
@@ -283,12 +215,7 @@ struct WorkerStream {
 
 impl WorkerStream {
     fn empty(&self) -> Probs {
-        Probs {
-            first_frame: self.next_frame,
-            frames: 0,
-            speakers: self.geometry.speakers,
-            values: Vec::new(),
-        }
+        Probs { first_frame: self.next_frame, frames: 0, speakers: self.geometry.speakers, values: Vec::new() }
     }
 
     /// Adds one reply's frames to `into`. The frames must continue where the last ones ended:
@@ -311,21 +238,14 @@ impl WorkerStream {
         if frames == 0 {
             return Ok(());
         }
-        if first != self.next_frame {
-            return Err(self.garbage());
-        }
-        let Some(next_frame) = first.checked_add(frames) else {
+        let Some(next_frame) = first.checked_add(frames).filter(|_| first == self.next_frame) else {
             return Err(self.garbage());
         };
         if into.frames == 0 {
             into.first_frame = first;
         }
         into.frames += frames as usize;
-        into.values.extend(
-            bytes
-                .chunks_exact(4)
-                .map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])),
-        );
+        into.values.extend(bytes.chunks_exact(4).map(|b| f32::from_le_bytes([b[0], b[1], b[2], b[3]])));
         self.next_frame = next_frame;
         Ok(())
     }
@@ -336,29 +256,31 @@ impl WorkerStream {
         garbage()
     }
 
-    fn finished_error() -> DiarError {
-        DiarError::new(
-            DiarErrorKind::Failed,
-            "This speaker label stream is finished.",
-        )
+    fn check_open(&self) -> Result<(), DiarError> {
+        if self.finished {
+            return Err(DiarError::new(DiarErrorKind::Failed, "This speaker label stream is finished."));
+        }
+        Ok(())
     }
 
-    fn note_gpu_error(&self, err: &DiarError) {
-        if self.using_gpu
-            && matches!(
-                err.kind,
-                DiarErrorKind::Crashed
-                    | DiarErrorKind::Timeout
-                    | DiarErrorKind::Runtime
-                    | DiarErrorKind::Failed
-            )
-        {
-            self.labels.remember_gpu_failure();
-            eprintln!(
-                "voice: GPU speaker worker failed during inference ({}), falling back to CPU",
-                err.message
-            );
-        }
+    /// [`call`] and [`Self::take_frames`] of its reply, remembering a failure of either a GPU
+    /// worker may have caused, so the next stream opens on CPU.
+    fn exchange(
+        &mut self,
+        op: &str,
+        request: Value,
+        payload: &[u8],
+        timeout: Duration,
+        into: &mut Probs,
+    ) -> Result<(), DiarError> {
+        let result =
+            call(&mut self.worker, op, request, payload, timeout).and_then(|reply| self.take_frames(&reply, into));
+        result.inspect_err(|error| {
+            if self.using_gpu && gpu_suspect(error) {
+                self.labels.remember_gpu_failure();
+                eprintln!("voice: GPU speaker worker failed during inference ({}), falling back to CPU", error.message);
+            }
+        })
     }
 }
 
@@ -368,59 +290,26 @@ impl DiarStream for WorkerStream {
     }
 
     fn push(&mut self, pcm: &[i16]) -> Result<Probs, DiarError> {
-        if self.finished {
-            return Err(WorkerStream::finished_error());
-        }
+        self.check_open()?;
         let mut probs = self.empty();
         for chunk in pcm.chunks(MAX_PUSH_SAMPLES) {
-            let mut bytes = Vec::with_capacity(chunk.len() * 2);
-            for sample in chunk {
-                bytes.extend_from_slice(&sample.to_le_bytes());
-            }
+            let bytes: Vec<u8> = chunk.iter().flat_map(|sample| sample.to_le_bytes()).collect();
             let request = json!({"rate": SAMPLE_RATE, "bytes": bytes.len()});
-            let reply = match call(&mut self.worker, "push", request, &bytes, self.push_timeout) {
-                Ok(reply) => reply,
-                Err(err) => {
-                    self.note_gpu_error(&err);
-                    return Err(err);
-                }
-            };
-            if let Err(err) = self.take_frames(&reply, &mut probs) {
-                self.note_gpu_error(&err);
-                return Err(err);
-            }
+            self.exchange("push", request, &bytes, self.push_timeout, &mut probs)?;
         }
         Ok(probs)
     }
 
     fn finish(&mut self) -> Result<Probs, DiarError> {
-        if self.finished {
-            return Err(WorkerStream::finished_error());
-        }
+        self.check_open()?;
         self.finished = true;
-        let reply = match call(
-            &mut self.worker,
-            "finish",
-            json!({}),
-            &[],
-            self.finish_timeout,
-        ) {
-            Ok(reply) => reply,
-            Err(err) => {
-                self.note_gpu_error(&err);
-                return Err(err);
-            }
-        };
         let mut probs = self.empty();
-        if let Err(err) = self.take_frames(&reply, &mut probs) {
-            self.note_gpu_error(&err);
-            return Err(err);
-        }
+        self.exchange("finish", json!({}), &[], self.finish_timeout, &mut probs)?;
         Ok(probs)
     }
 
     fn worker_pid(&self) -> Option<u32> {
-        self.worker.as_ref().map(|worker| worker.child.id())
+        self.worker.as_ref().map(|worker| worker.process.id())
     }
 
     fn using_gpu(&self) -> bool {
@@ -431,70 +320,30 @@ impl DiarStream for WorkerStream {
 impl Drop for WorkerStream {
     fn drop(&mut self) {
         if let Some(worker) = self.worker.take() {
-            worker.stop();
+            worker.process.stop();
         }
     }
 }
 
-/// The last lines the worker wrote to stderr; NeMo explains failures only there.
-#[derive(Default)]
-struct StderrTail {
-    lines: Mutex<VecDeque<String>>,
-    closed: AtomicBool,
-}
-
-impl StderrTail {
-    /// The last non-empty line, once the worker's stderr has closed or `wait` has passed.
-    fn last_line(&self, wait: Duration) -> Option<String> {
-        let deadline = Instant::now() + wait;
-        while !self.closed.load(Ordering::SeqCst) && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(10));
-        }
-        self.lines
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .iter()
-            .rev()
-            .find(|line| !line.trim().is_empty())
-            .cloned()
-    }
-}
-
-/// A running worker process and its pipes. Dropping it ends the process at once.
 struct Worker {
-    child: Child,
-    to_worker: Option<Sender<Vec<u8>>>,
-    from_worker: Receiver<String>,
-    stderr: Arc<StderrTail>,
+    process: WorkerProcess,
     next_id: u64,
 }
 
 impl Worker {
-    fn spawn(
-        exe: &Path,
-        labels: &SpeakerLabels,
-        disable_vulkan: bool,
-    ) -> Result<Worker, DiarError> {
+    fn spawn(exe: &Path, labels: &SpeakerLabels, disable_vulkan: bool) -> Result<Worker, DiarError> {
         let mut command = Command::new(exe);
-        command
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+        command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped());
         if disable_vulkan {
             // Suppress Vulkan driver loading and ggml Vulkan device registration on CPU retries
             // so a broken Vulkan driver cannot crash device enumeration inside a Vulkan build.
-            command
-                .env("GGML_VK_VISIBLE_DEVICES", "")
-                .env("VK_LOADER_DRIVERS_DISABLE", "*");
+            command.env("GGML_VK_VISIBLE_DEVICES", "").env("VK_LOADER_DRIVERS_DISABLE", "*");
         }
         #[cfg(target_os = "macos")]
         {
             use std::os::unix::process::CommandExt;
             // The worker ends with Voice, also when Voice is hard-killed.
-            command.env(
-                crate::local::parent::PARENT_PID,
-                std::process::id().to_string(),
-            );
+            command.env(crate::local::parent::PARENT_PID, std::process::id().to_string());
             // Below normal, like the Windows priority class: recognition and dictation come first
             // when the processor is busy. A refused call keeps the default priority.
             // SAFETY: setpriority is async-signal-safe, which is all a child may do between fork
@@ -515,149 +364,25 @@ impl Worker {
             const BELOW_NORMAL_PRIORITY_CLASS: u32 = 0x0000_4000;
             command.creation_flags(CREATE_NO_WINDOW | BELOW_NORMAL_PRIORITY_CLASS);
         }
-        let mut child = command.spawn().map_err(|error| {
-            DiarError::new(
-                DiarErrorKind::Failed,
-                format!("Couldn't start Voice's speaker label worker: {error}"),
-            )
+        let child = command.spawn().map_err(|error| {
+            DiarError::new(DiarErrorKind::Failed, format!("Couldn't start Voice's speaker label worker: {error}"))
         })?;
         #[cfg(windows)]
         labels.adopt(&child);
         #[cfg(not(windows))]
         let _ = labels;
-        let (Some(stdin), Some(stdout), Some(stderr)) =
-            (child.stdin.take(), child.stdout.take(), child.stderr.take())
-        else {
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(DiarError::new(
-                DiarErrorKind::Failed,
-                "Couldn't start Voice's speaker label worker.",
-            ));
-        };
-        Ok(Worker {
-            child,
-            to_worker: Some(spawn_writer(stdin)),
-            from_worker: spawn_reader(stdout),
-            stderr: spawn_stderr(stderr),
-            next_id: 0,
-        })
+        let process = WorkerProcess::attach(child, "speakers")
+            .ok_or_else(|| DiarError::new(DiarErrorKind::Failed, "Couldn't start Voice's speaker label worker."))?;
+        Ok(Worker { process, next_id: 0 })
     }
-
-    /// Asks the worker to quit and gives it a moment before ending it.
-    fn stop(mut self) {
-        if let Some(sender) = self.to_worker.take() {
-            let _ = sender.send(b"{\"op\":\"quit\"}\n".to_vec());
-        }
-        let deadline = Instant::now() + QUIT_GRACE;
-        while Instant::now() < deadline {
-            if !matches!(self.child.try_wait(), Ok(None)) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(20));
-        }
-        // Drop kills it.
-    }
-}
-
-impl Drop for Worker {
-    fn drop(&mut self) {
-        if matches!(self.child.try_wait(), Ok(None)) {
-            let _ = self.child.kill();
-        }
-        let _ = self.child.wait();
-    }
-}
-
-/// Requests go through a writer thread, so a worker that stops reading can't block the caller
-/// past its timeout; ending the worker then ends the write.
-fn spawn_writer(mut stdin: ChildStdin) -> Sender<Vec<u8>> {
-    let (sender, receiver) = mpsc::channel::<Vec<u8>>();
-    let _ = thread::Builder::new()
-        .name("speakers-worker-in".into())
-        .spawn(move || {
-            for message in receiver {
-                if stdin
-                    .write_all(&message)
-                    .and_then(|()| stdin.flush())
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        });
-    sender
-}
-
-fn spawn_reader(stdout: impl Read + Send + 'static) -> Receiver<String> {
-    let (sender, receiver) = mpsc::channel();
-    let _ = thread::Builder::new()
-        .name("speakers-worker-out".into())
-        .spawn(move || {
-            let mut reader = BufReader::new(stdout);
-            let mut line = String::new();
-            loop {
-                line.clear();
-                match reader.read_line(&mut line) {
-                    Ok(0) | Err(_) => break,
-                    Ok(_) => {
-                        if sender.send(line.trim_end().to_string()).is_err() {
-                            break;
-                        }
-                    }
-                }
-            }
-        });
-    receiver
-}
-
-fn spawn_stderr(stderr: impl Read + Send + 'static) -> Arc<StderrTail> {
-    let tail = Arc::new(StderrTail::default());
-    let sink = tail.clone();
-    let _ = thread::Builder::new()
-        .name("speakers-worker-err".into())
-        .spawn(move || {
-            for line in BufReader::new(stderr).lines() {
-                let Ok(line) = line else { break };
-                let mut lines = sink.lines.lock().unwrap_or_else(PoisonError::into_inner);
-                if lines.len() == STDERR_LINES {
-                    lines.pop_front();
-                }
-                lines.push_back(line.chars().take(500).collect());
-            }
-            sink.closed.store(true, Ordering::SeqCst);
-        });
-    tail
 }
 
 fn garbage() -> DiarError {
-    DiarError::new(
-        DiarErrorKind::Failed,
-        "Voice's speaker label worker sent an answer Voice couldn't read.",
-    )
+    DiarError::new(DiarErrorKind::Failed, "Voice's speaker label worker sent an answer Voice couldn't read.")
 }
 
-fn not_running() -> DiarError {
-    DiarError::new(
-        DiarErrorKind::Crashed,
-        "Voice's speaker label worker isn't running.",
-    )
-}
-
-/// The failure kind a refusing worker named.
-fn reply_kind(reply: &Value) -> DiarErrorKind {
-    match reply.get("kind").and_then(Value::as_str) {
-        Some("cpu") => DiarErrorKind::Cpu,
-        Some("runtime") => DiarErrorKind::Runtime,
-        Some("model") => DiarErrorKind::Model,
-        Some("behind") => DiarErrorKind::Behind,
-        _ => DiarErrorKind::Failed,
-    }
-}
-
-/// Sends one request and waits for its answer. A refusal comes back with the worker's kind and
-/// message, and the worker keeps running. A worker that crashed, hung or answered garbage is
-/// ended and removed from `slot`.
+/// Sends one request and waits for its answer. A refusal keeps the worker running; a worker that
+/// crashed, hung or answered garbage is ended and removed from `slot`.
 fn call(
     slot: &mut Option<Worker>,
     op: &str,
@@ -666,38 +391,23 @@ fn call(
     timeout: Duration,
 ) -> Result<Value, DiarError> {
     let Some(worker) = slot.as_mut() else {
-        return Err(not_running());
+        return Err(DiarError::new(DiarErrorKind::Crashed, "Voice's speaker label worker isn't running."));
     };
     worker.next_id += 1;
     let id = worker.next_id;
     request["op"] = json!(op);
     request["id"] = json!(id);
-    let mut message = serde_json::to_vec(&request).unwrap_or_default();
-    message.push(b'\n');
-    message.extend_from_slice(payload);
-    let sent = worker
-        .to_worker
-        .as_ref()
-        .is_some_and(|sender| sender.send(message).is_ok());
-    let answer = if sent {
-        worker.from_worker.recv_timeout(timeout)
-    } else {
-        Err(RecvTimeoutError::Disconnected)
-    };
-    let line = match answer {
+    let line = match worker.process.exchange(&request, payload, timeout) {
         Ok(line) => line,
         Err(RecvTimeoutError::Timeout) => {
             drop(slot.take());
             return Err(DiarError::new(
                 DiarErrorKind::Timeout,
-                format!(
-                    "Voice's speaker label worker didn't answer within {}.",
-                    seconds_text(timeout)
-                ),
+                format!("Voice's speaker label worker didn't answer within {}.", seconds_text(timeout)),
             ));
         }
         Err(RecvTimeoutError::Disconnected) => {
-            let tail = slot.as_ref().map(|worker| worker.stderr.clone());
+            let tail = slot.as_ref().map(|worker| worker.process.stderr());
             drop(slot.take());
             // The worker is gone, so its stderr closes; wait briefly for its last words.
             let detail = tail
@@ -718,13 +428,15 @@ fn call(
         }
     };
     if reply.get("ok") != Some(&Value::Bool(true)) {
-        let error = reply
-            .get("error")
-            .and_then(Value::as_str)
-            .map(str::trim)
-            .filter(|error| !error.is_empty())
-            .unwrap_or("unknown error");
-        return Err(DiarError::new(reply_kind(&reply), error));
+        let error = reply.get("error").and_then(Value::as_str).map(str::trim).filter(|error| !error.is_empty());
+        let kind = match reply.get("kind").and_then(Value::as_str) {
+            Some("cpu") => DiarErrorKind::Cpu,
+            Some("runtime") => DiarErrorKind::Runtime,
+            Some("model") => DiarErrorKind::Model,
+            Some("behind") => DiarErrorKind::Behind,
+            _ => DiarErrorKind::Failed,
+        };
+        return Err(DiarError::new(kind, error.unwrap_or("unknown error")));
     }
     Ok(reply)
 }

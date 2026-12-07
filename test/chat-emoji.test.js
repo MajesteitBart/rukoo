@@ -12,9 +12,12 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const DIR = path.join(__dirname, '../src/renderer/emoji');
+const SCRIPT = path.join(__dirname, '../scripts/emoji-data.js');
 const dataUrl = (source) => `data:text/javascript;base64,${Buffer.from(source).toString('base64')}`;
-// With LF line endings, as committed: a Windows checkout can turn them into CRLF.
+// With LF line endings: a Windows checkout can turn the committed files into CRLF.
 const read = (file) => fs.readFileSync(path.join(DIR, file), 'utf8').replace(/\r\n/g, '\n');
+// The data is build output that npm install writes, brought up to date here for a checkout that skipped install scripts.
+execFileSync(process.execPath, [SCRIPT], { stdio: 'pipe' });
 
 // index.js as a data: URL whose imports of the data are data: URLs too (a browser module in a CommonJS package), with
 // the data module of a language replaced when a test needs that. The comment makes each one a module of its own.
@@ -29,20 +32,18 @@ const recentModule = () => import(dataUrl(`${read('recent.js')}\n// ${++loads}\n
 const RGI = /^\p{RGI_Emoji}$/v;
 const chars = (list) => list.map((e) => e.char).join(' ');
 
-test('the data is what scripts/emoji-data.js makes from the installed emojibase-data', () => {
+test('scripts/emoji-data.js makes the same files on every run, with emojibase-data\'s version and license', () => {
   const out = fs.mkdtempSync(path.join(os.tmpdir(), 'rukoo-emoji-'));
   try {
-    execFileSync(process.execPath, [path.join(__dirname, '../scripts/emoji-data.js'), out], { stdio: 'pipe' });
-    // Line endings aside: a Windows checkout can turn the committed LF into CRLF.
-    const text = (file) => fs.readFileSync(file, 'utf8').replace(/\r\n/g, '\n');
+    execFileSync(process.execPath, [SCRIPT, out], { stdio: 'pipe' });
     for (const file of ['data-en.js', 'data-nl.js', 'LICENSE']) {
-      assert.ok(text(path.join(out, file)) === text(path.join(DIR, file)), `${file} is up to date`);
+      assert.ok(fs.readFileSync(path.join(out, file), 'utf8').replace(/\r\n/g, '\n') === read(file), `${file} is up to date`);
     }
   } finally {
     fs.rmSync(out, { recursive: true, force: true });
   }
   assert.match(read('LICENSE'), /MIT License/);
-  assert.match(read('data-en.js'), /emojibase-data \d+\.\d+\.\d+ \(MIT, see\n\/\/ LICENSE in this folder\)/);
+  assert.match(read('data-en.js'), new RegExp(`emojibase-data ${require('emojibase-data/package.json').version} \\(MIT, see\\n// LICENSE in this folder\\)`));
 });
 
 test('every emoji is fully qualified RGI, in both languages in the same order, with emojibase-data up to Emoji 16', async () => {

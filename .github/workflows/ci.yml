@@ -69,6 +69,10 @@ jobs:
       # set they fail rather than skip when it's missing.
       - name: Install the account server for the chat tests
         run: npm ci --prefix server
+      - run: npm run typecheck
+        if: runner.os == 'macOS' || matrix.shard == 2
+      - run: node android/tools/mcp-catalog.cjs --check
+        if: runner.os == 'macOS' || matrix.shard == 2
       - run: npm test
         if: runner.os == 'macOS' || matrix.shard == 2
       # Rukoo Voice's macOS scripts and the meeting tools' lines for marks only a Mac Voice sends. `npm test` leaves
@@ -130,10 +134,9 @@ jobs:
       - name: Test the cases that press the Mac's editing keys
         if: runner.os == 'macOS' && matrix.arch == 'arm64'
         run: >-
-          npx playwright test test/e2e/meeting.spec.js test/e2e/app.spec.js test/e2e/categories.spec.js
-          test/e2e/mentions.spec.js test/e2e/chat-agents.spec.js test/e2e/chat-workspaces.spec.js
-          test/e2e/compose-links.spec.js
-          -g "notes share composer formatting|blank list continuations|escaped notes over the storage limit|soft breaks preserve note formatting|records the Stand-up from its card|the shared editor formats text|an email open in the reading pane leaves it|a bare @ in a reply|someone not on the email yet|captions pass 4.5:1|joining Olga's workspace with a link|Ctrl\+K asks for the text|a link at the caret gets a bubble"
+          npx playwright test test/e2e/meeting.spec.js test/e2e/compose.spec.js test/e2e/mail.spec.js
+          test/e2e/chat.spec.js
+          -g "typed note lines and formatted link labels|records the Stand-up from its card|the shared editor formats text|someone not on the email yet|an email moves to another category|first run through the UI|the key step starts on the ready default agent"
       - name: Build Windows or Linux packages
         if: runner.os != 'macOS' && matrix.shard == 3
         run: npm run dist -- --${{ matrix.arch }} --publish never
@@ -198,6 +201,7 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
+      - run: npm run typecheck
       - run: npm test
       - run: npx wrangler deploy --dry-run --outdir "$RUNNER_TEMP/rukoo-account"
 

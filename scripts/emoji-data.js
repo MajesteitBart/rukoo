@@ -1,8 +1,9 @@
 // Generates the team chat's emoji data, src/renderer/emoji/data-en.js and data-nl.js, from the emojibase-data
-// package (a devDependency, MIT), and copies its license next to them. Run it after updating emojibase-data:
+// package (a devDependency, MIT), and copies its license next to them:
 //   node scripts/emoji-data.js [folder]
-// The same package version always gives the same files; test/chat-emoji.test.js writes them to a folder of its own
-// and compares. src/renderer/emoji/index.js reads them.
+// The data files are build output, kept out of Git: npm install, npm start and npm run dist run this script, which
+// leaves a file alone when it is already up to date. The same package version always gives the same files;
+// test/chat-emoji.test.js writes them to a folder of its own and compares. src/renderer/emoji/index.js reads them.
 'use strict';
 
 const fs = require('fs');
@@ -27,6 +28,9 @@ const LOCALES = {
 const COMPONENT = 2;
 
 const RGI = /^\p{RGI_Emoji}$/v;
+// The RGI check needs a Node whose ICU knows Emoji NEWEST (Node 22.12 or newer). An older Node makes the same files
+// without it, so npm install and npm start still work there; test/chat-emoji.test.js checks RGI on a newer one.
+const CHECK_RGI = parseFloat(process.versions.unicode) >= NEWEST;
 const FE0F = '\uFE0F';
 const modifier = (tone) => String.fromCodePoint(0x1f3fa + tone);
 
@@ -84,9 +88,9 @@ function generate(locale) {
   const byGroup = new Map();
   for (const entry of data) {
     if (entry.group === undefined || entry.group === COMPONENT || entry.version > NEWEST) continue;
-    if (!RGI.test(entry.emoji)) throw new Error(`emoji-data: ${entry.emoji} (${entry.label}) isn't fully qualified RGI here; is this Node's ICU older than Emoji ${NEWEST}?`);
+    if (CHECK_RGI && !RGI.test(entry.emoji)) throw new Error(`emoji-data: ${entry.emoji} (${entry.label}) isn't fully qualified RGI here; is this Node's ICU older than Emoji ${NEWEST}?`);
     const skins = skinsOf(entry);
-    for (const s of skins || []) if (!RGI.test(s)) throw new Error(`emoji-data: the tone ${s} of ${entry.label} isn't RGI here`);
+    if (CHECK_RGI) for (const s of skins || []) if (!RGI.test(s)) throw new Error(`emoji-data: the tone ${s} of ${entry.label} isn't RGI here`);
     const codes = (codesOf.get(entry.hexcode) || []).map((c) => field(c.toLowerCase(), 'short code'));
     if (codes.some((c) => /\s/.test(c))) throw new Error(`emoji-data: a short code of ${entry.label} has a space`);
     // Search words the label and the codes don't already give.
@@ -124,10 +128,15 @@ function generate(locale) {
   return `${lines.join('\n')}${body}\`;\n`;
 }
 
-fs.mkdirSync(OUT, { recursive: true });
-for (const locale of Object.keys(LOCALES)) {
-  const file = path.join(OUT, `data-${locale}.js`);
-  fs.writeFileSync(file, generate(locale));
-  console.log(`${path.relative(process.cwd(), file)}: ${fs.statSync(file).size} bytes`);
+// Writes a file unless it already holds this text, line endings aside: a Windows checkout of the license has CRLF.
+function update(file, text) {
+  const name = path.relative(process.cwd(), file);
+  const lf = (s) => s.replace(/\r\n/g, '\n');
+  if (fs.existsSync(file) && lf(fs.readFileSync(file, 'utf8')) === lf(text)) return console.log(`${name}: up to date`);
+  fs.writeFileSync(file, text);
+  console.log(`${name}: ${Buffer.byteLength(text)} bytes`);
 }
-fs.copyFileSync(path.join(SOURCE, 'LICENSE'), path.join(OUT, 'LICENSE'));
+
+fs.mkdirSync(OUT, { recursive: true });
+for (const locale of Object.keys(LOCALES)) update(path.join(OUT, `data-${locale}.js`), generate(locale));
+update(path.join(OUT, 'LICENSE'), fs.readFileSync(path.join(SOURCE, 'LICENSE'), 'utf8'));

@@ -1,14 +1,5 @@
-//! Starts the built `rukoo-voice` and checks its windows from outside the process. Ignored by default:
-//! they open the app's windows on this desktop for a few seconds. Run them on an interactive desktop with
-//!
-//! ```text
-//! cargo test -p voice-app --test launch -- --ignored --test-threads=1
-//! ```
-//!
-//! The app runs with the fake engine in a scratch data folder (`VOICE_APP_LAUNCH_DIR`, default under
-//! the target folder) and its own discovery file, so it never meets a real profile. These tests send no
-//! input and read no pixels from the screen: the captures come from the app's own WebView2 pages
-//! (`--self-test`). Each app they start is stopped through its process handle.
+//! Opt-in native Windows checks for pill focus, capture exclusion and live settings.
+//! Run the launch tests with --ignored and one test thread on an interactive desktop.
 
 #![cfg(windows)]
 
@@ -22,9 +13,9 @@ use serde_json::Value;
 use windows::core::BOOL;
 use windows::Win32::Foundation::{HWND, LPARAM};
 use windows::Win32::UI::WindowsAndMessaging::{
-    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW,
-    GetWindowTextW, GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, WS_EX_APPWINDOW,
-    WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+    EnumWindows, GetClassNameW, GetForegroundWindow, GetWindowDisplayAffinity, GetWindowLongPtrW, GetWindowTextW,
+    GetWindowThreadProcessId, IsWindowVisible, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_LAYERED, WS_EX_NOACTIVATE,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
 };
 
 const WDA_EXCLUDEFROMCAPTURE: u32 = 0x11;
@@ -110,9 +101,7 @@ fn is_png(path: &Path) -> bool {
 fn the_windows_show_without_taking_focus_and_settings_loads() {
     let root = root();
     let data = root.join("fake-data");
-    let shots = std::env::var_os("VOICE_APP_SHOTS")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| root.join("shots"));
+    let shots = std::env::var_os("VOICE_APP_SHOTS").map(PathBuf::from).unwrap_or_else(|| root.join("shots"));
     let _ = fs::remove_dir_all(&data);
     fs::create_dir_all(&shots).unwrap();
     let report_path = shots.join("self-test.json");
@@ -124,14 +113,7 @@ fn the_windows_show_without_taking_focus_and_settings_loads() {
     }
 
     let before = foreground();
-    let mut app = start(
-        &data,
-        &[
-            "--fake-engine".as_ref(),
-            "--self-test".as_ref(),
-            shots.as_os_str(),
-        ],
-    );
+    let mut app = start(&data, &["--fake-engine".as_ref(), "--self-test".as_ref(), shots.as_os_str()]);
     let pid = app.0.id();
 
     // The self-test writes its report when it is done; a cold WebView2 profile takes a while.
@@ -164,38 +146,23 @@ fn the_windows_show_without_taking_focus_and_settings_loads() {
     ] {
         assert!(pill.ex & flag != 0, "pill lacks {name}: {:#010x}", pill.ex);
     }
-    assert_eq!(
-        pill.ex & WS_EX_APPWINDOW.0,
-        0,
-        "pill has APPWINDOW: {:#010x}",
-        pill.ex
-    );
+    assert_eq!(pill.ex & WS_EX_APPWINDOW.0, 0, "pill has APPWINDOW: {:#010x}", pill.ex);
     let mut affinity = 0u32;
     unsafe {
         GetWindowDisplayAffinity(HWND(pill.hwnd as *mut _), &mut affinity).unwrap();
     }
-    assert_eq!(
-        affinity, WDA_EXCLUDEFROMCAPTURE,
-        "the pill shows in screen capture"
-    );
+    assert_eq!(affinity, WDA_EXCLUDEFROMCAPTURE, "the pill shows in screen capture");
 
-    let stop = windows
-        .iter()
-        .find(|w| w.class == "RukooVoiceStopButton")
-        .unwrap_or_else(|| panic!("no stop window among {windows:#?}"));
-    assert!(
-        stop.visible,
-        "the stop window isn't over the button: {stop:?}"
-    );
-    // pill.stopButton in the language the self-test left Voice in.
-    assert!(
-        stop.title == "Stop recording" || stop.title == "Opname stoppen",
-        "{stop:?}"
-    );
-    assert_eq!(
-        stop.ex & (WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0),
-        WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0
-    );
+    // Both native controls use the same window class. Their accessible names distinguish them.
+    let hit_flags = WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0 | WS_EX_TOOLWINDOW.0;
+    for names in [["Stop recording", "Opname stoppen"], ["Screen recording", "Schermopname"]] {
+        let control = windows
+            .iter()
+            .find(|window| window.class == "RukooVoiceStopButton" && names.contains(&window.title.as_str()))
+            .unwrap_or_else(|| panic!("missing native control {names:?} among {windows:#?}"));
+        assert!(control.visible, "{control:?}");
+        assert_eq!(control.ex & hit_flags, hit_flags, "{control:?}");
+    }
 
     let settings = windows
         .iter()
@@ -204,24 +171,15 @@ fn the_windows_show_without_taking_focus_and_settings_loads() {
     assert!(settings.visible);
 
     // Nothing the app did moved the foreground window.
-    assert_eq!(
-        after, before,
-        "the foreground window changed while the app ran"
-    );
+    assert_eq!(after, before, "the foreground window changed while the app ran");
     assert_eq!(report["foreground"]["unchanged"], true, "{report:#}");
     assert_eq!(report["foreground"]["everOurs"], false, "{report:#}");
 
     // Inside the process: the page invoked settings_state, the pill painted, styles survived a hide and
     // a show, and the two-step stop asked first.
-    assert!(
-        report["settingsLoads"].as_u64().unwrap_or(0) >= 1,
-        "{report:#}"
-    );
+    assert!(report["settingsLoads"].as_u64().unwrap_or(0) >= 1, "{report:#}");
     assert_eq!(report["twoStepStop"]["firstClickAsks"], true, "{report:#}");
-    assert_eq!(
-        report["twoStepStop"]["secondClickStops"], "processing",
-        "{report:#}"
-    );
+    assert_eq!(report["twoStepStop"]["secondClickStops"], "processing", "{report:#}");
     for when in ["shown", "hidden", "shownAgain"] {
         let pill = &report["styles"][when]["pill"];
         assert_eq!(pill["toolwindow"], true, "{when}: {report:#}");
@@ -238,48 +196,28 @@ fn the_windows_show_without_taking_focus_and_settings_loads() {
     assert_eq!(report["ok"], true, "{report:#}");
 
     drop(app);
-    assert!(
-        windows_of(pid).is_empty(),
-        "windows left after the app stopped"
-    );
+    assert!(windows_of(pid).is_empty(), "windows left after the app stopped");
 }
 
 #[test]
 #[ignore = "starts the app; run with --ignored"]
-fn without_an_engine_it_says_so_and_offers_the_fake() {
-    let data = root().join("no-engine-data");
-    let _ = fs::remove_dir_all(&data);
+fn the_real_engine_publishes_its_bridge_and_creates_the_pill() {
+    let data = root().join("real-engine-data");
     let mut app = start(&data, &[]);
+    let pid = app.0.id();
     let deadline = Instant::now() + Duration::from_secs(60);
-    let status = loop {
-        if let Some(status) = app.0.try_wait().unwrap() {
-            break status;
+    loop {
+        assert_eq!(app.0.try_wait().unwrap(), None, "Voice exited during startup");
+        let discovery = fs::read(data.join("bridge.json"))
+            .ok()
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .and_then(|message| voice_protocol::validate_discovery(&message).ok());
+        if discovery.is_some_and(|bridge| bridge.pid == pid)
+            && windows_of(pid).iter().any(|window| window.title == "Rukoo Voice" && window.ex & WS_EX_NOACTIVATE.0 != 0)
+        {
+            break;
         }
-        assert!(
-            Instant::now() < deadline,
-            "rukoo-voice didn't exit without an engine"
-        );
+        assert!(Instant::now() < deadline, "Voice did not publish its bridge and create its pill");
         thread::sleep(Duration::from_millis(100));
-    };
-    let stderr = fs::read_to_string(data.join("stderr.txt")).unwrap_or_default();
-    // Until wave 3 lands the engine, voice_engine::start answers not_ready.
-    assert_eq!(status.code(), Some(3), "{stderr}");
-    assert!(stderr.contains("--fake-engine"), "{stderr}");
-    // It stopped before building any window or the WebView2 profile.
-    assert!(!data.join("WebView2").exists());
-}
-
-#[test]
-#[ignore = "starts the app; run with --ignored"]
-fn an_unknown_fake_scenario_is_refused() {
-    let data = root().join("flags-data");
-    let _ = fs::remove_dir_all(&data);
-    let mut app = start(&data, &["--fake-engine=party".as_ref()]);
-    let status = app.0.wait().unwrap();
-    assert_eq!(status.code(), Some(2));
-    let stderr = fs::read_to_string(data.join("stderr.txt")).unwrap_or_default();
-    assert!(
-        stderr.contains("Unknown --fake-engine scenario party"),
-        "{stderr}"
-    );
+    }
 }

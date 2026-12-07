@@ -54,10 +54,7 @@ pub struct DiarError {
 
 impl DiarError {
     pub fn new(kind: DiarErrorKind, message: impl Into<String>) -> DiarError {
-        DiarError {
-            kind,
-            message: message.into(),
-        }
+        DiarError { kind, message: message.into() }
     }
 }
 

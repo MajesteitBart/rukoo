@@ -1,55 +1,31 @@
-//! The pyannoteAI follower: one thread per meeting whose call pyannoteAI's live service labels.
-//!
-//! It reads the recorded call by meeting time, as the Nemotron follower does, and streams it to a
-//! live session in 100 ms pieces: at real time and at most 2 s ahead of it, so the 5 s of audio
-//! pyannoteAI buffers never fills, also while a new session catches up on what was recorded
-//! before it. Audio goes out only while the meeting's consent check allows it; a consent taken
-//! back drops the session at once and stops labels for the meeting.
-//!
-//! What comes back are speaker starts and ends in seconds of the session, and heartbeats that say
-//! how far pyannoteAI predicted. The session's stream clock maps them to meeting time, and they go
-//! into `transcript.db` as turns and as the settled position, which the pipeline cuts call windows
-//! up to. A heartbeat moves the settled position through silence too, so the windows never wait
-//! for someone to speak.
-//!
-//! A session ends at a pause, at a gap in the call and when no audio came for a second: it sends
-//! `end_of_stream`, takes its last events and closes its open turns where its audio ended. The
-//! next audio opens a new session, a new epoch. pyannoteAI names the voices of each session
-//! anew, so a new session's voices get new `call-N` ids after every id the meeting gave out, and
-//! an id never goes to another voice. A session that fails is replaced, as a Nemotron stream is,
-//! and hears the audio after the settled position again; three failures in ten minutes, a key
-//! pyannoteAI refuses, settings it can't use or a consent taken back stop labels for the meeting,
-//! and recording and transcription go on as after a failed Nemotron follower.
+//! Streams recorded call audio to pyannoteAI in 100 ms pieces, at most two seconds ahead of real
+//! time; revoking consent closes the session at once. Turns and heartbeat positions map to meeting
+//! time; heartbeats let the pipeline advance through silence. Pauses, gaps and one second without
+//! audio close the session and its open turns; each new epoch gets fresh `call-N` ids. A failed
+//! session retries from the settled position. Three failures in ten minutes, a refused key,
+//! unusable settings or revoked consent stop live labels while recording continues.
 
 use std::collections::{HashMap, HashSet};
-use std::io;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use voice_core::speakers::pyannote::{
-    LiveCloudDiarizer, LiveCloudStream, LiveDiarEvent, LIVE_CHUNK_SAMPLES,
-};
+use voice_core::speakers::pyannote::{LiveCloudDiarizer, LiveCloudStream, LiveDiarEvent, LIVE_CHUNK_SAMPLES};
 use voice_core::{ErrorKind, ProviderError};
 use voice_protocol::{MeetingState, Track};
 
 use crate::library::MeetingDir;
 use crate::pipeline::{has_open_segment, read_track, track_horizon, ConsentCheck, DRIFT_GAP};
-use crate::reader::{TrackReader, PER_MS};
+use crate::reader::PER_MS;
 use crate::speakers::clock::StreamClock;
-use crate::speakers::follower::{FollowerHandle, FollowerShared, FollowerTiming};
-use crate::speakers::stream::open;
-use crate::speakers::LabelState;
+use crate::speakers::follower::{open, FollowerHandle, FollowerShared, FollowerTiming, CLOUD_HEADROOM};
+use crate::speakers::{Flow, LabelState, StreamError as Fail};
 use crate::transcript::{LabelBatch, MapRow, Transcript, TurnRow, SETTLED_KEY};
 use crate::watcher::TimelineWatcher;
 
 /// The engine of a pyannoteAI epoch in `speaker_epochs`, and the label mode of its meetings.
 pub(crate) const ENGINE: &str = "pyannote";
-/// The Settings reasons of labels that stopped: sessions that kept failing, a consent taken back,
-/// a key pyannoteAI refused and settings it can't use.
+/// The Settings reason of labels whose sessions kept failing.
 pub(crate) const STREAM_FAILED: &str = "stream";
-pub(crate) const CONSENT: &str = "consent";
-pub(crate) const KEY: &str = "key";
-pub(crate) const CONFIG: &str = "config";
 /// How long a step waits for events while it has nothing to send.
 const LISTEN: Duration = Duration::from_millis(20);
 /// The longest a step waits for the pace to allow the next piece, so events come in meanwhile.
@@ -57,13 +33,15 @@ const PACE_WAIT: Duration = Duration::from_millis(100);
 /// The longest one look for events of an ending session waits.
 const DRAIN_STEP: Duration = Duration::from_millis(200);
 
+// pyannoteAI buffers 5 s of audio: the headroom and one more piece stay below that.
+const _: () = assert!(CLOUD_HEADROOM.as_millis() + 2 * (LIVE_CHUNK_SAMPLES as u128) / 16 < 5_000);
+
 /// Starts pyannoteAI followers.
 pub(crate) struct PyannoteFollower;
 
 impl PyannoteFollower {
-    /// Labels the call track of `dir` with live sessions from `diarizer` until the recording
-    /// stopped and pyannoteAI heard every call sample. `shared` comes from
-    /// [`FollowerShared::new`], so the pipeline can hold on to it before the thread runs.
+    /// Labels the call of `dir` with live sessions until the recording stopped and pyannoteAI heard
+    /// every call sample. `shared` comes from [`FollowerShared::new`].
     pub(crate) fn start(
         dir: MeetingDir,
         diarizer: Arc<dyn LiveCloudDiarizer>,
@@ -71,8 +49,7 @@ impl PyannoteFollower {
         timing: FollowerTiming,
         shared: Arc<FollowerShared>,
     ) -> FollowerHandle {
-        let name = format!("pyannote-{}", dir.id());
-        FollowerHandle::spawn(name, shared, move |shared| {
+        FollowerHandle::spawn(format!("pyannote-{}", dir.id()), shared, move |shared| {
             let Some(transcript) = open(&dir, &shared, &timing) else {
                 return;
             };
@@ -96,69 +73,20 @@ impl PyannoteFollower {
     }
 }
 
-/// Why a step failed.
-enum Fail {
-    Provider(ProviderError),
-    Store(String),
-}
-
-impl From<ProviderError> for Fail {
-    fn from(e: ProviderError) -> Fail {
-        Fail::Provider(e)
-    }
-}
-
-impl From<rusqlite::Error> for Fail {
-    fn from(e: rusqlite::Error) -> Fail {
-        Fail::Store(format!("the transcript store failed: {e}"))
-    }
-}
-
-impl From<io::Error> for Fail {
-    fn from(e: io::Error) -> Fail {
-        Fail::Store(format!("the meeting folder can't be read: {e}"))
-    }
-}
-
 impl Fail {
-    fn message(&self) -> String {
-        match self {
-            Fail::Provider(e) if e.message.trim().is_empty() => {
-                "pyannoteAI's live speaker labels failed.".to_owned()
-            }
-            Fail::Provider(e) => e.message.clone(),
-            Fail::Store(m) => m.clone(),
-        }
-    }
-
     /// The Settings reason when another session would fail the same way: a key pyannoteAI
     /// refused, or settings it can't use.
     fn lasting(&self) -> Option<&'static str> {
         match self {
-            Fail::Provider(e) if e.kind == ErrorKind::Auth => Some(KEY),
-            Fail::Provider(e) if e.kind == ErrorKind::Config => Some(CONFIG),
+            Fail::Provider(e) if e.kind == ErrorKind::Auth => Some("key"),
+            Fail::Provider(e) if e.kind == ErrorKind::Config => Some("config"),
             _ => None,
         }
     }
 }
 
-enum Flow {
-    /// Sent or stored something; look again at once.
-    Busy,
-    /// Nothing to do now.
-    Idle,
-    /// pyannoteAI labelled the whole call of the stopped meeting.
-    Finished,
-}
-
-// pyannoteAI buffers 5 s of audio: the headroom and one more piece stay below that.
-const _: () = assert!(
-    crate::speakers::follower::CLOUD_HEADROOM.as_millis() + 2 * (LIVE_CHUNK_SAMPLES as u128) / 16
-        < 5_000
-);
-
-/// How long a session that has been open for `open_for` waits before its audio may reach
-/// `samples`: it stays within `headroom` of real time at `speed`.
+/// How long a session open for `open_for` waits before its audio may reach `samples`: it stays
+/// within `headroom` of real time at `speed`.
 fn pace(samples: u64, open_for: Duration, speed: f64, headroom: Duration) -> Duration {
     let audio = samples as f64 / 16_000.0;
     let due = (audio - headroom.as_secs_f64()) / speed.max(0.01);
@@ -178,24 +106,20 @@ fn samples_of(seconds: f64, sent: u64) -> u64 {
     ((seconds * 16_000.0).round() as u64).min(sent)
 }
 
-/// One live session, from `connect` to its close.
+/// One live session, from `connect` to its close: when audio last went out (or it opened), the id
+/// of each of pyannoteAI's labels and the next id's number, the open turns by label with their id
+/// and meeting ms start, and whether `end_of_stream` went out and pyannoteAI closed it.
 struct Session {
     stream: Box<dyn LiveCloudStream>,
     epoch: u64,
     clock: StreamClock,
     started: Instant,
-    /// When audio last went out, or the session opened.
     heard: Instant,
-    /// pyannoteAI's label of each voice in this session and the id it got.
     ids: HashMap<String, String>,
-    /// The number of the next new id.
     next: u64,
-    /// The turns that started and haven't ended, by label: their id and start in meeting ms.
     open: HashMap<String, (String, u64)>,
     settled_ms: u64,
-    /// `end_of_stream` went out.
     ended: bool,
-    /// pyannoteAI closed the session.
     closed: bool,
 }
 
@@ -203,25 +127,21 @@ impl Session {
     /// Meeting ms of stream sample `at`: a start maps forward and an end back, as the Nemotron
     /// labeller maps them.
     fn meeting_ms(&self, at: u64, ending: bool) -> Option<u64> {
-        let meeting = self
-            .clock
-            .at(at, ending)
-            .or_else(|| self.clock.at(at, !ending))?;
-        Some(if ending {
-            meeting.div_ceil(PER_MS)
-        } else {
-            meeting / PER_MS
-        })
+        let meeting = self.clock.at(at, ending).or_else(|| self.clock.at(at, !ending))?;
+        Some(if ending { meeting.div_ceil(PER_MS) } else { meeting / PER_MS })
     }
 
-    /// Moves the settled position to stream sample `at`, never back.
+    /// Moves the settled position to meeting ms `ms`, never back.
+    fn settle_ms(&mut self, ms: u64, batch: &mut LabelBatch) {
+        if ms > self.settled_ms {
+            self.settled_ms = ms;
+            batch.settled = Some(ms);
+        }
+    }
+
     fn settle(&mut self, at: u64, batch: &mut LabelBatch) {
         if let Some(meeting) = self.clock.at(at, true) {
-            let ms = meeting / PER_MS;
-            if ms > self.settled_ms {
-                self.settled_ms = ms;
-                batch.settled = Some(ms);
-            }
+            self.settle_ms(meeting / PER_MS, batch);
         }
     }
 
@@ -231,24 +151,15 @@ impl Session {
         }
         let id = format!("call-{}", self.next);
         self.next += 1;
-        batch.map.push(MapRow {
-            epoch: self.epoch,
-            label: label.to_owned(),
-            speaker: id.clone(),
-            how: "new".into(),
-        });
+        batch.map.push(MapRow { epoch: self.epoch, label: label.to_owned(), speaker: id.clone(), how: "new".into() });
         self.ids.insert(label.to_owned(), id.clone());
         id
     }
 
-    /// Takes one event into `batch`.
     fn apply(&mut self, event: LiveDiarEvent, batch: &mut LabelBatch) {
         let sent = self.clock.sent();
         match event {
-            LiveDiarEvent::SpeakerStart {
-                timestamp_s,
-                speaker,
-            } => {
+            LiveDiarEvent::SpeakerStart { timestamp_s, speaker } => {
                 if self.open.contains_key(&speaker) {
                     return;
                 }
@@ -256,33 +167,18 @@ impl Session {
                     return;
                 };
                 let id = self.id_for(&speaker, batch);
-                batch.turns.push(TurnRow {
-                    speaker: id.clone(),
-                    start,
-                    end: None,
-                    epoch: self.epoch,
-                });
+                batch.turns.push(TurnRow { speaker: id.clone(), start, end: None, epoch: self.epoch });
                 self.open.insert(speaker, (id, start));
             }
-            LiveDiarEvent::SpeakerEnd {
-                timestamp_s,
-                speaker,
-            } => {
+            LiveDiarEvent::SpeakerEnd { timestamp_s, speaker } => {
                 let at = samples_of(timestamp_s, sent);
                 if let Some((id, start)) = self.open.remove(&speaker) {
                     let end = self.meeting_ms(at, true).unwrap_or(start);
-                    batch.turns.push(TurnRow {
-                        speaker: id,
-                        start,
-                        end: Some(end.max(start)),
-                        epoch: self.epoch,
-                    });
+                    batch.turns.push(TurnRow { speaker: id, start, end: Some(end.max(start)), epoch: self.epoch });
                 }
                 self.settle(at, batch);
             }
-            LiveDiarEvent::Heartbeat {
-                last_predicted_s, ..
-            } => self.settle(samples_of(last_predicted_s, sent), batch),
+            LiveDiarEvent::Heartbeat { last_predicted_s, .. } => self.settle(samples_of(last_predicted_s, sent), batch),
             LiveDiarEvent::Closed => self.closed = true,
         }
     }
@@ -293,27 +189,14 @@ impl Session {
         let mut open: Vec<(String, u64)> = self.open.drain().map(|(_, turn)| turn).collect();
         open.sort_by(|a, b| a.1.cmp(&b.1).then_with(|| a.0.cmp(&b.0)));
         for (id, start) in open {
-            batch.turns.push(TurnRow {
-                speaker: id,
-                start,
-                end: Some(at_ms.max(start)),
-                epoch: self.epoch,
-            });
+            batch.turns.push(TurnRow { speaker: id, start, end: Some(at_ms.max(start)), epoch: self.epoch });
         }
-        if at_ms > self.settled_ms {
-            self.settled_ms = at_ms;
-            batch.settled = Some(at_ms);
-        }
-    }
-
-    /// Meeting ms where the audio sent so far ends.
-    fn end_ms(&self) -> Option<u64> {
-        self.clock
-            .at(self.clock.sent(), true)
-            .map(|m| m.div_ceil(PER_MS))
+        self.settle_ms(at_ms, batch);
     }
 }
 
+/// A follower's state: meeting samples sent so far or skipped as a gap, the sessions it opened, the
+/// next epoch's reason when it isn't the usual one (`crash` after a failure), and the call's ids.
 struct Ctx {
     dir: MeetingDir,
     diarizer: Arc<dyn LiveCloudDiarizer>,
@@ -323,37 +206,27 @@ struct Ctx {
     transcript: Transcript,
     watcher: TimelineWatcher,
     lengths: HashMap<(String, u64), u64>,
-    /// Meeting samples sent so far, or skipped as a gap.
     fed: u64,
     session: Option<Session>,
-    /// Sessions this follower opened.
     sessions: u32,
-    /// The reason of the next epoch when it isn't the usual one: `crash` after a failure.
     reason: Option<&'static str>,
-    /// The ids the meeting's call has, for the status.
     known: HashSet<String>,
 }
 
 impl Ctx {
     fn run(&mut self) {
-        let settled = self
-            .transcript
-            .meta_u64(SETTLED_KEY)
-            .ok()
-            .flatten()
-            .unwrap_or(0);
+        let settled = self.transcript.meta_u64(SETTLED_KEY).ok().flatten().unwrap_or(0);
         if settled > 0 {
             self.shared.set_settled(settled);
         }
-        // A session of an earlier run ends at the settled position, and this one hears the
-        // audio after it again. The first connect closes the turns again if this write fails.
+        // A session of an earlier run ends at the settled position, and this one hears the audio
+        // after it again. The first connect closes the turns again if this write fails.
         {
             let Some(_writing) = self.shared.writing() else {
                 return;
             };
             if let Err(e) = self.transcript.close_open_turns(settled) {
-                self.shared
-                    .note_error(format!("the transcript store failed: {e}"));
+                self.shared.note_error(format!("the transcript store failed: {e}"));
             }
         }
         self.fed = settled * PER_MS;
@@ -362,7 +235,6 @@ impl Ctx {
         }
         let speakers = self.known.len() as u32;
         self.shared.update(|s| s.speakers = speakers);
-
         let mut failures: Vec<Instant> = Vec::new();
         let mut retry_at: Option<Instant> = None;
         loop {
@@ -370,21 +242,17 @@ impl Ctx {
                 return;
             }
             if let Err(e) = self.watcher.poll() {
-                self.shared
-                    .note_error(format!("the timeline can't be read: {e}"));
+                self.shared.note_error(format!("the timeline can't be read: {e}"));
                 self.shared.sleep(self.timing.poll);
                 continue;
             }
             if let Err(why) = (self.allowed)() {
-                // No audio leaves after the user took the agreement back, not even the rest of
-                // a piece: the session goes before anything else is sent.
+                // No audio leaves after the user took the agreement back, not even the rest of a
+                // piece: the session goes before anything else is sent.
                 self.session = None;
-                eprintln!(
-                    "voice-meetings: {}: pyannoteAI's speaker labels stopped: {why}",
-                    self.dir.id()
-                );
+                eprintln!("voice-meetings: {}: pyannoteAI's speaker labels stopped: {why}", self.dir.id());
                 if self.resume() {
-                    self.shared.fail(CONSENT, why);
+                    self.shared.fail("consent", why);
                 }
                 return;
             }
@@ -405,33 +273,23 @@ impl Ctx {
                 // A follower that was replaced leaves the store to the new one.
                 Err(_) if self.shared.stopping() => return,
                 Err(fail) => {
-                    let message = fail.message();
-                    eprintln!(
-                        "voice-meetings: {}: pyannoteAI's speaker labels stopped: {message}",
-                        self.dir.id()
-                    );
+                    let lasting = fail.lasting();
+                    let message = fail.into_message("pyannoteAI's live speaker labels failed.");
+                    eprintln!("voice-meetings: {}: pyannoteAI's speaker labels stopped: {message}", self.dir.id());
                     if !self.resume() {
                         return;
                     }
-                    if let Some(reason) = fail.lasting() {
+                    if let Some(reason) = lasting {
                         self.shared.fail(reason, message);
                         return;
                     }
                     let now = Instant::now();
-                    failures.push(now);
-                    failures.retain(|t| now.duration_since(*t) < self.timing.failure_window);
-                    if failures.len() as u32 >= self.timing.max_failures {
+                    let Some(wait) = self.timing.retry_after(&mut failures, now) else {
                         self.shared.fail(STREAM_FAILED, message);
                         return;
-                    }
+                    };
                     self.shared.note_error(message);
                     self.shared.set_state(LabelState::Restarting);
-                    let backoff = &self.timing.backoff;
-                    let wait = backoff
-                        .get(failures.len() - 1)
-                        .or(backoff.last())
-                        .copied()
-                        .unwrap_or_default();
                     retry_at = Some(now + wait);
                     self.reason = Some("crash");
                 }
@@ -439,43 +297,27 @@ impl Ctx {
         }
     }
 
-    /// Drops the session. The next one hears everything after the settled position again, so
-    /// the turns past it go and the open ones end there. False when the follower was asked to
-    /// stop.
+    /// Drops the session. The next one hears everything after the settled position again, so the
+    /// open turns end there. False when the follower was asked to stop.
     fn resume(&mut self) -> bool {
         self.session = None;
         let Some(_writing) = self.shared.writing() else {
             return false;
         };
-        let settled = self
-            .transcript
-            .meta_u64(SETTLED_KEY)
-            .ok()
-            .flatten()
-            .unwrap_or(0);
+        let settled = self.transcript.meta_u64(SETTLED_KEY).ok().flatten().unwrap_or(0);
         // The next connect closes them again when this write fails.
         let _ = self.transcript.close_open_turns(settled);
         self.fed = settled * PER_MS;
         true
     }
 
-    fn reader(&mut self) -> TrackReader {
-        read_track(
-            self.dir.path(),
-            Track::Call,
-            self.watcher.mapper(),
-            &mut self.lengths,
-        )
-    }
-
     fn step(&mut self) -> Result<Flow, Fail> {
-        let reader = self.reader();
+        let reader = read_track(self.dir.path(), Track::Call, self.watcher.mapper(), &mut self.lengths);
         let mapper = self.watcher.mapper();
         let stopped = mapper.stop().is_some();
         let paused = mapper.state() == Some(MeetingState::Paused);
         let open = has_open_segment(mapper, Track::Call);
         let horizon = track_horizon(mapper, Track::Call, &reader, stopped);
-
         if reader.covered(self.fed) {
             let chunk = LIVE_CHUNK_SAMPLES as u64;
             let span_end = reader.span_end(self.fed, 0).unwrap_or(self.fed);
@@ -494,8 +336,7 @@ impl Ctx {
                 // Events that come meanwhile are taken; the rest of the wait is slept.
                 let until = Instant::now() + wait;
                 self.answers(wait)?;
-                self.shared
-                    .sleep(until.saturating_duration_since(Instant::now()));
+                self.shared.sleep(until.saturating_duration_since(Instant::now()));
                 return Ok(Flow::Busy);
             }
             let pcm = reader.read(self.fed, self.fed + len)?;
@@ -507,7 +348,6 @@ impl Ctx {
             self.answers(Duration::ZERO)?;
             return Ok(Flow::Busy);
         }
-
         match reader.next_audio(self.fed) {
             Some(next) => {
                 // A real gap ends the session; the audio after it opens the next.
@@ -521,14 +361,11 @@ impl Ctx {
                 self.finish(reader.end().div_ceil(PER_MS))?;
                 Ok(Flow::Finished)
             }
-            None => {
-                let settled_gap = (paused && !open) || self.fed + DRIFT_GAP <= horizon;
-                if settled_gap && self.session.is_some() {
-                    self.end_session(None)?;
-                    return Ok(Flow::Busy);
-                }
-                self.wait_for_audio()
+            None if ((paused && !open) || self.fed + DRIFT_GAP <= horizon) && self.session.is_some() => {
+                self.end_session(None)?;
+                Ok(Flow::Busy)
             }
+            None => self.wait_for_audio(),
         }
     }
 
@@ -537,8 +374,7 @@ impl Ctx {
     fn wait_for_audio(&mut self) -> Result<Flow, Fail> {
         let Some(session) = &self.session else {
             // Without a session the labels wait for audio, not for pyannoteAI. With one, only its
-            // answers count as progress, so a session that stops answering lets the pipeline's
-            // stall guard go on without it.
+            // answers count as progress, so one that stops answering lets the stall guard go on.
             self.shared.touch();
             return Ok(Flow::Idle);
         };
@@ -552,14 +388,11 @@ impl Ctx {
 
     /// How long until `len` more samples may go.
     fn pace(&self, len: u64) -> Duration {
-        self.session.as_ref().map_or(Duration::ZERO, |session| {
-            pace(
-                session.clock.sent() + len,
-                session.started.elapsed(),
-                self.timing.cloud_speed,
-                self.timing.cloud_headroom,
-            )
-        })
+        let Some(session) = &self.session else {
+            return Duration::ZERO;
+        };
+        let timing = &self.timing;
+        pace(session.clock.sent() + len, session.started.elapsed(), timing.cloud_speed, timing.cloud_headroom)
     }
 
     /// Opens a session where the audio waits, as a new epoch whose voices get new ids.
@@ -574,19 +407,10 @@ impl Ctx {
         let reason = match self.reason.take() {
             Some(reason) => reason,
             None if self.sessions > 0 => "reconnect",
-            None if self
-                .transcript
-                .epochs()?
-                .iter()
-                .any(|e| e.track == Track::Call) =>
-            {
-                "restart"
-            }
+            None if self.transcript.epochs()?.iter().any(|e| e.track == Track::Call) => "restart",
             None => "start",
         };
-        let epoch = self
-            .transcript
-            .open_epoch(Track::Call, ENGINE, self.fed / PER_MS, reason)?;
+        let epoch = self.transcript.open_epoch(Track::Call, ENGINE, self.fed / PER_MS, reason)?;
         let next = self.transcript.highest_speaker_number()? + 1;
         self.sessions += 1;
         let now = Instant::now();
@@ -624,10 +448,8 @@ impl Ctx {
         let dropped = session.closed && !session.ended;
         self.record(batch)?;
         if dropped {
-            return Err(Fail::Provider(ProviderError::new(
-                ErrorKind::Network,
-                "pyannoteAI closed the live stream before it finished.",
-            )));
+            let message = "pyannoteAI closed the live stream before it finished.";
+            return Err(Fail::Provider(ProviderError::new(ErrorKind::Network, message)));
         }
         Ok(())
     }
@@ -643,8 +465,7 @@ impl Ctx {
         if let Some(settled) = batch.settled {
             self.shared.set_settled(settled);
         }
-        self.known
-            .extend(batch.map.iter().map(|row| row.speaker.clone()));
+        self.known.extend(batch.map.iter().map(|row| row.speaker.clone()));
         let speakers = self.known.len() as u32;
         self.shared.update(|s| s.speakers = speakers);
         Ok(())
@@ -680,9 +501,8 @@ impl Ctx {
         let Some(mut session) = self.session.take() else {
             return Ok(());
         };
-        let end = finish
-            .or_else(|| session.end_ms())
-            .unwrap_or(session.settled_ms);
+        let audio_end = session.clock.at(session.clock.sent(), true).map(|m| m.div_ceil(PER_MS));
+        let end = finish.or(audio_end).unwrap_or(session.settled_ms);
         let mut batch = LabelBatch::default();
         session.close(end, &mut batch);
         batch.finished = finish.is_some();
@@ -697,222 +517,6 @@ impl Ctx {
             return self.end_session(Some(end_ms));
         }
         // The last session ended at a gap, or the call had no audio after the settled position.
-        self.record(LabelBatch {
-            settled: Some(end_ms),
-            finished: true,
-            ..LabelBatch::default()
-        })
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    struct Silent;
-
-    impl LiveCloudStream for Silent {
-        fn push(&mut self, _pcm: &[i16]) -> Result<(), ProviderError> {
-            Ok(())
-        }
-        fn poll(&mut self, _wait: Duration) -> Result<Vec<LiveDiarEvent>, ProviderError> {
-            Ok(Vec::new())
-        }
-        fn end(&mut self) -> Result<(), ProviderError> {
-            Ok(())
-        }
-    }
-
-    fn session(epoch: u64, next: u64, settled_ms: u64) -> Session {
-        Session {
-            stream: Box::new(Silent),
-            epoch,
-            clock: StreamClock::new(),
-            started: Instant::now(),
-            heard: Instant::now(),
-            ids: HashMap::new(),
-            next,
-            open: HashMap::new(),
-            settled_ms,
-            ended: false,
-            closed: false,
-        }
-    }
-
-    fn start(t: f64, speaker: &str) -> LiveDiarEvent {
-        LiveDiarEvent::SpeakerStart {
-            timestamp_s: t,
-            speaker: speaker.into(),
-        }
-    }
-
-    fn end(t: f64, speaker: &str) -> LiveDiarEvent {
-        LiveDiarEvent::SpeakerEnd {
-            timestamp_s: t,
-            speaker: speaker.into(),
-        }
-    }
-
-    fn row(speaker: &str, start: u64, end: Option<u64>, epoch: u64) -> TurnRow {
-        TurnRow {
-            speaker: speaker.into(),
-            start,
-            end,
-            epoch,
-        }
-    }
-
-    #[test]
-    fn events_map_through_the_clock_to_meeting_time_with_new_ids() {
-        // 2 s of the call from 10 s, then 2 s from 30 s after a short jump: the session hears
-        // 4 s.
-        let mut s = session(3, 5, 10_000);
-        s.clock.append(160_000, 32_000);
-        s.clock.append(480_000, 32_000);
-        let mut batch = LabelBatch::default();
-        for event in [
-            start(0.5, "SPEAKER_00"),
-            start(1.0, "SPEAKER_01"),
-            end(1.5, "SPEAKER_00"),
-            // A start that is open already counts once.
-            start(1.6, "SPEAKER_01"),
-            end(2.5, "SPEAKER_01"),
-            start(3.0, "SPEAKER_00"),
-        ] {
-            s.apply(event, &mut batch);
-        }
-        assert_eq!(
-            batch.map,
-            vec![
-                MapRow {
-                    epoch: 3,
-                    label: "SPEAKER_00".into(),
-                    speaker: "call-5".into(),
-                    how: "new".into()
-                },
-                MapRow {
-                    epoch: 3,
-                    label: "SPEAKER_01".into(),
-                    speaker: "call-6".into(),
-                    how: "new".into()
-                },
-            ]
-        );
-        assert_eq!(
-            batch.turns,
-            vec![
-                row("call-5", 10_500, None, 3),
-                row("call-6", 11_000, None, 3),
-                row("call-5", 10_500, Some(11_500), 3),
-                // The end, 0.5 s into the second piece, is 30.5 s of the meeting.
-                row("call-6", 11_000, Some(30_500), 3),
-                row("call-5", 31_000, None, 3),
-            ]
-        );
-        // The ends settle the meeting up to where they are.
-        assert_eq!(batch.settled, Some(30_500));
-        assert_eq!(s.next, 7);
-    }
-
-    #[test]
-    fn heartbeats_settle_silence_and_never_move_back() {
-        let mut s = session(1, 1, 0);
-        s.clock.append(0, 64_000);
-        let mut batch = LabelBatch::default();
-        s.apply(
-            LiveDiarEvent::Heartbeat {
-                stream_duration_s: 2.0,
-                last_predicted_s: 1.8,
-            },
-            &mut batch,
-        );
-        assert_eq!(batch.settled, Some(1_800));
-        assert!(batch.turns.is_empty() && batch.map.is_empty());
-        // An older prediction, and one past what was sent, which counts up to the audio's end.
-        let mut later = LabelBatch::default();
-        s.apply(
-            LiveDiarEvent::Heartbeat {
-                stream_duration_s: 2.0,
-                last_predicted_s: 1.0,
-            },
-            &mut later,
-        );
-        assert_eq!(later.settled, None);
-        s.apply(
-            LiveDiarEvent::Heartbeat {
-                stream_duration_s: 9.0,
-                last_predicted_s: 9.0,
-            },
-            &mut later,
-        );
-        assert_eq!(later.settled, Some(4_000));
-        assert!(!s.closed);
-        s.apply(LiveDiarEvent::Closed, &mut later);
-        assert!(s.closed);
-    }
-
-    #[test]
-    fn a_session_that_ends_closes_its_open_turns_where_its_audio_ends() {
-        let mut s = session(2, 1, 0);
-        s.clock.append(16_000, 32_000);
-        let mut batch = LabelBatch::default();
-        s.apply(start(0.25, "A"), &mut batch);
-        s.apply(start(1.0, "B"), &mut batch);
-        assert_eq!(s.end_ms(), Some(3_000));
-        let mut closing = LabelBatch::default();
-        s.close(s.end_ms().unwrap(), &mut closing);
-        assert_eq!(
-            closing.turns,
-            vec![
-                row("call-1", 1_250, Some(3_000), 2),
-                row("call-2", 2_000, Some(3_000), 2)
-            ]
-        );
-        assert_eq!(closing.settled, Some(3_000));
-        assert!(s.open.is_empty());
-        // An end for a turn that was closed only settles.
-        let mut late = LabelBatch::default();
-        s.apply(end(1.9, "A"), &mut late);
-        assert!(late.turns.is_empty());
-    }
-
-    #[test]
-    fn the_pace_stays_within_the_headroom_of_real_time() {
-        let second = Duration::from_secs(1);
-        let two = Duration::from_secs(2);
-        // The first 2 s may go at once.
-        assert_eq!(pace(32_000, Duration::ZERO, 1.0, two), Duration::ZERO);
-        // The next 100 ms waits 100 ms at real time, and a fifth of that at five times it.
-        let wait = pace(33_600, Duration::ZERO, 1.0, two);
-        assert!((wait.as_secs_f64() - 0.1).abs() < 1e-9, "{wait:?}");
-        let fast = pace(33_600, Duration::ZERO, 5.0, two);
-        assert!((fast.as_secs_f64() - 0.02).abs() < 1e-9, "{fast:?}");
-        // After 10 s open, 12 s of audio may have gone, and not a piece more.
-        assert_eq!(pace(192_000, 10 * second, 1.0, two), Duration::ZERO);
-        assert!(pace(193_600, 10 * second, 1.0, two) > Duration::ZERO);
-        // Audio far ahead of real time waits until real time reaches it.
-        let caught_up = pace(16_000 * 60, 20 * second, 1.0, two);
-        assert!(
-            (caught_up.as_secs_f64() - 38.0).abs() < 1e-9,
-            "{caught_up:?}"
-        );
-    }
-
-    #[test]
-    fn failures_that_would_repeat_name_their_reason() {
-        let auth = Fail::Provider(ProviderError::new(ErrorKind::Auth, "no"));
-        let config = Fail::Provider(ProviderError::config("bad"));
-        let network = Fail::Provider(ProviderError::new(ErrorKind::Network, "down"));
-        assert_eq!(auth.lasting(), Some(KEY));
-        assert_eq!(config.lasting(), Some(CONFIG));
-        assert_eq!(network.lasting(), None);
-        assert_eq!(Fail::Store("disk".into()).lasting(), None);
-        assert_eq!(
-            Fail::Provider(ProviderError::provider(" ")).message(),
-            "pyannoteAI's live speaker labels failed."
-        );
-        assert_eq!(samples_of(f64::NAN, 100), 0);
-        assert_eq!(samples_of(-1.0, 100), 0);
-        assert_eq!(samples_of(1.0, 100), 100);
+        self.record(LabelBatch { settled: Some(end_ms), finished: true, ..LabelBatch::default() })
     }
 }

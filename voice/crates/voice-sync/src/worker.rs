@@ -1,9 +1,7 @@
-//! The `sync-worker` thread (spec 2.8, 2.9): scans, the queue's next row, one request at a time,
-//! the live lane's token bucket, backoff, manifests and the index. Every loop catches panics, logs
-//! them and starts again after 5 s.
-//!
-//! The worker only reads closed files and never talks to the recorder, so nothing it does can cost
-//! audio. It runs in the platform's background mode (D20).
+//! The `sync-worker` thread (spec 2.8, 2.9): scans, the queue's next row, one request at a time, the live lane's
+//! token bucket, backoff, manifests and the index. Every loop catches panics, logs them and starts again after 5 s.
+//! The worker only reads closed files and never talks to the recorder, so nothing it does can cost audio. It runs in
+//! the platform's background mode (D20).
 
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File};
@@ -24,9 +22,9 @@ use zeroize::Zeroizing;
 use crate::format::{cipher_len, Header, Sealer};
 use crate::keys::{KeyStore, MasterKey};
 use crate::manifest::{manifest_for, Index, IndexEntry, Manifest};
-use crate::names;
+use crate::names::{self, hex, sha256_hex};
 use crate::pull::{PullHooks, PullInfo};
-use crate::queue::{hex, MeetingRow, NewRow, Progress, Queue, Row, MEDIA_KINDS};
+use crate::queue::{MeetingRow, NewRow, Progress, Queue, Row, MEDIA_KINDS};
 use crate::s3::Bucket;
 use crate::scan::{self, Found};
 use crate::sync::{LastError, RestoreState, SyncOptions};
@@ -47,9 +45,7 @@ const PRUNE_RETRY: Duration = Duration::from_secs(15 * 60);
 const DAY_MS: u64 = 86_400_000;
 /// The staging folder in `<data>/sync`.
 pub(crate) const STAGING_DIR: &str = "staging";
-/// Settings hear that the worker waits for the protector once a read of the key takes this long,
-/// so a read that answers at once (DPAPI, or a keychain item Voice may read) never shows as
-/// `unlocking`.
+/// Settings hear the worker waits for the protector once a key read takes this long: an instant one never shows.
 const UNLOCK_NOTICE: Duration = Duration::from_millis(250);
 
 /// What the facade, the worker, restores and fetches share.
@@ -61,36 +57,31 @@ pub(crate) struct Shared {
     pub(crate) keys: KeyStore,
     pub(crate) state: Mutex<State>,
     pub(crate) wake: Condvar,
-    /// Held while the worker makes a request or changes rows, so `forget_meeting` and a key import
-    /// run between two steps.
+    /// Held while the worker makes a request or changes rows, so `forget_meeting` and a key import run between steps.
     pub(crate) busy: Mutex<()>,
-    /// Meeting files `ensure_local` is fetching now. Two `media-prepare` threads can ask for the
-    /// same segment; the second waits for the first instead of writing the same file with it.
+    /// Meeting files `ensure_local` fetches now: a second `media-prepare` thread waits instead of writing one too.
     pub(crate) fetching: Mutex<HashSet<PathBuf>>,
     /// Signalled when a fetch ends.
     pub(crate) fetched: Condvar,
-    /// Held while the key is read and made or replaced: the worker and `show_key` can both find no
-    /// key at once, and `KeyStore::create` checks for the file before it writes it.
+    /// Held while the key is read and made or replaced: the worker and `show_key` can both find no key at once.
     pub(crate) key_lock: Mutex<()>,
-    /// Counts saves and removals of the bucket secret, so a Test connection can tell whether the
-    /// secret it read is still the saved one when its result is stored.
+    /// Counts saves and removals of the bucket secret, so a Test connection knows whether its secret is still saved.
     pub(crate) secret_generation: AtomicU64,
     /// What the engine does with pulled meetings; no pull runs before it says.
     pull_hooks: Mutex<Option<Arc<dyn PullHooks>>>,
-    /// Held while one meeting is restored: a pull and a restore from Settings would otherwise
-    /// write the same `.restore-<id>` folder.
+    /// Held while one meeting is restored: a pull and a restore would otherwise write the same `.restore-<id>` folder.
     pub(crate) restoring_one: Mutex<()>,
     /// The worker's connection, with the settings generation and the place it was made for.
     connected: Mutex<Option<Connected>>,
-    notifier: Notifier,
+    /// When Settings last heard of a change and whether one waits: `on_change` runs at most twice a second.
+    notify: Mutex<(Option<Instant>, bool)>,
 }
 
 /// The facade's and the worker's shared state.
 #[derive(Default)]
 pub(crate) struct State {
     pub(crate) cfg: Option<SyncConfig>,
-    /// Counts changes of the configuration, the secret and the key: the worker reloads them, and
-    /// errors that stopped uploads are forgotten.
+    /// Counts changes of the configuration, the secret and the key: the worker reloads them and forgets errors.
     pub(crate) generation: u64,
     pub(crate) nudged: bool,
     /// Scan every meeting at the next chance.
@@ -109,36 +100,28 @@ pub(crate) struct State {
     pub(crate) last_error: Option<LastError>,
     /// The generation whose remote meetings were counted for `restore.available`.
     pub(crate) listed: Option<u64>,
-    /// The worker is reading the key and the secret from the protector. On macOS that read waits
-    /// while the keychain dialog is open; Settings show `sync.state` `unlocking` meanwhile.
+    /// The worker reads the key and the secret; on macOS that waits for the keychain dialog (`unlocking`).
     pub(crate) unlocking: bool,
-    /// The last read of the master key failed with a key error (it is missing, damaged or the
-    /// system refused it), so Settings don't count it as a key Voice has (`sync.key.exists`).
+    /// The last master key read failed with a key error, so Settings don't count it as a key (`sync.key.exists`).
     pub(crate) key_unreadable: bool,
     /// The place the queue's rows describe ([`SyncConfig::target`]), as `queue.db` has it.
     pub(crate) target: Option<String>,
-    /// Counts changes of where Voice reads from and with which key: sync turned on or off, moved
-    /// to another bucket, endpoint or folder, or got another key. A restore made before reads
-    /// from a place or with a key sync no longer uses ([`Binding`]).
+    /// Counts changes of where and with which key Voice reads; a restore made before reads a stale [`Binding`].
     pub(crate) place: u64,
     /// Pull meetings from the other computers at the next chance ([`crate::pull`]).
     pub(crate) pull_requested: bool,
     pub(crate) pull: PullInfo,
-    /// Settings from another computer are being applied, or an apply that stopped halfway isn't
-    /// rolled back yet ([`crate::BucketSync::begin_apply`]): sync stays off meanwhile, so nothing
-    /// goes up with a key, a secret and a bucket that don't belong together.
+    /// Settings from another computer are being applied or rolled back ([`crate::BucketSync::begin_apply`]): sync
+    /// stays off, so nothing goes up with a key, a secret and a bucket that don't belong together.
     pub(crate) applying: bool,
     /// What [`crate::BucketSync::configure`] was told while `applying`, applied when it ends.
     pub(crate) held: Option<Option<SyncConfig>>,
 }
 
 impl State {
-    /// Sync is on for another bucket, endpoint or folder than the rows describe, and the worker
-    /// hasn't started the queue again for it yet: no row says anything about the new place.
+    /// Sync is on for another place than the rows describe, and the worker hasn't started the queue again for it.
     pub(crate) fn moving(&self) -> bool {
-        self.cfg
-            .as_ref()
-            .is_some_and(|cfg| self.target.as_deref() != Some(cfg.target().as_str()))
+        self.cfg.as_ref().is_some_and(|cfg| self.target.as_deref() != Some(cfg.target().as_str()))
     }
 
     /// Sync is on, Voice isn't quitting, and `place` is still the bucket and key it uses.
@@ -150,34 +133,19 @@ impl State {
 #[derive(Clone, Debug)]
 pub(crate) struct Blocked {
     pub(crate) error: SyncError,
-    /// On the monotonic clock: a wall clock set back after a `clock` error must not stretch the
-    /// wait by the size of the error. `None` waits for a change: a keychain the user refused is
-    /// asked again only when the user says so, never on a timer that would show the dialog again.
+    /// Monotonic, so a wall clock set back can't stretch the wait. `None` waits for a change: a refused keychain is
+    /// asked again only when the user says so.
     pub(crate) until: Option<Instant>,
     pub(crate) generation: u64,
 }
 
-/// Calls `on_change` at most twice a second; a change in between is passed on later.
-struct Notifier {
-    inner: Mutex<(Option<Instant>, bool)>,
-}
-
 impl Shared {
-    pub(crate) fn new(
-        opts: SyncOptions,
-        sync_dir: PathBuf,
-        queue: Queue,
-        keys: KeyStore,
-    ) -> Shared {
-        let staging = sync_dir.join(STAGING_DIR);
-        let state = State {
-            target: queue.meta("target").ok().flatten(),
-            ..State::default()
-        };
+    pub(crate) fn new(opts: SyncOptions, sync_dir: PathBuf, queue: Queue, keys: KeyStore) -> Shared {
+        let state = State { target: queue.meta("target").ok().flatten(), ..State::default() };
         Shared {
             opts,
+            staging: sync_dir.join(STAGING_DIR),
             sync_dir,
-            staging,
             queue,
             keys,
             state: Mutex::new(state),
@@ -190,9 +158,7 @@ impl Shared {
             pull_hooks: Mutex::new(None),
             restoring_one: Mutex::new(()),
             connected: Mutex::new(None),
-            notifier: Notifier {
-                inner: Mutex::new((None, false)),
-            },
+            notify: Mutex::new((None, false)),
         }
     }
 
@@ -201,19 +167,18 @@ impl Shared {
     }
 
     pub(crate) fn lock(&self) -> MutexGuard<'_, State> {
-        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+        guard(&self.state)
     }
 
     pub(crate) fn busy(&self) -> MutexGuard<'_, ()> {
-        self.busy.lock().unwrap_or_else(PoisonError::into_inner)
+        guard(&self.busy)
     }
 
     pub(crate) fn key_lock(&self) -> MutexGuard<'_, ()> {
-        self.key_lock.lock().unwrap_or_else(PoisonError::into_inner)
+        guard(&self.key_lock)
     }
 
-    /// This computer's key, made now when it has none; true when it was made. Only one caller
-    /// makes it, so the key on disk is the key every caller got.
+    /// This computer's key, made now when it has none (true); one caller makes it, so every caller gets the same key.
     pub(crate) fn key_or_create(&self, now: u64) -> Result<(MasterKey, bool), SyncError> {
         let _key = self.key_lock();
         let made = match self.keys.load() {
@@ -225,9 +190,7 @@ impl Shared {
         made
     }
 
-    /// Remembers whether the last read of the master key opened it, for `sync.key.exists`. Only
-    /// macOS counts an unreadable key as missing there; elsewhere `exists` says whether
-    /// `key.json` names one, as before.
+    /// Remembers whether the last key read opened it; only macOS counts an unreadable key as missing in `key.exists`.
     pub(crate) fn note_key_read(&self, error: Option<&SyncError>) {
         if cfg!(target_os = "macos") {
             self.lock().key_unreadable = error.is_some_and(|e| e.kind.is_key());
@@ -236,13 +199,8 @@ impl Shared {
 
     /// The error that stops uploads for this long, or until the next change for a refused key.
     pub(crate) fn block(&self, error: SyncError, generation: u64) {
-        let until = (error.kind != SyncErrorKind::KeyDenied)
-            .then(|| Instant::now() + self.opts.timing.blocked);
-        self.lock().blocked = Some(Blocked {
-            error,
-            until,
-            generation,
-        });
+        let until = (error.kind != SyncErrorKind::KeyDenied).then(|| Instant::now() + self.opts.timing.blocked);
+        self.lock().blocked = Some(Blocked { error, until, generation });
     }
 
     pub(crate) fn cfg(&self) -> Option<SyncConfig> {
@@ -253,19 +211,12 @@ impl Shared {
         self.lock().stopping
     }
 
-    /// The worker's connection, with the settings generation and the place it was made for.
     pub(crate) fn connected(&self) -> Option<Connected> {
-        self.connected
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        guard(&self.connected).clone()
     }
 
     fn set_connected(&self, connected: Option<Connected>) {
-        *self
-            .connected
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = connected;
+        *guard(&self.connected) = connected;
     }
 
     /// Scan every meeting soon: one changed here.
@@ -275,21 +226,15 @@ impl Shared {
     }
 
     pub(crate) fn pull_hooks(&self) -> Option<Arc<dyn PullHooks>> {
-        self.pull_hooks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        guard(&self.pull_hooks).clone()
     }
 
     pub(crate) fn set_pull_hooks(&self, hooks: Arc<dyn PullHooks>) {
-        *self
-            .pull_hooks
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(hooks);
+        *guard(&self.pull_hooks) = Some(hooks);
         self.poke();
     }
 
-    /// The configuration, the secret or the key changed.
+    /// The configuration, the secret or the key changed: errors are forgotten.
     pub(crate) fn bump(&self) {
         let mut st = self.lock();
         st.generation += 1;
@@ -300,7 +245,6 @@ impl Shared {
         self.poke();
     }
 
-    /// Wakes the worker.
     pub(crate) fn poke(&self) {
         self.lock().wakes += 1;
         self.wake.notify_all();
@@ -309,18 +253,10 @@ impl Shared {
     /// Settings' state changed. Never call this while holding `state`.
     pub(crate) fn changed(&self) {
         let call = {
-            let mut inner = self
-                .notifier
-                .inner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if inner.0.is_none_or(|at| at.elapsed() >= NOTIFY_EVERY) {
-                *inner = (Some(Instant::now()), false);
-                true
-            } else {
-                inner.1 = true;
-                false
-            }
+            let mut notify = guard(&self.notify);
+            let due = notify.0.is_none_or(|at| at.elapsed() >= NOTIFY_EVERY);
+            *notify = if due { (Some(Instant::now()), false) } else { (notify.0, true) };
+            due
         };
         if call {
             (self.opts.on_change)();
@@ -331,25 +267,18 @@ impl Shared {
 
     /// Passes on a change that came too soon; how long until it may go, when one waits.
     fn flush(&self) -> Option<Duration> {
-        let call = {
-            let mut inner = self
-                .notifier
-                .inner
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            if !inner.1 {
+        {
+            let mut notify = guard(&self.notify);
+            if !notify.1 {
                 return None;
             }
-            let since = inner.0.map_or(NOTIFY_EVERY, |at| at.elapsed());
+            let since = notify.0.map_or(NOTIFY_EVERY, |at| at.elapsed());
             if since < NOTIFY_EVERY {
                 return Some(NOTIFY_EVERY - since);
             }
-            *inner = (Some(Instant::now()), false);
-            true
-        };
-        if call {
-            (self.opts.on_change)();
+            *notify = (Some(Instant::now()), false);
         }
+        (self.opts.on_change)();
         None
     }
 
@@ -377,39 +306,22 @@ impl Shared {
         if let Err(e) = self.queue.note_error(now, error) {
             log::warn!("sync: can't note an error: {e}");
         }
-        // A start in the future came from a clock that ran ahead; it would hide the daily
-        // "sync is failing" notification until the clock caught up.
+        // A start in the future came from a clock that ran ahead and would hide the daily "sync is failing" notice.
         let since = self.queue.meta_u64("failing_since").ok().flatten();
         if since.is_none_or(|since| since > now) {
             let _ = self.queue.set_meta("failing_since", Some(&now.to_string()));
         }
-        self.lock().last_error = Some(LastError {
-            at: now,
-            code: error.code().to_owned(),
-            message: error.message.clone(),
-        });
+        self.lock().last_error =
+            Some(LastError { at: now, code: error.code().to_owned(), message: error.message.clone() });
     }
 
-    /// The worker opened the key and the secret: an error that said it couldn't is over, though
-    /// nothing has uploaded since. Other errors wait for a request that succeeds. macOS only:
-    /// elsewhere an error stays until a request succeeds, as before.
+    /// The worker opened the key and the secret: an error that said it couldn't is over. Elsewhere one stays until a
+    /// request succeeds.
     #[cfg(target_os = "macos")]
     fn note_key_opened(&self) {
-        let cleared = {
-            let mut st = self.lock();
-            let stale = st
-                .last_error
-                .as_ref()
-                .is_some_and(|e| matches!(e.code.as_str(), "key" | "key_denied" | "no_secret"));
-            if stale {
-                st.last_error = None;
-            }
-            stale
-        };
-        let persisted = self.queue.last_error().ok().flatten();
-        let persisted_stale = persisted.is_some_and(|(_, code, _)| {
-            matches!(code.as_str(), "key" | "key_denied" | "no_secret")
-        });
+        let stale = |code: &str| matches!(code, "key" | "key_denied" | "no_secret");
+        let cleared = self.lock().last_error.take_if(|e| stale(&e.code)).is_some();
+        let persisted_stale = self.queue.last_error().ok().flatten().is_some_and(|(_, code, _)| stale(&code));
         if cleared || persisted_stale {
             let _ = self.queue.set_meta("failing_since", None);
         }
@@ -429,8 +341,7 @@ impl Shared {
         }
     }
 
-    /// The bucket, the key and its derived name key, for restores and fetches, and the binding
-    /// that tells whether they are still the ones sync uses.
+    /// The bucket and the key for restores and fetches, with the binding that tells whether sync still uses them.
     pub(crate) fn remote(&self) -> Result<(Remote, Binding), SyncError> {
         // Read together, before the key: any change from here on moves `place` on.
         let (cfg, place) = {
@@ -440,38 +351,25 @@ impl Shared {
         let cfg = cfg.ok_or_else(|| SyncError::new(SyncErrorKind::Off, "Bucket sync is off."))?;
         let loaded = self.keys.load();
         self.note_key_read(loaded.as_ref().err());
-        let key = loaded?.ok_or_else(|| {
-            SyncError::new(SyncErrorKind::Key, "Voice has no encryption key yet.")
-        })?;
-        let secret = self.keys.secret()?.ok_or_else(|| {
-            SyncError::new(SyncErrorKind::NoSecret, "Save the secret access key first.")
-        })?;
+        let key = loaded?.ok_or_else(|| SyncError::new(SyncErrorKind::Key, "Voice has no encryption key yet."))?;
+        let secret = self
+            .keys
+            .secret()?
+            .ok_or_else(|| SyncError::new(SyncErrorKind::NoSecret, "Save the secret access key first."))?;
         let timing = &self.opts.timing;
-        let bucket = Bucket::new(
-            &cfg,
-            &secret,
-            timing.connect_timeout,
-            timing.request_timeout,
-        )?;
+        let bucket = Bucket::new(&cfg, &secret, timing.connect_timeout, timing.request_timeout)?;
         let remote = Remote::new(bucket, key);
-        let binding = Binding {
-            place,
-            target: cfg.target(),
-            kid: remote.kid.clone(),
-        };
+        let binding = Binding { place, target: cfg.target(), kid: remote.kid.clone() };
         Ok((remote, binding))
     }
 
-    /// Err once Voice quits, or once `binding` no longer names the bucket and key sync uses: sync
-    /// was turned off, moved to another bucket, endpoint or folder, or got another key (D10).
+    /// Err once Voice quits, or once `binding` no longer names the bucket and key sync uses (D10).
     pub(crate) fn still(&self, binding: &Binding) -> Result<(), SyncError> {
         let st = self.lock();
         if st.stopping {
             return Err(SyncError::new(SyncErrorKind::Local, "Voice is quitting."));
         }
-        let Some(cfg) = &st.cfg else {
-            return Err(SyncError::new(SyncErrorKind::Off, "Bucket sync is off."));
-        };
+        let cfg = st.cfg.as_ref().ok_or_else(|| SyncError::new(SyncErrorKind::Off, "Bucket sync is off."))?;
         if st.place == binding.place {
             return Ok(());
         }
@@ -483,14 +381,12 @@ impl Shared {
         Err(SyncError::new(SyncErrorKind::Off, message))
     }
 
-    /// The meeting's folder in the library.
     pub(crate) fn meeting_dir(&self, meeting: &str) -> PathBuf {
         self.opts.meetings_dir.join(meeting)
     }
 }
 
-/// The worker's connection, as the pull reads over it ([`crate::pull`]): made for settings
-/// `generation`, with the binding of the place and key it reads.
+/// The worker's connection, which the pull reads over ([`crate::pull`]), made for settings `generation`.
 #[derive(Clone)]
 pub(crate) struct Connected {
     pub(crate) generation: u64,
@@ -509,7 +405,6 @@ pub(crate) struct Binding {
 }
 
 impl Binding {
-    /// [`State::place`] when it was made.
     pub(crate) fn place(&self) -> u64 {
         self.place
     }
@@ -527,31 +422,19 @@ impl Remote {
     pub(crate) fn new(bucket: Bucket, key: MasterKey) -> Remote {
         let kid = key.kid();
         let name_key = Zeroizing::new(key.name_key());
-        Remote {
-            bucket,
-            key,
-            kid,
-            name_key,
-        }
+        Remote { bucket, key, kid, name_key }
     }
 }
 
-/// Starts the `sync-worker` thread.
 pub(crate) fn spawn(shared: Arc<Shared>) -> io::Result<()> {
     thread::Builder::new()
         .name("sync-worker".into())
         .spawn(move || {
             background_thread();
-            loop {
-                let run = catch_unwind(AssertUnwindSafe(|| Worker::new(shared.clone()).run()));
-                match run {
-                    Ok(()) => break,
-                    Err(panic) => {
-                        log::error!("sync worker panicked: {}", panic_text(&panic));
-                        if shared.sleep(PANIC_PAUSE, shared.wakes()) {
-                            break;
-                        }
-                    }
+            while let Err(panic) = catch_unwind(AssertUnwindSafe(|| Worker::new(shared.clone()).run())) {
+                log::error!("sync worker panicked: {}", panic_text(&panic));
+                if shared.sleep(PANIC_PAUSE, shared.wakes()) {
+                    break;
                 }
             }
             shared.lock().worker_exited = true;
@@ -561,23 +444,15 @@ pub(crate) fn spawn(shared: Arc<Shared>) -> io::Result<()> {
 }
 
 pub(crate) fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
-    if let Some(s) = panic.downcast_ref::<&str>() {
-        (*s).to_owned()
-    } else if let Some(s) = panic.downcast_ref::<String>() {
-        s.clone()
-    } else {
-        "unknown panic".to_owned()
-    }
+    let text = panic.downcast_ref::<&str>().copied().or_else(|| panic.downcast_ref::<String>().map(String::as_str));
+    text.unwrap_or("unknown panic").to_owned()
 }
 
-/// Lets this thread's disk and CPU yield to everything else (D20). Does nothing off Windows and
-/// macOS.
+/// Lets this thread's disk and CPU yield to everything else (D20). Does nothing off Windows and macOS.
 pub(crate) fn background_thread() {
     #[cfg(windows)]
     {
-        use windows::Win32::System::Threading::{
-            GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN,
-        };
+        use windows::Win32::System::Threading::{GetCurrentThread, SetThreadPriority, THREAD_MODE_BACKGROUND_BEGIN};
         // SAFETY: GetCurrentThread returns a pseudo handle for this thread, valid for the call.
         let set = unsafe { SetThreadPriority(GetCurrentThread(), THREAD_MODE_BACKGROUND_BEGIN) };
         if let Err(e) = set {
@@ -586,45 +461,48 @@ pub(crate) fn background_thread() {
     }
     #[cfg(target_os = "macos")]
     {
-        // UTILITY, not BACKGROUND: BACKGROUND throttles disk access as well, and an upload that
-        // waits for a stalled read holds the bucket's connection open.
+        // Not BACKGROUND: that throttles disk access too, and an upload stalled on a read holds the connection open.
         // SAFETY: the call changes the quality of service of the calling thread and nothing else.
-        let result =
-            unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
+        let result = unsafe { libc::pthread_set_qos_class_self_np(libc::qos_class_t::QOS_CLASS_UTILITY, 0) };
         if result != 0 {
             log::debug!("sync: the system refused a lower quality of service: {result}");
         }
     }
 }
 
-/// What one step did.
-#[derive(Debug, PartialEq)]
-enum Step {
-    /// Made a request or changed a row: go on at once.
-    Did,
-    /// Nothing to do for this long.
-    Idle(Duration),
+/// What the worker does next: go on at once, or wait this long.
+enum Next {
+    Go,
+    Wait(Duration),
 }
 
-/// Marks a read of the key and the secret: `sync.state` is `unlocking` until it drops. Settings
-/// hear of it once the read takes [`UNLOCK_NOTICE`], and of its end from the caller.
+impl Next {
+    /// Go on after `done`, or log its error and wait a tick.
+    fn after(done: Result<(), SyncError>) -> Next {
+        if let Err(e) = done {
+            log::warn!("sync: {e}");
+            return Next::Wait(TICK);
+        }
+        Next::Go
+    }
+}
+
+/// Marks a read of the key and the secret: `sync.state` is `unlocking` until it drops, shown after [`UNLOCK_NOTICE`].
 struct Unlocking<'a>(&'a Arc<Shared>);
 
 impl<'a> Unlocking<'a> {
     fn start(shared: &'a Arc<Shared>) -> Unlocking<'a> {
         shared.lock().unlocking = true;
         let weak = Arc::downgrade(shared);
-        let notice = thread::Builder::new()
-            .name("sync-unlock-notice".into())
-            .spawn(move || {
-                thread::sleep(UNLOCK_NOTICE);
-                if let Some(shared) = weak.upgrade() {
-                    let waiting = shared.lock().unlocking;
-                    if waiting {
-                        shared.changed();
-                    }
+        let notice = thread::Builder::new().name("sync-unlock-notice".into()).spawn(move || {
+            thread::sleep(UNLOCK_NOTICE);
+            if let Some(shared) = weak.upgrade() {
+                // The `if` condition drops the guard before `changed` runs.
+                if shared.lock().unlocking {
+                    shared.changed();
                 }
-            });
+            }
+        });
         if let Err(e) = notice {
             log::debug!("sync: no notice of a slow key read: {e}");
         }
@@ -647,41 +525,29 @@ struct Unlocked {
     secret: Result<Option<Zeroizing<String>>, SyncError>,
 }
 
-/// Why the worker can't upload now.
-enum Ready {
-    Yes,
-    No(Duration),
-}
-
-/// The worker's own state for one run of its loop. A panic throws it away; the queue keeps
-/// everything that matters.
+/// The worker's own state for one run of its loop. A panic throws it away; the queue keeps everything that matters.
 struct Worker {
     shared: Arc<Shared>,
     /// The generation the key, the secret and the bucket below belong to.
     generation: Option<u64>,
     cfg: Option<SyncConfig>,
     remote: Option<Arc<Remote>>,
-    /// The last connection before this one, until the next connect: when it was to another
-    /// bucket, the uploads left open there are cancelled with it.
+    /// The last connection until the next connect, which cancels the uploads a change of bucket left open there.
     previous: Option<Arc<Remote>>,
     scanned_live: Option<Instant>,
     scanned_all: Option<Instant>,
-    /// The live lane's token bucket in bytes, never above 0: a request may put it into debt by
-    /// one object, and the next waits until that is paid (2.9).
+    /// The live lane's token bucket in bytes, never above 0: one request may go into debt, the next waits (2.9).
     tokens: f64,
     refilled: Instant,
     /// Multipart rows whose parts this run checked with ListParts.
     listed: HashSet<i64>,
-    /// After three failures in a row the whole worker waits until then. The waits of this run
-    /// are on the monotonic clock, so setting the wall clock back never lengthens them.
+    /// After three failures in a row the whole worker waits until then, on the monotonic clock.
     wait_until: Option<Instant>,
     /// When bucket retention may run again after a failure.
     prune_retry: Option<Instant>,
-    /// Counter for staged file names.
     staged: AtomicU64,
-    /// Meetings whose last scan found a file it couldn't queue, such as a segment another program
-    /// held open. They don't count as synced, so retention keeps holding their media. Every run
-    /// starts with a scan of every meeting, which fills this before any manifest goes up.
+    /// Meetings whose last scan couldn't queue a file (held open, say): not synced, so retention keeps their media.
+    /// Every run starts with a full scan, which fills this before any manifest goes up.
     unread: HashSet<String>,
 }
 
@@ -717,39 +583,30 @@ impl Worker {
 
     fn run(&mut self) {
         let shared = self.shared.clone();
-        loop {
-            if shared.stopping() {
-                return;
-            }
+        while !shared.stopping() {
             let seen = shared.wakes();
             let pending = shared.flush();
             let unlocked = self.unlock();
-            let wait = {
+            let next = {
                 let _busy = shared.busy();
                 match self.prepare(unlocked) {
-                    Ready::No(d) => Some(d),
-                    Ready::Yes => {
+                    Next::Go => {
                         self.maintain();
-                        match self.step() {
-                            Step::Did => None,
-                            Step::Idle(d) => Some(d),
-                        }
+                        self.step()
                     }
+                    wait => wait,
                 }
             };
-            if let Some(d) = wait {
-                let d = d.min(TICK).min(pending.unwrap_or(TICK));
-                if shared.sleep(d, seen) {
+            if let Next::Wait(d) = next {
+                if shared.sleep(d.min(TICK).min(pending.unwrap_or(TICK)), seen) {
                     return;
                 }
             }
         }
     }
 
-    /// Reads the key and the secret when the worker is about to connect, before it takes `busy`.
-    /// On macOS a read waits while the keychain dialog is open, and a meeting's deletion, a key
-    /// import or a restore must not wait for that dialog. Nothing when no connect is due, and
-    /// nothing off macOS, where the connect reads them under `busy` as before.
+    /// Reads the key and the secret outside `busy` when a connect is due: on macOS a read waits for the keychain
+    /// dialog, which a deletion, a key import or a restore must not. Elsewhere the connect reads them under `busy`.
     fn unlock(&self) -> Option<Unlocked> {
         if !cfg!(target_os = "macos") {
             return None;
@@ -757,35 +614,21 @@ impl Worker {
         let shared = &self.shared;
         let (on, generation, blocked) = {
             let st = shared.lock();
-            (
-                st.cfg.is_some(),
-                st.generation,
-                st.blocked.as_ref().map(|b| (b.generation, b.until)),
-            )
+            (st.cfg.is_some(), st.generation, st.blocked.as_ref().map(|b| (b.generation, b.until)))
         };
-        if !on || (self.generation == Some(generation) && self.remote.is_some()) {
-            return None;
-        }
+        let connected = self.generation == Some(generation) && self.remote.is_some();
         let waits = |until: Option<Instant>| until.is_none_or(|until| until > Instant::now());
-        if blocked.is_some_and(|(blocked, until)| blocked == generation && waits(until)) {
+        if !on || connected || blocked.is_some_and(|(blocked, until)| blocked == generation && waits(until)) {
             return None;
         }
         let _unlocking = Unlocking::start(shared);
         let key = shared.key_or_create(shared.now()).map(|(key, _)| key);
-        let secret = match &key {
-            Ok(_) => shared.keys.secret(),
-            Err(_) => Ok(None),
-        };
-        Some(Unlocked {
-            generation,
-            key,
-            secret,
-        })
+        let secret = if key.is_ok() { shared.keys.secret() } else { Ok(None) };
+        Some(Unlocked { generation, key, secret })
     }
 
-    /// Loads the configuration, the key, the secret and the bucket when they changed, and says
-    /// whether uploads may go. `unlocked` holds the key and the secret [`Worker::unlock`] read.
-    fn prepare(&mut self, unlocked: Option<Unlocked>) -> Ready {
+    /// Loads the configuration, the key, the secret and the bucket when they changed; whether uploads may go.
+    fn prepare(&mut self, unlocked: Option<Unlocked>) -> Next {
         let shared = self.shared.clone();
         let (cfg, generation, blocked, place) = {
             let st = shared.lock();
@@ -797,35 +640,24 @@ impl Worker {
                 self.generation = None;
                 shared.changed();
             }
-            return Ready::No(TICK);
+            return Next::Wait(TICK);
         };
         let now = shared.now();
         if let Some(blocked) = &blocked {
-            let left = blocked
-                .until
-                .map(|until| until.saturating_duration_since(Instant::now()));
+            let left = blocked.until.map(|until| until.saturating_duration_since(Instant::now()));
             if blocked.generation == generation && left.is_none_or(|left| !left.is_zero()) {
-                return Ready::No(left.unwrap_or(TICK));
+                return Next::Wait(left.unwrap_or(TICK));
             }
-            let mut st = shared.lock();
-            if st
-                .blocked
-                .as_ref()
-                .is_some_and(|b| b.generation == blocked.generation)
-            {
-                st.blocked = None;
-            }
+            shared.lock().blocked.take_if(|b| b.generation == blocked.generation);
         }
         if self.generation == Some(generation) && self.remote.is_some() {
-            return Ready::Yes;
+            return Next::Go;
         }
-        // On macOS the key and the secret were read for this generation; after a change they are
-        // read again first, outside `busy`. Elsewhere the connect reads them.
-        let unlocked = match unlocked.filter(|u| u.generation == generation) {
-            Some(unlocked) => Some(unlocked),
-            None if cfg!(target_os = "macos") => return Ready::No(Duration::ZERO),
-            None => None,
-        };
+        // On macOS `unlock` reads the key and the secret for this generation first; elsewhere the connect does.
+        let unlocked = unlocked.filter(|u| u.generation == generation);
+        if unlocked.is_none() && cfg!(target_os = "macos") {
+            return Next::Wait(Duration::ZERO);
+        }
         self.keep_previous();
         self.listed.clear();
         self.wait_until = None;
@@ -835,28 +667,16 @@ impl Worker {
             Ok((remote, left_open)) => {
                 self.cancel_left_open(left_open);
                 let remote = Arc::new(remote);
-                // The pull reads the bucket over this connection: the key and the secret were read
-                // once for these settings.
-                shared.set_connected(Some(Connected {
-                    generation,
-                    binding: Binding {
-                        place,
-                        target: cfg.target(),
-                        kid: remote.kid.clone(),
-                    },
-                    remote: remote.clone(),
-                }));
+                let binding = Binding { place, target: cfg.target(), kid: remote.kid.clone() };
+                shared.set_connected(Some(Connected { generation, binding, remote: remote.clone() }));
                 self.remote = Some(remote);
                 self.cfg = Some(cfg);
                 self.generation = Some(generation);
                 #[cfg(target_os = "macos")]
                 shared.note_key_opened();
-                {
-                    let mut st = shared.lock();
-                    st.rescan = true;
-                }
+                shared.lock().rescan = true;
                 shared.changed();
-                Ready::Yes
+                Next::Go
             }
             Err(error) => {
                 log::warn!("sync: can't start uploading: {error}");
@@ -864,13 +684,12 @@ impl Worker {
                 shared.block(error, generation);
                 self.generation = Some(generation);
                 shared.changed();
-                Ready::No(TICK)
+                Next::Wait(TICK)
             }
         }
     }
 
-    /// The bucket and the key, and the multipart uploads a change of bucket left open in the old
-    /// one, (object, upload id).
+    /// The bucket and the key, and the multipart uploads a change of bucket left open in the old one.
     fn connect(
         &self,
         cfg: &SyncConfig,
@@ -878,7 +697,6 @@ impl Worker {
         unlocked: Option<Unlocked>,
     ) -> Result<(Remote, Vec<(String, String)>), SyncError> {
         let shared = &self.shared;
-        // What `unlock` read on macOS; elsewhere the key and the secret are read here.
         let (key, secret) = match unlocked {
             Some(unlocked) => (unlocked.key?, Some(unlocked.secret)),
             None => (shared.key_or_create(now)?.0, None),
@@ -886,13 +704,9 @@ impl Worker {
         if shared.queue.adopt_kid(&key.kid())? {
             log::info!("sync: the encryption key changed; the queue starts again");
         }
-        let secret = match secret {
-            Some(secret) => secret,
-            None => shared.keys.secret(),
-        };
-        let secret = secret?.ok_or_else(|| {
-            SyncError::new(SyncErrorKind::NoSecret, "Save the secret access key first.")
-        })?;
+        let secret = secret.unwrap_or_else(|| shared.keys.secret())?;
+        let secret =
+            secret.ok_or_else(|| SyncError::new(SyncErrorKind::NoSecret, "Save the secret access key first."))?;
         let timing = &shared.opts.timing;
         let bucket = Bucket::new(cfg, &secret, timing.connect_timeout, timing.request_timeout)?;
         let target = cfg.target();
@@ -906,8 +720,7 @@ impl Worker {
         Ok((Remote::new(bucket, key), left_open.unwrap_or_default()))
     }
 
-    /// The connection Voice stops using, so a change of bucket can still cancel the uploads it left
-    /// open there.
+    /// The connection Voice stops using, so a change of bucket can still cancel the uploads it left open there.
     fn keep_previous(&mut self) {
         self.shared.set_connected(None);
         if let Some(remote) = self.remote.take() {
@@ -915,18 +728,14 @@ impl Worker {
         }
     }
 
-    /// Cancels, as far as the old bucket lets Voice, the multipart uploads a change of bucket left
-    /// open there, so they don't keep taking space. Nothing else depends on it.
+    /// Cancels the uploads a change of bucket left open there, so they don't keep taking space; best effort.
     fn cancel_left_open(&mut self, left_open: Vec<(String, String)>) {
         let previous = self.previous.take();
         if left_open.is_empty() {
             return;
         }
         let Some(old) = previous else {
-            log::info!(
-                "sync: {} uploads stay open in the old bucket until it expires them",
-                left_open.len()
-            );
+            log::info!("sync: {} uploads stay open in the old bucket until it expires them", left_open.len());
             return;
         };
         for (object, upload_id) in left_open {
@@ -942,22 +751,13 @@ impl Worker {
     /// Scans, manifests, the index, bucket retention and tidying, each when it is due.
     fn maintain(&mut self) {
         let shared = self.shared.clone();
-        let timing = shared.opts.timing.clone();
+        let timing = &shared.opts.timing;
         let (nudged, rescan) = {
             let mut st = shared.lock();
-            let flags = (st.nudged, st.rescan);
-            st.nudged = false;
-            st.rescan = false;
-            flags
+            (std::mem::take(&mut st.nudged), std::mem::take(&mut st.rescan))
         };
-        let all_due = rescan
-            || self
-                .scanned_all
-                .is_none_or(|at| at.elapsed() >= timing.scan_all);
-        let live_due = nudged
-            || self
-                .scanned_live
-                .is_none_or(|at| at.elapsed() >= timing.scan_live);
+        let all_due = rescan || self.scanned_all.is_none_or(|at| at.elapsed() >= timing.scan_all);
+        let live_due = nudged || self.scanned_live.is_none_or(|at| at.elapsed() >= timing.scan_live);
         if all_due || live_due {
             let before = shared.queue.waiting().ok();
             if let Err(e) = self.scan(all_due) {
@@ -978,56 +778,40 @@ impl Worker {
         if let Err(e) = self.index() {
             log::warn!("sync: can't make the index: {e}");
         }
-        let live = shared.queue.any_live().unwrap_or(true);
-        if !live {
+        if !shared.queue.any_live().unwrap_or(true) {
             self.prune();
             self.count_remote();
         }
     }
 
-    /// Looks at the meeting folders: every one with `all`, else those that record or haven't
-    /// synced and new ones.
+    /// Looks at the meeting folders: every one with `all`, else those that record or haven't synced and new ones.
     fn scan(&mut self, all: bool) -> Result<(), SyncError> {
         let shared = self.shared.clone();
         let now = shared.now();
-        let rows: HashMap<String, MeetingRow> = shared
-            .queue
-            .meetings()?
-            .into_iter()
-            .map(|m| (m.id.clone(), m))
-            .collect();
+        let rows: HashMap<String, MeetingRow> =
+            shared.queue.meetings()?.into_iter().map(|m| (m.id.clone(), m)).collect();
         let enabled_at = shared.queue.meta_u64("enabled_at")?.unwrap_or(0);
+        let library = &shared.opts.meetings_dir;
         let mut present = HashSet::new();
-        for dir in meeting_dirs(&shared.opts.meetings_dir) {
+        for dir in meeting_dirs(library) {
             let id = dir.id().as_str().to_owned();
             present.insert(id.clone());
             let row = rows.get(&id);
-            // Explicit deletion survives a full rescan, including the short interval before
-            // the engine renames the local folder out of the library.
+            // Explicit deletion survives a full rescan, also before the engine renames the folder out of the library.
             if row.is_some_and(|r| r.phase == "forgotten") {
                 continue;
             }
-            // Newer text from the bucket is in place and its version not noted yet: it isn't a
-            // change of this computer's to send back, unless it came from a bucket or key sync no
-            // longer uses.
-            if crate::pull::pending_install(&shared.opts.meetings_dir, &id) {
+            // Newer text from the bucket, version not noted yet, isn't this computer's change to send back.
+            if crate::pull::pending_install(library, &id) {
                 let target = shared.lock().target.clone();
                 let kid = shared.queue.meta("kid").ok().flatten();
-                if !crate::pull::release_elsewhere(
-                    &shared.opts.meetings_dir,
-                    &id,
-                    target.as_deref(),
-                    kid.as_deref(),
-                ) {
+                if !crate::pull::release_elsewhere(library, &id, target.as_deref(), kid.as_deref()) {
                     continue;
                 }
             }
-            // What Rukoo owns of a meeting changes long after it synced: a new copy of it doesn't
-            // wait for the next full scan.
+            // What Rukoo owns of a meeting changes long after it synced: a new copy doesn't wait for the full scan.
             if !all
-                && row.is_some_and(|r| {
-                    matches!(r.phase.as_str(), "synced" | "restored" | "forgotten")
-                })
+                && row.is_some_and(|r| matches!(r.phase.as_str(), "synced" | "restored" | "forgotten"))
                 && !self.data_changed(&dir, &id)
             {
                 continue;
@@ -1050,46 +834,24 @@ impl Worker {
 
     /// Whether the meeting's copy of what Rukoo owns isn't the one its newest row describes.
     fn data_changed(&self, dir: &MeetingDir, id: &str) -> bool {
-        let Some(mtime) = scan::modified_ms(&dir.path().join(crate::pull::DATA_FILE)) else {
-            return false;
-        };
+        let Some(mtime) = scan::modified_ms(&dir.path().join(crate::pull::DATA_FILE)) else { return false };
         !matches!(
             self.shared.queue.known(id, crate::pull::DATA_FILE),
             Ok(Some((_, Some(known), _))) if known == mtime
         )
     }
 
-    fn scan_meeting(
-        &mut self,
-        dir: &MeetingDir,
-        enabled_at: u64,
-        now: u64,
-    ) -> Result<(), SyncError> {
+    fn scan_meeting(&mut self, dir: &MeetingDir, enabled_at: u64, now: u64) -> Result<(), SyncError> {
         let shared = self.shared.clone();
-        let Some(remote) = &self.remote else {
-            return Ok(());
-        };
-        let Ok(file) = dir.meeting() else {
-            return Ok(());
-        };
+        let Some(remote) = &self.remote else { return Ok(()) };
+        let Ok(file) = dir.meeting() else { return Ok(()) };
         let id = dir.id().as_str();
         let mhash = names::meeting_hash(&remote.name_key, id);
-        shared
-            .queue
-            .ensure_meeting(id, &mhash, &file.title, file.created_at)?;
+        shared.queue.ensure_meeting(id, &mhash, &file.title, file.created_at)?;
         let before = shared.queue.meeting(id)?;
         let backfill = file.created_at < enabled_at;
-        let scan::Scan {
-            live,
-            found,
-            unreadable,
-        } = scan::scan(dir, shared.opts.screen.as_ref(), backfill);
-        let mut unread = unreadable;
-        let outcome = if live {
-            None
-        } else {
-            transcript::stored_outcome(dir.path())
-        };
+        let scan::Scan { live, found, unreadable: mut unread } = scan::scan(dir, shared.opts.screen.as_ref(), backfill);
+        let outcome = if live { None } else { transcript::stored_outcome(dir.path()) };
         let state = match (&outcome, live) {
             (_, true) => "live",
             (Some(o), _) if o.state == MeetingState::Done => "done",
@@ -1101,15 +863,9 @@ impl Worker {
             MeetingState::Failed => Some(o.ended_at),
             _ => None,
         });
-        let duration_ms = if live {
-            None
-        } else {
-            Some(History::from_lines(&dir.timeline()).latest_t)
-        };
-        let media_expired = before
-            .as_ref()
-            .is_some_and(|m| m.media_removed_at.is_some())
-            || self.media_expired(done_at, now);
+        let duration_ms = if live { None } else { Some(History::from_lines(&dir.timeline()).latest_t) };
+        let media_expired =
+            before.as_ref().is_some_and(|m| m.media_removed_at.is_some()) || self.media_expired(done_at, now);
         for found in &found {
             if media_expired && MEDIA_KINDS.contains(&found.kind) {
                 continue;
@@ -1126,12 +882,10 @@ impl Worker {
                 }
             }
         }
-        if unread {
-            if self.unread.insert(id.to_owned()) {
-                log::info!("sync: a file of a meeting can't be read now; its media stays held");
-            }
-        } else {
+        if !unread {
             self.unread.remove(id);
+        } else if self.unread.insert(id.to_owned()) {
+            log::info!("sync: a file of a meeting can't be read now; its media stays held");
         }
         // A meeting that became done needs a manifest that says so.
         if before.as_ref().is_some_and(|b| b.state != state) {
@@ -1144,9 +898,7 @@ impl Worker {
             && !unread
             && matches!(state, "done" | "failed")
             && !waiting
-            && after
-                .as_ref()
-                .is_some_and(|m| !m.manifest_dirty && m.uploaded_gen > 0);
+            && after.as_ref().is_some_and(|m| !m.manifest_dirty && m.uploaded_gen > 0);
         let restored = before.as_ref().is_some_and(|m| m.phase == "restored");
         let phase = match (live, complete, restored) {
             (true, _, _) => "live",
@@ -1154,16 +906,7 @@ impl Worker {
             (false, true, false) => "synced",
             (false, false, _) => "after",
         };
-        shared.queue.set_progress(
-            id,
-            &Progress {
-                phase,
-                state,
-                duration_ms,
-                done_at,
-            },
-            now,
-        )
+        shared.queue.set_progress(id, &Progress { phase, state, duration_ms, done_at }, now)
     }
 
     /// Whether bucket retention removes media of a meeting done at `done_at`.
@@ -1177,47 +920,30 @@ impl Worker {
     }
 
     /// Queues a found file when it is new or changed.
-    fn add_file(
-        &self,
-        dir: &MeetingDir,
-        mhash: &str,
-        found: &Found,
-        now: u64,
-    ) -> Result<Queued, SyncError> {
-        let shared = &self.shared;
+    fn add_file(&self, dir: &MeetingDir, mhash: &str, found: &Found, now: u64) -> Result<Queued, SyncError> {
         let id = dir.id().as_str();
-        let known = shared.queue.known(id, &found.path)?;
+        let known = self.shared.queue.known(id, &found.path)?;
         if found.kind == "transcript" {
             if known.as_ref().is_some_and(|k| k.1 == Some(found.mtime)) {
                 return Ok(Queued::Known);
             }
             return self.add_transcript(dir, mhash, found, known.map(|k| k.2), now);
         }
-        if known
-            .as_ref()
-            .is_some_and(|k| k.0 == found.size && k.1 == Some(found.mtime))
-        {
+        if known.as_ref().is_some_and(|k| k.0 == found.size && k.1 == Some(found.mtime)) {
             return Ok(Queued::Known);
         }
-        let path = dir.path().join(&found.path);
-        let Ok((sha, len)) = sha256_file(&path) else {
-            // Another program holds it open, for instance: the next scan tries again.
-            return Ok(Queued::NotNow);
-        };
-        if len != found.size {
-            // It changed while it was read; the next scan looks again.
-            return Ok(Queued::NotNow);
-        }
+        // Another program holds it open, for instance, or it changed while it was read: the next scan tries again.
+        let read = sha256_file(&dir.path().join(&found.path));
+        let Some((sha, _)) = read.ok().filter(|(_, len)| *len == found.size) else { return Ok(Queued::NotNow) };
         if known.as_ref().is_some_and(|k| k.2 == sha) {
-            shared.queue.set_mtime(id, &found.path, &sha, found.mtime)?;
+            self.shared.queue.set_mtime(id, &found.path, &sha, found.mtime)?;
             return Ok(Queued::Known);
         }
         let added = self.insert(id, mhash, found, found.size, sha, None, now)?;
         Ok(if added { Queued::Added } else { Queued::Known })
     }
 
-    /// `transcript.db` goes up as a `VACUUM INTO` snapshot in `staging/`, because a database in
-    /// WAL mode can't be copied as a file.
+    /// `transcript.db` goes up as a `VACUUM INTO` snapshot in `staging/`: a WAL database can't be copied as a file.
     fn add_transcript(
         &self,
         dir: &MeetingDir,
@@ -1232,57 +958,31 @@ impl Worker {
             log::info!("sync: no room for a transcript snapshot now");
             return Ok(Queued::NotNow);
         }
-        fs::create_dir_all(&shared.staging)
-            .map_err(|e| local("Voice can't make its staging folder", &e))?;
-        let staged = shared.staging.join(format!(
-            "{id}-transcript-{now}-{}.db",
-            self.staged.fetch_add(1, Ordering::Relaxed)
-        ));
-        if let Err(e) = snapshot(&dir.path().join(transcript::FILE_NAME), &staged) {
+        fs::create_dir_all(&shared.staging).map_err(|e| local("Voice can't make its staging folder", &e))?;
+        let n = self.staged.fetch_add(1, Ordering::Relaxed);
+        let staged = shared.staging.join(format!("{id}-transcript-{now}-{n}.db"));
+        let discard = |e: SyncError| {
             let _ = fs::remove_file(&staged);
-            return Err(e);
-        }
-        let (sha, size) = match sha256_file(&staged) {
-            Ok(done) => done,
-            Err(e) => {
-                let _ = fs::remove_file(&staged);
-                return Err(local("Voice can't read a transcript snapshot", &e));
-            }
+            e
         };
+        let unchanged = |sha: &str| {
+            let _ = fs::remove_file(&staged);
+            shared.queue.set_mtime(id, &found.path, sha, found.mtime).map(|()| Queued::Known)
+        };
+        snapshot(&dir.path().join(transcript::FILE_NAME), &staged).map_err(discard)?;
+        let (sha, size) =
+            sha256_file(&staged).map_err(|e| discard(local("Voice can't read a transcript snapshot", &e)))?;
         if known_sha.as_deref() == Some(sha.as_str()) {
-            let _ = fs::remove_file(&staged);
-            shared.queue.set_mtime(id, &found.path, &sha, found.mtime)?;
-            return Ok(Queued::Known);
+            return unchanged(&sha);
         }
-        // The same transcript in other bytes: this computer followed a meeting it pulled, and its
-        // pipeline noted what its own event log holds. Uploading that would make the computer it
-        // came from pull it back.
-        let digest = match crate::digest::transcript_digest(&staged) {
-            Ok(digest) => digest,
-            Err(e) => {
-                let _ = fs::remove_file(&staged);
-                return Err(e);
-            }
-        };
+        // The same transcript in other bytes, from following a pulled meeting: uploading it would bounce it back.
+        let digest = crate::digest::transcript_digest(&staged).map_err(discard)?;
         if let Some(known_sha) = known_sha.as_deref() {
             if shared.queue.transcript_digest(id, known_sha)?.as_deref() == Some(digest.as_str()) {
-                let _ = fs::remove_file(&staged);
-                shared
-                    .queue
-                    .set_mtime(id, &found.path, known_sha, found.mtime)?;
-                return Ok(Queued::Known);
+                return unchanged(known_sha);
             }
         }
-        let added = self.insert(
-            id,
-            mhash,
-            found,
-            size,
-            sha.clone(),
-            Some(staged.clone()),
-            now,
-        )?;
-        if !added {
+        if !self.insert(id, mhash, found, size, sha.clone(), Some(staged.clone()), now)? {
             let _ = fs::remove_file(&staged);
             return Ok(Queued::Known);
         }
@@ -1290,7 +990,7 @@ impl Worker {
         Ok(Queued::Added)
     }
 
-    /// One new row with a fresh header. Older versions of the file that still wait give way.
+    /// One new row for a found file.
     #[allow(clippy::too_many_arguments)]
     fn insert(
         &self,
@@ -1302,25 +1002,15 @@ impl Worker {
         source: Option<PathBuf>,
         now: u64,
     ) -> Result<bool, SyncError> {
-        let Some(remote) = &self.remote else {
-            return Ok(false);
-        };
+        let Some(remote) = &self.remote else { return Ok(false) };
         let object = if found.kind == "data" {
             // One object per data folder that every version replaces, read by the other computers.
             let writer = names::writer_hash(&remote.name_key, &self.shared.queue.writer());
             names::data_object(&remote.kid, mhash, &writer)
         } else {
-            names::file_object(
-                &remote.kid,
-                mhash,
-                &remote.name_key,
-                meeting,
-                &found.path,
-                &sha,
-            )
+            names::file_object(&remote.kid, mhash, &remote.name_key, meeting, &found.path, &sha)
         };
-        let (header, _) = Sealer::new(&remote.key, &object, size)?;
-        let added = self.shared.queue.insert(NewRow {
+        let row = NewRow {
             meeting: meeting.to_owned(),
             path: found.path.clone(),
             kind: found.kind.to_owned(),
@@ -1329,50 +1019,41 @@ impl Worker {
             mtime: Some(found.mtime),
             sha256: sha,
             object,
-            header: header.to_bytes().to_vec(),
             source,
             track: found.track.clone(),
             seq: found.seq,
             t: found.t,
             samples: found.samples,
             created_at: now,
-        })?;
+            ..NewRow::default()
+        };
+        self.add_row(remote, row)
+    }
+
+    /// Queues `row` with a fresh header; older versions of its file that still wait go `gone` with their staged copies.
+    fn add_row(&self, remote: &Remote, mut row: NewRow) -> Result<bool, SyncError> {
+        row.header = Sealer::new(&remote.key, &row.object, row.size)?.0.to_bytes().to_vec();
+        let added = self.shared.queue.insert(&row)?;
         if added {
-            self.supersede(meeting, &found.path)?;
+            for source in self.shared.queue.supersede(&row.meeting, &row.path)? {
+                let _ = fs::remove_file(source);
+            }
         }
         Ok(added)
     }
 
-    /// Older waiting versions of a file become `gone`, and their staged copies go.
-    fn supersede(&self, meeting: &str, path: &str) -> Result<(), SyncError> {
-        for source in self.shared.queue.supersede(meeting, path)? {
-            let _ = fs::remove_file(source);
-        }
-        Ok(())
-    }
-
-    /// Makes the manifests that are due (2.8): during a meeting every `manifest_live` when a file
-    /// went up since the last; after it, once its other rows are done.
+    /// Makes the due manifests (2.8): live every `manifest_live` after an upload; after it once its rows are done.
     fn manifests(&mut self) -> Result<(), SyncError> {
         let shared = self.shared.clone();
-        let Some(remote) = &self.remote else {
-            return Ok(());
-        };
+        let Some(remote) = &self.remote else { return Ok(()) };
         let now = shared.now();
         let enabled_at = shared.queue.meta_u64("enabled_at")?.unwrap_or(0);
         let live_every = millis(shared.opts.timing.manifest_live);
         for m in shared.queue.dirty_meetings()? {
             let live = m.phase == "live";
-            if live {
-                // A stamp from a clock that ran ahead and was set right doesn't hold the next live
-                // manifest off until the clock catches up: the bucket's manifest would miss the
-                // segments that went up meanwhile.
-                let recent =
-                    m.manifest_at > 0 && m.manifest_at <= now && now - m.manifest_at < live_every;
-                if recent {
-                    continue;
-                }
-            } else if shared.queue.meeting_waiting(&m.id, false)? {
+            // A stamp from a clock that ran ahead doesn't hold the live manifest off: it would miss new segments.
+            let recent = m.manifest_at > 0 && m.manifest_at <= now && now - m.manifest_at < live_every;
+            if (live && recent) || (!live && shared.queue.meeting_waiting(&m.id, false)?) {
                 continue;
             }
             if shared.queue.manifest_rows(&m.id)?.is_empty() {
@@ -1380,41 +1061,18 @@ impl Worker {
                 shared.queue.clear_manifest_dirty(&m.id)?;
                 continue;
             }
-            let state = if m.state.is_empty() {
-                "processing"
-            } else {
-                m.state.as_str()
-            };
+            let state = if m.state.is_empty() { "processing" } else { m.state.as_str() };
             let manifest = manifest_for(&shared.queue, &m.id, state, now)?;
             if manifest.files.is_empty() {
                 continue;
             }
-            let text = serde_json::to_vec(&manifest).map_err(|e| {
-                SyncError::new(
-                    SyncErrorKind::Local,
-                    format!("Voice can't write a manifest: {e}"),
-                )
-            })?;
-            let lane = if live {
-                0
-            } else if m.created_at < enabled_at {
-                2
-            } else {
-                1
-            };
+            let text = serde_json::to_vec(&manifest)
+                .map_err(|e| SyncError::new(SyncErrorKind::Local, format!("Voice can't write a manifest: {e}")))?;
+            // Lane 0 live, 1 after, 2 backfill.
+            let lane = if live { 0 } else { 1 + u8::from(m.created_at < enabled_at) };
             let object = names::manifest_object(&remote.kid, &m.mhash);
             let name = format!("{}-manifest-{}.json", m.id, manifest.gen);
-            self.stage(
-                &m.id,
-                "manifest",
-                "manifest",
-                lane,
-                &text,
-                object,
-                Some(manifest.gen),
-                &name,
-                now,
-            )?;
+            self.stage(&m.id, "manifest", lane, &text, object, Some(manifest.gen), &name, now)?;
             // Only now that its row waits: something is pending at every moment in between.
             shared.queue.clear_manifest_dirty(&m.id)?;
         }
@@ -1424,17 +1082,11 @@ impl Worker {
     /// Makes the index once `index_debounce` passed after the last manifest went up.
     fn index(&mut self) -> Result<(), SyncError> {
         let shared = self.shared.clone();
-        let Some(remote) = &self.remote else {
-            return Ok(());
-        };
+        let Some(remote) = &self.remote else { return Ok(()) };
         let now = shared.now();
-        let Some(due) = shared.queue.meta_u64("index_due")? else {
-            return Ok(());
-        };
-        // Due further ahead than the debounce: stamped by a clock that ran ahead and was set
-        // right since. The index goes now instead of when the clock catches up.
-        let debounce = millis(shared.opts.timing.index_debounce);
-        if now < due && due - now <= debounce {
+        let Some(due) = shared.queue.meta_u64("index_due")? else { return Ok(()) };
+        // Due further ahead than the debounce: stamped by a clock that ran ahead. The index goes now instead.
+        if now < due && due - now <= millis(shared.opts.timing.index_debounce) {
             return Ok(());
         }
         let meetings: Vec<IndexEntry> = shared
@@ -1445,23 +1097,14 @@ impl Worker {
             .map(|m| {
                 let deleted = m.phase == "forgotten";
                 let mid = shared.queue.manifest_id(&m.id).ok().flatten();
-                let data = shared
-                    .queue
-                    .in_bucket(&m.id, crate::pull::DATA_FILE)
-                    .ok()
-                    .flatten()
-                    .map(|r| r.sha256);
+                let data = shared.queue.in_bucket(&m.id, crate::pull::DATA_FILE).ok().flatten().map(|r| r.sha256);
                 IndexEntry {
                     id: m.id,
                     m: m.mhash,
                     title: m.title,
                     created_at: m.created_at,
                     duration_ms: m.duration_ms,
-                    state: if m.state.is_empty() {
-                        "processing".into()
-                    } else {
-                        m.state
-                    },
+                    state: if m.state.is_empty() { "processing".into() } else { m.state },
                     // A deletion outranks the version this computer knew.
                     gen: m.uploaded_gen + u64::from(deleted),
                     media_removed_at: m.media_removed_at,
@@ -1472,37 +1115,23 @@ impl Worker {
             })
             .collect();
         if meetings.is_empty() {
-            shared.queue.set_meta("index_due", None)?;
-            return Ok(());
+            return shared.queue.set_meta("index_due", None);
         }
         let object = names::index_object(&remote.kid, &remote.name_key, &shared.queue.writer());
         let writer = object.rsplit('/').next().unwrap_or_default().to_owned();
-        let index = Index {
-            v: crate::manifest::VERSION,
-            writer,
-            updated_at: now,
-            meetings,
-        };
-        let text = serde_json::to_vec(&index).map_err(|e| {
-            SyncError::new(
-                SyncErrorKind::Local,
-                format!("Voice can't write the index: {e}"),
-            )
-        })?;
-        let name = format!(
-            "index-{now}-{}.json",
-            self.staged.fetch_add(1, Ordering::Relaxed)
-        );
-        self.stage("", "index", "index", 1, &text, object, None, &name, now)?;
+        let index = Index { v: crate::manifest::VERSION, writer, updated_at: now, meetings };
+        let text = serde_json::to_vec(&index)
+            .map_err(|e| SyncError::new(SyncErrorKind::Local, format!("Voice can't write the index: {e}")))?;
+        let name = format!("index-{now}-{}.json", self.staged.fetch_add(1, Ordering::Relaxed));
+        self.stage("", "index", 1, &text, object, None, &name, now)?;
         shared.queue.set_meta("index_due", None)
     }
 
-    /// Writes `text` to `staging/<name>` and queues it.
+    /// Writes `text` to `staging/<name>` and queues it with `kind` as its kind and path.
     #[allow(clippy::too_many_arguments)]
     fn stage(
         &self,
         meeting: &str,
-        path: &str,
         kind: &'static str,
         lane: u8,
         text: &[u8],
@@ -1511,36 +1140,25 @@ impl Worker {
         name: &str,
         now: u64,
     ) -> Result<(), SyncError> {
-        let Some(remote) = &self.remote else {
-            return Ok(());
-        };
-        let shared = &self.shared;
-        fs::create_dir_all(&shared.staging)
-            .map_err(|e| local("Voice can't make its staging folder", &e))?;
-        let staged = shared.staging.join(name);
+        let Some(remote) = &self.remote else { return Ok(()) };
+        let staging = &self.shared.staging;
+        fs::create_dir_all(staging).map_err(|e| local("Voice can't make its staging folder", &e))?;
+        let staged = staging.join(name);
         fs::write(&staged, text).map_err(|e| local("Voice can't stage a file", &e))?;
-        let size = text.len() as u64;
-        let (header, _) = Sealer::new(&remote.key, &object, size)?;
-        let added = shared.queue.insert(NewRow {
+        let row = NewRow {
             meeting: meeting.to_owned(),
-            path: path.to_owned(),
+            path: kind.to_owned(),
             kind: kind.to_owned(),
             lane,
-            size,
-            mtime: None,
+            size: text.len() as u64,
             sha256: sha256_hex(text),
             object,
-            header: header.to_bytes().to_vec(),
             source: Some(staged.clone()),
-            track: None,
             seq,
-            t: None,
-            samples: None,
             created_at: now,
-        })?;
-        if added {
-            self.supersede(meeting, path)?;
-        } else {
+            ..NewRow::default()
+        };
+        if !self.add_row(remote, row)? {
             let _ = fs::remove_file(&staged);
         }
         Ok(())
@@ -1549,21 +1167,13 @@ impl Worker {
     /// Bucket retention, once per `prune_every` (2.10).
     fn prune(&mut self) {
         let shared = self.shared.clone();
-        let (Some(cfg), Some(remote)) = (&self.cfg, &self.remote) else {
-            return;
-        };
+        let (Some(cfg), Some(remote)) = (&self.cfg, &self.remote) else { return };
         let now = shared.now();
         if self.prune_retry.is_some_and(|at| Instant::now() < at) {
             return;
         }
-        let last = shared
-            .queue
-            .meta_u64("pruned_at")
-            .ok()
-            .flatten()
-            .unwrap_or(0);
-        // A run stamped by a clock that ran ahead doesn't hold the next one off until the clock
-        // catches up.
+        let last = shared.queue.meta_u64("pruned_at").ok().flatten().unwrap_or(0);
+        // A run stamped by a clock that ran ahead doesn't hold the next one off until the clock catches up.
         if last <= now && now - last < millis(shared.opts.timing.prune_every) {
             return;
         }
@@ -1585,9 +1195,7 @@ impl Worker {
     /// Counts the bucket's meetings that aren't on this computer, once per configuration.
     fn count_remote(&mut self) {
         let shared = self.shared.clone();
-        let Some(remote) = &self.remote else {
-            return;
-        };
+        let Some(remote) = &self.remote else { return };
         let generation = self.generation;
         {
             let st = shared.lock();
@@ -1621,8 +1229,7 @@ impl Worker {
         }
     }
 
-    /// Makes rows due now whose retry lies further ahead than any backoff schedules one: they
-    /// were scheduled while the wall clock ran ahead, and would otherwise wait for it to catch up.
+    /// Makes rows due now whose retry lies beyond any backoff: a wall clock that ran ahead scheduled them.
     fn reschedule_ahead(&self, now: u64) {
         let horizon = millis(self.shared.opts.timing.backoff_max).saturating_mul(2);
         match self.shared.queue.reschedule_ahead(now, horizon) {
@@ -1637,49 +1244,35 @@ impl Worker {
         let shared = self.shared.clone();
         self.reschedule_ahead(shared.now());
         if let Some(remote) = &self.remote {
-            if let Ok(dangling) = shared.queue.dangling_uploads() {
-                for (id, object, upload_id) in dangling {
-                    match remote.bucket.abort_multipart(&object, &upload_id) {
-                        Ok(()) => {}
-                        Err(e)
-                            if matches!(
-                                e.kind,
-                                SyncErrorKind::NoSuchUpload | SyncErrorKind::NotFound
-                            ) => {}
-                        Err(e) => {
-                            log::info!("sync: can't abort an upload now: {e}");
-                            continue;
-                        }
+            for (id, object, upload_id) in shared.queue.dangling_uploads().unwrap_or_default() {
+                match remote.bucket.abort_multipart(&object, &upload_id) {
+                    Err(e) if !matches!(e.kind, SyncErrorKind::NoSuchUpload | SyncErrorKind::NotFound) => {
+                        log::info!("sync: can't abort an upload now: {e}");
                     }
-                    let _ = shared.queue.clear_upload(id);
+                    _ => {
+                        let _ = shared.queue.clear_upload(id);
+                    }
                 }
             }
         }
         if let Err(e) = shared.queue.tidy() {
             log::warn!("sync: can't tidy the queue: {e}");
         }
-        let Ok(needed) = shared.queue.staged() else {
-            return;
-        };
+        let Ok(needed) = shared.queue.staged() else { return };
         let needed: HashSet<PathBuf> = needed.into_iter().collect();
-        if let Ok(entries) = fs::read_dir(&shared.staging) {
-            for entry in entries.filter_map(Result::ok) {
-                let path = entry.path();
-                if !needed.contains(&path) {
-                    let _ = fs::remove_file(&path);
-                }
-            }
+        let staged = fs::read_dir(&shared.staging).into_iter().flatten().filter_map(Result::ok).map(|e| e.path());
+        for path in staged.filter(|path| !needed.contains(path)) {
+            let _ = fs::remove_file(&path);
         }
     }
 
-    /// Sends the next row's next request.
-    fn step(&mut self) -> Step {
+    fn step(&mut self) -> Next {
         let shared = self.shared.clone();
         let now = shared.now();
         if let Some(until) = self.wait_until {
             let left = until.saturating_duration_since(Instant::now());
             if !left.is_zero() {
-                return Step::Idle(left);
+                return Next::Wait(left);
             }
             self.wait_until = None;
         }
@@ -1687,7 +1280,7 @@ impl Worker {
             Ok(live) => live,
             Err(e) => {
                 log::warn!("sync: can't read the queue: {e}");
-                return Step::Idle(TICK);
+                return Next::Wait(TICK);
             }
         };
         if !live {
@@ -1696,23 +1289,17 @@ impl Worker {
         let row = match shared.queue.next(now, live) {
             Ok(Some(row)) => row,
             Ok(None) => {
-                let until = shared
-                    .queue
-                    .next_due(live)
-                    .ok()
-                    .flatten()
-                    .map_or(TICK, |at| {
-                        Duration::from_millis(at.saturating_sub(now).max(1))
-                    });
-                return Step::Idle(until.min(shared.opts.timing.scan_live));
+                let due = shared.queue.next_due(live).ok().flatten();
+                let until = due.map_or(TICK, |at| Duration::from_millis(at.saturating_sub(now).max(1)));
+                return Next::Wait(until.min(shared.opts.timing.scan_live));
             }
             Err(e) => {
                 log::warn!("sync: can't read the queue: {e}");
-                return Step::Idle(TICK);
+                return Next::Wait(TICK);
             }
         };
         match self.upload(&row, live, now) {
-            Ok(step) => step,
+            Ok(next) => next,
             Err(e) => self.failed(&row, e),
         }
     }
@@ -1725,8 +1312,7 @@ impl Worker {
         let rate = self.shared.opts.timing.live_rate.max(1) as f64;
         self.tokens = (self.tokens + self.refilled.elapsed().as_secs_f64() * rate).min(0.0);
         self.refilled = Instant::now();
-        (self.tokens < 0.0)
-            .then(|| Duration::from_secs_f64(-self.tokens / rate).max(Duration::from_millis(1)))
+        (self.tokens < 0.0).then(|| Duration::from_secs_f64(-self.tokens / rate).max(Duration::from_millis(1)))
     }
 
     fn spend(&mut self, live: bool, bytes: u64) {
@@ -1735,51 +1321,41 @@ impl Worker {
         }
     }
 
-    fn upload(&mut self, row: &Row, live: bool, now: u64) -> Result<Step, SyncError> {
+    fn upload(&mut self, row: &Row, live: bool, now: u64) -> Result<Next, SyncError> {
         let shared = self.shared.clone();
-        let source = row
-            .source
-            .clone()
-            .unwrap_or_else(|| shared.meeting_dir(&row.meeting).join(&row.path));
+        let source = row.source.clone().unwrap_or_else(|| shared.meeting_dir(&row.meeting).join(&row.path));
         let size = match fs::metadata(&source) {
             Ok(meta) => meta.len(),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return self.gone(row, "its file is gone")
-            }
-            Err(e) => return Err(local("Voice can't read a file to upload", &e)),
+            Err(e) if e.kind() == io::ErrorKind::NotFound => return self.gone(row, "its file is gone"),
+            Err(e) => return Err(read_error(e)),
         };
         if size != row.size {
             return self.gone(row, "its file changed");
         }
-        let Some(remote) = &self.remote else {
-            return Ok(Step::Idle(TICK));
-        };
+        let Some(remote) = &self.remote else { return Ok(Next::Wait(TICK)) };
         let header = match row.header.as_deref().map(Header::parse) {
             Some(Ok(header)) if header.plain_len() == row.size => header,
             _ => return self.gone(row, "its header is unusable"),
         };
-        let sealer = match Sealer::open(&remote.key, &row.object, &header) {
-            Ok(sealer) => sealer,
-            Err(_) => return self.gone(row, "its header doesn't open with this key"),
+        let Ok(sealer) = Sealer::open(&remote.key, &row.object, &header) else {
+            return self.gone(row, "its header doesn't open with this key");
         };
         let total = cipher_len(row.size);
-        if total <= shared.opts.timing.single_max {
-            if let Some(wait) = self.throttle(live) {
-                return Ok(Step::Idle(wait));
-            }
-            let plain =
-                fs::read(&source).map_err(|e| local("Voice can't read a file to upload", &e))?;
-            if plain.len() as u64 != row.size || sha256_hex(&plain) != row.sha256 {
-                return self.gone(row, "its file changed");
-            }
-            let body = sealer.read_cipher(&header, &mut Cursor::new(&plain), 0, to_usize(total))?;
-            self.spend(live, total);
-            let remote = self.remote.as_ref().expect("checked above");
-            remote.bucket.put(&row.object, &body)?;
-            self.finished(row, Some(&plain), now)?;
-            return Ok(Step::Did);
+        if total > shared.opts.timing.single_max {
+            return self.multipart(row, &source, &header, &sealer, total, live, now);
         }
-        self.multipart(row, &source, &header, &sealer, total, live, now)
+        if let Some(wait) = self.throttle(live) {
+            return Ok(Next::Wait(wait));
+        }
+        let plain = fs::read(&source).map_err(read_error)?;
+        if plain.len() as u64 != row.size || sha256_hex(&plain) != row.sha256 {
+            return self.gone(row, "its file changed");
+        }
+        let body = sealer.read_cipher(&header, &mut Cursor::new(&plain), 0, to_usize(total))?;
+        self.spend(live, total);
+        self.remote.as_ref().expect("checked above").bucket.put(&row.object, &body)?;
+        self.finished(row, Some(&plain), now)?;
+        Ok(Next::Go)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1792,29 +1368,23 @@ impl Worker {
         total: u64,
         live: bool,
         now: u64,
-    ) -> Result<Step, SyncError> {
+    ) -> Result<Next, SyncError> {
         let shared = self.shared.clone();
         let part_size = row.part_size.unwrap_or(shared.opts.timing.part_size).max(1);
         let count = total.div_ceil(part_size);
+        // Before an upload starts or resumes in this run, the file must still have the row's bytes.
+        if (row.upload_id.is_none() || !self.listed.contains(&row.id)) && !self.unchanged(row, source)? {
+            return self.gone(row, "its file changed");
+        }
         let Some(upload_id) = row.upload_id.clone() else {
-            if !self.unchanged(row, source)? {
-                return self.gone(row, "its file changed");
-            }
-            let remote = self.remote.as_ref().expect("connected");
-            let upload_id = remote.bucket.create_multipart(&row.object)?;
-            shared
-                .queue
-                .set_upload(row.id, Some(&upload_id), Some(part_size))?;
+            let upload_id = self.remote.as_ref().expect("connected").bucket.create_multipart(&row.object)?;
+            shared.queue.set_upload(row.id, Some(&upload_id), Some(part_size))?;
             shared.queue.replace_parts(row.id, &[])?;
             self.listed.insert(row.id);
-            return Ok(Step::Did);
+            return Ok(Next::Go);
         };
         if !self.listed.contains(&row.id) {
-            if !self.unchanged(row, source)? {
-                return self.gone(row, "its file changed");
-            }
-            let remote = self.remote.as_ref().expect("connected");
-            let found = remote.bucket.list_parts(&row.object, &upload_id)?;
+            let found = self.remote.as_ref().expect("connected").bucket.list_parts(&row.object, &upload_id)?;
             let keep: Vec<_> = found
                 .into_iter()
                 .filter(|p| {
@@ -1824,58 +1394,39 @@ impl Worker {
                 .collect();
             shared.queue.replace_parts(row.id, &keep)?;
             self.listed.insert(row.id);
-            return Ok(Step::Did);
+            return Ok(Next::Go);
         }
-        let have = shared.queue.parts(row.id)?;
-        let missing = (1..=count).find(|n| !have.iter().any(|p| u64::from(p.number) == *n));
-        match missing {
-            Some(n) => {
-                let number = u16::try_from(n).map_err(|_| {
-                    SyncError::new(
-                        SyncErrorKind::Local,
-                        "The file needs more than 65,535 parts.",
-                    )
-                })?;
-                let offset = (n - 1) * part_size;
-                let len = part_len(total, part_size, n);
-                if let Some(wait) = self.throttle(live) {
-                    return Ok(Step::Idle(wait));
-                }
-                let mut file = File::open(source)
-                    .map_err(|e| local("Voice can't read a file to upload", &e))?;
-                let body = sealer.read_cipher(header, &mut file, offset, to_usize(len))?;
-                self.spend(live, len);
-                let remote = self.remote.as_ref().expect("connected");
-                let etag = remote
-                    .bucket
-                    .upload_part(&row.object, &upload_id, number, &body)?;
-                shared.queue.part_done(row.id, number, &etag, len)?;
-                shared.note_success();
-                Ok(Step::Did)
-            }
-            None => {
-                let mut have = have;
-                have.sort_by_key(|p| p.number);
-                let etags: Vec<String> = have.into_iter().map(|p| p.etag).collect();
-                let remote = self.remote.as_ref().expect("connected");
-                remote
-                    .bucket
-                    .complete_multipart(&row.object, &upload_id, &etags)?;
-                self.listed.remove(&row.id);
-                self.finished(row, None, now)?;
-                Ok(Step::Did)
-            }
+        let mut have = shared.queue.parts(row.id)?;
+        let Some(n) = (1..=count).find(|n| !have.iter().any(|p| u64::from(p.number) == *n)) else {
+            have.sort_by_key(|p| p.number);
+            let etags: Vec<String> = have.into_iter().map(|p| p.etag).collect();
+            self.remote.as_ref().expect("connected").bucket.complete_multipart(&row.object, &upload_id, &etags)?;
+            self.listed.remove(&row.id);
+            self.finished(row, None, now)?;
+            return Ok(Next::Go);
+        };
+        let number = u16::try_from(n)
+            .map_err(|_| SyncError::new(SyncErrorKind::Local, "The file needs more than 65,535 parts."))?;
+        let len = part_len(total, part_size, n);
+        if let Some(wait) = self.throttle(live) {
+            return Ok(Next::Wait(wait));
         }
+        let mut file = File::open(source).map_err(read_error)?;
+        let body = sealer.read_cipher(header, &mut file, (n - 1) * part_size, to_usize(len))?;
+        self.spend(live, len);
+        let remote = self.remote.as_ref().expect("connected");
+        let etag = remote.bucket.upload_part(&row.object, &upload_id, number, &body)?;
+        shared.queue.part_done(row.id, number, &etag, len)?;
+        shared.note_success();
+        Ok(Next::Go)
     }
 
-    /// Whether a file about to go up in parts still has its row's bytes: its SHA-256 when it is
-    /// under 64 MiB, else its size, which `upload` checked.
+    /// Whether a file about to go up in parts still has its row's bytes: SHA-256 under 64 MiB, else the size checked.
     fn unchanged(&self, row: &Row, source: &Path) -> Result<bool, SyncError> {
         if row.size >= REHASH_MAX {
             return Ok(true);
         }
-        let (sha, len) =
-            sha256_file(source).map_err(|e| local("Voice can't read a file to upload", &e))?;
+        let (sha, len) = sha256_file(source).map_err(read_error)?;
         Ok(len == row.size && sha == row.sha256)
     }
 
@@ -1883,8 +1434,7 @@ impl Worker {
     fn finished(&mut self, row: &Row, plain: Option<&[u8]>, now: u64) -> Result<(), SyncError> {
         let shared = self.shared.clone();
         if row.kind == "manifest" || row.kind == "data" {
-            // Before the row is done, so the index is pending from then on. A copy of what Rukoo owns
-            // is in no manifest: the index tells the other computers there is a newer one.
+            // Before the row is done, so the index is pending from then on; it announces a new copy of Rukoo's data.
             let due = now + millis(shared.opts.timing.index_debounce);
             shared.queue.set_meta("index_due", Some(&due.to_string()))?;
         }
@@ -1893,10 +1443,8 @@ impl Worker {
             let _ = fs::remove_file(source);
         }
         if row.kind == "manifest" {
-            if let Some(plain) = plain {
-                if let Err(e) = self.manifest_uploaded(row, plain) {
-                    log::warn!("sync: can't remove replaced objects: {e}");
-                }
+            if let Some(Err(e)) = plain.map(|plain| self.manifest_uploaded(row, plain)) {
+                log::warn!("sync: can't remove replaced objects: {e}");
             }
             self.settle_phase(&row.meeting)?;
         }
@@ -1905,13 +1453,10 @@ impl Worker {
         Ok(())
     }
 
-    /// A finished meeting whose last manifest went up with nothing left to upload is synced now,
-    /// not at the next scan, so retention's hold lets go as soon as Settings says idle.
+    /// A finished meeting with nothing left to upload is synced now, so retention lets go as Settings says idle.
     fn settle_phase(&self, meeting: &str) -> Result<(), SyncError> {
         let queue = &self.shared.queue;
-        let Some(m) = queue.meeting(meeting)? else {
-            return Ok(());
-        };
+        let Some(m) = queue.meeting(meeting)? else { return Ok(()) };
         if m.phase == "after"
             && !self.unread.contains(meeting)
             && matches!(m.state.as_str(), "done" | "failed")
@@ -1926,32 +1471,21 @@ impl Worker {
     /// A manifest went up: objects of older versions of the files it names are deleted (2.8).
     fn manifest_uploaded(&self, row: &Row, plain: &[u8]) -> Result<(), SyncError> {
         let shared = &self.shared;
-        let Some(remote) = &self.remote else {
-            return Ok(());
-        };
-        shared
-            .queue
-            .set_manifest_id(&row.meeting, &sha256_hex(plain))?;
-        let manifest: Manifest = serde_json::from_slice(plain).map_err(|e| {
-            SyncError::new(
-                SyncErrorKind::Local,
-                format!("A staged manifest is unreadable: {e}"),
-            )
-        })?;
+        let Some(remote) = &self.remote else { return Ok(()) };
+        shared.queue.set_manifest_id(&row.meeting, &sha256_hex(plain))?;
+        let manifest: Manifest = serde_json::from_slice(plain)
+            .map_err(|e| SyncError::new(SyncErrorKind::Local, format!("A staged manifest is unreadable: {e}")))?;
         let named: HashSet<&str> = manifest.files.iter().map(|f| f.object.as_str()).collect();
         let rows = shared.queue.done_rows(&row.meeting)?;
         let mut named_id: HashMap<&str, i64> = HashMap::new();
-        for r in &rows {
-            if named.contains(r.object.as_str()) {
-                let e = named_id.entry(r.path.as_str()).or_insert(r.id);
-                *e = (*e).max(r.id);
-            }
+        for r in rows.iter().filter(|r| named.contains(r.object.as_str())) {
+            let newest = named_id.entry(r.path.as_str()).or_insert(r.id);
+            *newest = (*newest).max(r.id);
         }
         let stale: Vec<&Row> = rows
             .iter()
             .filter(|r| {
-                !named.contains(r.object.as_str())
-                    && named_id.get(r.path.as_str()).is_some_and(|id| r.id < *id)
+                !named.contains(r.object.as_str()) && named_id.get(r.path.as_str()).is_some_and(|id| r.id < *id)
             })
             .collect();
         if stale.is_empty() {
@@ -1959,16 +1493,12 @@ impl Worker {
         }
         let keys: Vec<String> = stale.iter().map(|r| r.object.clone()).collect();
         let failed: HashSet<String> = remote.bucket.delete_many(&keys)?.into_iter().collect();
-        let removed: Vec<i64> = stale
-            .iter()
-            .filter(|r| !failed.contains(&r.object))
-            .map(|r| r.id)
-            .collect();
+        let removed: Vec<i64> = stale.iter().filter(|r| !failed.contains(&r.object)).map(|r| r.id).collect();
         shared.queue.mark_removed(&removed)
     }
 
     /// The row can't go up as it is: the next scan makes a new one.
-    fn gone(&mut self, row: &Row, why: &str) -> Result<Step, SyncError> {
+    fn gone(&mut self, row: &Row, why: &str) -> Result<Next, SyncError> {
         log::info!("sync: a queued {} isn't uploaded: {why}", row.kind);
         self.shared.queue.gone(row.id)?;
         if let Some(source) = &row.source {
@@ -1976,29 +1506,22 @@ impl Worker {
         }
         self.listed.remove(&row.id);
         self.shared.changed();
-        Ok(Step::Did)
+        Ok(Next::Go)
     }
 
     /// A request failed: retry the row later, start its upload again, or stop uploads (2.9).
-    fn failed(&mut self, row: &Row, error: SyncError) -> Step {
+    fn failed(&mut self, row: &Row, error: SyncError) -> Next {
         let shared = self.shared.clone();
         let now = shared.now();
         log::info!("sync: an upload failed: {error}");
         self.listed.remove(&row.id);
         if error.kind == SyncErrorKind::NoSuchUpload {
-            // The bucket also forgets an upload it completed. When Voice was killed after
-            // CompleteMultipartUpload, or its answer got lost, the whole object is there already.
+            // The bucket also forgets a completed upload: after a kill or a lost answer the object is there already.
             if row.upload_id.is_some() {
                 match self.completed_already(row) {
                     Ok(true) => {
                         log::info!("sync: a multipart upload had completed already");
-                        return match self.finished(row, None, now) {
-                            Ok(()) => Step::Did,
-                            Err(e) => {
-                                log::warn!("sync: {e}");
-                                Step::Idle(TICK)
-                            }
-                        };
+                        return Next::after(self.finished(row, None, now));
                     }
                     Ok(false) => {}
                     // Can't tell now: retry later as for any failed request, upload id kept.
@@ -2006,11 +1529,7 @@ impl Worker {
                 }
             }
             // R2 aborts uploads after 7 days: start this one again.
-            if let Err(e) = shared.queue.set_upload(row.id, None, None) {
-                log::warn!("sync: {e}");
-                return Step::Idle(TICK);
-            }
-            return Step::Did;
+            return Next::after(shared.queue.set_upload(row.id, None, None));
         }
         shared.note_failure(&error);
         let generation = self.generation.unwrap_or(0);
@@ -2020,63 +1539,41 @@ impl Worker {
                 st.failures += 1;
                 st.failures
             };
-            let _ = shared
-                .queue
-                .retry(row.id, now + self.backoff(row.attempts), &error);
+            let _ = shared.queue.retry(row.id, now + self.backoff(row.attempts), &error);
             if failures >= 3 {
-                self.wait_until =
-                    Some(Instant::now() + Duration::from_millis(self.backoff(failures - 3)));
+                self.wait_until = Some(Instant::now() + Duration::from_millis(self.backoff(failures - 3)));
             }
+        } else if error.kind == SyncErrorKind::Local {
+            let _ = shared.queue.retry(row.id, now + self.backoff(row.attempts), &error);
+        } else if error.kind == SyncErrorKind::Crypto {
+            let _ = self.gone(row, "it can't be encrypted");
         } else {
-            match error.kind {
-                SyncErrorKind::Local => {
-                    let _ = shared
-                        .queue
-                        .retry(row.id, now + self.backoff(row.attempts), &error);
-                }
-                SyncErrorKind::Crypto => {
-                    let _ = self.gone(row, "it can't be encrypted");
-                }
-                _ => shared.block(error, generation),
-            }
+            shared.block(error, generation);
         }
         shared.changed();
-        Step::Did
+        Next::Go
     }
 
-    /// Whether the row's object is in the bucket with its whole length. The name holds the
-    /// plaintext's SHA-256 and the stored header fixes every byte, so such an object is the one
-    /// this row's upload would complete.
+    /// Whether the row's object is in the bucket at full length: name and header fix every byte, so it is this upload.
     fn completed_already(&self, row: &Row) -> Result<bool, SyncError> {
-        let Some(remote) = &self.remote else {
-            return Ok(false);
-        };
+        let Some(remote) = &self.remote else { return Ok(false) };
         Ok(remote.bucket.head(&row.object)? == Some(cipher_len(row.size)))
     }
 
     /// `min(backoff_max, backoff_min · 2^n)` with ±20 % jitter, in ms.
     fn backoff(&self, n: u32) -> u64 {
         let timing = &self.shared.opts.timing;
-        let min = millis(timing.backoff_min);
-        let max = millis(timing.backoff_max);
-        let base = min.saturating_mul(1u64 << n.min(40)).min(max);
+        let base = millis(timing.backoff_min).saturating_mul(1u64 << n.min(40)).min(millis(timing.backoff_max));
         let mut r = [0u8; 2];
-        let unit = if getrandom::fill(&mut r).is_ok() {
-            f64::from(u16::from_le_bytes(r)) / f64::from(u16::MAX)
-        } else {
-            0.5
-        };
-        let jitter = 0.8 + 0.4 * unit;
-        ((base as f64) * jitter) as u64
+        let unit =
+            if getrandom::fill(&mut r).is_ok() { f64::from(u16::from_le_bytes(r)) / f64::from(u16::MAX) } else { 0.5 };
+        ((base as f64) * (0.8 + 0.4 * unit)) as u64
     }
 }
 
-/// Every meeting folder of the library, newest first: folders named as a meeting id that hold a
-/// `meeting.json`. `.restore-<id>` folders don't count.
+/// The library's meeting folders, newest first: named as a meeting id, with a `meeting.json` (no `.restore-<id>`).
 pub(crate) fn meeting_dirs(root: &Path) -> Vec<MeetingDir> {
-    let Ok(entries) = fs::read_dir(root) else {
-        return Vec::new();
-    };
+    let Ok(entries) = fs::read_dir(root) else { return Vec::new() };
     let mut dirs: Vec<MeetingDir> = entries
         .filter_map(Result::ok)
         .filter_map(|e| MeetingDir::at(&e.path()))
@@ -2086,8 +1583,7 @@ pub(crate) fn meeting_dirs(root: &Path) -> Vec<MeetingDir> {
     dirs
 }
 
-/// Whether the meeting folder holds media retention would remove: `audio/` and the screen media
-/// (`MeetingDir::has_media`).
+/// Whether the meeting folder holds media retention would remove: `audio/` and the screen media.
 pub(crate) fn has_media(meeting_dir: &Path) -> bool {
     MeetingDir::at(meeting_dir).is_some_and(|dir| dir.has_media())
 }
@@ -2095,27 +1591,16 @@ pub(crate) fn has_media(meeting_dir: &Path) -> bool {
 /// `VACUUM INTO` a fresh file: a consistent copy of a database another process writes.
 fn snapshot(db: &Path, into: &Path) -> Result<(), SyncError> {
     use rusqlite::{Connection, OpenFlags};
-    let fail = |e: rusqlite::Error| {
-        SyncError::new(
-            SyncErrorKind::Local,
-            format!("Voice can't copy a transcript: {e}"),
-        )
-    };
-    let conn = Connection::open_with_flags(
-        db,
-        OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(fail)?;
-    conn.busy_timeout(Duration::from_secs(5)).map_err(fail)?;
-    conn.execute("VACUUM INTO ?1", [into.to_string_lossy().as_ref()])
+    let fail = |e: rusqlite::Error| SyncError::new(SyncErrorKind::Local, format!("Voice can't copy a transcript: {e}"));
+    let conn = Connection::open_with_flags(db, OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX)
         .map_err(fail)?;
-    Ok(())
+    conn.busy_timeout(Duration::from_secs(5)).map_err(fail)?;
+    conn.execute("VACUUM INTO ?1", [into.to_string_lossy().as_ref()]).map(drop).map_err(fail)
 }
 
 /// The ciphertext bytes of part `n` (from 1).
 fn part_len(total: u64, part_size: u64, n: u64) -> u64 {
-    let offset = (n - 1) * part_size;
-    part_size.min(total.saturating_sub(offset))
+    part_size.min(total.saturating_sub((n - 1) * part_size))
 }
 
 /// SHA-256 of a file as hex, and how many bytes it had.
@@ -2124,32 +1609,16 @@ pub(crate) fn sha256_file(path: &Path) -> io::Result<(String, u64)> {
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 1 << 20];
     let mut len = 0u64;
-    loop {
-        let n = file.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
+    while let n @ 1.. = file.read(&mut buf)? {
         hasher.update(&buf[..n]);
         len += n as u64;
     }
     Ok((hex(&hasher.finalize()), len))
 }
 
-pub(crate) fn sha256_hex(bytes: &[u8]) -> String {
-    hex(&Sha256::digest(bytes))
-}
-
 fn folder_size(dir: &Path) -> u64 {
-    fs::read_dir(dir)
-        .map(|entries| {
-            entries
-                .filter_map(Result::ok)
-                .filter_map(|e| e.metadata().ok())
-                .filter(fs::Metadata::is_file)
-                .map(|m| m.len())
-                .sum()
-        })
-        .unwrap_or(0)
+    let files = fs::read_dir(dir).into_iter().flatten().filter_map(Result::ok).filter_map(|e| e.metadata().ok());
+    files.filter(fs::Metadata::is_file).map(|m| m.len()).sum()
 }
 
 pub(crate) fn millis(d: Duration) -> u64 {
@@ -2160,8 +1629,16 @@ fn to_usize(n: u64) -> usize {
     usize::try_from(n).unwrap_or(usize::MAX)
 }
 
+fn guard<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub(crate) fn local(what: &str, e: &io::Error) -> SyncError {
     SyncError::new(SyncErrorKind::Local, format!("{what}: {e}"))
+}
+
+fn read_error(e: io::Error) -> SyncError {
+    local("Voice can't read a file to upload", &e)
 }
 
 #[cfg(all(test, target_os = "macos"))]
@@ -2173,9 +1650,7 @@ mod tests {
             let mut class = libc::qos_class_t::QOS_CLASS_DEFAULT;
             let mut priority = 0;
             // SAFETY: `pthread_self` names this thread, and both out-pointers are valid.
-            let result = unsafe {
-                libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority)
-            };
+            let result = unsafe { libc::pthread_get_qos_class_np(libc::pthread_self(), &mut class, &mut priority) };
             assert_eq!(result, 0);
             class
         })

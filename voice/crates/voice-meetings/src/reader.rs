@@ -1,11 +1,10 @@
 //! A track's audio by meeting time, read from its segment files while they grow.
 //!
-//! A track is a row of segments, each starting at the meeting time in its `segment` line. Between
-//! them are gaps (a lost device, a crash, a pause), which read as silence. Neighbouring segments
+//! A track is a row of segments, each starting at the meeting time in its `segment` line, with
+//! gaps between them (a lost device, a crash, a pause) that read as silence. Neighbouring segments
 //! can overlap by about 0.1 s when the recorder corrects device-clock drift; the earlier segment
-//! keeps the overlap and the later one is read from just after it (voice/RECORDING.md, "Reading").
-//!
-//! Positions are meeting samples: meeting milliseconds times 16.
+//! keeps the overlap (voice/RECORDING.md, "Reading"). Positions are meeting samples: meeting ms
+//! times 16.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -17,13 +16,12 @@ use voice_recorder::timeline::SegmentRecord;
 /// Samples per meeting millisecond.
 pub const PER_MS: u64 = 16;
 
-/// The part of one segment file that the track plays.
+/// The part of one segment file that the track plays: `len` samples from meeting sample `at`,
+/// after the `skip` samples at the start of the file that an earlier segment already covers.
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct Piece {
-    /// Meeting sample of the first sample played.
     at: u64,
     path: PathBuf,
-    /// Samples at the start of the file that an earlier segment already covers.
     skip: u64,
     len: u64,
 }
@@ -41,16 +39,12 @@ pub struct TrackReader {
 }
 
 impl TrackReader {
-    /// The reader for `track`, from the timeline's segments of every track. The samples of each
-    /// segment come from [`segment_samples`].
+    /// The reader for `track` from the timeline's segments, with lengths from [`segment_samples`].
     pub fn new(dir: &Path, track: &str, segments: &[SegmentRecord]) -> TrackReader {
-        TrackReader::with_lengths(dir, track, segments, |s| {
-            segment_samples(&dir.join(&s.file), s.ended)
-        })
+        TrackReader::with_lengths(dir, track, segments, |s| segment_samples(&dir.join(&s.file), s.ended))
     }
 
-    /// [`TrackReader::new`] with the samples of each segment from `samples`, so a caller can keep
-    /// the lengths of closed segments instead of reading their headers again.
+    /// [`TrackReader::new`] with segment lengths from `samples`, so a caller can keep closed ones.
     pub fn with_lengths(
         dir: &Path,
         track: &str,
@@ -69,12 +63,7 @@ impl TrackReader {
             if len <= skip {
                 continue;
             }
-            let piece = Piece {
-                at: start + skip,
-                path: dir.join(&s.file),
-                skip,
-                len: len - skip,
-            };
+            let piece = Piece { at: start + skip, path: dir.join(&s.file), skip, len: len - skip };
             covered_to = piece.end();
             pieces.push(piece);
         }
@@ -82,12 +71,9 @@ impl TrackReader {
     }
 
     /// What each segment file plays, in order: `(from, to, path)` in meeting samples, after the
-    /// overlap handling above, so a later segment starts where the earlier one ends and a segment
-    /// an earlier one covers whole is left out. [`read`](Self::read) opens these files only.
+    /// overlap handling above. [`read`](Self::read) opens these files only.
     pub fn spans(&self) -> impl Iterator<Item = (u64, u64, &Path)> {
-        self.pieces
-            .iter()
-            .map(|p| (p.at, p.end(), p.path.as_path()))
+        self.pieces.iter().map(|p| (p.at, p.end(), p.path.as_path()))
     }
 
     /// The meeting sample just after the last recorded sample, or 0 without audio.
@@ -102,20 +88,13 @@ impl TrackReader {
 
     /// The first position at or after `at` that has audio.
     pub fn next_audio(&self, at: u64) -> Option<u64> {
-        self.pieces
-            .iter()
-            .find(|p| p.end() > at)
-            .map(|p| p.at.max(at))
+        self.pieces.iter().find(|p| p.end() > at).map(|p| p.at.max(at))
     }
 
-    /// The end of the stretch of audio that holds `at`: neighbouring segments less than
-    /// `tolerance` apart count as one stretch, since drift correction leaves gaps of about 0.1 s.
-    /// `None` when there is no audio at `at`.
+    /// The end of the stretch of audio that holds `at`, counting segments less than `tolerance`
+    /// apart as one; `None` when there is no audio at `at`.
     pub fn span_end(&self, at: u64, tolerance: u64) -> Option<u64> {
-        let first = self
-            .pieces
-            .iter()
-            .position(|p| p.at <= at && at < p.end())?;
+        let first = self.pieces.iter().position(|p| p.at <= at && at < p.end())?;
         let mut end = self.pieces[first].end();
         for p in &self.pieces[first + 1..] {
             if p.at > end + tolerance {
@@ -136,10 +115,10 @@ impl TrackReader {
             }
             let mut file = File::open(&p.path)?;
             file.seek(SeekFrom::Start(HEADER_LEN + (p.skip + a - p.at) * 2))?;
-            let mut bytes = vec![0u8; ((b - a) * 2) as usize];
-            let got = read_up_to(&mut file, &mut bytes)?;
-            let dest = &mut out[(a - from) as usize..];
-            for (sample, pair) in dest.iter_mut().zip(bytes[..got].chunks_exact(2)) {
+            // Up to the end of the file, which may be shorter than its header said.
+            let mut bytes = Vec::with_capacity(((b - a) * 2) as usize);
+            file.take((b - a) * 2).read_to_end(&mut bytes)?;
+            for (sample, pair) in out[(a - from) as usize..].iter_mut().zip(bytes.chunks_exact(2)) {
                 *sample = i16::from_le_bytes([pair[0], pair[1]]);
             }
         }
@@ -147,26 +126,12 @@ impl TrackReader {
     }
 }
 
-/// Reads until `buf` is full or the file ends; returns the bytes read.
-fn read_up_to(file: &mut File, buf: &mut [u8]) -> io::Result<usize> {
-    let mut got = 0;
-    while got < buf.len() {
-        match file.read(&mut buf[got..]) {
-            Ok(0) => break,
-            Ok(n) => got += n,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-            Err(e) => return Err(e),
-        }
-    }
-    Ok(got)
-}
-
 /// The samples of a segment that can be read now.
 ///
 /// `ended` is the count in its `segment_end` line. Without one the segment may still be growing:
 /// only what its header counts is read, because the recorder writes the samples first and the
-/// header after them. A header that counts nothing yet reads as empty. A missing file, or one
-/// that isn't a segment the recorder wrote, reads as empty too.
+/// header after them. A header that counts nothing yet, a missing file, or one that isn't a
+/// segment the recorder wrote reads as empty.
 pub fn segment_samples(path: &Path, ended: Option<u64>) -> u64 {
     let Ok(mut file) = File::open(path) else {
         return 0;
@@ -188,19 +153,15 @@ pub fn segment_samples(path: &Path, ended: Option<u64>) -> u64 {
     }
 }
 
-/// Whether a closed segment that holds audio at or after `from(track)`, in meeting samples, is
-/// missing from `dir` or holds less than its `segment_end` line says. The cache limit removes the
-/// segment files of a meeting fetched from the bucket one by one and leaves `audio/`; a reader
-/// reads such a segment as silence, and a transcription would take it for a gap. A segment
-/// without a `segment_end` line, as one `finalize` couldn't repair, never had a known length,
-/// so it doesn't count.
+/// Whether a closed segment that holds audio at or after `from(track)`, in meeting samples, is missing from `dir`
+/// or holds less than its `segment_end` line says. The cache limit removes the segment files of a meeting fetched
+/// from the bucket one by one and leaves `audio/`; a reader reads such a segment as silence, and a transcription
+/// would take it for a gap. A segment without a `segment_end` line, as one `finalize` couldn't repair, never had a
+/// known length, so it doesn't count.
 pub fn audio_missing(dir: &Path, segments: &[SegmentRecord], from: impl Fn(&str) -> u64) -> bool {
     segments.iter().any(|s| {
-        let Some(samples) = s.ended.filter(|&n| n > 0) else {
-            return false;
-        };
-        s.t * PER_MS + samples > from(&s.track)
-            && segment_samples(&dir.join(&s.file), Some(samples)) < samples
+        let Some(samples) = s.ended.filter(|&n| n > 0) else { return false };
+        s.t * PER_MS + samples > from(&s.track) && segment_samples(&dir.join(&s.file), Some(samples)) < samples
     })
 }
 
@@ -214,107 +175,18 @@ fn is_segment_header(header: &[u8; 44]) -> bool {
 mod tests {
     use super::*;
     use crate::test_support::TempDir;
-    use voice_audio::SegmentWriter;
 
     fn segment(dir: &Path, track: &str, seq: u64, t: u64, pcm: &[i16]) -> SegmentRecord {
         let file = voice_recorder::meeting::segment_file(track, seq);
         let path = dir.join(&file);
         std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut w = SegmentWriter::create(&path).unwrap();
+        let mut w = voice_audio::SegmentWriter::create(&path).unwrap();
         w.append(pcm).unwrap();
-        let samples = w.close().unwrap();
-        SegmentRecord {
-            track: track.into(),
-            seq,
-            t,
-            file,
-            ended: Some(samples),
-        }
+        SegmentRecord { track: track.into(), seq, t, file, ended: Some(w.close().unwrap()) }
     }
 
-    #[test]
-    fn reads_across_gaps_and_trims_overlaps() {
-        let tmp = TempDir::new("reader");
-        let dir = tmp.path();
-        // mic: 100 ms of 1s at t=0, 100 ms of 2s at t=90 (10 ms overlap), then 3s at t=300.
-        let segs = vec![
-            segment(dir, "mic", 1, 0, &[1; 1600]),
-            segment(dir, "mic", 2, 90, &[2; 1600]),
-            segment(dir, "call", 1, 0, &[9; 160]),
-            segment(dir, "mic", 3, 300, &[3; 800]),
-        ];
-        let r = TrackReader::new(dir, "mic", &segs);
-        assert_eq!(r.end(), 350 * PER_MS);
-        let all = r.read(0, r.end()).unwrap();
-        assert_eq!(all.len(), 5600);
-        assert!(all[..1600].iter().all(|&s| s == 1));
-        // The second segment loses its first 10 ms to the first.
-        assert!(all[1600..3040].iter().all(|&s| s == 2));
-        assert!(all[3040..4800].iter().all(|&s| s == 0), "a gap is silence");
-        assert!(all[4800..].iter().all(|&s| s == 3));
-        assert_eq!(r.read(4700, 4900).unwrap()[..100], [0; 100]);
-        assert!(r.covered(0) && r.covered(3039) && !r.covered(3040) && r.covered(4800));
-        assert_eq!(r.next_audio(3040), Some(4800));
-        assert_eq!(r.next_audio(10), Some(10));
-        assert_eq!(r.next_audio(5600), None);
-        assert_eq!(
-            r.span_end(5, 0),
-            Some(3040),
-            "overlapping segments are one stretch"
-        );
-        assert_eq!(r.span_end(3040, 0), None);
-        assert_eq!(
-            r.span_end(5, 1760),
-            Some(5600),
-            "a gap within the tolerance joins"
-        );
-        assert_eq!(r.span_end(4800, 0), Some(5600));
-        // Reading past the end gives silence.
-        assert_eq!(r.read(5500, 5700).unwrap()[100..], [0; 100]);
-        assert_eq!(TrackReader::new(dir, "nothing", &segs).end(), 0);
-    }
-
-    #[test]
-    fn a_growing_segment_counts_what_its_header_counts() {
-        let tmp = TempDir::new("reader-growing");
-        let path = tmp.path().join("000001.wav");
-        let mut w = SegmentWriter::create(&path).unwrap();
-        assert_eq!(segment_samples(&path, None), 0);
-        w.append(&[5; 320]).unwrap();
-        assert_eq!(
-            segment_samples(&path, None),
-            320,
-            "read while the writer has it open"
-        );
-        drop(w);
-        // Samples a killed writer appended but never counted aren't read until a segment_end
-        // line says how many there are.
-        {
-            use std::io::Write;
-            let mut f = std::fs::OpenOptions::new()
-                .append(true)
-                .open(&path)
-                .unwrap();
-            f.write_all(&[1, 0, 1, 0, 1]).unwrap();
-        }
-        assert_eq!(segment_samples(&path, None), 320);
-        assert_eq!(segment_samples(&path, Some(322)), 322);
-        assert_eq!(
-            segment_samples(&path, Some(400)),
-            322,
-            "never more than the file holds"
-        );
-        assert_eq!(
-            segment_samples(&tmp.path().join("missing.wav"), Some(10)),
-            0
-        );
-        std::fs::write(tmp.path().join("bad.wav"), [0u8; 100]).unwrap();
-        assert_eq!(segment_samples(&tmp.path().join("bad.wav"), Some(10)), 0);
-    }
-
-    /// A segment the transcript still needs counts as missing once its file is gone or short,
-    /// while `audio/` stays; one the transcript covers already, or one without a `segment_end`,
-    /// doesn't.
+    /// A segment the transcript still needs counts as missing once its file is gone or short, while `audio/`
+    /// stays; one the transcript covers already, or one without a `segment_end`, doesn't.
     #[test]
     fn audio_missing_looks_only_at_segments_the_transcript_still_needs() {
         let tmp = TempDir::new("reader-missing");

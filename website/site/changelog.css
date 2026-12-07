@@ -31,10 +31,13 @@
   border-color: var(--line-3);
   background: rgba(255, 255, 255, 0.08);
 }
-.log-entry {
+.log-entry,
+.log-notes {
   margin-top: 72px;
   padding-top: 56px;
   border-top: 1px solid var(--line);
+}
+.log-entry {
   scroll-margin-top: 84px;
 }
 .log-head {
@@ -57,7 +60,8 @@
   font-size: 13px;
   color: var(--text);
 }
-.log-entry h2 {
+.log-entry h2,
+.log-notes h2 {
   font-size: clamp(26px, 4vw, 34px);
   line-height: 1.15;
 }
@@ -81,14 +85,7 @@
 .log-release a {
   text-underline-offset: 3px;
 }
-.log-notes {
-  margin-top: 72px;
-  padding-top: 56px;
-  border-top: 1px solid var(--line);
-}
 .log-notes h2 {
-  font-size: clamp(26px, 4vw, 34px);
-  line-height: 1.15;
   margin-bottom: 24px;
 }
 .prose {
@@ -105,7 +102,6 @@
 }
 .prose a {
   color: var(--text);
-  text-decoration: underline;
   text-decoration-color: var(--line-3);
   text-underline-offset: 3px;
 }
@@ -138,6 +134,7 @@
   border-radius: var(--r-frame);
   border: 1px solid var(--line-2);
   background: #141519;
+  transition: border-color 150ms;
 }
 .log-frame--tall {
   max-width: 420px;
@@ -156,16 +153,12 @@
   display: block;
   border-radius: var(--r-frame);
 }
-.log-zoom .log-frame {
-  transition: border-color 150ms;
-}
 .log-zoom:hover .log-frame {
   border-color: var(--line-3);
 }
 .log-dialog {
   max-width: 100vw;
   max-height: 100vh;
-  margin: auto;
   padding: 0;
   border: 0;
   background: transparent;
@@ -175,11 +168,8 @@
   background: rgba(0, 0, 0, 0.88);
 }
 .log-dialog img {
-  display: block;
   max-width: 100vw;
   max-height: 100vh;
-  width: auto;
-  height: auto;
   object-fit: contain;
 }
 .log-close {

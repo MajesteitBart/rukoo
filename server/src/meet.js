@@ -43,13 +43,10 @@ async function route(request, env, url) {
   if (path === bookerPath(env, url) && reading) {
     return meetText(200, BOOKER_JS, 'text/javascript; charset=utf-8', {}, method);
   }
-  const fonts = fontDir(env, url);
-  if (reading && path.startsWith(fonts) && Object.hasOwn(FONT_FILES, path.slice(fonts.length))) {
-    return meetFont(FONT_FILES[path.slice(fonts.length)], method);
-  }
-  const icons = iconDir(env, url);
-  if (reading && path.startsWith(icons) && Object.hasOwn(ICON_FILES, path.slice(icons.length))) {
-    return meetIcon(ICON_FILES[path.slice(icons.length)], method);
+  const assets = [[fontDir(env, url), FONT_FILES, meetFont], [iconDir(env, url), ICON_FILES, meetIcon]];
+  for (const [dir, files, serve] of assets) {
+    const name = path.slice(dir.length);
+    if (reading && path.startsWith(dir) && Object.hasOwn(files, name)) return serve(files[name], method);
   }
   if (!prefix && sub === '/llms.txt' && reading) {
     return meetText(200, siteLlmsTxt(env, url), 'text/markdown; charset=utf-8', READ_CORS, method);
@@ -86,7 +83,7 @@ async function route(request, env, url) {
     }
   }
 
-  if ((method === 'GET' || method === 'HEAD') && rest === '/llms.txt') return llms(request, env, url, handle);
+  if (reading && rest === '/llms.txt') return llms(request, env, url, handle);
   const reply = (result, extra = {}) => answer(request, url, rest, result, extra);
   if (method === 'GET') {
     if (rest === '/api') return reply(await api.getIndex(env, url, handle), READ_CORS);
@@ -133,11 +130,10 @@ function preflight(rest) {
 }
 
 // A write from another website is refused before anything else: an Origin that isn't the page's own, or a browser
-// saying the request is cross-site. Server-side clients send neither.
-//
-// The pages' own forms send their real Origin (Referrer-Policy: same-origin). A browser or an extension that forces
-// no-referrer on every page makes it "Origin: null" (Fetch, "append a request Origin header"); that passes only together
-// with Sec-Fetch-Site: same-origin, which no other website can make a browser send.
+// saying the request is cross-site. Server-side clients send neither. The pages' own forms send their real Origin
+// (Referrer-Policy: same-origin); a browser or extension that forces no-referrer makes it "Origin: null" (Fetch,
+// "append a request Origin header"), which passes only with Sec-Fetch-Site: same-origin, which no other website can
+// make a browser send.
 export function writable(request, env, url) {
   const origin = request.headers.get('origin');
   const site = (request.headers.get('sec-fetch-site') || '').toLowerCase();
@@ -163,12 +159,9 @@ function bearer(request) {
 async function book(request, env, url, handle) {
   const body = await jsonBody(request, env);
   const idempotencyKey = input.idempotencyKey(request.headers.get('idempotency-key'));
-  return api.postBooking(env, url, handle, body, {
-    channel: 'api',
-    idempotencyKey,
-    network: clientNetwork(request),
-    locale: requestLocale(request, url, null)
-  });
+  const network = clientNetwork(request);
+  const ctx = { channel: 'api', idempotencyKey, network, locale: requestLocale(request, url, null) };
+  return api.postBooking(env, url, handle, body, ctx);
 }
 
 async function change(request, env, url, handle, id, action) {

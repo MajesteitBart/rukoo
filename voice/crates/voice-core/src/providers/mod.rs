@@ -1,7 +1,5 @@
-//! Speech-to-text and rewrite providers, ported from Ownkey's `providers.py`.
-//!
-//! Every request shape, header and response rule follows Ownkey; the places where Voice
-//! deliberately differs carry a comment saying so.
+//! Speech-to-text and rewrite providers, ported from Ownkey's `providers.py`. Request shapes, headers and
+//! response rules follow Ownkey; where Voice deliberately differs, a comment says so.
 
 mod cloud;
 pub(crate) mod http;
@@ -17,41 +15,40 @@ use std::fmt;
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 use crate::local::LocalEngine;
 
 pub use models::list_models;
-pub use realtime::{
-    parse_realtime_event, realtime_url, streaming_delay_ms, MistralRealtime, MistralStream,
-};
+pub use realtime::MistralRealtime;
 use stream::StreamingSpeech;
-pub use urls::{endpoint_host, endpoint_reachable, is_local_host};
+pub use urls::{endpoint_host, is_local_host};
 pub use wav::wav_bytes;
-
-/// The realtime stream for a meeting provider that streams ([`stream::streams`]): Mistral with a
-/// realtime model. Every other choice is refused, so a batch provider never streams by accident.
-pub fn streaming_speech(cfg: &ProviderConfig) -> Result<Box<dyn StreamingSpeech>, ProviderError> {
-    if !stream::streams(cfg) {
-        return Err(ProviderError::config(
-            "Only Mistral's realtime model streams meeting audio.",
-        ));
-    }
-    Ok(Box::new(MistralRealtime::new(cfg)?))
-}
 
 /// The model id Ownkey and Voice store for the local Orukeet model.
 pub const ORUKEET_MODEL_ID: &str = "orukeet-onnx-int8";
-
 /// Dictation and spoken rewrite instructions (`ownkey.py`, `timeout=30`).
 pub const DICTATION_TIMEOUT: Duration = Duration::from_secs(30);
 /// Meeting windows of up to 28 seconds (`meetings/service.py:210-211`).
 pub const MEETING_TIMEOUT: Duration = Duration::from_secs(180);
 /// Model lists in Settings (`list_available_models(..., timeout=15)`).
 pub const MODELS_TIMEOUT: Duration = Duration::from_secs(15);
-/// How often the app checks that the audio endpoint answers, and how long one check waits
-/// (`ownkey.py:235`, `571-581`).
-pub const CONNECTION_CHECK_INTERVAL: Duration = Duration::from_secs(12);
-pub const CONNECTION_CHECK_TIMEOUT: Duration = Duration::from_millis(1500);
+/// Providers with an audio endpoint or a local model, in the order of Settings' lists.
+pub const AUDIO_PROVIDER_IDS: [&str; 5] = ["openai", "google", "mistral", "custom", "orukeet"];
+/// Providers with a rewrite endpoint, in the order of Settings' lists.
+pub const REWRITE_PROVIDER_IDS: [&str; 7] =
+    ["openai", "anthropic", "google", "mistral", "ollama", "openrouter", "custom"];
+/// Providers whose key is entered once, in Settings > API keys, and sent by every feature using them.
+/// A custom server isn't one provider, so each feature keeps its own key for it; Orukeet needs none.
+pub const SHARED_KEY_PROVIDER_IDS: [&str; 6] = ["openai", "anthropic", "google", "mistral", "ollama", "openrouter"];
+
+/// Mistral's realtime stream; every other choice is refused, so a batch provider never streams by accident.
+pub fn streaming_speech(cfg: &ProviderConfig) -> Result<Box<dyn StreamingSpeech>, ProviderError> {
+    if !stream::streams(cfg) {
+        return Err(ProviderError::config("Only Mistral's realtime model streams meeting audio."));
+    }
+    Ok(Box::new(MistralRealtime::new(cfg)?))
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum ProviderId {
@@ -65,210 +62,32 @@ pub enum ProviderId {
     Orukeet,
 }
 
-pub struct Preset {
-    pub id: ProviderId,
-    pub key: &'static str,
-    pub label: &'static str,
-    pub audio_endpoints: &'static [&'static str],
-    /// The first one is the default.
-    pub rewrite_endpoints: &'static [&'static str],
-    pub models_endpoint: &'static str,
-    pub local_audio: bool,
-}
-
-/// The order is significant: it is the order of the provider lists in Settings.
-pub const PRESETS: [Preset; 8] = [
-    Preset {
-        id: ProviderId::OpenAi,
-        key: "openai",
-        label: "OpenAI",
-        audio_endpoints: &["https://api.openai.com/v1/audio/transcriptions"],
-        // GPT 5.5 and later only speak the Responses API (Ownkey issue #1), so it comes first.
-        rewrite_endpoints: &[
-            "https://api.openai.com/v1/responses",
-            "https://api.openai.com/v1/chat/completions",
-        ],
-        models_endpoint: "https://api.openai.com/v1/models",
-        local_audio: false,
-    },
-    Preset {
-        id: ProviderId::Anthropic,
-        key: "anthropic",
-        label: "Anthropic",
-        audio_endpoints: &[],
-        rewrite_endpoints: &["https://api.anthropic.com/v1/messages"],
-        models_endpoint: "https://api.anthropic.com/v1/models",
-        local_audio: false,
-    },
-    Preset {
-        id: ProviderId::Google,
-        key: "google",
-        label: "Google",
-        audio_endpoints: &[
-            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        ],
-        rewrite_endpoints: &[
-            "https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent",
-        ],
-        models_endpoint: "https://generativelanguage.googleapis.com/v1beta/models",
-        local_audio: false,
-    },
-    Preset {
-        id: ProviderId::Mistral,
-        key: "mistral",
-        label: "Mistral",
-        audio_endpoints: &["https://api.mistral.ai/v1/audio/transcriptions"],
-        rewrite_endpoints: &["https://api.mistral.ai/v1/chat/completions"],
-        models_endpoint: "https://api.mistral.ai/v1/models",
-        local_audio: false,
-    },
-    Preset {
-        id: ProviderId::Ollama,
-        key: "ollama",
-        label: "Ollama",
-        audio_endpoints: &[],
-        rewrite_endpoints: &[
-            "http://localhost:11434/api/chat",
-            "https://ollama.com/api/chat",
-        ],
-        models_endpoint: "http://localhost:11434/api/tags",
-        local_audio: false,
-    },
-    Preset {
-        id: ProviderId::OpenRouter,
-        key: "openrouter",
-        label: "OpenRouter",
-        audio_endpoints: &[],
-        rewrite_endpoints: &["https://openrouter.ai/api/v1/chat/completions"],
-        models_endpoint: "https://openrouter.ai/api/v1/models",
-        local_audio: false,
-    },
-    Preset {
-        id: ProviderId::Custom,
-        key: "custom",
-        label: "Custom (OpenAI-compatible)",
-        audio_endpoints: &["http://localhost:1234/v1/audio/transcriptions"],
-        rewrite_endpoints: &["http://localhost:1234/v1/chat/completions"],
-        models_endpoint: "http://localhost:1234/v1/models",
-        local_audio: false,
-    },
-    Preset {
-        id: ProviderId::Orukeet,
-        key: "orukeet",
-        label: "Local (Orukeet)",
-        audio_endpoints: &[],
-        rewrite_endpoints: &[],
-        models_endpoint: "",
-        local_audio: true,
-    },
+const PROVIDERS: [(ProviderId, &str, &str); 8] = [
+    (ProviderId::OpenAi, "openai", "OpenAI"),
+    (ProviderId::Anthropic, "anthropic", "Anthropic"),
+    (ProviderId::Google, "google", "Google"),
+    (ProviderId::Mistral, "mistral", "Mistral"),
+    (ProviderId::Ollama, "ollama", "Ollama"),
+    (ProviderId::OpenRouter, "openrouter", "OpenRouter"),
+    (ProviderId::Custom, "custom", "Custom (OpenAI-compatible)"),
+    (ProviderId::Orukeet, "orukeet", "Local (Orukeet)"),
 ];
-
-/// Providers with an audio endpoint or a local model, in preset order.
-pub const AUDIO_PROVIDER_IDS: [&str; 5] = ["openai", "google", "mistral", "custom", "orukeet"];
-/// Providers with a rewrite endpoint, in preset order.
-pub const REWRITE_PROVIDER_IDS: [&str; 7] = [
-    "openai",
-    "anthropic",
-    "google",
-    "mistral",
-    "ollama",
-    "openrouter",
-    "custom",
-];
-
-/// Providers whose API key is entered once, in Settings > API keys, and sent by every feature
-/// that uses the provider. A custom server isn't one provider, so each feature keeps its own key
-/// for it, and Orukeet needs none.
-pub const SHARED_KEY_PROVIDER_IDS: [&str; 6] = [
-    "openai",
-    "anthropic",
-    "google",
-    "mistral",
-    "ollama",
-    "openrouter",
-];
-
-/// Whether a provider's key is the one in Settings > API keys.
-pub fn shares_key(provider: &str) -> bool {
-    SHARED_KEY_PROVIDER_IDS.contains(&provider)
-}
-
-/// The hosts a provider's key from Settings > API keys may go to: the HTTPS hosts of its preset
-/// endpoints, such as `api.mistral.ai`. Empty for a provider without a shared key.
-pub fn key_hosts(provider: &str) -> Vec<String> {
-    let Some(id) = ProviderId::parse(provider).filter(|_| shares_key(provider)) else {
-        return Vec::new();
-    };
-    let preset = id.preset();
-    let mut hosts: Vec<String> = Vec::new();
-    for url in preset
-        .audio_endpoints
-        .iter()
-        .chain(preset.rewrite_endpoints)
-        .chain([&preset.models_endpoint])
-    {
-        let parts = urls::split(url);
-        let host = parts.hostname();
-        if parts.scheme.eq_ignore_ascii_case("https") && !host.is_empty() && !hosts.contains(&host)
-        {
-            hosts.push(host);
-        }
-    }
-    hosts
-}
-
-/// Whether a request for `provider` to `endpoint` may carry the provider's key from Settings >
-/// API keys: only over HTTPS to one of that provider's own hosts ([`key_hosts`]), on the default
-/// port and without user info. A feature pointed at any other server, such as a local Ollama or a
-/// proxy, sends a key of its own for that server instead.
-pub fn shared_key_applies(provider: &str, endpoint: &str) -> bool {
-    let parts = urls::split(endpoint.trim());
-    parts.scheme.eq_ignore_ascii_case("https")
-        && !parts.netloc.contains('@')
-        && parts.port().is_none_or(|port| port == "443")
-        && key_hosts(provider).contains(&parts.hostname())
-}
-
-/// Scheme, host and port of an endpoint, lowercased, with the scheme's default port filled in:
-/// the server a key a form keeps for itself belongs to. "" without a host.
-pub fn endpoint_origin(endpoint: &str) -> String {
-    let parts = urls::split(endpoint.trim());
-    let host = parts.hostname();
-    if host.is_empty() {
-        return String::new();
-    }
-    let scheme = parts.scheme.to_lowercase();
-    let port = parts.port().map(str::to_string).unwrap_or_else(|| {
-        match scheme.as_str() {
-            "https" => "443",
-            _ => "80",
-        }
-        .to_string()
-    });
-    format!("{scheme}://{host}:{port}")
-}
 
 impl ProviderId {
     pub fn parse(id: &str) -> Option<ProviderId> {
-        PRESETS
-            .iter()
-            .find(|preset| preset.key == id)
-            .map(|preset| preset.id)
+        PROVIDERS.iter().find(|(_, key, _)| *key == id).map(|(id, _, _)| *id)
     }
 
-    pub fn preset(self) -> &'static Preset {
-        PRESETS
-            .iter()
-            .find(|preset| preset.id == self)
-            .expect("every id has a preset")
+    fn entry(self) -> &'static (ProviderId, &'static str, &'static str) {
+        PROVIDERS.iter().find(|(id, _, _)| *id == self).expect("every id has an entry")
     }
 
     pub fn as_str(self) -> &'static str {
-        self.preset().key
+        self.entry().1
     }
 
     pub fn label(self) -> &'static str {
-        self.preset().label
+        self.entry().2
     }
 
     pub fn supports_audio(self) -> bool {
@@ -278,11 +97,24 @@ impl ProviderId {
     pub fn supports_rewrite(self) -> bool {
         REWRITE_PROVIDER_IDS.contains(&self.as_str())
     }
-}
 
-impl fmt::Display for ProviderId {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
+    /// The preset endpoints for an activity; the first one is the default.
+    fn endpoints(self, activity: Activity) -> &'static [&'static str] {
+        use {Activity::*, ProviderId::*};
+        match (self, activity) {
+            (OpenAi, Audio) => &["https://api.openai.com/v1/audio/transcriptions"],
+            // GPT 5.5 and later only speak the Responses API (Ownkey issue #1), so it comes first.
+            (OpenAi, Rewrite) => &["https://api.openai.com/v1/responses", "https://api.openai.com/v1/chat/completions"],
+            (Anthropic, Rewrite) => &["https://api.anthropic.com/v1/messages"],
+            (Google, _) => &["https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"],
+            (Mistral, Audio) => &["https://api.mistral.ai/v1/audio/transcriptions"],
+            (Mistral, Rewrite) => &["https://api.mistral.ai/v1/chat/completions"],
+            (Ollama, Rewrite) => &["http://localhost:11434/api/chat", "https://ollama.com/api/chat"],
+            (OpenRouter, Rewrite) => &["https://openrouter.ai/api/v1/chat/completions"],
+            (Custom, Audio) => &["http://localhost:1234/v1/audio/transcriptions"],
+            (Custom, Rewrite) => &["http://localhost:1234/v1/chat/completions"],
+            _ => &[],
+        }
     }
 }
 
@@ -296,16 +128,9 @@ pub enum Activity {
 /// A provider id from an id or a display label, case-insensitive and trimmed; `fallback` otherwise.
 pub fn normalize_provider(value: &str, fallback: &str) -> String {
     let value = value.trim().to_lowercase();
-    if let Some(preset) = PRESETS.iter().find(|preset| preset.key == value) {
-        return preset.key.to_string();
-    }
-    if let Some(preset) = PRESETS
-        .iter()
-        .find(|preset| preset.label.to_lowercase() == value)
-    {
-        return preset.key.to_string();
-    }
-    fallback.to_string()
+    let by_label = || PROVIDERS.iter().find(|(_, _, label)| label.to_lowercase() == value);
+    let found = PROVIDERS.iter().find(|(_, key, _)| *key == value).or_else(by_label);
+    found.map_or(fallback, |(_, key, _)| key).to_string()
 }
 
 /// The label of a provider id or label; unknown values read as Mistral, as in Ownkey.
@@ -314,52 +139,28 @@ pub fn provider_label(provider: &str) -> &'static str {
 }
 
 pub fn provider_endpoints(provider: &str, activity: Activity) -> &'static [&'static str] {
-    let Some(id) = ProviderId::parse(&normalize_provider(provider, "mistral")) else {
-        return &[];
-    };
-    match activity {
-        Activity::Audio => id.preset().audio_endpoints,
-        Activity::Rewrite => id.preset().rewrite_endpoints,
-    }
+    ProviderId::parse(&normalize_provider(provider, "mistral")).map_or(&[], |id| id.endpoints(activity))
 }
 
 pub fn default_endpoint(provider: &str, activity: Activity) -> &'static str {
-    provider_endpoints(provider, activity)
-        .first()
-        .copied()
-        .unwrap_or("")
+    provider_endpoints(provider, activity).first().copied().unwrap_or("")
 }
 
-/// The provider an old Ownkey config meant with its single shared endpoint. Only the config
-/// migration uses this.
 pub fn provider_from_endpoint(endpoint: &str, fallback: &str) -> String {
     let parts = urls::split(endpoint.trim());
     let host = parts.hostname();
     let path = parts.path.trim_end_matches('/').to_lowercase();
-    let id = if host.contains("anthropic") {
-        "anthropic"
-    } else if host.contains("generativelanguage.googleapis") {
-        "google"
-    } else if host.contains("mistral") {
-        "mistral"
-    } else if host == "openrouter.ai" {
-        "openrouter"
-    } else if host.contains("openai") {
-        "openai"
-    } else if !host.is_empty()
-        && ["/chat/completions", "/responses", "/audio/transcriptions"]
-            .iter()
-            .any(|suffix| path.ends_with(suffix))
-    {
-        "custom"
-    } else if ["localhost", "127.0.0.1", "::1", "ollama.com"].contains(&host.as_str())
-        || host.contains("ollama")
-    {
-        "ollama"
-    } else {
-        return fallback.to_string();
-    };
-    id.to_string()
+    let api_path = ["/chat/completions", "/responses", "/audio/transcriptions"].iter().any(|s| path.ends_with(s));
+    let rules = [
+        (host.contains("anthropic"), "anthropic"),
+        (host.contains("generativelanguage.googleapis"), "google"),
+        (host.contains("mistral"), "mistral"),
+        (host == "openrouter.ai", "openrouter"),
+        (host.contains("openai"), "openai"),
+        (!host.is_empty() && api_path, "custom"),
+        (["localhost", "127.0.0.1", "::1", "ollama.com"].contains(&host.as_str()) || host.contains("ollama"), "ollama"),
+    ];
+    rules.iter().find(|(hit, _)| *hit).map_or(fallback, |(_, id)| id).to_string()
 }
 
 /// Whether Voice refuses a request when no API key is set.
@@ -371,102 +172,112 @@ pub fn provider_requires_key(provider: &str, endpoint: &str) -> bool {
     }
 }
 
+/// Whether a provider's key is the one in Settings > API keys.
+pub fn shares_key(provider: &str) -> bool {
+    SHARED_KEY_PROVIDER_IDS.contains(&provider)
+}
+
+/// The hosts a provider's key from Settings > API keys may go to: the HTTPS hosts of its preset
+/// endpoints, such as `api.mistral.ai`. Empty for a provider without a shared key.
+pub fn key_hosts(provider: &str) -> Vec<String> {
+    let Some(id) = ProviderId::parse(provider).filter(|_| shares_key(provider)) else {
+        return Vec::new();
+    };
+    let mut hosts: Vec<String> = Vec::new();
+    for url in id.endpoints(Activity::Audio).iter().chain(id.endpoints(Activity::Rewrite)) {
+        let parts = urls::split(url);
+        let host = parts.hostname();
+        if parts.scheme.eq_ignore_ascii_case("https") && !host.is_empty() && !hosts.contains(&host) {
+            hosts.push(host);
+        }
+    }
+    hosts
+}
+
+/// Whether a request for `provider` to `endpoint` may carry the provider's key from Settings > API keys:
+/// only over HTTPS to one of its own hosts ([`key_hosts`]), on the default port and without user info. A
+/// feature pointed at any other server, such as a local Ollama or a proxy, sends a key of its own.
+pub fn shared_key_applies(provider: &str, endpoint: &str) -> bool {
+    let parts = urls::split(endpoint.trim());
+    parts.scheme.eq_ignore_ascii_case("https")
+        && !parts.netloc.contains('@')
+        && parts.port().is_none_or(|port| port == "443")
+        && key_hosts(provider).contains(&parts.hostname())
+}
+
+/// Scheme, host and port of an endpoint, lowercased, with the scheme's default port filled in: the
+/// server a key a form keeps for itself belongs to. "" without a host.
+pub fn endpoint_origin(endpoint: &str) -> String {
+    let parts = urls::split(endpoint.trim());
+    let host = parts.hostname();
+    if host.is_empty() {
+        return String::new();
+    }
+    let scheme = parts.scheme.to_lowercase();
+    let port = parts.port().unwrap_or(if scheme == "https" { "443" } else { "80" });
+    format!("{scheme}://{host}:{port}")
+}
+
 /// Auth headers for a provider. An empty or blank key sends none; keys never go into URLs.
 pub fn auth_headers(provider: &str, api_key: &str) -> Vec<(&'static str, String)> {
     let key = api_key.trim();
+    let provider = normalize_provider(provider, "mistral");
     let mut headers = Vec::new();
-    match normalize_provider(provider, "mistral").as_str() {
-        "anthropic" => {
-            headers.push(("anthropic-version", "2023-06-01".to_string()));
-            if !key.is_empty() {
-                headers.push(("x-api-key", key.to_string()));
-            }
-        }
-        "google" => {
-            if !key.is_empty() {
-                headers.push(("x-goog-api-key", key.to_string()));
-            }
-        }
-        _ => {
-            if !key.is_empty() {
-                headers.push(("Authorization", format!("Bearer {key}")));
-            }
-        }
+    if provider == "anthropic" {
+        headers.push(("anthropic-version", "2023-06-01".to_string()));
+    }
+    if !key.is_empty() {
+        headers.push(match provider.as_str() {
+            "anthropic" => ("x-api-key", key.to_string()),
+            "google" => ("x-goog-api-key", key.to_string()),
+            _ => ("Authorization", format!("Bearer {key}")),
+        });
     }
     headers
 }
 
-/// The Gemini `generateContent` URL for a model.
 pub fn model_url(endpoint: &str, model: &str) -> String {
     let model = model.trim();
-    let model = model.strip_prefix("models/").unwrap_or(model);
-    let encoded = urls::quote(model, "-._:");
+    let encoded = urls::quote(model.strip_prefix("models/").unwrap_or(model), "-._:");
     if endpoint.contains("{model}") {
-        endpoint.replace("{model}", &encoded)
-    } else {
-        format!(
-            "{}/models/{encoded}:generateContent",
-            endpoint.trim_end_matches('/')
-        )
+        return endpoint.replace("{model}", &encoded);
     }
+    format!("{}/models/{encoded}:generateContent", endpoint.trim_end_matches('/'))
 }
 
-/// The model-list URL for an activity endpoint, including custom and self-hosted base URLs.
+/// The model-list URL for an activity endpoint, including custom and self-hosted base URLs. Without
+/// one, the provider's own list, which sits next to its default rewrite endpoint (none for Orukeet).
 pub fn models_endpoint(provider: &str, activity_endpoint: &str) -> String {
     let id = normalize_provider(provider, "mistral");
-    let endpoint = activity_endpoint.trim();
-    if endpoint.is_empty() {
-        return ProviderId::parse(&id)
-            .map_or("", |id| id.preset().models_endpoint)
-            .to_string();
-    }
+    let endpoint = match activity_endpoint.trim() {
+        "" => default_endpoint(&id, Activity::Rewrite),
+        endpoint => endpoint,
+    };
+    let replace = |suffixes: &[&str], replacement| urls::replace_path_suffix(endpoint, suffixes, replacement);
     match id.as_str() {
-        "openai" | "custom" => urls::replace_path_suffix(
-            endpoint,
-            &["/audio/transcriptions", "/chat/completions", "/responses"],
-            "/models",
-        ),
-        "mistral" | "openrouter" => urls::replace_path_suffix(
-            endpoint,
-            &["/audio/transcriptions", "/chat/completions"],
-            "/models",
-        ),
-        "anthropic" => urls::replace_path_suffix(endpoint, &["/messages"], "/models"),
+        _ if endpoint.is_empty() => String::new(),
+        "openai" | "custom" => replace(&["/audio/transcriptions", "/chat/completions", "/responses"], "/models"),
+        "mistral" | "openrouter" => replace(&["/audio/transcriptions", "/chat/completions"], "/models"),
+        "anthropic" => replace(&["/messages"], "/models"),
         "google" => {
             let parts = urls::split(endpoint);
-            let path = match parts.path.find("/models") {
-                Some(at) => format!("{}/models", &parts.path[..at]),
-                None => format!("{}/models", parts.path.trim_end_matches('/')),
-            };
-            parts.with_path(&path)
+            let base = parts.path.find("/models").map_or(parts.path.trim_end_matches('/'), |at| &parts.path[..at]);
+            parts.with_path(&format!("{base}/models"))
         }
-        _ => urls::replace_path_suffix(endpoint, &["/api/chat"], "/api/tags"),
+        _ => replace(&["/api/chat"], "/api/tags"),
     }
 }
 
-/// Ownkey's `describe_api_error`: keeps the provider's own explanation of a failed request. Unlike
-/// Ownkey's, it also reads a FastAPI-style `detail` string.
-/// `status` is None when no response arrived.
-pub fn describe_api_error(status: Option<u16>, reason: Option<&str>, body: &str) -> String {
-    describe_api_error_scrubbed(status, reason, body, &[])
-}
-
-/// `text` with every one of `secrets` replaced by `<redacted>`, the longest first so a whole goes
-/// before its parts. Empty secrets are skipped.
+/// `text` with every non-empty secret replaced by `<redacted>`, the longest first so a whole goes first.
 pub(crate) fn scrub_secrets(text: &str, secrets: &[String]) -> String {
     let mut ordered: Vec<&String> = secrets.iter().filter(|s| !s.is_empty()).collect();
     ordered.sort_by_key(|secret| std::cmp::Reverse(secret.len()));
-    ordered.into_iter().fold(text.to_string(), |text, secret| {
-        if text.contains(secret.as_str()) {
-            text.replace(secret.as_str(), "<redacted>")
-        } else {
-            text
-        }
-    })
+    ordered.into_iter().fold(text.to_string(), |text, secret| text.replace(secret.as_str(), "<redacted>"))
 }
 
-/// [`describe_api_error`] without any of `secrets`: they go from the provider's explanation
-/// before it is cut to 220 characters, so a secret across the cut can't leave a prefix behind.
+/// Ownkey's `describe_api_error`: keeps the provider's own explanation of a failed request (unlike
+/// Ownkey's, also a FastAPI-style `detail` string); `status` is None when no response arrived. `secrets`
+/// go from the explanation before it is cut to 220 characters, so one across the cut leaves no prefix.
 pub(crate) fn describe_api_error_scrubbed(
     status: Option<u16>,
     reason: Option<&str>,
@@ -476,53 +287,40 @@ pub(crate) fn describe_api_error_scrubbed(
     let Some(status) = status else {
         return "API request failed. No response was received.".to_string();
     };
-    let mut message = String::new();
-    if let Ok(serde_json::Value::Object(payload)) = serde_json::from_str::<serde_json::Value>(body)
-    {
-        let detail = match payload.get("error") {
-            Some(detail) => detail.clone(),
-            None => serde_json::Value::Object(payload.clone()),
-        };
-        match detail {
-            serde_json::Value::Object(detail) => {
-                message = match detail.get("message") {
-                    Some(serde_json::Value::String(text)) => text.clone(),
-                    Some(serde_json::Value::Null) | Some(serde_json::Value::Bool(false)) | None => {
-                        String::new()
-                    }
-                    Some(other) => other.to_string(),
-                };
-                // Mistral, like other FastAPI servers, says why in `detail`:
-                // {"detail":"Invalid API Key"}.
-                if message.is_empty() {
-                    if let Some(serde_json::Value::String(text)) = detail.get("detail") {
-                        message = text.clone();
-                    }
-                }
+    let detail = match serde_json::from_str::<Value>(body) {
+        Ok(Value::Object(payload)) => payload.get("error").cloned().unwrap_or(Value::Object(payload)),
+        _ => Value::Null,
+    };
+    let mut message = match detail {
+        Value::Object(detail) => {
+            let message = match detail.get("message") {
+                Some(Value::String(text)) => text.clone(),
+                Some(Value::Null | Value::Bool(false)) | None => String::new(),
+                Some(other) => other.to_string(),
+            };
+            // Mistral, like other FastAPI servers, says why in `detail`: {"detail":"Invalid API Key"}.
+            match detail.get("detail") {
+                Some(Value::String(text)) if message.is_empty() => text.clone(),
+                _ => message,
             }
-            serde_json::Value::String(text) => message = text,
-            _ => {}
         }
-    }
+        Value::String(text) => text,
+        _ => String::new(),
+    };
     if message.is_empty() {
         message = body.trim().to_string();
     }
     if message.is_empty() {
-        message = reason
-            .filter(|r| !r.is_empty())
-            .unwrap_or("Request rejected")
-            .to_string();
+        message = reason.filter(|r| !r.is_empty()).unwrap_or("Request rejected").to_string();
     }
     // Scrubbed as read, which can quote a secret the body escaped, and again once its whitespace
     // is collapsed, both before the cut.
     let message = scrub_secrets(&message, secrets);
     let collapsed = scrub_secrets(&crate::cleanup::collapse_whitespace(&message), secrets);
-    let short: String = collapsed.chars().take(220).collect();
-    format!("API error {status}: {short}")
+    format!("API error {status}: {}", collapsed.chars().take(220).collect::<String>())
 }
 
-/// What kind of failure a provider call had, so the app can tell a missing key from a network
-/// problem without reading the message.
+/// What kind of failure a provider call had, so the app can tell them apart without reading the message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ErrorKind {
@@ -534,19 +332,6 @@ pub enum ErrorKind {
     LocalMissingModel,
 }
 
-impl ErrorKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            ErrorKind::Auth => "auth",
-            ErrorKind::Network => "network",
-            ErrorKind::Timeout => "timeout",
-            ErrorKind::Provider => "provider",
-            ErrorKind::Config => "config",
-            ErrorKind::LocalMissingModel => "local_missing_model",
-        }
-    }
-}
-
 /// A failed provider call. `message` is English and fit to show the user as is.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProviderError {
@@ -556,10 +341,7 @@ pub struct ProviderError {
 
 impl ProviderError {
     pub fn new(kind: ErrorKind, message: impl Into<String>) -> ProviderError {
-        ProviderError {
-            kind,
-            message: message.into(),
-        }
+        ProviderError { kind, message: message.into() }
     }
 
     pub fn config(message: impl Into<String>) -> ProviderError {
@@ -581,10 +363,8 @@ impl std::error::Error for ProviderError {}
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Hints {
-    /// Dictionary words the recognizer should prefer.
-    pub vocabulary: Vec<String>,
-    /// An ISO 639-1 code; None or "auto" lets the provider detect it.
-    pub language: Option<String>,
+    pub vocabulary: Vec<String>,  // dictionary words the recognizer should prefer
+    pub language: Option<String>, // an ISO 639-1 code; None or "auto" lets the provider detect it
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -597,8 +377,7 @@ pub struct Recognized {
 pub struct RewriteRequest {
     pub system: String,
     pub user: String,
-    /// An output budget for long jobs; None keeps the short-rewrite defaults.
-    pub max_tokens: Option<u32>,
+    pub max_tokens: Option<u32>, // an output budget for long jobs; None keeps the short-rewrite defaults
 }
 
 pub trait SpeechToText: Send + Sync {
@@ -620,7 +399,6 @@ pub enum Purpose {
     Rewrite,
 }
 
-/// One provider choice: the provider, its key, endpoint and model.
 #[derive(Clone, PartialEq)]
 pub struct ProviderConfig {
     pub provider: String,
@@ -631,19 +409,10 @@ pub struct ProviderConfig {
     pub purpose: Purpose,
 }
 
-pub type AudioProviderConfig = ProviderConfig;
-pub type RewriteProviderConfig = ProviderConfig;
-
 impl Default for ProviderConfig {
     fn default() -> Self {
-        ProviderConfig {
-            provider: String::new(),
-            api_key: String::new(),
-            endpoint: String::new(),
-            model: String::new(),
-            timeout: DICTATION_TIMEOUT,
-            purpose: Purpose::Dictation,
-        }
+        let (provider, api_key, endpoint, model) = Default::default();
+        ProviderConfig { provider, api_key, endpoint, model, timeout: DICTATION_TIMEOUT, purpose: Purpose::Dictation }
     }
 }
 
@@ -669,45 +438,23 @@ pub fn redacted(key: &str) -> &'static str {
     }
 }
 
-/// The one place a provider's key is entered (voice/ui/API.md, `keys`).
-pub const KEYS_SETTINGS_PAGE: &str = "Settings > API keys";
-
-/// The Settings page that fixes a feature's missing key: API keys at the provider's own hosts,
-/// else the feature's own form, where the key for that other server is entered.
-pub fn missing_key_page(provider: &str, endpoint: &str, purpose: Purpose) -> &'static str {
-    if shared_key_applies(provider, endpoint) {
-        KEYS_SETTINGS_PAGE
-    } else {
-        match purpose {
-            Purpose::Rewrite => "Settings > Rewriting",
-            _ => audio_settings_page(purpose),
-        }
-    }
-}
-
-/// What a feature without its provider's key says, in the tray and in Settings. It names the
-/// provider and the one place to add the key: API keys, or for a proxy or another server the
-/// feature's own form, which names that server. The pill reads "Add an API key" for it: it starts
-/// "No " and holds "API key set" (voice-engine's `is_missing_key`).
+/// What a feature without its provider's key says, in the tray and in Settings, naming the one place
+/// to add it: Settings > API keys at the provider's own hosts, else the feature's own form, which names
+/// that other server. The pill reads "Add an API key" for it: it starts "No " and holds "API key set".
 pub fn missing_key_message(provider: &str, endpoint: &str, purpose: Purpose) -> String {
-    let page = missing_key_page(provider, endpoint, purpose);
     if !shared_key_applies(provider, endpoint) {
         let host = endpoint_host(endpoint);
-        let server = if host.is_empty() {
-            "this server".to_string()
-        } else {
-            host
-        };
+        let server = if host.is_empty() { "this server".to_string() } else { host };
+        let page = if purpose == Purpose::Rewrite { "Settings > Rewriting" } else { audio_settings_page(purpose) };
         return format!("No API key set for {server}. Add it in {page}.");
     }
     let label = provider_label(provider);
-    match purpose {
-        Purpose::Dictation => format!("No {label} API key set. Add it in {page}."),
-        Purpose::Rewrite => format!("No {label} API key set for rewriting. Add it in {page}."),
-        Purpose::Meetings => {
-            format!("No {label} API key set for meeting transcription. Add it in {page}.")
-        }
-    }
+    let feature = match purpose {
+        Purpose::Dictation => "",
+        Purpose::Rewrite => " for rewriting",
+        Purpose::Meetings => " for meeting transcription",
+    };
+    format!("No {label} API key set{feature}. Add it in Settings > API keys.")
 }
 
 fn audio_settings_page(purpose: Purpose) -> &'static str {
@@ -719,68 +466,45 @@ fn audio_settings_page(purpose: Purpose) -> &'static str {
 
 /// The recognizer for a provider choice. Orukeet runs on `local` and never falls back to a
 /// cloud provider; every other choice is checked here, before any audio is recorded or sent.
-pub fn speech_to_text(
-    cfg: &AudioProviderConfig,
-    local: &LocalEngine,
-) -> Result<Box<dyn SpeechToText>, ProviderError> {
+pub fn speech_to_text(cfg: &ProviderConfig, local: &LocalEngine) -> Result<Box<dyn SpeechToText>, ProviderError> {
     let page = audio_settings_page(cfg.purpose);
     // Differs from Ownkey on purpose: an unknown provider is an error, not silently Mistral.
-    let Some(id) = ProviderId::parse(&normalize_provider(&cfg.provider, "")) else {
-        return Err(ProviderError::config(format!(
-            "Choose a transcription provider in {page}."
-        )));
-    };
+    let id = ProviderId::parse(&normalize_provider(&cfg.provider, ""))
+        .ok_or_else(|| ProviderError::config(format!("Choose a transcription provider in {page}.")))?;
     if id == ProviderId::Orukeet {
         return Ok(Box::new(local.clone()));
     }
     if !id.supports_audio() {
-        return Err(ProviderError::config(format!(
-            "{} does not provide a supported audio transcription API.",
-            id.label()
-        )));
+        let message = format!("{} does not provide a supported audio transcription API.", id.label());
+        return Err(ProviderError::config(message));
     }
     if cfg.model.trim().is_empty() {
         return Err(ProviderError::config("Select an audio model in Settings."));
     }
     if cfg.endpoint.trim().is_empty() {
-        return Err(ProviderError::config(format!(
-            "Choose an audio endpoint in {page}."
-        )));
+        return Err(ProviderError::config(format!("Choose an audio endpoint in {page}.")));
     }
     if provider_requires_key(id.as_str(), &cfg.endpoint) && cfg.api_key.trim().is_empty() {
-        return Err(ProviderError::new(
-            ErrorKind::Auth,
-            missing_key_message(id.as_str(), &cfg.endpoint, cfg.purpose),
-        ));
+        return Err(ProviderError::new(ErrorKind::Auth, missing_key_message(id.as_str(), &cfg.endpoint, cfg.purpose)));
     }
     Ok(Box::new(cloud::CloudSpeech::new(id, cfg)))
 }
 
-/// The rewriter for a provider choice, checked before any text is sent.
-pub fn rewriter(cfg: &RewriteProviderConfig) -> Result<Box<dyn Rewriter>, ProviderError> {
+pub fn rewriter(cfg: &ProviderConfig) -> Result<Box<dyn Rewriter>, ProviderError> {
     // An unknown or retired provider (such as Ownkey's local_rewrite) is refused, never guessed.
-    let id = ProviderId::parse(&normalize_provider(&cfg.provider, ""))
-        .filter(|id| id.supports_rewrite());
-    let Some(id) = id else {
-        return Err(ProviderError::config(
-            "This provider does not support rewriting.",
-        ));
-    };
+    let id = ProviderId::parse(&normalize_provider(&cfg.provider, "")).filter(|id| id.supports_rewrite());
+    let id = id.ok_or_else(|| ProviderError::config("This provider does not support rewriting."))?;
     if cfg.model.trim().is_empty() {
         return Err(ProviderError::config("Select a rewrite model in Settings."));
     }
     if cfg.endpoint.trim().is_empty() {
-        return Err(ProviderError::config(
-            "Choose a rewrite endpoint in Settings > Rewriting.",
-        ));
+        return Err(ProviderError::config("Choose a rewrite endpoint in Settings > Rewriting."));
     }
     // Differs from Ownkey on purpose: auto-rewrite now gets the same key check as a voice edit,
     // instead of sending an unauthenticated request and failing with a 401.
     if provider_requires_key(id.as_str(), &cfg.endpoint) && cfg.api_key.trim().is_empty() {
-        return Err(ProviderError::new(
-            ErrorKind::Auth,
-            missing_key_message(id.as_str(), &cfg.endpoint, Purpose::Rewrite),
-        ));
+        let message = missing_key_message(id.as_str(), &cfg.endpoint, Purpose::Rewrite);
+        return Err(ProviderError::new(ErrorKind::Auth, message));
     }
     Ok(Box::new(rewrite::CloudRewriter::new(id, cfg)))
 }

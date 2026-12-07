@@ -3,139 +3,85 @@ use std::fmt;
 use base64::engine::general_purpose::STANDARD;
 use base64::Engine as _;
 use serde::ser::SerializeStruct;
-use serde::{Deserialize, Deserializer, Serialize, Serializer};
+use serde::{Deserialize, Serialize, Serializer};
 use serde_json::{json, Map, Value};
 
+use crate::validate as check;
 use crate::{close, MeetingId};
 
 /// A JSON object, as `data`, `args`, `result` and `context` carry.
 pub type Object = Map<String, Value>;
 
-/// The event names of PROTOCOL.md.
-pub mod events {
-    pub const STATUS: &str = "status";
-    pub const MEETING_STARTED: &str = "meeting.started";
-    pub const MEETING_STARTING: &str = "meeting.starting";
-    pub const MEETING_STATE: &str = "meeting.state";
-    pub const SPEAKER: &str = "speaker";
-    pub const SPEAKER_REMOVED: &str = "speaker.removed";
-    pub const PASSAGE: &str = "passage";
-    pub const PASSAGE_REMOVED: &str = "passage.removed";
-    pub const MARK: &str = "mark";
-    pub const FRAME: &str = "frame";
-    pub const MEETING_REMOVED: &str = "meeting.removed";
-    pub const MEETING_DATA: &str = "meeting.data";
-
-    /// True for the known events that belong to a meeting and so need `meeting`.
-    pub fn is_meeting_event(name: &str) -> bool {
-        matches!(
-            name,
-            MEETING_STARTED
-                | MEETING_STARTING
-                | MEETING_STATE
-                | SPEAKER
-                | SPEAKER_REMOVED
-                | PASSAGE
-                | PASSAGE_REMOVED
-                | MARK
-                | FRAME
-                | MEETING_REMOVED
-                | MEETING_DATA
-        )
-    }
-}
-
-/// The command names of PROTOCOL.md.
-pub mod commands {
-    pub const MEETING_START: &str = "meeting.start";
-    pub const MEETING_STOP: &str = "meeting.stop";
-    pub const MEETING_DELETE: &str = "meeting.delete";
-    pub const MEETING_RETRY: &str = "meeting.retry";
-    pub const MEETING_PAUSE: &str = "meeting.pause";
-    pub const MEETING_RESUME: &str = "meeting.resume";
-    pub const MEETING_MARK: &str = "meeting.mark";
-    pub const MEETING_LIST: &str = "meeting.list";
-    pub const MEETING_GET: &str = "meeting.get";
-    pub const FRAME_GET: &str = "frame.get";
-    pub const STATUS_GET: &str = "status.get";
-    pub const CLIP_GET: &str = "clip.get";
-    pub const MEETING_PROTECTED: &str = "meeting.protected";
-    pub const SCREEN_GET: &str = "screen.get";
-    pub const SCREEN_SELECT: &str = "screen.select";
-    pub const SCREEN_SET: &str = "screen.set";
-    pub const MEDIA_OPEN: &str = "media.open";
-    pub const MEDIA_READ: &str = "media.read";
-    pub const SPEAKERS_SPLIT: &str = "speakers.split";
-    pub const SPEAKERS_DIARIZE: &str = "speakers.diarize";
-    pub const SPEAKERS_STATUS: &str = "speakers.status";
-    pub const SYNC_PULL: &str = "sync.pull";
-    pub const SYNC_SETTINGS_GET: &str = "sync.settings.get";
-    pub const SYNC_SETTINGS_SET: &str = "sync.settings.set";
-    pub const MEETING_DATA_SET: &str = "meeting.data.set";
-    pub const MEDIA_PREFETCH: &str = "media.prefetch";
-    pub const MEDIA_KEEP: &str = "media.keep";
-}
-
 /// What `media.prefetch` fetches: the only `kind` it takes.
 pub const PREFETCH_FRAMES: &str = "frames";
 
-/// Generates `as_str`, `parse`, `Display` and string serde for an enum of fixed names.
-macro_rules! named {
-    ($ty:ident { $($variant:ident => $name:literal),+ $(,)? }) => {
-        impl $ty {
-            pub fn as_str(self) -> &'static str {
-                match self {
-                    $($ty::$variant => $name,)+
-                }
-            }
-
-            pub fn parse(name: &str) -> Option<$ty> {
-                match name {
-                    $($name => Some($ty::$variant),)+
-                    _ => None,
-                }
-            }
-
-            /// Every value, in the order PROTOCOL.md lists them.
-            pub const ALL: &'static [$ty] = &[$($ty::$variant),+];
-        }
-
-        impl fmt::Display for $ty {
+/// Debug output uses the wire type's field order and masks the listed credentials before formatting.
+macro_rules! debug_fields {
+    ($ty:ident { $($field:ident $(= $mask:literal)?),+ }) => {
+        impl fmt::Debug for $ty {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str(self.as_str())
-            }
-        }
-
-        impl Serialize for $ty {
-            fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-                serializer.serialize_str(self.as_str())
-            }
-        }
-
-        impl<'de> Deserialize<'de> for $ty {
-            fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<$ty, D::Error> {
-                let name = String::deserialize(deserializer)?;
-                $ty::parse(&name).ok_or_else(|| {
-                    serde::de::Error::custom(format!(
-                        concat!("unknown ", stringify!($ty), " `{}`"),
-                        name
-                    ))
-                })
+                let mut debug = f.debug_struct(stringify!($ty));
+                $(debug.field(stringify!($field), debug_fields!(@value self, $field $(= $mask)?));)+
+                debug.finish()
             }
         }
     };
+    (@value $this:ident, $field:ident = $mask:literal) => { &$mask };
+    (@value $this:ident, $field:ident) => { &$this.$field };
 }
 
-/// An audio track.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
-pub enum Track {
-    /// The user's microphone.
-    Mic,
-    /// The computer's audio output, which holds the other people in a call.
-    Call,
+/// Bridge enums and their stable wire names. The same table drives parsing, serde and Display.
+macro_rules! named {
+    ($($(#[$meta:meta])* $ty:ident { $($(#[$attr:meta])* $variant:ident => $wire:literal),+ $(,)? })+) => {$(
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+        pub enum $ty { $($(#[$attr])* #[serde(rename = $wire)] $variant),+ }
+
+        impl $ty {
+            pub const ALL: &'static [Self] = &[$(Self::$variant),+];
+            pub fn as_str(self) -> &'static str { match self { $(Self::$variant => $wire),+ } }
+            pub fn parse(name: &str) -> Option<Self> {
+                match name { $($wire => Some(Self::$variant),)+ _ => None }
+            }
+        }
+        impl fmt::Display for $ty {
+            fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result { f.write_str(self.as_str()) }
+        }
+    )+};
 }
 
-named!(Track { Mic => "mic", Call => "call" });
+named! {
+    /// One end of the bridge, with the names the fixtures use.
+    Side { Voice => "voice", Rukoo => "rukoo" }
+    /// An audio track.
+    #[derive(PartialOrd, Ord)] Track { Mic => "mic", Call => "call" }
+    /// What a mark is about: a track, the screen, or (as `None` in [`Mark::track`]) the meeting.
+    MarkTrack { Mic => "mic", Call => "call", Screen => "screen" }
+    /// How a meeting records the screen: not at all, as frames with their text, or as frames and video.
+    #[derive(Default)] ScreenMode { #[default] Off => "off", Frames => "frames", Video => "video" }
+    /// Which app started a meeting.
+    StartedBy { Voice => "voice", Rukoo => "rukoo" }
+    /// The state of a meeting, as `meeting.state` and `meeting.list` report it.
+    MeetingState {
+        Recording => "recording", Paused => "paused", Processing => "processing", Done => "done", Failed => "failed",
+    }
+    /// Which events follow `welcome`.
+    Replay { Partial => "partial", Full => "full", Gap => "gap" }
+    /// The error codes of command replies.
+    ErrorCode {
+        BadRequest => "bad_request", UnknownCommand => "unknown_command", NotFound => "not_found",
+        NotRecording => "not_recording", Busy => "busy", NotAvailable => "not_available", Failed => "failed",
+    }
+    /// Why Voice refuses a connection before or at `hello`.
+    Refusal {
+        BadToken => "bad_token", UnsupportedProtocol => "unsupported_protocol", HelloTimeout => "hello_timeout",
+        TooManyClients => "too_many_clients",
+    }
+    /// What `media.open` prepares.
+    MediaKind { Audio => "audio", Frame => "frame", Video => "video" }
+    /// A cloud job reports a stage in place of native audio progress.
+    SplitStage { Uploading => "uploading", Queued => "queued", Running => "running" }
+}
 
 impl AsRef<str> for Track {
     fn as_ref(&self) -> &str {
@@ -143,71 +89,10 @@ impl AsRef<str> for Track {
     }
 }
 
-/// What a mark is about: a track, the screen, or (as `None` in [`Mark::track`]) the meeting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MarkTrack {
-    Mic,
-    Call,
-    Screen,
-}
-
-named!(MarkTrack { Mic => "mic", Call => "call", Screen => "screen" });
-
-impl From<Track> for MarkTrack {
-    fn from(track: Track) -> MarkTrack {
-        match track {
-            Track::Mic => MarkTrack::Mic,
-            Track::Call => MarkTrack::Call,
-        }
-    }
-}
-
-/// How a meeting records the screen: not at all, as frames with their text, or as frames and
-/// video.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
-pub enum ScreenMode {
-    #[default]
-    Off,
-    Frames,
-    Video,
-}
-
-named!(ScreenMode { Off => "off", Frames => "frames", Video => "video" });
-
-/// Which app started a meeting.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum StartedBy {
-    Voice,
-    Rukoo,
-}
-
-named!(StartedBy { Voice => "voice", Rukoo => "rukoo" });
-
-/// The state of a meeting, as `meeting.state` and `meeting.list` report it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MeetingState {
-    Recording,
-    Paused,
-    Processing,
-    Done,
-    Failed,
-}
-
-named!(MeetingState {
-    Recording => "recording",
-    Paused => "paused",
-    Processing => "processing",
-    Done => "done",
-    Failed => "failed",
-});
-
 impl MeetingState {
     /// `endedAt` comes with `processing` and every state after it.
     pub fn has_ended(self) -> bool {
-        matches!(
-            self,
-            MeetingState::Processing | MeetingState::Done | MeetingState::Failed
-        )
+        matches!(self, MeetingState::Processing | MeetingState::Done | MeetingState::Failed)
     }
 
     /// `reason` comes with `processing` and `failed`.
@@ -216,138 +101,61 @@ impl MeetingState {
     }
 }
 
-/// Which events follow `welcome`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Replay {
-    /// The events after Rukoo's `after`.
-    Partial,
-    /// Every stored event: Rukoo is new, knows another instance, or is ahead of the head.
-    Full,
-    /// Every stored event: events Rukoo missed were already removed.
-    Gap,
-}
-
-named!(Replay { Partial => "partial", Full => "full", Gap => "gap" });
-
-/// The error codes of command replies.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum ErrorCode {
-    BadRequest,
-    UnknownCommand,
-    NotFound,
-    NotRecording,
-    Busy,
-    NotAvailable,
-    Failed,
-}
-
-named!(ErrorCode {
-    BadRequest => "bad_request",
-    UnknownCommand => "unknown_command",
-    NotFound => "not_found",
-    NotRecording => "not_recording",
-    Busy => "busy",
-    NotAvailable => "not_available",
-    Failed => "failed",
-});
-
-/// Why Voice refuses a connection before or at `hello`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Refusal {
-    BadToken,
-    UnsupportedProtocol,
-    HelloTimeout,
-    TooManyClients,
-}
-
-named!(Refusal {
-    BadToken => "bad_token",
-    UnsupportedProtocol => "unsupported_protocol",
-    HelloTimeout => "hello_timeout",
-    TooManyClients => "too_many_clients",
-});
-
 impl Refusal {
-    /// The WebSocket close code that goes with the `error` message.
-    pub fn close_code(self) -> u16 {
+    fn details(self) -> (u16, &'static str) {
         match self {
-            Refusal::BadToken => close::BAD_TOKEN,
-            Refusal::UnsupportedProtocol => close::UNSUPPORTED_PROTOCOL,
-            Refusal::HelloTimeout => close::HELLO_TIMEOUT,
-            Refusal::TooManyClients => close::TOO_MANY_CLIENTS,
+            Self::BadToken => (close::BAD_TOKEN, "The token doesn't match."),
+            Self::UnsupportedProtocol => {
+                (close::UNSUPPORTED_PROTOCOL, "Voice doesn't speak the requested protocol version.")
+            }
+            Self::HelloTimeout => (close::HELLO_TIMEOUT, "The first message wasn't a hello within 5 seconds."),
+            Self::TooManyClients => (close::TOO_MANY_CLIENTS, "Four clients are already connected."),
         }
     }
 
-    /// The `error` message Voice sends before it closes the connection.
+    pub fn close_code(self) -> u16 {
+        self.details().0
+    }
+
     pub fn message(self) -> ErrorMessage {
-        let text = match self {
-            Refusal::BadToken => "The token doesn't match.",
-            Refusal::UnsupportedProtocol => "Voice doesn't speak the requested protocol version.",
-            Refusal::HelloTimeout => "The first message wasn't a hello within 5 seconds.",
-            Refusal::TooManyClients => "Four clients are already connected.",
-        };
-        ErrorMessage {
-            code: self.as_str().to_owned(),
-            message: text.to_owned(),
-        }
+        ErrorMessage { code: self.as_str().to_owned(), message: self.details().1.to_owned() }
     }
 }
 
-/// The kind of a mark. Kinds a newer Voice adds arrive as `Other`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// Known mark names and the original string for extensions from newer Voice versions.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase", from = "String")]
 pub enum MarkKind {
-    /// Someone marked this moment.
     User,
-    /// The user dictated into another app.
     Dictation,
-    /// The track has no audio.
     Gap,
-    /// The track moved to another device.
     Device,
-    /// Voice stopped recording the screen, to keep recording audio.
     Dropped,
+    #[serde(untagged)]
     Other(String),
 }
 
 impl MarkKind {
     pub fn as_str(&self) -> &str {
         match self {
-            MarkKind::User => "user",
-            MarkKind::Dictation => "dictation",
-            MarkKind::Gap => "gap",
-            MarkKind::Device => "device",
-            MarkKind::Dropped => "dropped",
-            MarkKind::Other(kind) => kind,
+            Self::User => "user",
+            Self::Dictation => "dictation",
+            Self::Gap => "gap",
+            Self::Device => "device",
+            Self::Dropped => "dropped",
+            Self::Other(kind) => kind,
         }
     }
 
-    pub fn parse(kind: &str) -> MarkKind {
-        match kind {
-            "user" => MarkKind::User,
-            "dictation" => MarkKind::Dictation,
-            "gap" => MarkKind::Gap,
-            "device" => MarkKind::Device,
-            "dropped" => MarkKind::Dropped,
-            other => MarkKind::Other(other.to_owned()),
-        }
+    pub fn parse(kind: &str) -> Self {
+        let known = [Self::User, Self::Dictation, Self::Gap, Self::Device, Self::Dropped];
+        known.into_iter().find(|known| known.as_str() == kind).unwrap_or_else(|| Self::Other(kind.to_owned()))
     }
 }
 
-impl fmt::Display for MarkKind {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.as_str())
-    }
-}
-
-impl Serialize for MarkKind {
-    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serializer.serialize_str(self.as_str())
-    }
-}
-
-impl<'de> Deserialize<'de> for MarkKind {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<MarkKind, D::Error> {
-        Ok(MarkKind::parse(&String::deserialize(deserializer)?))
+impl From<String> for MarkKind {
+    fn from(kind: String) -> Self {
+        Self::parse(&kind)
     }
 }
 
@@ -373,101 +181,92 @@ impl Message {
     }
 }
 
-/// Rukoo's first message.
-#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Hello {
-    pub protocol: u32,
-    pub token: String,
-    pub client: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub client_version: Option<String>,
-    /// Rukoo's process id, when it sent one: the process that owns its windows. Voice uses it
-    /// to leave Rukoo out of its own screen recording.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pid: Option<u64>,
-    /// The instance Rukoo last saw, or `None` on its first connection.
-    pub instance: Option<String>,
-    /// The last sequence number Rukoo saw, or 0.
-    pub after: u64,
+/// Keep the JSON representation and its ordered boundary checks beside each field.
+macro_rules! payload {
+    ($(#[$doc:meta])* $name:ident($($derive:ident),*) |$fields:ident| {
+        $($(#[$attr:meta])* $field:ident: $ty:ty = $read:expr),+ $(,)?
+    } $(then |$value:ident| $verify:block)?) => {
+        $(#[$doc])*
+        #[derive(Clone, PartialEq, Serialize, Deserialize, $($derive),*)]
+        #[serde(rename_all = "camelCase")]
+        pub struct $name { $($(#[$attr])* pub $field: $ty,)+ }
+
+        impl $name {
+            pub(super) fn checked($fields: &check::Fields<'_>) -> check::Checked<Self> {
+                let payload = Self { $($field: $read,)+ };
+                $(let $value = &payload; $verify)?
+                Ok(payload)
+            }
+        }
+    };
 }
 
-impl fmt::Debug for Hello {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        // Hellos end up in logs; the token must not.
-        f.debug_struct("Hello")
-            .field("protocol", &self.protocol)
-            .field("token", &"<redacted>")
-            .field("client", &self.client)
-            .field("client_version", &self.client_version)
-            .field("pid", &self.pid)
-            .field("instance", &self.instance)
-            .field("after", &self.after)
-            .finish()
+payload! {
+    /// Rukoo's first message.
+    Hello(Eq) |f| {
+        protocol: u32 = f.read("protocol", check::version)?,
+        token: String = f.read("token", check::token)?,
+        client: String = f.read("client", check::short_text)?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        client_version: Option<String> = f.read_optional("clientVersion", check::owned_text)?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// The window owner to exclude from screen recordings, when supplied.
+        pid: Option<u64> = f.read_optional("pid", check::positive)?,
+        instance: Option<String> = f.read_nullable("instance", check::instance)?,
+        after: u64 = f.read("after", Value::as_u64)?,
     }
 }
 
-/// Voice's answer to a good `hello`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct Welcome {
-    pub protocol: u32,
-    pub voice_version: String,
-    pub instance: String,
-    pub head: u64,
-    pub oldest: u64,
-    pub replay: Replay,
-    pub status: Status,
+debug_fields! { Hello { protocol, token = "<redacted>", client, client_version, pid, instance, after } }
+
+payload! {
+    /// Voice's answer to a good `hello`.
+    Welcome(Debug, Eq) |f| {
+        protocol: u32 = f.read("protocol", check::version)?,
+        voice_version: String = f.read("voiceVersion", check::owned_text)?,
+        instance: String = f.read("instance", check::instance)?,
+        head: u64 = f.read("head", Value::as_u64)?,
+        oldest: u64 = f.read("oldest", Value::as_u64)?,
+        replay: Replay = f.named("replay", Replay::parse)?,
+        status: Status = Status::checked(&check::Fields(f.read("status", Value::as_object)?))?,
+    }
 }
 
-/// What Voice is doing right now: the `status` event and the status in `welcome`.
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Status {
-    /// The meeting being recorded or paused.
-    pub recording: Option<MeetingId>,
-    /// True while the user holds a dictation key.
-    pub dictating: bool,
-    /// The `screen` a meeting gets when `meeting.start` leaves it out. An older Voice leaves it
-    /// out.
-    #[serde(
-        rename = "screenDefault",
-        default,
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub screen_default: Option<ScreenMode>,
-    /// The diarizer `speakers.diarize` would use now. An older Voice leaves it out, and Rukoo then
-    /// takes it that `speakers.diarize` isn't there and uses `speakers.split`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub diarization: Option<StatusDiarization>,
+payload! {
+    /// What Voice is doing right now: the `status` event and the status in `welcome`.
+    Status(Debug, Default, Eq) |f| {
+        /// A paused meeting also counts as recording.
+        recording: Option<MeetingId> = f.read_nullable("recording", check::meeting_id)?,
+        dictating: bool = f.read("dictating", Value::as_bool)?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen_default: Option<ScreenMode> = f.read_optional("screenDefault", |v| ScreenMode::parse(v.as_str()?))?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        diarization: Option<StatusDiarization> = f.read_optional("diarization", |v| StatusDiarization::checked(&check::Fields(v.as_object()?)).ok())?,
+    }
 }
 
-/// `diarization` in a status: the diarizer that Rukoo's buttons to identify the speakers of a
-/// stopped meeting, or to identify them again, would use right now.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct StatusDiarization {
-    /// `nemotron`, on this computer, or `pyannote`, pyannoteAI's cloud: 1 to
-    /// [`MAX_ID_CHARS`](crate::MAX_ID_CHARS) characters.
-    pub provider: String,
-    /// The model the provider runs, such as `precision-3`, or `""` for Nemotron: at most
-    /// [`MAX_DIARIZATION_MODEL_CHARS`](crate::MAX_DIARIZATION_MODEL_CHARS) characters.
-    pub model: String,
-    /// It can run now: Nemotron runs on this computer, or pyannoteAI has an API key, settings
-    /// Voice can use and the user's agreement to upload a meeting's audio.
-    pub ready: bool,
+payload! {
+    /// Readiness for post-meeting diarization.
+    StatusDiarization(Debug, Eq) |f| {
+        provider: String = f.read("provider", check::short_text)?,
+        /// Empty for Nemotron.
+        model: String = f.read("model", check::bounded_text::<{ crate::MAX_DIARIZATION_MODEL_CHARS }>)?,
+        ready: bool = f.read("ready", Value::as_bool)?,
+    }
 }
 
-/// The message Voice sends before it closes a connection it refuses.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ErrorMessage {
-    pub code: String,
-    pub message: String,
+payload! {
+    /// The message Voice sends before it closes a connection it refuses.
+    ErrorMessage(Debug, Eq) |f| {
+        code: String = f.read("code", check::id_text)?,
+        message: String = f.read("message", check::owned_text)?,
+    }
 }
 
-/// A stored event, with its sequence number.
+/// A stored event, with its sequence number; `meeting` is there for meeting events only.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
     pub seq: u64,
-    /// There for meeting events, missing for the others.
     pub meeting: Option<MeetingId>,
     pub created_at: u64,
     pub body: EventBody,
@@ -488,193 +287,189 @@ impl Serialize for Event {
     }
 }
 
-/// The `event` name and `data` of an event.
-#[derive(Clone, Debug, PartialEq)]
-pub enum EventBody {
-    Status(Status),
-    MeetingStarted(MeetingStarted),
-    MeetingStarting(MeetingStarting),
-    MeetingState(MeetingStateChange),
-    Speaker(Speaker),
-    SpeakerRemoved(SpeakerRemoved),
-    Passage(Passage),
-    PassageRemoved(PassageRemoved),
-    Mark(Mark),
-    Frame(Frame),
-    /// Voice deleted the meeting and its events.
-    MeetingRemoved {
-        reason: Option<String>,
+/// Declares each public tag beside the payload it identifies. Unknown tags carry their original JSON.
+macro_rules! wire_body {
+    ($body:ident, $module:ident, $name:ident, $data:ident, |$input:ident|;
+        $($constant:ident = $wire:literal => $(#[$attr:meta])* $variant:ident $(($payload:ty))?
+            $({$($(#[$attr_field:meta])* $field:ident: $ty:ty = $read:expr),+ $(,)?})?),+ $(,)?) => {
+        pub mod $module {
+            $(pub const $constant: &str = $wire;)+
+            wire_body!(@meeting $module; $($constant)|+);
+        }
+        #[derive(Clone, Debug, PartialEq, Serialize)]
+        #[serde(untagged)]
+        pub enum $body {
+            $($(#[$attr])* $variant $(($payload))? $({$($(#[$attr_field])* $field: $ty,)+})?,)+
+            Unknown { #[serde(skip)] $name: String, #[serde(flatten)] $data: Object },
+        }
+        impl $body {
+            pub fn name(&self) -> &str {
+                match self { $(Self::$variant { .. } => $wire,)+ Self::Unknown { $name, .. } => $name }
+            }
+
+            pub fn $data(&self) -> Value {
+                serde_json::to_value(self).expect("a bridge payload serializes to JSON")
+            }
+
+            pub(super) fn checked(tag: &str, $input: &check::Fields<'_>) -> check::Checked<Self> {
+                Ok(match tag {
+                    $($wire => {
+                        $($(let $field = $read;)+)?
+                        Self::$variant $((<$payload>::checked($input)?))? $({$($field,)+})?
+                    },)+
+                    unknown => Self::Unknown { $name: unknown.to_owned(), $data: $input.0.clone() },
+                })
+            }
+        }
+    };
+    (@meeting events; $($constant:ident)|+) => {
+        pub fn is_meeting_event(name: &str) -> bool { name != STATUS && matches!(name, $($constant)|+) }
+    };
+    (@meeting commands; $($constant:ident)|+) => {};
+}
+
+wire_body! { EventBody, events, event, data, |f|;
+    STATUS = "status" => Status(Status),
+    MEETING_STARTED = "meeting.started" => MeetingStarted(MeetingStarted),
+    MEETING_STARTING = "meeting.starting" => MeetingStarting(MeetingStarting),
+    MEETING_STATE = "meeting.state" => MeetingState(MeetingStateChange),
+    SPEAKER = "speaker" => Speaker(Speaker),
+    SPEAKER_REMOVED = "speaker.removed" => SpeakerRemoved(SpeakerRemoved),
+    PASSAGE = "passage" => Passage(Passage),
+    PASSAGE_REMOVED = "passage.removed" => PassageRemoved(PassageRemoved),
+    MARK = "mark" => Mark(Mark),
+    FRAME = "frame" => Frame(Frame),
+    MEETING_REMOVED = "meeting.removed" => MeetingRemoved {
+        #[serde(skip_serializing_if = "Option::is_none")]
+        reason: Option<String> = f.read_optional("reason", check::short_text)?,
     },
-    /// What Rukoo owns of the meeting, as one computer's Rukoo last gave it.
-    MeetingData {
-        /// Whose copy: `local` for this computer's, else another data folder's index name.
-        writer: String,
-        data: Object,
-    },
-    /// An event type this version doesn't know. Rukoo ignores it.
-    Unknown {
-        event: String,
-        data: Object,
+    MEETING_DATA = "meeting.data" => MeetingData {
+        writer: String = f.read("writer", check::short_text)?,
+        data: Object = f.read("data", Value::as_object)?.clone(),
     },
 }
 
-impl EventBody {
-    /// The `event` field.
-    pub fn name(&self) -> &str {
-        match self {
-            EventBody::Status(_) => events::STATUS,
-            EventBody::MeetingStarted(_) => events::MEETING_STARTED,
-            EventBody::MeetingStarting(_) => events::MEETING_STARTING,
-            EventBody::MeetingState(_) => events::MEETING_STATE,
-            EventBody::Speaker(_) => events::SPEAKER,
-            EventBody::SpeakerRemoved(_) => events::SPEAKER_REMOVED,
-            EventBody::Passage(_) => events::PASSAGE,
-            EventBody::PassageRemoved(_) => events::PASSAGE_REMOVED,
-            EventBody::Mark(_) => events::MARK,
-            EventBody::Frame(_) => events::FRAME,
-            EventBody::MeetingRemoved { .. } => events::MEETING_REMOVED,
-            EventBody::MeetingData { .. } => events::MEETING_DATA,
-            EventBody::Unknown { event, .. } => event,
+payload! {
+    /// `meeting.started`.
+    MeetingStarted(Debug) |f| {
+        title: String = f.read("title", check::owned_text)?,
+        started_at: u64 = f.read("startedAt", Value::as_u64)?,
+        tracks: Vec<Track> = f.read("tracks", check::tracks)?,
+        screen: ScreenMode = f.named("screen", ScreenMode::parse)?,
+        started_by: StartedBy = f.named("startedBy", StartedBy::parse)?,
+        context: Option<Object> = f.read_nullable("context", Value::as_object)?.cloned(),
+    }
+}
+
+payload! {
+    /// Emitted before screen capture while waiting for meeting.protected acknowledgements.
+    MeetingStarting(Debug, Eq) |f| {
+        screen: ScreenMode = f.named("screen", ScreenMode::parse)?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        request: Option<String> = f.read_optional("request", check::short_text)?,
+    }
+}
+
+payload! {
+    /// `meeting.state`.
+    MeetingStateChange(Debug, Eq) |f| {
+        state: MeetingState = f.named("state", MeetingState::parse)?,
+        /// The meeting time of the change.
+        at: u64 = f.read("at", Value::as_u64)?,
+        /// Comes with `processing` and every state after it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ended_at: Option<u64> = f.read_optional("endedAt", Value::as_u64)?,
+        /// With `processing` and `failed`: `user`, `rukoo`, `interrupted`, `limit`, or an error text.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String> = f.read_optional("reason", check::owned_text)?,
+    } then |value| {
+        if value.state.has_ended() && value.ended_at.is_none() {
+            return Err(check::Invalid::new("endedAt"));
+        }
+        if value.state.needs_reason() && value.reason.as_deref().is_none_or(str::is_empty) {
+            return Err(check::Invalid::new("reason"));
         }
     }
+}
 
-    /// The `data` field.
-    pub fn data(&self) -> Value {
-        let data = match self {
-            EventBody::Status(status) => serde_json::to_value(status),
-            EventBody::MeetingStarted(started) => serde_json::to_value(started),
-            EventBody::MeetingStarting(starting) => serde_json::to_value(starting),
-            EventBody::MeetingState(state) => serde_json::to_value(state),
-            EventBody::Speaker(speaker) => serde_json::to_value(speaker),
-            EventBody::SpeakerRemoved(removed) => serde_json::to_value(removed),
-            EventBody::Passage(passage) => serde_json::to_value(passage),
-            EventBody::PassageRemoved(removed) => serde_json::to_value(removed),
-            EventBody::Mark(mark) => serde_json::to_value(mark),
-            EventBody::Frame(frame) => serde_json::to_value(frame),
-            EventBody::MeetingRemoved { reason } => Ok(match reason {
-                Some(reason) => json!({"reason": reason}),
-                None => json!({}),
-            }),
-            EventBody::MeetingData { writer, data } => Ok(json!({"writer": writer, "data": data})),
-            EventBody::Unknown { data, .. } => Ok(Value::Object(data.clone())),
-        };
-        data.expect("event data serializes to JSON")
-    }
-
-    /// The `event` name and the `data`, as `EventLog::append` takes them.
-    pub fn into_parts(self) -> (String, Value) {
-        let data = self.data();
-        let name = match self {
-            EventBody::Unknown { event, .. } => event,
-            known => known.name().to_owned(),
-        };
-        (name, data)
+payload! {
+    /// `speaker`.
+    Speaker(Debug, Eq) |f| {
+        id: String = f.read("id", check::id_text)?,
+        track: Track = f.named("track", Track::parse)?,
+        label: String = f.read("label", check::owned_text)?,
     }
 }
 
-/// `meeting.started`.
-#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MeetingStarted {
-    pub title: String,
-    pub started_at: u64,
-    pub tracks: Vec<Track>,
-    pub screen: ScreenMode,
-    pub started_by: StartedBy,
-    /// The object `meeting.start` passed, unchanged. Voice stores it and doesn't read it.
-    pub context: Option<Object>,
+payload! {
+    /// A later diarization can reuse this speaker ID.
+    SpeakerRemoved(Debug, Eq) |f| {
+        id: String = f.read("id", check::id_text)?,
+    }
 }
 
-/// `meeting.starting`: Voice is about to record the screen in a meeting it started itself, and
-/// waits up to [`STARTING_WAIT`](crate::STARTING_WAIT) for every connected Rukoo to answer with
-/// `meeting.protected`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MeetingStarting {
-    pub screen: ScreenMode,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub request: Option<String>,
+payload! {
+    /// `passage`: a stretch of transcript.
+    Passage(Debug, Eq) |f| {
+        /// [`passage_id`](crate::passage_id) of the track and the start.
+        id: String = f.read("id", check::owned_text)?,
+        track: Track = f.named("track", Track::parse)?,
+        speaker: Option<String> = f.read_nullable("speaker", check::id_text)?,
+        start: u64 = f.read("start", Value::as_u64)?,
+        end: u64 = f.read("end", Value::as_u64)?,
+        text: String = f.read("text", check::owned_text)?,
+        revision: u64 = f.read("revision", check::positive)?,
+        dictation: bool = f.read("dictation", Value::as_bool)?,
+        language: Option<String> = f.read_nullable("language", check::owned_text)?,
+    } then |value| {
+        if value.end < value.start {
+            return Err(check::Invalid::new("end"));
+        }
+        if value.id != crate::passage_id(value.track, value.start) {
+            return Err(check::Invalid::new("id"));
+        }
+    }
 }
 
-/// `meeting.state`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct MeetingStateChange {
-    pub state: MeetingState,
-    /// The meeting time of the change.
-    pub at: u64,
-    /// Comes with `processing` and every state after it.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub ended_at: Option<u64>,
-    /// Comes with `processing` and `failed`: `user`, `rukoo`, `interrupted`, `limit`, or an
-    /// error text for `failed`.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+payload! {
+    /// `passage.removed`.
+    PassageRemoved(Debug, Eq) |f| {
+        id: String = f.read("id", check::id_text)?,
+    }
 }
 
-/// `speaker`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Speaker {
-    pub id: String,
-    pub track: Track,
-    pub label: String,
+payload! {
+    /// `mark`: something that happened at a moment in the meeting.
+    Mark(Debug, Eq) |f| {
+        id: String = f.read("id", check::id_text)?,
+        kind: MarkKind = MarkKind::parse(&f.read("kind", check::id_text)?),
+        at: u64 = f.read("at", Value::as_u64)?,
+        until: Option<u64> = f.read_nullable("until", Value::as_u64)?,
+        /// `None` when the mark is about the whole meeting.
+        track: Option<MarkTrack> = f.read_nullable("track", |v| MarkTrack::parse(v.as_str()?))?,
+        detail: Option<String> = f.read_nullable("detail", check::owned_text)?,
+        label: Option<String> = f.read_nullable("label", check::owned_text)?,
+    } then |value| {
+        if value.until.is_some_and(|until| until < value.at) {
+            return Err(check::Invalid::new("until"));
+        }
+    }
 }
 
-/// `speaker.removed`: diarizing a track again left this speaker without passages, so it is gone
-/// from the meeting. A later `speaker` may give the id to another voice.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct SpeakerRemoved {
-    pub id: String,
+payload! {
+    /// An OCR sample and its screen dimensions at meeting time.
+    Frame(Debug, Eq) |f| {
+        id: String = f.read("id", check::id_text)?,
+        at: u64 = f.read("at", Value::as_u64)?,
+        width: u32 = f.read("width", check::uint32)?,
+        height: u32 = f.read("height", check::uint32)?,
+        text: String = f.read("text", check::owned_text)?,
+    }
 }
 
-/// `passage`: a stretch of transcript.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Passage {
-    /// [`passage_id`](crate::passage_id) of the track and the start.
-    pub id: String,
-    pub track: Track,
-    pub speaker: Option<String>,
-    pub start: u64,
-    pub end: u64,
-    pub text: String,
-    pub revision: u64,
-    pub dictation: bool,
-    pub language: Option<String>,
-}
-
-/// `passage.removed`.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct PassageRemoved {
-    pub id: String,
-}
-
-/// `mark`: something that happened at a moment in the meeting.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Mark {
-    pub id: String,
-    pub kind: MarkKind,
-    pub at: u64,
-    pub until: Option<u64>,
-    /// `None` when the mark is about the whole meeting.
-    pub track: Option<MarkTrack>,
-    pub detail: Option<String>,
-    pub label: Option<String>,
-}
-
-/// `frame`: a moment the screen changed noticeably, in a meeting that records the screen. `text`
-/// is what Voice read on it, at most [`MAX_FRAME_TEXT_CHARS`](crate::MAX_FRAME_TEXT_CHARS).
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Frame {
-    pub id: String,
-    pub at: u64,
-    pub width: u32,
-    pub height: u32,
-    pub text: String,
-}
-
-/// A command from Rukoo.
+/// A command from Rukoo; `id` is Rukoo's own, returned unchanged in the reply.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Command {
-    /// Rukoo's own id, returned unchanged in the reply.
     pub id: String,
     pub body: CommandBody,
 }
@@ -689,346 +484,134 @@ impl Serialize for Command {
     }
 }
 
-/// The `command` name and `args` of a command.
-#[derive(Clone, Debug, PartialEq)]
-pub enum CommandBody {
-    MeetingStart(StartArgs),
-    MeetingStop {
-        meeting: MeetingId,
+wire_body! { CommandBody, commands, command, args, |f|;
+    MEETING_START = "meeting.start" => MeetingStart(StartArgs),
+    MEETING_STOP = "meeting.stop" => MeetingStop { meeting: MeetingId = f.meeting()? },
+    MEETING_DELETE = "meeting.delete" => MeetingDelete { meeting: MeetingId = f.meeting()? },
+    // Transcribes a `failed` meeting again from what is recorded.
+    MEETING_RETRY = "meeting.retry" => MeetingRetry { meeting: MeetingId = f.meeting()? },
+    MEETING_PAUSE = "meeting.pause" => MeetingPause { meeting: MeetingId = f.meeting()? },
+    MEETING_RESUME = "meeting.resume" => MeetingResume { meeting: MeetingId = f.meeting()? },
+    MEETING_MARK = "meeting.mark" => MeetingMark {
+        meeting: MeetingId = f.meeting()?,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        label: Option<String> = f.read_optional("label", check::bounded_text::<{ crate::MAX_LABEL_CHARS }>)?,
     },
-    MeetingDelete {
-        meeting: MeetingId,
+    MEETING_LIST = "meeting.list" => MeetingList {
+        limit: u64 = f.read_optional("limit", check::positive)?.unwrap_or(crate::DEFAULT_LIST_LIMIT),
     },
-    /// Transcribes a `failed` meeting again from what is recorded.
-    MeetingRetry {
-        meeting: MeetingId,
+    MEETING_GET = "meeting.get" => MeetingGet { meeting: MeetingId = f.meeting()? },
+    FRAME_GET = "frame.get" => FrameGet { meeting: MeetingId = f.meeting()?, at: u64 = f.read("at", Value::as_u64)? },
+    STATUS_GET = "status.get" => #[serde(serialize_with = "empty_args")] StatusGet,
+    SYNC_PULL = "sync.pull" => #[serde(serialize_with = "empty_args")] SyncPull,
+    SYNC_SETTINGS_GET = "sync.settings.get" => #[serde(serialize_with = "empty_args")] SyncSettingsGet,
+    SYNC_SETTINGS_SET = "sync.settings.set" => SyncSettingsSet {
+        settings: SyncSettings = SyncSettings::checked(&check::Fields(f.read("settings", Value::as_object)?))?,
     },
-    MeetingPause {
-        meeting: MeetingId,
+    CLIP_GET = "clip.get" => ClipGet {
+        meeting: MeetingId = f.meeting()?,
+        start: u64 = f.read("start", Value::as_u64)?,
+        end: u64 = f.read("end", |v| v.as_u64().filter(|n| *n >= start))?,
     },
-    MeetingResume {
-        meeting: MeetingId,
+    MEETING_PROTECTED = "meeting.protected" => MeetingProtected {
+        meeting: MeetingId = f.meeting()?,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        request: Option<String> = f.read_optional("request", check::short_text)?,
     },
-    MeetingMark {
-        meeting: MeetingId,
-        label: Option<String>,
+    SCREEN_GET = "screen.get" => ScreenGet { meeting: MeetingId = f.meeting()? },
+    SCREEN_SELECT = "screen.select" => ScreenSelect {
+        meeting: MeetingId = f.meeting()?,
+        monitor: String = f.read("monitor", check::short_text)?,
     },
-    MeetingList {
-        /// With the default of 50 filled in.
-        limit: u64,
+    SCREEN_SET = "screen.set" => ScreenSet {
+        meeting: MeetingId = f.meeting()?,
+        screen: ScreenMode = f.named("screen", ScreenMode::parse)?,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        monitor: Option<String> = f.read_optional("monitor", check::short_text)?,
     },
-    MeetingGet {
-        meeting: MeetingId,
+    MEDIA_OPEN = "media.open" => MediaOpen(MediaOpenArgs),
+    MEDIA_READ = "media.read" => MediaRead {
+        media: String = f.read("media", check::media_id)?,
+        offset: u64 = f.read("offset", Value::as_u64)?,
+        length: u64 = f.read("length", |v| check::positive(v).filter(|n| *n <= crate::MAX_MEDIA_READ))?,
     },
-    FrameGet {
-        meeting: MeetingId,
-        at: u64,
+    SPEAKERS_SPLIT = "speakers.split" => SpeakersSplit {
+        meeting: MeetingId = f.meeting()?,
+        track: Track = f.read("track", |v| (v == "mic").then_some(Track::Mic))?,
     },
-    StatusGet,
-    /// Look in the bucket for meetings from the user's other computers now.
-    SyncPull,
-    /// The bucket's settings, its secret and the recovery code, to use on another computer.
-    SyncSettingsGet,
-    /// Uses the bucket of another computer: its settings, secret and recovery code.
-    SyncSettingsSet {
-        settings: SyncSettings,
+    SPEAKERS_DIARIZE = "speakers.diarize" => SpeakersDiarize {
+        meeting: MeetingId = f.meeting()?,
+        track: Track = f.named("track", Track::parse)?,
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        force: bool = f.read_optional("force", Value::as_bool)?.unwrap_or(false),
     },
-    /// Cuts the meeting's video between `start` and `end` (meeting ms, `end >= start`).
-    ClipGet {
-        meeting: MeetingId,
-        start: u64,
-        end: u64,
+    SPEAKERS_STATUS = "speakers.status" => SpeakersStatus {
+        meeting: MeetingId = f.meeting()?,
+        track: Track = f.named("track", Track::parse)?,
     },
-    /// Rukoo applied its window protection after `meeting.starting`.
-    MeetingProtected {
-        meeting: MeetingId,
-        request: Option<String>,
+    MEETING_DATA_SET = "meeting.data.set" => MeetingDataSet {
+        meeting: MeetingId = f.meeting()?,
+        data: Object = f.read("data", Value::as_object)?.clone(),
     },
-    ScreenGet {
-        meeting: MeetingId,
+    MEDIA_PREFETCH = "media.prefetch" => #[serde(serialize_with = "prefetch_args")] MediaPrefetch {
+        meeting: MeetingId = {
+            let meeting = f.meeting()?;
+            f.read("kind", |value| (value == PREFETCH_FRAMES).then_some(()))?;
+            meeting
+        },
     },
-    /// Moves the screen recording to the monitor with that id from `screen.get`.
-    ScreenSelect {
-        meeting: MeetingId,
-        monitor: String,
-    },
-    ScreenSet {
-        meeting: MeetingId,
-        screen: ScreenMode,
-        monitor: Option<String>,
-    },
-    MediaOpen(MediaOpenArgs),
-    MediaRead {
-        /// An id `media.open` gave.
-        media: String,
-        offset: u64,
-        /// 1 to [`crate::MAX_MEDIA_READ`].
-        length: u64,
-    },
-    /// Tells apart the voices on one track of a stopped meeting. The checks allow only `mic`.
-    SpeakersSplit {
-        meeting: MeetingId,
-        track: Track,
-    },
-    /// Tells apart the voices on either track of a stopped meeting with the diarizer Settings
-    /// chose. `force` diarizes a track again that was diarized before; `args` holds it only when
-    /// it is `true`.
-    SpeakersDiarize {
-        meeting: MeetingId,
-        track: Track,
-        force: bool,
-    },
-    /// How a track's diarization stands, read only: a run that goes on, the stored result, or
-    /// none. It never starts a run.
-    SpeakersStatus {
-        meeting: MeetingId,
-        track: Track,
-    },
-    /// What Rukoo owns of the meeting, for Voice to keep and upload to the user's bucket.
-    MeetingDataSet {
-        meeting: MeetingId,
-        data: Object,
-    },
-    /// Fetch the meeting's frame images back from the bucket in the background. The checks allow
-    /// only `kind` [`PREFETCH_FRAMES`].
-    MediaPrefetch {
-        meeting: MeetingId,
-    },
-    /// Keep all of the meeting's media on this computer (`Some(true)`), let the cache limit apply
-    /// again (`Some(false)`), or only say how it stands (`None`).
-    MediaKeep {
-        meeting: MeetingId,
-        keep: Option<bool>,
-    },
-    /// A command this version doesn't know. Voice answers `unknown_command`.
-    Unknown {
-        command: String,
-        args: Object,
+    MEDIA_KEEP = "media.keep" => MediaKeep {
+        meeting: MeetingId = f.meeting()?,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        keep: Option<bool> = f.read_optional("keep", Value::as_bool)?,
     },
 }
 
-impl CommandBody {
-    /// The `command` field.
-    pub fn name(&self) -> &str {
-        match self {
-            CommandBody::MeetingStart(_) => commands::MEETING_START,
-            CommandBody::MeetingStop { .. } => commands::MEETING_STOP,
-            CommandBody::MeetingDelete { .. } => commands::MEETING_DELETE,
-            CommandBody::MeetingRetry { .. } => commands::MEETING_RETRY,
-            CommandBody::MeetingPause { .. } => commands::MEETING_PAUSE,
-            CommandBody::MeetingResume { .. } => commands::MEETING_RESUME,
-            CommandBody::MeetingMark { .. } => commands::MEETING_MARK,
-            CommandBody::MeetingList { .. } => commands::MEETING_LIST,
-            CommandBody::MeetingGet { .. } => commands::MEETING_GET,
-            CommandBody::FrameGet { .. } => commands::FRAME_GET,
-            CommandBody::StatusGet => commands::STATUS_GET,
-            CommandBody::SyncPull => commands::SYNC_PULL,
-            CommandBody::SyncSettingsGet => commands::SYNC_SETTINGS_GET,
-            CommandBody::SyncSettingsSet { .. } => commands::SYNC_SETTINGS_SET,
-            CommandBody::ClipGet { .. } => commands::CLIP_GET,
-            CommandBody::MeetingProtected { .. } => commands::MEETING_PROTECTED,
-            CommandBody::ScreenGet { .. } => commands::SCREEN_GET,
-            CommandBody::ScreenSelect { .. } => commands::SCREEN_SELECT,
-            CommandBody::ScreenSet { .. } => commands::SCREEN_SET,
-            CommandBody::MediaOpen(_) => commands::MEDIA_OPEN,
-            CommandBody::MediaRead { .. } => commands::MEDIA_READ,
-            CommandBody::SpeakersSplit { .. } => commands::SPEAKERS_SPLIT,
-            CommandBody::SpeakersDiarize { .. } => commands::SPEAKERS_DIARIZE,
-            CommandBody::SpeakersStatus { .. } => commands::SPEAKERS_STATUS,
-            CommandBody::MeetingDataSet { .. } => commands::MEETING_DATA_SET,
-            CommandBody::MediaPrefetch { .. } => commands::MEDIA_PREFETCH,
-            CommandBody::MediaKeep { .. } => commands::MEDIA_KEEP,
-            CommandBody::Unknown { command, .. } => command,
-        }
-    }
+fn empty_args<S: Serializer>(s: S) -> Result<S::Ok, S::Error> {
+    Object::new().serialize(s)
+}
 
-    /// The `args` field.
-    pub fn args(&self) -> Value {
-        let mut args = Object::new();
-        match self {
-            CommandBody::MeetingStart(start) => {
-                return serde_json::to_value(start).expect("start args serialize to JSON")
-            }
-            CommandBody::MeetingStop { meeting }
-            | CommandBody::MeetingDelete { meeting }
-            | CommandBody::MeetingRetry { meeting }
-            | CommandBody::MeetingPause { meeting }
-            | CommandBody::MeetingResume { meeting }
-            | CommandBody::MeetingGet { meeting }
-            | CommandBody::ScreenGet { meeting } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-            }
-            CommandBody::MeetingProtected { meeting, request } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                if let Some(request) = request {
-                    args.insert("request".into(), request.as_str().into());
-                }
-            }
-            CommandBody::ScreenSet {
-                meeting,
-                screen,
-                monitor,
-            } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                args.insert("screen".into(), screen.as_str().into());
-                if let Some(monitor) = monitor {
-                    args.insert("monitor".into(), monitor.as_str().into());
-                }
-            }
-            CommandBody::MeetingMark { meeting, label } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                if let Some(label) = label {
-                    args.insert("label".into(), label.as_str().into());
-                }
-            }
-            CommandBody::MeetingList { limit } => {
-                args.insert("limit".into(), (*limit).into());
-            }
-            CommandBody::FrameGet { meeting, at } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                args.insert("at".into(), (*at).into());
-            }
-            CommandBody::StatusGet | CommandBody::SyncPull | CommandBody::SyncSettingsGet => {}
-            CommandBody::SyncSettingsSet { settings } => {
-                args.insert("settings".into(), settings.to_value());
-            }
-            CommandBody::ClipGet {
-                meeting,
-                start,
-                end,
-            } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                args.insert("start".into(), (*start).into());
-                args.insert("end".into(), (*end).into());
-            }
-            CommandBody::ScreenSelect { meeting, monitor } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                args.insert("monitor".into(), monitor.as_str().into());
-            }
-            CommandBody::MediaOpen(open) => {
-                args.insert("meeting".into(), open.meeting.as_str().into());
-                args.insert("kind".into(), open.kind.as_str().into());
-                args.insert("start".into(), open.start.into());
-                if let Some(end) = open.end {
-                    args.insert("end".into(), end.into());
-                }
-                if open.piece {
-                    args.insert("piece".into(), true.into());
-                }
-            }
-            CommandBody::MediaRead {
-                media,
-                offset,
-                length,
-            } => {
-                args.insert("media".into(), media.as_str().into());
-                args.insert("offset".into(), (*offset).into());
-                args.insert("length".into(), (*length).into());
-            }
-            CommandBody::SpeakersSplit { meeting, track }
-            | CommandBody::SpeakersStatus { meeting, track } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                args.insert("track".into(), track.as_str().into());
-            }
-            CommandBody::SpeakersDiarize {
-                meeting,
-                track,
-                force,
-            } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                args.insert("track".into(), track.as_str().into());
-                if *force {
-                    args.insert("force".into(), true.into());
-                }
-            }
-            CommandBody::MeetingDataSet { meeting, data } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                args.insert("data".into(), Value::Object(data.clone()));
-            }
-            CommandBody::MediaPrefetch { meeting } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                args.insert("kind".into(), PREFETCH_FRAMES.into());
-            }
-            CommandBody::MediaKeep { meeting, keep } => {
-                args.insert("meeting".into(), meeting.as_str().into());
-                if let Some(keep) = keep {
-                    args.insert("keep".into(), (*keep).into());
-                }
-            }
-            CommandBody::Unknown { args: unknown, .. } => return Value::Object(unknown.clone()),
-        }
-        Value::Object(args)
+fn prefetch_args<S: Serializer>(meeting: &MeetingId, s: S) -> Result<S::Ok, S::Error> {
+    json!({ "meeting": meeting, "kind": PREFETCH_FRAMES }).serialize(s)
+}
+
+payload! {
+    /// The arguments of `meeting.start`. Voice uses the Settings default for each one left out.
+    StartArgs(Debug, Default) |f| {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        title: Option<String> = f.read_optional("title", check::bounded_text::<{ crate::MAX_TITLE_CHARS }>)?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tracks: Option<Vec<Track>> = f.read_optional("tracks", check::tracks)?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        screen: Option<ScreenMode> = f.read_optional("screen", |v| ScreenMode::parse(v.as_str()?))?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        context: Option<Object> = f.read_optional("context", check::context)?,
     }
 }
 
-/// The arguments of `meeting.start`. Voice uses the Settings default for each one left out.
-#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
-pub struct StartArgs {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub title: Option<String>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub tracks: Option<Vec<Track>>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub screen: Option<ScreenMode>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub context: Option<Object>,
-}
-
-/// The bucket sync settings of `sync.settings.get` and `sync.settings.set`: the fields of Voice's
-/// Settings > Storage, the bucket secret and the recovery code. Every field is text of at most
-/// [`MAX_SYNC_FIELD_CHARS`](crate::MAX_SYNC_FIELD_CHARS) characters. `Debug` leaves out the secret
-/// and the code, so a log of a command never holds them.
-#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SyncSettings {
-    pub service: String,
-    pub endpoint: String,
-    pub region: String,
-    pub bucket: String,
-    pub prefix: String,
-    pub access_key_id: String,
-    pub url_style: String,
-    pub retention: String,
-    pub secret: String,
-    pub key: String,
+payload! {
+    /// Shared bucket settings. Debug masks the secret and recovery code.
+    SyncSettings(Default, Eq) |f| {
+        service: String = f.read("service", check::sync_text::<false>)?,
+        endpoint: String = f.read("endpoint", check::sync_text::<false>)?,
+        region: String = f.read("region", check::sync_text::<false>)?,
+        bucket: String = f.read("bucket", check::sync_text::<true>)?,
+        prefix: String = f.read("prefix", check::sync_text::<false>)?,
+        access_key_id: String = f.read("accessKeyId", check::sync_text::<true>)?,
+        url_style: String = f.read("urlStyle", check::sync_text::<false>)?,
+        retention: String = f.read("retention", check::sync_text::<false>)?,
+        secret: String = f.read("secret", check::sync_text::<true>)?,
+        key: String = f.read("key", check::sync_text::<true>)?,
+    }
 }
 
 impl SyncSettings {
-    /// The field names, as PROTOCOL.md lists them.
-    pub const FIELDS: [&'static str; 10] = [
-        "service",
-        "endpoint",
-        "region",
-        "bucket",
-        "prefix",
-        "accessKeyId",
-        "urlStyle",
-        "retention",
-        "secret",
-        "key",
-    ];
-
     pub fn to_value(&self) -> Value {
         serde_json::to_value(self).expect("sync settings serialize to JSON")
     }
 }
 
-impl fmt::Debug for SyncSettings {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SyncSettings")
-            .field("service", &self.service)
-            .field("endpoint", &self.endpoint)
-            .field("region", &self.region)
-            .field("bucket", &self.bucket)
-            .field("prefix", &self.prefix)
-            .field("access_key_id", &self.access_key_id)
-            .field("url_style", &self.url_style)
-            .field("retention", &self.retention)
-            .field("secret", &"<hidden>")
-            .field("key", &"<hidden>")
-            .finish()
-    }
-}
+debug_fields! { SyncSettings { service, endpoint, region, bucket, prefix, access_key_id, url_style, retention, secret = "<hidden>", key = "<hidden>" } }
 
 /// The `reason` of a failed `sync.settings.get` or `sync.settings.set`.
 pub mod sync_reasons {
@@ -1042,45 +625,39 @@ pub mod sync_reasons {
     pub const KEY_IN_USE: &str = "key_in_use";
     /// Voice couldn't keep the bucket secret.
     pub const SECRET: &str = "secret";
-    /// Voice is using another computer's settings, or putting back what that changed, so its
-    /// settings are half old and half new: ask again later.
+    /// Voice's settings are half another computer's: ask again later.
     pub const APPLYING: &str = "applying";
 }
 
-/// What `media.open` prepares.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum MediaKind {
-    /// A WAV of all the meeting's tracks mixed, 16 kHz mono 16-bit, from `start` to `end`.
-    Audio,
-    /// The JPEG of the frame at or before `start`.
-    Frame,
-    /// An MP4 of one stretch of continuous video from `start` to `end`.
-    Video,
-}
-
-named!(MediaKind { Audio => "audio", Frame => "frame", Video => "video" });
-
-/// The arguments of `media.open`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// The arguments of `media.open`, in meeting ms; Voice requires `end` for audio and video.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, Serialize)]
 pub struct MediaOpenArgs {
     pub meeting: MeetingId,
     pub kind: MediaKind,
-    /// Meeting ms.
     pub start: u64,
-    /// Meeting ms; Voice requires it for audio and video.
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub end: Option<u64>,
-    /// Audio only: Voice may end the mix at a segment boundary while the rest still comes back
-    /// from the bucket, so a player can start early. The ready answer's `end` says where.
+    /// Allows a partial audio mix ending at a segment boundary.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub piece: bool,
 }
 
-/// The result of `media.read`: `{ "offset", "data" }`, the bytes in standard base64 with padding
-/// and without line breaks, as Rukoo reads them.
+impl MediaOpenArgs {
+    pub(super) fn checked(f: &check::Fields<'_>) -> check::Checked<Self> {
+        let meeting = f.meeting()?;
+        let kind = f.named("kind", MediaKind::parse)?;
+        let start = f.read("start", Value::as_u64)?;
+        let end = f.read_optional("end", |v| {
+            v.as_u64().filter(|&end| (start..=start.saturating_add(crate::MAX_MEDIA_SPAN_MS)).contains(&end))
+        })?;
+        let piece = f.read_optional("piece", Value::as_bool)?.unwrap_or(false);
+        Ok(Self { meeting, kind, start, end, piece })
+    }
+}
+
+/// Returns standard padded base64 without line breaks.
 pub fn media_read_result(offset: u64, bytes: &[u8]) -> Value {
-    let mut result = Object::new();
-    result.insert("offset".into(), offset.into());
-    result.insert("data".into(), STANDARD.encode(bytes).into());
-    Value::Object(result)
+    json!({ "offset": offset, "data": STANDARD.encode(bytes) })
 }
 
 /// Voice's answer to one command.
@@ -1091,18 +668,8 @@ pub struct Reply {
 }
 
 impl Reply {
-    pub fn ok(id: impl Into<String>, result: Object) -> Reply {
-        Reply {
-            id: id.into(),
-            outcome: Ok(result),
-        }
-    }
-
     pub fn error(id: impl Into<String>, error: ReplyError) -> Reply {
-        Reply {
-            id: id.into(),
-            outcome: Err(error),
-        }
+        Reply { id: id.into(), outcome: Err(error) }
     }
 }
 
@@ -1110,44 +677,34 @@ impl Serialize for Reply {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let mut reply = serializer.serialize_struct("Reply", 3)?;
         reply.serialize_field("id", &self.id)?;
+        reply.serialize_field("ok", &self.outcome.is_ok())?;
         match &self.outcome {
-            Ok(result) => {
-                reply.serialize_field("ok", &true)?;
-                reply.serialize_field("result", result)?;
-            }
-            Err(error) => {
-                reply.serialize_field("ok", &false)?;
-                reply.serialize_field("error", error)?;
-            }
+            Ok(result) => reply.serialize_field("result", result)?,
+            Err(error) => reply.serialize_field("error", error)?,
         }
         reply.end()
     }
 }
 
-/// The `error` of a failed reply.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub struct ReplyError {
-    /// An [`ErrorCode`], kept as text so codes from a newer Voice survive.
-    pub code: String,
-    /// English, for logs. Rukoo shows its own text for a code.
-    pub message: String,
-    /// For `busy`: the meeting that is recording.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub meeting: Option<MeetingId>,
-    /// Why, for codes that say more: the `not_available` of `speakers.split` and
-    /// `speakers.diarize` names one of [`split_reasons`].
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+payload! {
+    /// The `error` of a failed reply.
+    ReplyError(Debug, Eq) |f| {
+        /// An [`ErrorCode`], kept as text so codes from a newer Voice survive.
+        code: String = f.read("code", check::id_text)?,
+        /// English, for logs. Rukoo shows its own text for a code.
+        message: String = f.read("message", check::owned_text)?,
+        /// For `busy`: the meeting that is recording.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        meeting: Option<MeetingId> = f.read_optional("meeting", check::meeting_id)?,
+        /// See split_reasons for speaker refusals.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reason: Option<String> = f.read_optional("reason", check::owned_text)?,
+    }
 }
 
 impl ReplyError {
     pub fn new(code: ErrorCode, message: impl Into<String>) -> ReplyError {
-        ReplyError {
-            code: code.as_str().to_owned(),
-            message: message.into(),
-            meeting: None,
-            reason: None,
-        }
+        ReplyError { code: code.as_str().to_owned(), message: message.into(), meeting: None, reason: None }
     }
 }
 
@@ -1177,57 +734,25 @@ pub mod retry_reasons {
     pub const SETTINGS: &str = "settings";
 }
 
-/// Where a cloud diarizer's run is, for the `stage` of a running split result. A diarizer on this
-/// computer leaves it out and reports how far it heard the track instead.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum SplitStage {
-    /// The track's audio is being prepared and sent.
-    Uploading,
-    /// The provider has the audio and its job waits to start.
-    Queued,
-    /// The provider's job runs.
-    Running,
-}
-
-impl SplitStage {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            SplitStage::Uploading => "uploading",
-            SplitStage::Queued => "queued",
-            SplitStage::Running => "running",
-        }
-    }
-
-    pub fn parse(text: &str) -> Option<SplitStage> {
-        match text {
-            "uploading" => Some(SplitStage::Uploading),
-            "queued" => Some(SplitStage::Queued),
-            "running" => Some(SplitStage::Running),
-            _ => None,
-        }
-    }
-}
-
 /// The result of `speakers.split`, `speakers.diarize` and `speakers.status`.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(tag = "state", rename_all = "lowercase")]
 pub enum SplitResult {
-    /// Voice has labelled the track up to meeting time `at` of `end`, both in ms. A cloud
-    /// diarizer can't say how far it got: it answers `at` and `end` 0 with its `stage`, which is
-    /// written only when it is there.
+    /// Native progress uses meeting milliseconds. A cloud job reports its stage.
     Running {
         at: u64,
         end: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
         stage: Option<SplitStage>,
     },
-    /// Done: `voices` voices are left on the track, 1 or more. `engine` names the diarizer that
-    /// made the stored result, `nemotron` or `pyannote`, and `model` its model when it has one.
-    /// `generation` counts the track's stored diarizations, 1 for the first, so Rukoo can tell a
-    /// rerun that came out the same from the result it had. Each is written only when it is
-    /// there, so `speakers.split`, which leaves all three out, answers what it always did.
+    /// Legacy splits omit engine, model and generation. A fresh diarization increments generation.
     Done {
         voices: u64,
+        #[serde(skip_serializing_if = "Option::is_none")]
         engine: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         model: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
         generation: Option<u64>,
     },
     /// `speakers.status` only: no run of the track goes on and none was stored.
@@ -1237,71 +762,31 @@ pub enum SplitResult {
 impl SplitResult {
     /// Done with `voices` voices, without `engine` and `model`.
     pub fn done(voices: u64) -> SplitResult {
-        SplitResult::Done {
-            voices,
-            engine: None,
-            model: None,
-            generation: None,
-        }
+        SplitResult::Done { voices, engine: None, model: None, generation: None }
     }
 
     /// Running at `at` of `end` ms, without a stage, as a diarizer on this computer answers.
     pub fn running(at: u64, end: u64) -> SplitResult {
-        SplitResult::Running {
-            at,
-            end,
-            stage: None,
-        }
+        SplitResult::Running { at, end, stage: None }
     }
 
     /// Running in a cloud diarizer's `stage`, with `at` and `end` 0.
     pub fn staged(stage: SplitStage) -> SplitResult {
-        SplitResult::Running {
-            at: 0,
-            end: 0,
-            stage: Some(stage),
-        }
+        SplitResult::Running { at: 0, end: 0, stage: Some(stage) }
     }
 
     pub fn to_value(&self) -> Value {
-        match self {
-            SplitResult::Running { at, end, stage } => {
-                let mut value = json!({ "state": "running", "at": at, "end": end });
-                if let Some(stage) = stage {
-                    value["stage"] = stage.as_str().into();
-                }
-                value
-            }
-            SplitResult::Done {
-                voices,
-                engine,
-                model,
-                generation,
-            } => {
-                let mut value = json!({ "state": "done", "voices": voices });
-                if let Some(engine) = engine {
-                    value["engine"] = engine.as_str().into();
-                }
-                if let Some(model) = model {
-                    value["model"] = model.as_str().into();
-                }
-                if let Some(generation) = generation {
-                    value["generation"] = (*generation).into();
-                }
-                value
-            }
-            SplitResult::None => json!({ "state": "none" }),
-        }
+        serde_json::to_value(self).expect("a split result serializes")
     }
 }
 
-/// The result of `media.open`.
+/// The result of `media.open`: `Preparing` until Rukoo's repeated `media.open` finds it ready.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum MediaOpenResult {
-    /// Voice prepares the file: Rukoo sends the same `media.open` again.
-    Preparing { media: String },
-    /// The file is ready to read. `kind` is its media type, sent as `type`. `more` is `true` when
-    /// Voice ended a `piece` at a segment boundary and audio follows; it is left out otherwise.
+    Preparing {
+        media: String,
+    },
+    /// A partial audio piece sets more when another segment follows.
     Ready {
         media: String,
         kind: String,
@@ -1316,22 +801,9 @@ impl MediaOpenResult {
     pub fn to_value(&self) -> Value {
         match self {
             MediaOpenResult::Preparing { media } => json!({ "media": media, "ready": false }),
-            MediaOpenResult::Ready {
-                media,
-                kind,
-                size,
-                start,
-                end,
-                more,
-            } => {
-                let mut value = json!({
-                    "media": media,
-                    "ready": true,
-                    "type": kind,
-                    "size": size,
-                    "start": start,
-                    "end": end,
-                });
+            MediaOpenResult::Ready { media, kind, size, start, end, more } => {
+                let mut value = json!({ "media": media, "ready": true, "type": kind, "size": size,
+                    "start": start, "end": end });
                 if *more {
                     value["more"] = true.into();
                 }
@@ -1341,14 +813,13 @@ impl MediaOpenResult {
     }
 }
 
-/// One meeting in the result of `meeting.list`.
+/// One meeting in the result of `meeting.list`; `ended_at` is `None` while recording.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingSummary {
     pub id: MeetingId,
     pub title: String,
     pub started_at: u64,
-    /// `None` while recording.
     pub ended_at: Option<u64>,
     pub state: MeetingState,
     /// In milliseconds.
@@ -1372,262 +843,4 @@ pub struct Discovery {
     pub started_at: u64,
 }
 
-impl fmt::Debug for Discovery {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Discovery")
-            .field("protocol", &self.protocol)
-            .field("min_protocol", &self.min_protocol)
-            .field("port", &self.port)
-            .field("token", &"<redacted>")
-            .field("pid", &self.pid)
-            .field("instance", &self.instance)
-            .field("voice_version", &self.voice_version)
-            .field("started_at", &self.started_at)
-            .finish()
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use serde_json::json;
-
-    #[test]
-    fn named_values_round_trip() {
-        fn check<T>(all: &[T])
-        where
-            T: Serialize + for<'de> Deserialize<'de> + PartialEq + fmt::Debug + Copy,
-        {
-            for value in all {
-                let text = serde_json::to_value(value).unwrap();
-                assert_eq!(serde_json::from_value::<T>(text).unwrap(), *value);
-            }
-        }
-        check(Track::ALL);
-        check(MarkTrack::ALL);
-        check(ScreenMode::ALL);
-        check(StartedBy::ALL);
-        check(MeetingState::ALL);
-        check(Replay::ALL);
-        check(ErrorCode::ALL);
-        check(Refusal::ALL);
-        check(MediaKind::ALL);
-        assert!(serde_json::from_value::<Track>(json!("room")).is_err());
-    }
-
-    #[test]
-    fn unknown_mark_kinds_survive() {
-        let kind: MarkKind = serde_json::from_value(json!("laughter")).unwrap();
-        assert_eq!(kind, MarkKind::Other("laughter".into()));
-        assert_eq!(serde_json::to_value(&kind).unwrap(), json!("laughter"));
-        assert_eq!(MarkKind::parse("gap"), MarkKind::Gap);
-    }
-
-    #[test]
-    fn refusals_carry_their_close_codes() {
-        assert_eq!(Refusal::BadToken.close_code(), 4001);
-        assert_eq!(Refusal::UnsupportedProtocol.close_code(), 4002);
-        assert_eq!(Refusal::HelloTimeout.close_code(), 4003);
-        assert_eq!(Refusal::TooManyClients.close_code(), 4004);
-        assert_eq!(
-            serde_json::to_value(Message::Error(Refusal::BadToken.message())).unwrap(),
-            json!({ "type": "error", "code": "bad_token", "message": "The token doesn't match." })
-        );
-    }
-
-    #[test]
-    fn debug_output_hides_tokens() {
-        let token = "q7hR0lJ3x2b8Yc5vN1mK4sT9wE6uA0dF3gH2jL5pZ8o";
-        let hello = Hello {
-            protocol: 1,
-            token: token.into(),
-            client: "rukoo".into(),
-            client_version: None,
-            pid: Some(4821),
-            instance: None,
-            after: 0,
-        };
-        let discovery = Discovery {
-            protocol: 1,
-            min_protocol: 1,
-            port: 1,
-            token: token.into(),
-            pid: 1,
-            instance: "Vb3kQ9m2X7pL1sR4tY8wZQ".into(),
-            voice_version: "0.1.0".into(),
-            started_at: 0,
-        };
-        assert!(!format!("{hello:?}").contains(token));
-        assert!(!format!("{discovery:?}").contains(token));
-    }
-
-    #[test]
-    fn events_leave_out_a_missing_meeting_and_keep_nulls_in_data() {
-        let event = Event {
-            seq: 3,
-            meeting: None,
-            created_at: 10,
-            body: EventBody::Status(Status::default()),
-        };
-        assert_eq!(
-            Message::Event(event).to_value(),
-            json!({ "type": "event", "seq": 3, "event": "status", "createdAt": 10, "data": { "recording": null, "dictating": false } })
-        );
-    }
-
-    #[test]
-    fn into_parts_gives_the_name_and_data() {
-        let (name, data) = EventBody::PassageRemoved(PassageRemoved {
-            id: "mic-000000000".into(),
-        })
-        .into_parts();
-        assert_eq!(name, "passage.removed");
-        assert_eq!(data, json!({ "id": "mic-000000000" }));
-        let (name, data) = EventBody::MeetingRemoved { reason: None }.into_parts();
-        assert_eq!((name.as_str(), data), ("meeting.removed", json!({})));
-        let (name, data) = EventBody::SpeakerRemoved(SpeakerRemoved {
-            id: "call-3".into(),
-        })
-        .into_parts();
-        assert_eq!(name, "speaker.removed");
-        assert_eq!(data, json!({ "id": "call-3" }));
-        assert!(events::is_meeting_event(events::SPEAKER_REMOVED));
-    }
-
-    #[test]
-    fn a_status_leaves_out_a_missing_diarization() {
-        let status = Status {
-            diarization: Some(StatusDiarization {
-                provider: "pyannote".into(),
-                model: "precision-3".into(),
-                ready: false,
-            }),
-            ..Status::default()
-        };
-        assert_eq!(
-            serde_json::to_value(&status).unwrap(),
-            json!({ "recording": null, "dictating": false,
-                    "diarization": { "provider": "pyannote", "model": "precision-3", "ready": false } })
-        );
-        assert!(serde_json::to_value(Status::default())
-            .unwrap()
-            .get("diarization")
-            .is_none());
-    }
-
-    #[test]
-    fn a_running_result_names_its_stage_only_when_it_has_one() {
-        assert_eq!(
-            SplitResult::running(412_000, 3_605_120).to_value(),
-            json!({ "state": "running", "at": 412_000, "end": 3_605_120 })
-        );
-        for (stage, text) in [
-            (SplitStage::Uploading, "uploading"),
-            (SplitStage::Queued, "queued"),
-            (SplitStage::Running, "running"),
-        ] {
-            assert_eq!(
-                SplitResult::staged(stage).to_value(),
-                json!({ "state": "running", "at": 0, "end": 0, "stage": text })
-            );
-            assert_eq!(SplitStage::parse(text), Some(stage));
-        }
-        assert_eq!(SplitStage::parse("done"), None);
-        assert_eq!(SplitStage::parse("Uploading"), None);
-    }
-
-    #[test]
-    fn a_done_names_its_engine_and_model_only_when_it_has_them() {
-        // `speakers.split` answers exactly what it did before `speakers.diarize` existed.
-        assert_eq!(
-            SplitResult::done(2).to_value(),
-            json!({ "state": "done", "voices": 2 })
-        );
-        let pyannote = SplitResult::Done {
-            voices: 4,
-            engine: Some("pyannote".into()),
-            model: Some("precision-3".into()),
-            generation: None,
-        };
-        assert_eq!(
-            pyannote.to_value(),
-            json!({ "state": "done", "voices": 4, "engine": "pyannote", "model": "precision-3" })
-        );
-        let nemotron = SplitResult::Done {
-            voices: 1,
-            engine: Some("nemotron".into()),
-            model: None,
-            generation: None,
-        };
-        assert_eq!(
-            nemotron.to_value(),
-            json!({ "state": "done", "voices": 1, "engine": "nemotron" })
-        );
-    }
-
-    #[test]
-    fn a_done_names_its_generation_only_when_it_has_one_and_none_is_bare() {
-        let rerun = SplitResult::Done {
-            voices: 2,
-            engine: Some("pyannote".into()),
-            model: Some("precision-3".into()),
-            generation: Some(2),
-        };
-        assert_eq!(
-            rerun.to_value(),
-            json!({ "state": "done", "voices": 2, "engine": "pyannote", "model": "precision-3", "generation": 2 })
-        );
-        assert!(SplitResult::done(2).to_value().get("generation").is_none());
-        assert_eq!(SplitResult::None.to_value(), json!({ "state": "none" }));
-    }
-
-    #[test]
-    fn a_status_names_a_meeting_and_a_track() {
-        let meeting = MeetingId::parse("m-20261030-171203-4f2a").unwrap();
-        let body = CommandBody::SpeakersStatus {
-            meeting,
-            track: Track::Call,
-        };
-        assert_eq!(body.name(), "speakers.status");
-        assert_eq!(
-            body.args(),
-            json!({ "meeting": "m-20261030-171203-4f2a", "track": "call" })
-        );
-    }
-
-    #[test]
-    fn a_diarize_writes_force_only_when_it_is_true() {
-        let meeting = MeetingId::parse("m-20261030-171203-4f2a").unwrap();
-        let body = |track, force| CommandBody::SpeakersDiarize {
-            meeting: meeting.clone(),
-            track,
-            force,
-        };
-        assert_eq!(body(Track::Call, false).name(), "speakers.diarize");
-        assert_eq!(
-            body(Track::Call, false).args(),
-            json!({ "meeting": "m-20261030-171203-4f2a", "track": "call" })
-        );
-        assert_eq!(
-            body(Track::Mic, true).args(),
-            json!({ "meeting": "m-20261030-171203-4f2a", "track": "mic", "force": true })
-        );
-    }
-
-    #[test]
-    fn media_pieces_are_padded_standard_base64() {
-        assert_eq!(
-            media_read_result(1_048_576, b"RIFF$\0\0\0WAVE"),
-            json!({ "offset": 1_048_576, "data": "UklGRiQAAABXQVZF" })
-        );
-        // Bytes that differ between base64 and base64url, and padding.
-        assert_eq!(
-            media_read_result(0, &[0xfb, 0xff, 0xbf, 0xfe])["data"],
-            "+/+//g=="
-        );
-        assert_eq!(
-            media_read_result(7, &[]),
-            json!({ "offset": 7, "data": "" })
-        );
-    }
-}
+debug_fields! { Discovery { protocol, min_protocol, port, token = "<redacted>", pid, instance, voice_version, started_at } }

@@ -1,5 +1,8 @@
-// Dutch translations; keys and placeholders match the English catalog.
+// @ts-check
+// Dutch translations: the same keys, named placeholders and plural categories as en.js, which the Catalog type and
+// test/i18n.test.js check.
 (function (root) {
+  /** @type {import('../contracts/i18n').Catalog} */
   const messages = {
   "errors.invite.unreadable": "Rukoo kan dit agendabestand niet lezen.",
   "errors.invite.notAnswerable": "Rukoo kan deze uitnodiging niet beantwoorden.",
@@ -146,10 +149,7 @@
   "agent.files.emailGone": "Een e-mail die je toevoegde is er niet meer. Je bericht is niet verstuurd; de andere bijlagen staan er nog.",
   "agent.files.folder": "{name} is een map. Voeg de bestanden erin toe.",
   "agent.files.full": "{name} past er niet meer bij: Rukoo houdt al zoveel bestanden klaar voor niet-verstuurde berichten als het bewaart. Verstuur of verwijder er eerst een paar.",
-  "agent.files.gone": {
-    "one": "{count} bestand dat je toevoegde stond niet meer klaar, dus je bericht is niet verstuurd. Voeg het opnieuw toe; de andere bijlagen staan er nog.",
-    "other": "{count} bestanden die je toevoegde stonden niet meer klaar, dus je bericht is niet verstuurd. Voeg ze opnieuw toe; de andere bijlagen staan er nog."
-  },
+  "agent.files.gone": { "one": "{count} bestand dat je toevoegde stond niet meer klaar, dus je bericht is niet verstuurd. Voeg het opnieuw toe; de andere bijlagen staan er nog.", "other": "{count} bestanden die je toevoegde stonden niet meer klaar, dus je bericht is niet verstuurd. Voeg ze opnieuw toe; de andere bijlagen staan er nog." },
   "agent.files.tooBig": "{name} is groter dan 10 MB en kan niet naar de agent.",
   "agent.files.tooMany": "Een bericht neemt maximaal {count} bestanden mee.",
   "agent.files.tooManyEmails": "Een bericht neemt maximaal {count} e-mails mee.",
@@ -193,10 +193,7 @@
   "agent.model.title": "Model",
   "agent.panel.addContext": "Deze e-mail toevoegen",
   "agent.panel.addToChat": "Toevoegen aan chat",
-  "agent.panel.inChatAlready": {
-    "one": "Die e-mail zit al in de chat.",
-    "other": "Die e-mails zitten al in de chat."
-  },
+  "agent.panel.inChatAlready": { "one": "Die e-mail zit al in de chat.", "other": "Die e-mails zitten al in de chat." },
   "agent.panel.attach": "Bestanden toevoegen",
   "agent.panel.close": "Chat sluiten",
   "agent.panel.continueChat": "Ga verder met de chat over het eerdere bericht",
@@ -260,10 +257,7 @@
   "agent.panel.toggleUnread": "Nieuw antwoord van {name} (Ctrl+J)",
   "agent.panel.toggleWaiting": "{name} wacht op jou (Ctrl+J)",
   "agent.panel.toggleWaitingMany": "{count} chats wachten op jou (Ctrl+J)",
-  "agent.panel.tooLong": {
-    "one": "Dit bericht is {shown} teken te lang. Maak het korter of verstuur het in delen.",
-    "other": "Dit bericht is {shown} tekens te lang. Maak het korter of verstuur het in delen."
-  },
+  "agent.panel.tooLong": { "one": "Dit bericht is {shown} teken te lang. Maak het korter of verstuur het in delen.", "other": "Dit bericht is {shown} tekens te lang. Maak het korter of verstuur het in delen." },
   "agent.panel.transcript": "Gesprek",
   "agent.panel.waitFiles": "Wacht tot de bestanden zijn toegevoegd en verstuur dan.",
   "agent.permission.title": "Toestemmingsniveau",
@@ -945,10 +939,7 @@
   "mailbox.actions.print": "Afdrukken",
   "mailbox.actions.read": "Markeren als gelezen",
   "mailbox.actions.readAll": "Alles als gelezen markeren",
-  "mailbox.actions.readCount": {
-    "one": "{count} e-mail als gelezen gemarkeerd",
-    "other": "{count} e-mails als gelezen gemarkeerd"
-  },
+  "mailbox.actions.readCount": { "one": "{count} e-mail als gelezen gemarkeerd", "other": "{count} e-mails als gelezen gemarkeerd" },
   "mailbox.actions.readShortcut": "Markeren als gelezen (Ctrl+Q)",
   "mailbox.actions.readSome": "{count} van {total} e-mails als gelezen gemarkeerd. {error}",
   "mailbox.actions.star": "Ster",
@@ -956,35 +947,17 @@
   "mailbox.actions.unread": "Markeren als ongelezen",
   "mailbox.actions.unreadShortcut": "Markeren als ongelezen (Ctrl+U)",
   "mailbox.actions.unstar": "Ster verwijderen",
-  "mailbox.delete.countAction": {
-    "one": "{count} e-mail verwijderen",
-    "other": "{count} e-mails verwijderen"
-  },
-  "mailbox.delete.deletedCount": {
-    "one": "{count} e-mail verwijderd",
-    "other": "{count} e-mails verwijderd"
-  },
+  "mailbox.delete.countAction": { "one": "{count} e-mail verwijderen", "other": "{count} e-mails verwijderen" },
+  "mailbox.delete.deletedCount": { "one": "{count} e-mail verwijderd", "other": "{count} e-mails verwijderd" },
   "mailbox.delete.deletedOne": "Verwijderd",
-  "mailbox.delete.movedCount": {
-    "one": "{count} e-mail verplaatst naar Prullenbak",
-    "other": "{count} e-mails verplaatst naar Prullenbak"
-  },
+  "mailbox.delete.movedCount": { "one": "{count} e-mail verplaatst naar Prullenbak", "other": "{count} e-mails verplaatst naar Prullenbak" },
   "mailbox.delete.movedOne": "Verplaatst naar Prullenbak",
   "mailbox.delete.noTrash": "Dit account heeft geen Prullenbak. De e-mail wordt definitief van de server verwijderd.",
-  "mailbox.delete.noTrashCount": {
-    "one": "Dit account heeft geen Prullenbak. {count} e-mail wordt definitief van de server verwijderd.",
-    "other": "Dit account heeft geen Prullenbak. {count} e-mails worden definitief van de server verwijderd."
-  },
+  "mailbox.delete.noTrashCount": { "one": "Dit account heeft geen Prullenbak. {count} e-mail wordt definitief van de server verwijderd.", "other": "Dit account heeft geen Prullenbak. {count} e-mails worden definitief van de server verwijderd." },
   "mailbox.delete.one": "Deze e-mail wordt definitief verwijderd.",
-  "mailbox.delete.permanentCount": {
-    "one": "{count} e-mail wordt definitief verwijderd.",
-    "other": "{count} e-mails worden definitief verwijderd."
-  },
+  "mailbox.delete.permanentCount": { "one": "{count} e-mail wordt definitief verwijderd.", "other": "{count} e-mails worden definitief verwijderd." },
   "mailbox.delete.title": "Definitief verwijderen?",
-  "mailbox.drag.messages": {
-    "one": "{count} bericht",
-    "other": "{count} berichten"
-  },
+  "mailbox.drag.messages": { "one": "{count} bericht", "other": "{count} berichten" },
   "mailbox.drag.one": "1 bericht",
   "mailbox.empty.filter": "Niets in dit filter",
   "mailbox.empty.folder": "Geen e-mails",
@@ -1024,10 +997,7 @@
   "mailbox.layout.listWidth": "Breedte van de lijst",
   "mailbox.layout.message": "Bericht",
   "mailbox.layout.messages": "Berichten",
-  "mailbox.list.olderUnreadHint": {
-    "one": "Rukoo bewaart van elke inbox de nieuwste {kept} berichten. {count} ongelezen bericht is ouder. Het blijft op de server, telt mee in het totaal van Postvak IN en staat niet in deze lijst, dus Alles als gelezen markeren bereikt het niet.",
-    "other": "Rukoo bewaart van elke inbox de nieuwste {kept} berichten. {count} ongelezen berichten zijn ouder. Ze blijven op de server, tellen mee in het totaal van Postvak IN en staan niet in deze lijst, dus Alles als gelezen markeren bereikt ze niet."
-  },
+  "mailbox.list.olderUnreadHint": { "one": "Rukoo bewaart van elke inbox de nieuwste {kept} berichten. {count} ongelezen bericht is ouder. Het blijft op de server, telt mee in het totaal van Postvak IN en staat niet in deze lijst, dus Alles als gelezen markeren bereikt het niet.", "other": "Rukoo bewaart van elke inbox de nieuwste {kept} berichten. {count} ongelezen berichten zijn ouder. Ze blijven op de server, tellen mee in het totaal van Postvak IN en staan niet in deze lijst, dus Alles als gelezen markeren bereikt ze niet." },
   "mailbox.list.olderUnreadSummary": "{older} ongelezen in oudere mail · {scope}",
   "mailbox.list.sentTo": "Aan: {recipients}",
   "mailbox.list.unreadSummary": "{count} ongelezen · {scope}",
@@ -1040,75 +1010,36 @@
   "mailbox.message.read": "Gelezen",
   "mailbox.message.replied": "Beantwoord",
   "mailbox.message.select": "Selecteren",
-  "mailbox.message.stack": {
-    "one": "Nog {count} e-mail van {sender}",
-    "other": "Nog {count} e-mails van {sender}"
-  },
+  "mailbox.message.stack": { "one": "Nog {count} e-mail van {sender}", "other": "Nog {count} e-mails van {sender}" },
   "mailbox.message.vip": "VIP",
   "mailbox.message.account": "Account: {account}",
-  "mailbox.newMail.count": {
-    "one": "{count} nieuwe e-mail",
-    "other": "{count} nieuwe e-mails"
-  },
-  "mailbox.newMail.countIn": {
-    "one": "{count} nieuwe e-mail in {category}",
-    "other": "{count} nieuwe e-mails in {category}"
-  },
+  "mailbox.newMail.count": { "one": "{count} nieuwe e-mail", "other": "{count} nieuwe e-mails" },
+  "mailbox.newMail.countIn": { "one": "{count} nieuwe e-mail in {category}", "other": "{count} nieuwe e-mails in {category}" },
   "mailbox.newMail.from": "Nieuwe e-mail van {sender}",
   "mailbox.newMail.fromSubject": "Nieuwe e-mail van {sender}: {subject}",
   "mailbox.newMail.open": "Openen",
   "mailbox.newMail.show": "Tonen",
   "mailbox.move.alreadyThere": "Die e-mails staan daar al",
-  "mailbox.move.count": {
-    "one": "{count} e-mail verplaatst naar {folder}",
-    "other": "{count} e-mails verplaatst naar {folder}"
-  },
-  "mailbox.move.countTitle": {
-    "one": "{count} e-mail verplaatsen naar",
-    "other": "{count} e-mails verplaatsen naar"
-  },
+  "mailbox.move.count": { "one": "{count} e-mail verplaatst naar {folder}", "other": "{count} e-mails verplaatst naar {folder}" },
+  "mailbox.move.countTitle": { "one": "{count} e-mail verplaatsen naar", "other": "{count} e-mails verplaatsen naar" },
   "mailbox.move.noArchive": "Er is geen archiefmap",
   "mailbox.move.one": "Verplaatst naar {folder}",
   "mailbox.move.title": "Verplaatsen naar",
   "mailbox.older.available": "nog {count} op de server",
   "mailbox.older.failed": "Rukoo kon oudere mail op de server niet doorzoeken. {error}",
-  "mailbox.older.found": {
-    "one": "{count} oudere e-mail gevonden op de server",
-    "other": "{count} oudere e-mails gevonden op de server"
-  },
+  "mailbox.older.found": { "one": "{count} oudere e-mail gevonden op de server", "other": "{count} oudere e-mails gevonden op de server" },
   "mailbox.older.load": "Oudere e-mails laden",
   "mailbox.older.loadFailed": "Rukoo kon geen oudere e-mails laden. {error}",
   "mailbox.older.loading": "Oudere e-mails laden…",
-  "mailbox.older.more": {
-    "one": "Nog {count} oudere e-mail komt overeen. Voeg een woord toe om gerichter te zoeken.",
-    "other": "Nog {count} oudere e-mails komen overeen. Voeg een woord toe om gerichter te zoeken."
-  },
+  "mailbox.older.more": { "one": "Nog {count} oudere e-mail komt overeen. Voeg een woord toe om gerichter te zoeken.", "other": "Nog {count} oudere e-mails komen overeen. Voeg een woord toe om gerichter te zoeken." },
   "mailbox.older.none": "Geen oudere mail op de server gevonden",
   "mailbox.older.searching": "Oudere mail op de server doorzoeken…",
-  "mailbox.outcome.deleted": {
-    "one": "{count} e-mail definitief verwijderd.",
-    "other": "{count} e-mails definitief verwijderd."
-  },
-  "mailbox.outcome.moved": {
-    "one": "{count} e-mail verplaatst naar {folder}.",
-    "other": "{count} e-mails verplaatst naar {folder}."
-  },
-  "mailbox.outcome.restored": {
-    "one": "{count} e-mail teruggezet.",
-    "other": "{count} e-mails teruggezet."
-  },
-  "mailbox.outcome.stayed": {
-    "one": "{count} e-mail staat nog waar die stond.",
-    "other": "{count} e-mails staan nog waar ze stonden."
-  },
-  "mailbox.outcome.trashed": {
-    "one": "{count} e-mail verplaatst naar Prullenbak.",
-    "other": "{count} e-mails verplaatst naar Prullenbak."
-  },
-  "mailbox.outcome.unsure": {
-    "one": "Rukoo kon niet controleren wat er met {count} e-mail is gebeurd. Kijk waar die is voordat je het opnieuw probeert.",
-    "other": "Rukoo kon niet controleren wat er met {count} e-mails is gebeurd. Kijk waar ze zijn voordat je het opnieuw probeert."
-  },
+  "mailbox.outcome.deleted": { "one": "{count} e-mail definitief verwijderd.", "other": "{count} e-mails definitief verwijderd." },
+  "mailbox.outcome.moved": { "one": "{count} e-mail verplaatst naar {folder}.", "other": "{count} e-mails verplaatst naar {folder}." },
+  "mailbox.outcome.restored": { "one": "{count} e-mail teruggezet.", "other": "{count} e-mails teruggezet." },
+  "mailbox.outcome.stayed": { "one": "{count} e-mail staat nog waar die stond.", "other": "{count} e-mails staan nog waar ze stonden." },
+  "mailbox.outcome.trashed": { "one": "{count} e-mail verplaatst naar Prullenbak.", "other": "{count} e-mails verplaatst naar Prullenbak." },
+  "mailbox.outcome.unsure": { "one": "Rukoo kon niet controleren wat er met {count} e-mail is gebeurd. Kijk waar die is voordat je het opnieuw probeert.", "other": "Rukoo kon niet controleren wat er met {count} e-mails is gebeurd. Kijk waar ze zijn voordat je het opnieuw probeert." },
   "mailbox.reader.backToResults": "Terug naar resultaten",
   "mailbox.reader.cleared": "Geen e-mail open",
   "mailbox.reader.clearedText": "De e-mail die je open had, \"{subject}\", staat niet in deze resultaten.",
@@ -1128,20 +1059,14 @@
   "mailbox.search.placeholder": "Zoeken in {scope}",
   "mailbox.search.results": "Zoekresultaten",
   "mailbox.search.scope": "Waar zoeken",
-  "mailbox.search.summary": {
-    "one": "{count} voor \"{query}\" in {scope}",
-    "other": "{count} voor \"{query}\" in {scope}"
-  },
+  "mailbox.search.summary": { "one": "{count} voor \"{query}\" in {scope}", "other": "{count} voor \"{query}\" in {scope}" },
   "mailbox.search.summaryWaiting": "\"{query}\" in {scope}",
   "mailbox.selection.allShortcut": "Alles selecteren (Ctrl+A)",
   "mailbox.selection.clear": "Selectie opheffen",
   "mailbox.selection.clearShortcut": "Selectie opheffen (Esc)",
   "mailbox.selection.count": "{count} geselecteerd",
   "mailbox.selection.none": "Niets selecteren",
-  "mailbox.selection.summary": {
-    "one": "{count} e-mail geselecteerd",
-    "other": "{count} e-mails geselecteerd"
-  },
+  "mailbox.selection.summary": { "one": "{count} e-mail geselecteerd", "other": "{count} e-mails geselecteerd" },
   "mailbox.sidebar.collapse": "Zijbalk inklappen",
   "mailbox.sidebar.expand": "Zijbalk uitklappen",
   "mailbox.sort.menu": "Sorteren op...",
@@ -1158,20 +1083,14 @@
   "mailbox.sync.done": "Gesynchroniseerd",
   "mailbox.sync.failed": "Synchronisatie mislukt",
   "mailbox.sync.justNow": "Zojuist bijgewerkt",
-  "mailbox.sync.minutesAgo": {
-    "one": "{count} min geleden bijgewerkt",
-    "other": "{count} min geleden bijgewerkt"
-  },
+  "mailbox.sync.minutesAgo": { "one": "{count} min geleden bijgewerkt", "other": "{count} min geleden bijgewerkt" },
   "mailbox.sync.never": "Nog niet gesynchroniseerd",
   "mailbox.sync.shortcut": "Synchroniseren (F5)",
   "mailbox.sync.syncing": "Synchroniseren...",
   "mailbox.sync.time": "Bijgewerkt om {time}",
   "mailbox.sync.tooltip": "Bijgewerkt op {date} om {time}. Klik om te synchroniseren (F5).",
   "mailbox.undo.restored": "Teruggezet",
-  "mailbox.undo.restoredCount": {
-    "one": "{count} e-mail teruggezet",
-    "other": "{count} e-mails teruggezet"
-  },
+  "mailbox.undo.restoredCount": { "one": "{count} e-mail teruggezet", "other": "{count} e-mails teruggezet" },
   "mailbox.vip.add": "Toevoegen aan VIP's",
   "mailbox.vip.added": "Toegevoegd aan VIP's",
   "mailbox.vip.addedSender": "{sender} toegevoegd aan VIP's",
@@ -1197,10 +1116,7 @@
   "native.agentRuns.exportBody": "De config bevat de sleutel van {name}, waarmee je elk kanaal leest en erin schrijft waarin {name} zit. Zet hem alleen op een computer die je vertrouwt, en houd het bestand voor jezelf.",
   "native.agentRuns.save": "Opslaan als bestand…",
   "native.export.defaultName": "bericht",
-  "native.notifications.newCount": {
-    "one": "{count} nieuwe e-mail",
-    "other": "{count} nieuwe e-mails"
-  },
+  "native.notifications.newCount": { "one": "{count} nieuwe e-mail", "other": "{count} nieuwe e-mails" },
   "native.notifications.newOne": "1 nieuwe e-mail",
   "native.notifications.testBody": "Zo verschijnt nieuwe mail.",
   "native.notifications.testTitle": "Testmelding van Rukoo Mail",
@@ -1208,10 +1124,7 @@
   "native.tray.open": "Rukoo openen",
   "native.tray.quit": "Afsluiten",
   "native.tray.sync": "Nu synchroniseren",
-  "native.tray.tooltip": {
-    "one": "Rukoo Mail: {count} ongelezen e-mail",
-    "other": "Rukoo Mail: {count} ongelezen e-mails"
-  },
+  "native.tray.tooltip": { "one": "Rukoo Mail: {count} ongelezen e-mail", "other": "Rukoo Mail: {count} ongelezen e-mails" },
   "reader.actions.edit": "Bewerken",
   "reader.actions.editDraftShortcut": "Concept bewerken (Enter)",
   "reader.actions.forwardShortcut": "Doorsturen (Ctrl+F)",
@@ -1221,17 +1134,11 @@
   "reader.actions.replyShortcut": "Beantwoorden (Ctrl+R)",
   "reader.address.copied": "Gekopieerd",
   "reader.address.copy": "E-mailadres kopiëren",
-  "reader.attachments.count": {
-    "one": "{count} bijlage",
-    "other": "{count} bijlagen"
-  },
+  "reader.attachments.count": { "one": "{count} bijlage", "other": "{count} bijlagen" },
   "reader.attachments.downloadFailed": "De rest van deze e-mail is niet gedownload.",
   "reader.attachments.open": "Openen: {filename}",
   "reader.attachments.saveAll": "Alles opslaan",
-  "reader.attachments.savedCount": {
-    "one": "{count} bijlage opgeslagen",
-    "other": "{count} bijlagen opgeslagen"
-  },
+  "reader.attachments.savedCount": { "one": "{count} bijlage opgeslagen", "other": "{count} bijlagen opgeslagen" },
   "reader.attachments.savedOne": "Bijlage opgeslagen",
   "reader.content.label": "Inhoud van e-mail",
   "reader.content.openLink": "Link openen",
@@ -1261,16 +1168,10 @@
   "reader.navigation.previous": "Vorige (Pijl omhoog)",
   "reader.navigation.showList": "Lijst weer tonen (Esc)",
   "reader.recipients.me": "mij",
-  "reader.recipients.others": {
-    "one": " en {count} ander",
-    "other": " en {count} anderen"
-  },
+  "reader.recipients.others": { "one": " en {count} ander", "other": " en {count} anderen" },
   "reader.recipients.summary": "aan {recipients}",
   "reader.recipients.unknown": "aan onbekende ontvangers",
-  "reader.related.count": {
-    "one": "{count} gerelateerde e-mail",
-    "other": "{count} gerelateerde e-mails"
-  },
+  "reader.related.count": { "one": "{count} gerelateerde e-mail", "other": "{count} gerelateerde e-mails" },
   "reader.related.label": "Gerelateerde e-mails",
   "reader.related.you": "Jij",
   "reader.related.showAll": "Alle {count} tonen",
@@ -1457,15 +1358,9 @@
   "settings.shortcuts.takenCommand": "/{name} is al een opdracht.",
   "settings.shortcuts.tooMany": "Rukoo bewaart tot {count} snelle acties.",
   "settings.aliases.add": "Alias toevoegen",
-  "settings.aliases.count": {
-    "one": "{count} alias",
-    "other": "{count} aliassen"
-  },
+  "settings.aliases.count": { "one": "{count} alias", "other": "{count} aliassen" },
   "settings.aliases.fetch": "Ophalen uit Gmail",
-  "settings.aliases.fetched": {
-    "one": "{count} alias opgehaald uit Gmail",
-    "other": "{count} aliassen opgehaald uit Gmail"
-  },
+  "settings.aliases.fetched": { "one": "{count} alias opgehaald uit Gmail", "other": "{count} aliassen opgehaald uit Gmail" },
   "settings.aliases.fetchHelp": "Neemt de geverifieerde adressen over uit \"Verzenden als\" in Gmail.",
   "settings.aliases.help": "De server moet verzenden als dit adres toestaan. In Gmail staat dat onder Instellingen > Accounts > Verzenden als.",
   "settings.aliases.makeDefault": "Standaard maken",

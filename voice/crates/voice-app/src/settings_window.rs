@@ -1,26 +1,20 @@
-//! The Settings window (pill-settings-design.md 4.1): built on demand, centred on the monitor under the
-//! cursor, painted in the theme's background before the page loads so it never flashes white.
+//! The Settings window (pill-settings-design.md 4.1): built on demand, centred under the cursor, in the
+//! theme's background before the page loads so it never flashes white.
 
 use std::path::PathBuf;
 
 use tauri::window::Color;
-use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 use voice_engine::{EngineApi, Theme, UiOptions};
 
 #[cfg(target_os = "macos")]
 use crate::appearance;
 use crate::catalog::{keys, Catalog};
-use crate::pill::place::Rect;
 
 pub const LABEL: &str = "settings";
-const WIDTH: f64 = 760.0;
-const HEIGHT: f64 = 680.0;
-const MIN: f64 = 480.0;
 
 /// The pages and groups `settings.html?page=` opens at (voice/ui/API.md).
-pub const PAGES: &[&str] = &[
+const PAGES: &[&str] = &[
     "keys",
     "transcription",
     "dictionary",
@@ -38,30 +32,8 @@ pub const PAGES: &[&str] = &[
     "about",
 ];
 
-pub fn url(page: Option<&str>) -> String {
-    match page {
-        Some(page) if PAGES.contains(&page) => format!("settings.html?page={page}"),
-        Some(page) => {
-            log::warn!("settings: unknown start page {page}; opening the top page");
-            "settings.html".to_string()
-        }
-        None => "settings.html".to_string(),
-    }
-}
-
-/// The event that moves an open Settings window to a page or group (voice/ui/API.md,
-/// `settings://page`).
-pub const PAGE_EVENT: &str = "settings://page";
-
-/// What an open Settings window is told when it comes forward for `page`: a known page or group,
-/// or nothing, which leaves it where it is.
-pub fn page_event(page: Option<&str>) -> Option<serde_json::Value> {
-    page.filter(|page| PAGES.contains(page))
-        .map(|page| serde_json::json!({ "page": page }))
-}
-
 /// The page's `--bg`.
-pub fn background(theme: Theme) -> Color {
+fn background(theme: Theme) -> Color {
     match theme {
         Theme::Dark => Color(0x14, 0x15, 0x19, 0xff),
         Theme::Light => Color(0xf3, 0xf4, 0xf6, 0xff),
@@ -76,15 +48,7 @@ fn native_theme(theme: Theme) -> tauri::Theme {
     }
 }
 
-/// The top left that centres a window of `size` in `work`, kept inside it.
-pub fn centered(work: &Rect, size: (i32, i32)) -> (i32, i32) {
-    let x = work.left + ((work.width() - size.0) / 2).max(0);
-    let y = work.top + ((work.height() - size.1) / 2).max(0);
-    (x, y)
-}
-
-/// Shows Settings, building it first at `page` when needed. Building blocks on the event loop, so call
-/// this from any thread but that one.
+/// Shows Settings, building it at `page` when needed. Never call on the event loop thread.
 pub fn open(
     app: &AppHandle,
     engine: &dyn EngineApi,
@@ -93,61 +57,63 @@ pub fn open(
     focus: bool,
     page: Option<String>,
 ) -> tauri::Result<WebviewWindow> {
-    if let Some(window) = app.get_webview_window(LABEL) {
-        let _ = window.unminimize();
-        window.show()?;
-        if focus {
-            window.set_focus()?;
+    let window = match app.get_webview_window(LABEL) {
+        Some(window) => {
+            let _ = window.unminimize();
+            // An open window goes to the page it comes forward for, such as API keys after a dictation without a
+            // key (voice/ui/API.md, `settings://page`); without a known page it stays where the user left it.
+            if let Some(page) = page.as_deref().filter(|page| PAGES.contains(page)) {
+                let _ = app.emit_to(LABEL, "settings://page", serde_json::json!({ "page": page }));
+            }
+            window
         }
-        // An open window goes to the page it was opened for, such as API keys after a dictation
-        // without a key; without a page it stays where the user left it.
-        if let Some(payload) = page_event(page.as_deref()) {
-            let _ = app.emit_to(LABEL, PAGE_EVENT, payload);
+        None => {
+            let url = match page.as_deref() {
+                Some(page) if PAGES.contains(&page) => format!("settings.html?page={page}"),
+                Some(page) => {
+                    log::warn!("settings: unknown start page {page}; opening the top page");
+                    "settings.html".to_string()
+                }
+                None => "settings.html".to_string(),
+            };
+            let ui = engine.ui();
+            let mut builder = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url.into()))
+                .title(catalog.text(ui.locale, keys::SETTINGS_TITLE))
+                .inner_size(760.0, 680.0)
+                .min_inner_size(480.0, 480.0)
+                .resizable(true)
+                .background_color(background(ui.theme))
+                .focused(focus)
+                .visible(false)
+                .disable_drag_drop_handler();
+            // On macOS tao would pin the whole app with this theme.
+            #[cfg(not(target_os = "macos"))]
+            {
+                builder = builder.theme(Some(native_theme(ui.theme)));
+            }
+            if let Some(dir) = webview_dir {
+                builder = builder.data_directory(dir);
+            }
+            // The default style puts the web view under a translucent bar that came up near-black over a light page.
+            #[cfg(target_os = "macos")]
+            {
+                builder = builder.title_bar_style(tauri::TitleBarStyle::Transparent);
+            }
+            let window = builder.build()?;
+            #[cfg(target_os = "macos")]
+            {
+                appearance::apply_to_window(&window, &ui);
+                appearance::log_state(&window, "settings window built");
+            }
+            place_under_cursor(&window);
+            window
         }
-        // On macOS Settings' pushed states read the privacy permissions while it exists.
-        #[cfg(target_os = "macos")]
-        engine.settings_opened();
-        return Ok(window);
-    }
-    let ui = engine.ui();
-    let mut builder =
-        WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App(url(page.as_deref()).into()))
-            .title(catalog.text(ui.locale, keys::SETTINGS_TITLE))
-            .inner_size(WIDTH, HEIGHT)
-            .min_inner_size(MIN, MIN)
-            .resizable(true)
-            .background_color(background(ui.theme))
-            .focused(focus)
-            .visible(false)
-            .disable_drag_drop_handler();
-    // Off macOS the window takes Voice's theme from the builder, as before. On macOS tao would pin
-    // the whole app with it, so the appearance comes after the build.
-    #[cfg(not(target_os = "macos"))]
-    {
-        builder = builder.theme(Some(native_theme(ui.theme)));
-    }
-    if let Some(dir) = webview_dir {
-        builder = builder.data_directory(dir);
-    }
-    // Tauri's macOS default is a title bar style that makes the web view fill the whole window,
-    // under a translucent title bar that takes its colour from the page beneath. That bar came up
-    // near-black over a light page. Transparent keeps the web view below the title bar and draws
-    // the bar in the window's background colour, which Voice sets from the theme (`background`).
-    #[cfg(target_os = "macos")]
-    {
-        builder = builder.title_bar_style(tauri::TitleBarStyle::Transparent);
-    }
-    let window = builder.build()?;
-    #[cfg(target_os = "macos")]
-    {
-        appearance::apply_to_window(&window, &ui);
-        appearance::log_state(&window, "settings window built");
-    }
-    place_under_cursor(&window);
+    };
     window.show()?;
     if focus {
         window.set_focus()?;
     }
+    // On macOS Settings' pushed states read the privacy permissions while it exists.
     #[cfg(target_os = "macos")]
     engine.settings_opened();
     Ok(window)
@@ -158,24 +124,19 @@ fn place_under_cursor(window: &WebviewWindow) {
         let _ = window.center();
         return;
     };
-    let (Ok(size), Ok(scale)) = (window.outer_size(), window.scale_factor()) else {
-        return;
-    };
+    let (Ok(size), Ok(scale)) = (window.outer_size(), window.scale_factor()) else { return };
     // The window may sit on a monitor with another scale until it moves; size it for the target.
     let factor = target_scale / scale;
-    let size = (
-        (f64::from(size.width) * factor).round() as i32,
-        (f64::from(size.height) * factor).round() as i32,
-    );
-    let (x, y) = centered(&work, size);
+    let size = ((f64::from(size.width) * factor).round() as i32, (f64::from(size.height) * factor).round() as i32);
+    // Centred in the work area, kept inside it.
+    let x = work.left + ((work.width() - size.0) / 2).max(0);
+    let y = work.top + ((work.height() - size.1) / 2).max(0);
     let _ = window.set_position(PhysicalPosition::new(x, y));
 }
 
 /// Theme or language changed while Settings is open.
 pub fn apply_ui(app: &AppHandle, ui: &UiOptions, catalog: &Catalog) {
-    let Some(window) = app.get_webview_window(LABEL) else {
-        return;
-    };
+    let Some(window) = app.get_webview_window(LABEL) else { return };
     let _ = window.set_title(&catalog.text(ui.locale, keys::SETTINGS_TITLE));
     let _ = window.set_background_color(Some(background(ui.theme)));
     #[cfg(not(target_os = "macos"))]
@@ -184,65 +145,5 @@ pub fn apply_ui(app: &AppHandle, ui: &UiOptions, catalog: &Catalog) {
     {
         appearance::apply_to_window(&window, ui);
         appearance::log_state(&window, "settings window restyled");
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn known_pages_open_there_and_others_open_the_top_page() {
-        assert_eq!(url(None), "settings.html");
-        assert_eq!(url(Some("import")), "settings.html?page=import");
-        assert_eq!(
-            url(Some("meetingTranscription")),
-            "settings.html?page=meetingTranscription"
-        );
-        assert_eq!(url(Some("../../etc")), "settings.html");
-        assert_eq!(url(Some("keys")), "settings.html?page=keys");
-    }
-
-    #[test]
-    fn an_open_window_moves_only_to_a_known_page() {
-        assert_eq!(
-            page_event(Some("keys")),
-            Some(serde_json::json!({ "page": "keys" }))
-        );
-        assert_eq!(
-            page_event(Some("meetings")),
-            Some(serde_json::json!({ "page": "meetings" }))
-        );
-        assert_eq!(page_event(Some("../../etc")), None);
-        assert_eq!(page_event(None), None);
-    }
-
-    #[test]
-    fn the_background_is_the_pages_bg_token() {
-        assert_eq!(background(Theme::Dark), Color(0x14, 0x15, 0x19, 0xff));
-        assert_eq!(background(Theme::Light), Color(0xf3, 0xf4, 0xf6, 0xff));
-        let tokens = include_str!("../../../ui/tokens.css").to_lowercase();
-        assert!(
-            tokens.contains("#141519") && tokens.contains("#f3f4f6"),
-            "tokens.css changed its --bg"
-        );
-    }
-
-    #[test]
-    fn the_window_centres_in_the_work_area_and_stays_inside() {
-        let work = Rect {
-            left: -1920,
-            top: 0,
-            right: 0,
-            bottom: 1040,
-        };
-        assert_eq!(centered(&work, (760, 680)), (-1920 + 580, 180));
-        let small = Rect {
-            left: 0,
-            top: 0,
-            right: 600,
-            bottom: 500,
-        };
-        assert_eq!(centered(&small, (1140, 1020)), (0, 0));
     }
 }

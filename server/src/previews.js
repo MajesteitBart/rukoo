@@ -1,21 +1,20 @@
-// Link cards (WORKSPACES.md, Rich messages): after a message is posted, this Worker fetches up to three of the web
-// addresses in it and makes a card of each page's title, description, site and image, which the workspace stores on
-// the message and announces with a message.previewed event. The server fetches, not the apps, so every device and
-// agent gets the same cards and the linked site never sees a member's own address.
+// Link cards (WORKSPACES.md, Rich messages): after a message is posted, this Worker fetches up to three web addresses
+// in it and makes a card of each page's title, description, site and image, which the workspace stores on the message
+// and announces with message.previewed. The server fetches, not the apps, so every device and agent gets the same
+// cards and the linked site never sees a member's own address.
 //
-// Fetching on behalf of people is a way into places they couldn't reach themselves, so every address is checked
-// before it is fetched, the redirects too: http and https on their default ports only, no user names or passwords, no
-// local or internal host names, no IP literal in a private, loopback, link-local, shared or multicast range, and none
-// of this server's own hosts. A host name is looked up through DNS over HTTPS first, and refused when any address it
-// leads to is in one of those ranges or the lookup finds none. WORKSPACE_PREVIEW_HOSTS lets tests reach a fixture
-// server past these rules.
+// Fetching for people is a way into places they couldn't reach themselves, so every address, each redirect too, is
+// checked first: http and https on their default ports only, no user names or passwords, no local or internal host
+// names, no IP literal in a private, loopback, link-local, shared or multicast range, none of this server's own hosts,
+// and no host name whose DNS-over-HTTPS lookup finds an address in those ranges, or none. WORKSPACE_PREVIEW_HOSTS
+// lets tests reach a fixture server past these rules.
 
 import { filesOn, ownHosts, previewHosts, previewsOn, workspaceObject } from './config.js';
 import { fileStore } from './filestore.js';
+import { sha256Hex } from './sigv4.js';
 
 const MOST = 3;
-// The longest address a card names, in UTF-16 code units, as the apps measure it: a card's url is the address as
-// written, and an app refuses a card with a longer one.
+// The longest address a card names as written, in UTF-16 code units as the apps measure it: they refuse a longer one.
 const ADDRESS_LENGTH = 4096;
 const TOTAL_TIME = 15000;
 const PAGE_TIME = 4000;
@@ -24,8 +23,7 @@ const PAGE_BYTES = 512 * 1024;
 const IMAGE_BYTES = 2 * 1024 * 1024;
 const AGENT = 'Mozilla/5.0 (compatible; RukooBot/1.0; +https://rukoo.io)';
 const IMAGES = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/gif': 'gif', 'image/webp': 'webp' };
-// Where a host name is looked up before it is fetched, the record types asked for, and how many CNAME answers a lookup
-// follows to the addresses.
+// Where a host name is looked up, the record types asked for, and how many CNAME answers a lookup follows.
 const DOH = 'https://cloudflare-dns.com/dns-query';
 const RECORDS = { A: 1, AAAA: 28 };
 const CNAME = 5;
@@ -47,10 +45,9 @@ export function trimAddress(text) {
   while (end > 0) {
     const last = text[end - 1];
     const open = CLOSERS[last];
-    if (TRAILING.includes(last) || (open && (count[last] ?? 0) > (count[open] ?? 0))) {
-      count[last] -= 1;
-      end -= 1;
-    } else break;
+    if (!TRAILING.includes(last) && !(open && (count[last] ?? 0) > (count[open] ?? 0))) break;
+    count[last] -= 1;
+    end -= 1;
   }
   return text.slice(0, end);
 }
@@ -77,29 +74,31 @@ export function previewAddresses(text, rules) {
   return found;
 }
 
+// url's host in lower case, its name without a final dot, and whether the rules exempt its host and port.
+function hostOf(url, rules) {
+  const host = url.hostname.toLowerCase();
+  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
+  return { host, name: host.replace(/\.$/, ''), exempt: rules.exempt.has(`${host}:${port}`) };
+}
+
 // Whether the fetcher may go to url.
 export function allowed(url, rules) {
   if (url.protocol !== 'http:' && url.protocol !== 'https:') return false;
-  const host = url.hostname.toLowerCase();
-  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
-  if (rules.exempt.has(`${host}:${port}`)) return true;
+  const { host, name, exempt } = hostOf(url, rules);
+  if (exempt) return true;
   if (url.username || url.password || url.port) return false;
-  const name = host.replace(/\.$/, '');
   if (!name || rules.own.has(name) || rules.own.has(host)) return false;
   if (name.startsWith('[')) return publicIpv6(name.slice(1, -1));
   const v4 = ipv4(name);
   if (v4) return publicIpv4(v4);
-  if (!name.includes('.')) return false;
-  if (name === 'localhost' || /\.(localhost|local|internal)$/.test(name)) return false;
-  return true;
+  return name.includes('.') && name !== 'localhost' && !/\.(localhost|local|internal)$/.test(name);
 }
 
 // The four numbers of a dotted IPv4 address, as the URL parser writes every IPv4 form, or null.
 function ipv4(text) {
   const m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(text);
-  if (!m) return null;
-  const parts = m.slice(1).map(Number);
-  return parts.every((n) => n <= 255) ? parts : null;
+  const parts = m?.slice(1).map(Number);
+  return parts?.every((n) => n <= 255) ? parts : null;
 }
 
 function publicIpv4([a, b, c]) {
@@ -110,8 +109,7 @@ function publicIpv4([a, b, c]) {
   if (a === 192 && b === 168) return false; // private
   if (a === 192 && b === 0 && c === 0) return false; // protocol assignments
   if (a === 198 && (b === 18 || b === 19)) return false; // benchmarking
-  if (a >= 224) return false; // multicast, reserved and broadcast
-  return true;
+  return a < 224; // not multicast, reserved or broadcast
 }
 
 // The eight 16-bit groups of an IPv6 address, or null. The URL parser writes every IPv6 host in hex groups, an
@@ -139,8 +137,7 @@ function publicIpv6(text) {
   if ((g[0] & 0xfe00) === 0xfc00) return false; // unique local
   if ((g[0] & 0xffc0) === 0xfe80 || (g[0] & 0xffc0) === 0xfec0) return false; // link-local and site-local
   if ((g[0] & 0xff00) === 0xff00) return false; // multicast
-  if (g[0] === 0x100 && g.slice(1, 4).every((n) => n === 0)) return false; // discard
-  return true;
+  return !(g[0] === 0x100 && g.slice(1, 4).every((n) => n === 0)); // not discard
 }
 
 // Whether url's host name, looked up through DNS over HTTPS, leads only to addresses that allowed() takes as IP
@@ -148,11 +145,8 @@ function publicIpv6(text) {
 // name without an A or AAAA address, refuses the host. signal: the fetch's own, so the lookup spends its time. The
 // fetch after it resolves the name again, which this can't pin (WORKSPACES.md, Link cards).
 export async function resolvesPublic(url, rules, signal) {
-  const host = url.hostname.toLowerCase();
-  const port = url.port || (url.protocol === 'https:' ? '443' : '80');
-  if (rules.exempt.has(`${host}:${port}`)) return true;
-  const name = host.replace(/\.$/, '');
-  if (name.startsWith('[') || ipv4(name)) return true;
+  const { name, exempt } = hostOf(url, rules);
+  if (exempt || name.startsWith('[') || ipv4(name)) return true;
   try {
     const found = (await Promise.all(Object.keys(RECORDS).map((type) => lookup(name, type, rules, signal)))).flat();
     return found.length > 0 && found.every(publicAddress);
@@ -166,6 +160,7 @@ export async function resolvesPublic(url, rules, signal) {
 // that stops at an alias is followed with a query for that alias, at most ALIASES times. Throws when a query fails.
 async function lookup(name, type, rules, signal) {
   const dns = rules.dns ?? fetch;
+  const bare = (text) => String(text ?? '').toLowerCase().replace(/\.$/, '');
   let query = name;
   for (let hop = 0; hop <= ALIASES; hop++) {
     const res = await dns(`${DOH}?name=${encodeURIComponent(query)}&type=${type}`, { headers: { accept: 'application/dns-json' }, signal });
@@ -178,7 +173,6 @@ async function lookup(name, type, rules, signal) {
     const records = Array.isArray(answer.Answer) ? answer.Answer : [];
     const found = records.filter((r) => r?.type === RECORDS[type]).map((r) => ({ type, data: String(r.data) }));
     if (found.length) return found;
-    const bare = (text) => String(text ?? '').toLowerCase().replace(/\.$/, '');
     let at = query;
     for (let step = 0; step < records.length; step++) {
       const alias = records.find((r) => r?.type === CNAME && bare(r.name) === at);
@@ -210,11 +204,8 @@ export function schedulePreviews(ctx, env, url, ids, text) {
   const rules = previewRules(env, url);
   const addresses = previewAddresses(text, rules);
   if (!addresses.length) return;
-  ctx.waitUntil(
-    unfurl(env, ids, addresses, rules).catch((err) => {
-      console.error('Could not make link cards:', err?.message || err);
-    })
-  );
+  const failed = (err) => console.error('Could not make link cards:', err?.message || err);
+  ctx.waitUntil(unfurl(env, ids, addresses, rules).catch(failed));
 }
 
 export async function unfurl(env, ids, addresses, rules) {
@@ -234,39 +225,35 @@ export async function unfurl(env, ids, addresses, rules) {
 }
 
 async function card(env, stub, ids, address, rules, deadline, discard) {
-  const got = await fetchChecked(new URL(address), rules, AbortSignal.any([deadline, AbortSignal.timeout(PAGE_TIME)]), 'text/html,application/xhtml+xml');
+  const html = (response) => mediaType(response) === 'text/html';
+  const got = await fetchChecked(new URL(address), rules, deadline, 'text/html,application/xhtml+xml', html);
   if (!got) return null;
-  const { response, url } = got;
-  if (response.status < 200 || response.status > 299 || mediaType(response) !== 'text/html') {
-    await response.body?.cancel();
-    return null;
-  }
-  const { tags, title: heading, video: hasVideo } = await readMeta(response);
-  const title = clean(tags.get('og:title') ?? tags.get('twitter:title') ?? heading, 200);
+  const { tags, title: heading, video: hasVideo } = await readMeta(got.response);
+  const tag = (...names) => names.map((name) => tags.get(name)).find((value) => value !== undefined);
+  const title = clean(tag('og:title', 'twitter:title') ?? heading, 200);
   if (!title) return null;
-  const description = clean(tags.get('og:description') ?? tags.get('twitter:description') ?? tags.get('description') ?? '', 500);
-  const site = clean(tags.get('og:site_name') ?? '', 100) || clean(url.hostname.replace(/^www\./i, ''), 100);
-  const video = (tags.get('og:type') ?? '').trim().toLowerCase().startsWith('video') || hasVideo;
-  const imageAddress = tags.get('og:image') ?? tags.get('og:image:url') ?? tags.get('og:image:secure_url') ?? tags.get('twitter:image') ?? tags.get('twitter:image:src');
-  let image = null;
-  if (imageAddress && filesOn(env)) {
-    const at = URL.parse(decodeEntities(imageAddress).trim(), url);
-    if (at) image = await storeImage(env, stub, ids, at, rules, deadline, discard).catch(() => null);
-  }
+  const description = clean(tag('og:description', 'twitter:description', 'description'), 500);
+  const site = clean(tag('og:site_name'), 100) || clean(got.url.hostname.replace(/^www\./i, ''), 100);
+  const video = (tag('og:type') ?? '').trim().toLowerCase().startsWith('video') || hasVideo;
+  const imageAddress = tag('og:image', 'og:image:url', 'og:image:secure_url', 'twitter:image', 'twitter:image:src');
+  const at = imageAddress && filesOn(env) ? URL.parse(decodeEntities(imageAddress).trim(), got.url) : null;
+  const image = at ? await storeImage(env, stub, ids, at, rules, deadline, discard).catch(() => null) : null;
   return { url: address, title, description, site, image, video };
 }
 
-// A fetch held to the rules on every hop: redirects are followed by hand, three at most, each to an address that
-// passes the rules too, its host name's addresses included. No cookies or credentials go along: a Worker's fetch keeps
-// none.
-async function fetchChecked(start, rules, signal, accept) {
+// A fetch held to the rules on every hop, within PAGE_TIME and the deadline: redirects are followed by hand, three at
+// most, each to an address that passes the rules too, its host name's addresses included. A Worker's fetch keeps no
+// cookies or credentials. { response, url } for a 2xx answer that wanted() takes, else null, the body cancelled.
+async function fetchChecked(start, rules, deadline, accept, wanted) {
+  const signal = AbortSignal.any([deadline, AbortSignal.timeout(PAGE_TIME)]);
   let target = start;
   for (let hop = 0; hop <= REDIRECTS; hop++) {
     if (!allowed(target, rules) || !(await resolvesPublic(target, rules, signal))) return null;
     const response = await fetch(target.href, { method: 'GET', redirect: 'manual', headers: { accept, 'user-agent': AGENT }, signal });
     const location = response.status >= 300 && response.status < 400 ? response.headers.get('location') : null;
-    if (location === null) return { response, url: target };
+    if (location === null && response.ok && wanted(response)) return { response, url: target };
     await response.body?.cancel();
+    if (location === null) return null;
     target = URL.parse(location, target);
     if (!target) return null;
   }
@@ -292,8 +279,7 @@ function capped(body, max) {
   );
 }
 
-// The page's title, its meta tags by property or name, the first of each, and whether it has an og:video tag, from its
-// first 512 KiB.
+// From the page's first 512 KiB: its title, the first meta tag of each property or name, and whether it has og:video.
 async function readMeta(response) {
   const meta = { tags: new Map(), title: '', video: false };
   let titles = 0;
@@ -302,11 +288,7 @@ async function readMeta(response) {
     .on('title', {
       element(el) {
         inTitle = titles++ === 0;
-        if (inTitle) {
-          el.onEndTag(() => {
-            inTitle = false;
-          });
-        }
+        if (inTitle) el.onEndTag(() => void (inTitle = false));
       },
       text(chunk) {
         if (inTitle) meta.title += chunk.text;
@@ -329,20 +311,16 @@ async function readMeta(response) {
 // A card's image: fetched by the same rules, 2 MiB at most, PNG, JPEG, GIF or WebP, and written to the file store under
 // a key the workspace recorded first. null when there is no room for it or it isn't one of those.
 async function storeImage(env, stub, ids, at, rules, deadline, discard) {
-  const got = await fetchChecked(at, rules, AbortSignal.any([deadline, AbortSignal.timeout(PAGE_TIME)]), Object.keys(IMAGES).join(','));
+  const wanted = (response) =>
+    IMAGES[mediaType(response)] && !(Number(response.headers.get('content-length')) > IMAGE_BYTES);
+  const got = await fetchChecked(at, rules, deadline, Object.keys(IMAGES).join(','), wanted);
   if (!got) return null;
-  const { response } = got;
-  if (response.status < 200 || response.status > 299 || !IMAGES[mediaType(response)] || Number(response.headers.get('content-length')) > IMAGE_BYTES) {
-    await response.body?.cancel();
-    return null;
-  }
-  const bytes = new Uint8Array(await new Response(capped(response.body, IMAGE_BYTES + 1)).arrayBuffer());
-  if (bytes.length === 0 || bytes.length > IMAGE_BYTES) return null;
-  const info = imageInfo(bytes);
+  const bytes = new Uint8Array(await new Response(capped(got.response.body, IMAGE_BYTES + 1)).arrayBuffer());
+  const info = bytes.length > 0 && bytes.length <= IMAGE_BYTES ? imageInfo(bytes) : null;
   if (!info) return null;
   const key = await stub.previewKey(ids.conversation, ids.message, bytes.length);
   if (!key) return null;
-  const sha256 = [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].map((b) => b.toString(16).padStart(2, '0')).join('');
+  const sha256 = await sha256Hex(bytes);
   const image = { key, type: info.type, ext: IMAGES[info.type], size: bytes.length, sha256, width: info.width, height: info.height };
   try {
     await fileStore(env).put(key, bytes, { size: bytes.length, sha256, contentType: info.type, name: `preview.${image.ext}` });
@@ -355,32 +333,23 @@ async function storeImage(env, stub, ids, at, rules, deadline, discard) {
 
 // The format of an image from its first bytes, and its width and height when its header gives them.
 export function imageInfo(b) {
+  const starts = (...head) => head.every((value, i) => b[i] === value);
   const u16be = (i) => (b[i] << 8) | b[i + 1];
   const u16le = (i) => b[i] | (b[i + 1] << 8);
   const u24le = (i) => b[i] | (b[i + 1] << 8) | (b[i + 2] << 16);
   const u32be = (i) => ((b[i] << 24) >>> 0) + ((b[i + 1] << 16) | (b[i + 2] << 8) | b[i + 3]);
   const size = (width, height) => (width > 0 && height > 0 && width <= 65535 && height <= 65535 ? { width, height } : {});
-  if (b.length >= 24 && b[0] === 0x89 && b[1] === 0x50 && b[2] === 0x4e && b[3] === 0x47) {
-    return { type: 'image/png', ...size(u32be(16), u32be(20)) };
-  }
-  if (b.length >= 10 && b[0] === 0x47 && b[1] === 0x49 && b[2] === 0x46) return { type: 'image/gif', ...size(u16le(6), u16le(8)) };
-  if (b.length >= 3 && b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff) {
+  if (b.length >= 24 && starts(0x89, 0x50, 0x4e, 0x47)) return { type: 'image/png', ...size(u32be(16), u32be(20)) };
+  if (b.length >= 10 && starts(0x47, 0x49, 0x46)) return { type: 'image/gif', ...size(u16le(6), u16le(8)) };
+  if (b.length >= 3 && starts(0xff, 0xd8, 0xff)) {
     // The first start-of-frame marker holds the size. Markers without a length (RSTn, SOI, TEM) are skipped.
-    for (let i = 2; i + 9 < b.length; ) {
-      if (b[i] !== 0xff) return { type: 'image/jpeg' };
+    for (let i = 2; i + 9 < b.length && b[i] === 0xff; ) {
       const marker = b[i + 1];
-      if (marker === 0xff) {
-        i += 1;
-        continue;
-      }
-      if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) {
-        i += 2;
-        continue;
-      }
-      if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
+      if (marker === 0xff) i += 1;
+      else if (marker === 0x01 || (marker >= 0xd0 && marker <= 0xd8)) i += 2;
+      else if (marker >= 0xc0 && marker <= 0xcf && marker !== 0xc4 && marker !== 0xc8 && marker !== 0xcc) {
         return { type: 'image/jpeg', ...size(u16be(i + 7), u16be(i + 5)) };
-      }
-      i += 2 + u16be(i + 2);
+      } else i += 2 + u16be(i + 2);
     }
     return { type: 'image/jpeg' };
   }

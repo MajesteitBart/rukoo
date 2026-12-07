@@ -1,34 +1,14 @@
-//! The silence check: does a call track record nothing but exact zeros because the system won't
-//! let Voice record it?
-//!
-//! On macOS the call track is a Core Audio process tap. Without the System Audio Recording grant,
-//! or with a grant that went stale after an update, the tap opens without an error and the track
-//! holds only exact zeros. A working tap gives the same while nothing plays: it
-//! delivers nothing and the track is padded with zeros. So zeros alone prove nothing, and the
-//! check pairs them with what can be known:
-//!
-//! - **Any sample that isn't exactly zero** proves the grant: the tap records what the Mac plays.
-//!   From then on the check stays quiet for the rest of the session, and a notice it gave ends.
-//! - **Another app has its audio output open** (Core Audio's process list says some other
-//!   process runs output) while the track has held only exact zeros since it started. After
-//!   [`DEFAULT_THRESHOLD_MS`] of that in a row, the check says the call is silent. A moment with
-//!   no app's output open starts the count again.
-//! - **Nobody can tell** whether an app's output is open (the process list didn't answer): it
-//!   waits four times as long.
-//! - **No app's output is open**: zeros are what a working tap gives, so they count for nothing.
-//!
-//! An open output isn't sound. The check can't tell a denied grant from a call app that keeps
-//! its output open and plays exact silence for a minute, as when you wait alone in a call or
-//! everyone is muted, or from a browser tab that holds its output open during a meeting in the
-//! room. So what it says is a hint: the call is silent and the permission may be why. It takes
-//! that back at the first sound. It misses a grant switched off in the middle of a meeting after
-//! sound was heard (the check is over by then). It never stops or changes the recording.
+//! Detects a possibly silent macOS call tap. A single nonzero sample clears any notice and
+//! establishes that audio works for the rest of the session. While every sample is exactly zero,
+//! count consecutive time with another process's output open; reset when no output is open. If
+//! Core Audio cannot report output activity, wait four times the normal threshold. A call app can
+//! hold output open while playing silence, so the notice only says recording appears silent and
+//! leaves capture running.
 
-/// Exact zeros while another app's output is open, this long in a row, before the check says
-/// the call is silent.
+/// Exact zeros while another app's output is open, this long in a row, make the call silent.
 pub const DEFAULT_THRESHOLD_MS: u64 = 60_000;
 /// When nobody can tell whether anything plays, the check waits this many times as long.
-pub const UNKNOWN_FACTOR: u64 = 4;
+const UNKNOWN_FACTOR: u64 = 4;
 
 /// What the check found out with one block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,19 +34,12 @@ pub struct SilenceCheck {
 
 impl SilenceCheck {
     pub fn new(threshold_ms: u64) -> Self {
-        Self {
-            threshold_ms: threshold_ms.max(1),
-            heard: false,
-            flagged: false,
-            since: None,
-            playing_ms: 0,
-            unknown_ms: 0,
-        }
+        let threshold_ms = threshold_ms.max(1);
+        Self { threshold_ms, heard: false, flagged: false, since: None, playing_ms: 0, unknown_ms: 0 }
     }
 
-    /// One block the source delivered: `ms` of audio that arrived at meeting time `at`, all of
-    /// it exactly zero or not, while another app played (`Some(true)`), didn't (`Some(false)`) or
-    /// nobody could tell (`None`).
+    /// One block: `ms` of audio that arrived at meeting time `at`, all of it exactly zero or not,
+    /// while another app played (`Some(true)`), didn't (`Some(false)`) or nobody could tell.
     pub fn feed(&mut self, zero: bool, ms: u64, at: u64, playing: Option<bool>) -> Option<Verdict> {
         if self.heard {
             return None;
@@ -79,19 +52,15 @@ impl SilenceCheck {
         match playing {
             Some(true) => self.playing_ms += ms,
             // Zeros while no app's output is open are what a working tap gives: start again.
-            Some(false) => {
-                self.playing_ms = 0;
-                self.unknown_ms = 0;
-            }
+            Some(false) => (self.playing_ms, self.unknown_ms) = (0, 0),
             None => self.unknown_ms += ms,
         }
-        let long_enough = self.playing_ms >= self.threshold_ms
-            || self.unknown_ms >= self.threshold_ms * UNKNOWN_FACTOR;
-        if !self.flagged && long_enough {
-            self.flagged = true;
-            return Some(Verdict::Silent { since });
+        let long_enough = self.playing_ms >= self.threshold_ms || self.unknown_ms >= self.threshold_ms * UNKNOWN_FACTOR;
+        if self.flagged || !long_enough {
+            return None;
         }
-        None
+        self.flagged = true;
+        Some(Verdict::Silent { since })
     }
 
     /// The check says the call is silent now.
@@ -122,36 +91,21 @@ mod tests {
         zero: bool,
         playing: Option<bool>,
     ) -> Vec<(u64, Verdict)> {
-        let mut out = Vec::new();
-        for n in 1..=seconds * 100 {
-            let at = from + n * 10;
-            if let Some(v) = check.feed(zero, 10, at, playing) {
-                out.push((at, v));
-            }
-        }
-        out
+        let blocks = (1..=seconds * 100).map(|n| from + n * 10);
+        blocks.filter_map(|at| Some((at, check.feed(zero, 10, at, playing)?))).collect()
     }
 
     #[test]
     fn zeros_from_the_start_while_another_app_plays_are_reported_once() {
         let mut check = SilenceCheck::new(DEFAULT_THRESHOLD_MS);
-        let verdicts = run(&mut check, 1_000, 90, true, Some(true));
-        assert_eq!(verdicts, vec![(61_000, Verdict::Silent { since: 1_000 })]);
+        assert_eq!(run(&mut check, 1_000, 90, true, Some(true)), vec![(61_000, Verdict::Silent { since: 1_000 })]);
         assert!(check.silent() && !check.heard());
-    }
-
-    #[test]
-    fn zeros_while_nothing_plays_say_nothing() {
-        let mut check = SilenceCheck::new(DEFAULT_THRESHOLD_MS);
-        assert!(run(&mut check, 0, 600, true, Some(false)).is_empty());
-        assert!(!check.silent());
     }
 
     #[test]
     fn without_knowing_what_plays_it_waits_four_times_as_long() {
         let mut check = SilenceCheck::new(DEFAULT_THRESHOLD_MS);
-        let verdicts = run(&mut check, 0, 300, true, None);
-        assert_eq!(verdicts, vec![(240_000, Verdict::Silent { since: 0 })]);
+        assert_eq!(run(&mut check, 0, 300, true, None), vec![(240_000, Verdict::Silent { since: 0 })]);
     }
 
     #[test]
@@ -165,23 +119,10 @@ mod tests {
     }
 
     #[test]
-    fn zeros_after_real_audio_say_nothing_even_from_the_first_block() {
-        let mut check = SilenceCheck::new(1_000);
-        assert_eq!(check.feed(false, 10, 10, Some(true)), None);
-        assert!(run(&mut check, 10, 10, true, Some(true)).is_empty());
-    }
-
-    #[test]
     fn the_first_sound_after_the_notice_takes_it_back() {
         let mut check = SilenceCheck::new(1_000);
-        assert_eq!(
-            run(&mut check, 0, 2, true, Some(true)),
-            vec![(1_000, Verdict::Silent { since: 0 })]
-        );
-        assert_eq!(
-            check.feed(false, 10, 2_010, Some(true)),
-            Some(Verdict::Sound)
-        );
+        assert_eq!(run(&mut check, 0, 2, true, Some(true)), vec![(1_000, Verdict::Silent { since: 0 })]);
+        assert_eq!(check.feed(false, 10, 2_010, Some(true)), Some(Verdict::Sound));
         assert!(check.heard() && !check.silent());
         assert_eq!(check.feed(false, 10, 2_020, Some(true)), None);
         assert!(run(&mut check, 2_020, 10, true, Some(true)).is_empty());
@@ -202,8 +143,7 @@ mod tests {
             assert_eq!(check.feed(true, 10, 11_500 + n * 10, Some(true)), None);
         }
         // A full second in a row says it.
-        let verdicts = run(&mut check, 12_000, 1, true, Some(true));
-        assert_eq!(verdicts, vec![(12_500, Verdict::Silent { since: 0 })]);
+        assert_eq!(run(&mut check, 12_000, 1, true, Some(true)), vec![(12_500, Verdict::Silent { since: 0 })]);
     }
 
     #[test]

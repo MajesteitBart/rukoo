@@ -1,16 +1,6 @@
-// An S3-compatible service in memory, for the S3 store's tests (test/s3-*.test.js). installFakeS3() points the
-// runtime's fetch at it for requests to its endpoint, and lets every other request through: the Worker, the Durable
-// Objects and the tests share one isolate, so the server's own requests reach it too.
-//
-// It checks what a real service checks, with its own code: every request is signed with AWS Signature Version 4 for
-// its key, region and the s3 service, within 15 minutes of its x-amz-date, and signs every x-amz-* header it sends;
-// an upload's bytes match its x-amz-content-sha256 and its user metadata stays within 2 KB. A refused signature is answered the way AWS answers it, with the
-// string it expected to sign in the body. checkDigest = false makes it a service that stores whatever it gets, for
-// the store's own digest check. intercept(request, op) may answer instead of it.
-
+// This in-memory S3 endpoint verifies signatures independently and checks upload digests.
 const enc = new TextEncoder();
 
-// The stand-ins vitest.config.js gives the s3 project. None of them is a credential.
 export const FAKE_S3 = {
   endpoint: 'https://objects.s3-fake.test',
   region: 'test-region-1',
@@ -19,7 +9,6 @@ export const FAKE_S3 = {
   secretAccessKey: 'test-secret-key-not-a-real-credential'
 };
 
-// The five settings for a settings object like FAKE_S3, as the Worker reads them from its environment.
 export function s3Vars(s = FAKE_S3) {
   return {
     WORKSPACE_FILES_S3_ENDPOINT: s.endpoint,
@@ -55,19 +44,16 @@ export class FakeS3 {
     this.objects = new Map();
     // { method, op, key, query, sha256 } of every request that passed the signature check.
     this.log = [];
-    // Signatures checked, and refused.
     this.signed = 0;
     this.refused = 0;
     this.checkDigest = true;
     this.intercept = null;
   }
 
-  // Keys in the bucket under a prefix, in order.
   keys(prefix = '') {
     return [...this.objects.keys()].filter((key) => key.startsWith(prefix)).sort();
   }
 
-  // Puts an object straight into the bucket, as a write the server never recorded.
   plant(key, text, type = 'application/octet-stream') {
     this.objects.set(key, { bytes: enc.encode(text), type, name: null });
   }
@@ -191,9 +177,7 @@ export class FakeS3 {
   }
 }
 
-// Sends the runtime's requests to fake's endpoint to fake, and every other request on as before. Returns the function
-// that puts fetch back. Like fetch, a request rejects with its signal's reason once the signal aborts, whatever the
-// fake is still doing.
+// Intercept only this endpoint and honor abort signals from the caller.
 export function installFakeS3(fake) {
   const real = globalThis.fetch;
   globalThis.fetch = (input, init) => {

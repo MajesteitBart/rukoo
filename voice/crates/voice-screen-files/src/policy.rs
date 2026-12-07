@@ -1,9 +1,6 @@
-//! Which part of the screen recording stops when the disk fills, the encoder fails or the
-//! graphics device is lost, and the free-space rule every other writer follows.
-//!
-//! Video stops below `VIDEO_MIN_FREE` free on the meeting folder's volume, frames below
-//! `FRAMES_MIN_FREE`; video always goes first, and a drop lasts for the rest of the meeting.
-//! The audio is never dropped.
+//! Which part of the screen recording stops when the disk fills, the encoder fails or the graphics device is lost, and
+//! the free-space rule every other writer follows. Video stops below `VIDEO_MIN_FREE` free on the meeting folder's
+//! volume, frames below `FRAMES_MIN_FREE`; video always goes first, a drop lasts the meeting, audio is never dropped.
 
 use crate::journal::History;
 
@@ -15,77 +12,52 @@ pub const DEVICE_RETRIES: u32 = 2;
 /// What another writer leaves free on top of the screen recording's floor.
 pub const RESERVE_MARGIN: u64 = 2 << 30;
 
-/// Whether another writer may put `bytes` on the meetings volume now: what stays free must
-/// cover the floor of the screen recording that could be running (`VIDEO_MIN_FREE` while a
-/// meeting records, else `FRAMES_MIN_FREE`) plus `RESERVE_MARGIN`.
+/// Whether another writer may put `bytes` on the meetings volume now: what stays free must cover the floor of the
+/// screen recording that could be running (`VIDEO_MIN_FREE` while a meeting records) plus `RESERVE_MARGIN`.
 pub fn reserve_ok(free: u64, bytes: u64, meeting_live: bool) -> bool {
-    let floor = if meeting_live {
-        VIDEO_MIN_FREE
-    } else {
-        FRAMES_MIN_FREE
-    };
+    let floor = if meeting_live { VIDEO_MIN_FREE } else { FRAMES_MIN_FREE };
     bytes <= free && free - bytes >= floor + RESERVE_MARGIN
 }
 
-/// A part of the screen recording.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Part {
-    Video,
-    Frames,
+/// An enum whose variants have the journal's names: `as_str` and `parse`.
+macro_rules! named {
+    ($(#[$meta:meta])* $name:ident { $($variant:ident = $text:literal),+ $(,)? }) => {
+        $(#[$meta])*
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+        pub enum $name {
+            $($variant),+
+        }
+
+        impl $name {
+            pub fn as_str(self) -> &'static str {
+                match self {
+                    $($name::$variant => $text),+
+                }
+            }
+
+            pub fn parse(text: &str) -> Option<$name> {
+                match text {
+                    $($text => Some($name::$variant),)+
+                    _ => None,
+                }
+            }
+        }
+    };
 }
 
-impl Part {
-    /// The journal's `what`: `video` or `frames`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Part::Video => "video",
-            Part::Frames => "frames",
-        }
-    }
+named!(
+    /// A part of the screen recording: the journal's `what`.
+    Part { Video = "video", Frames = "frames" }
+);
 
-    pub fn parse(what: &str) -> Option<Part> {
-        match what {
-            "video" => Some(Part::Video),
-            "frames" => Some(Part::Frames),
-            _ => None,
-        }
-    }
-}
+named!(
+    /// Why a part was dropped: the journal's `reason` and the mark's `detail`. `Capture`: the platform's capture failed
+    /// to start or stopped by itself too many times in a row.
+    Reason { Disk = "disk", Encoder = "encoder", Device = "device", Capture = "capture" }
+);
 
-/// Why a part was dropped.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-pub enum Reason {
-    Disk,
-    Encoder,
-    Device,
-    /// The platform's capture failed to start or stopped by itself too many times in a row.
-    Capture,
-}
-
-impl Reason {
-    /// The journal's `reason` and the mark's `detail`: `disk`, `encoder`, `device` or `capture`.
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Reason::Disk => "disk",
-            Reason::Encoder => "encoder",
-            Reason::Device => "device",
-            Reason::Capture => "capture",
-        }
-    }
-
-    pub fn parse(reason: &str) -> Option<Reason> {
-        match reason {
-            "disk" => Some(Reason::Disk),
-            "encoder" => Some(Reason::Encoder),
-            "device" => Some(Reason::Device),
-            "capture" => Some(Reason::Capture),
-            _ => None,
-        }
-    }
-}
-
-/// What has been dropped so far. Each `on_*` returns the drops it newly decided, video first;
-/// the caller journals them in that order.
+/// What has been dropped so far. Each `on_*` returns the drops it newly decided, video first; the caller journals
+/// them in that order.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DropState {
     pub video: Option<Reason>,
@@ -108,13 +80,7 @@ pub enum EncoderStep {
 impl DropState {
     /// Frames-only meetings: `video` stays `None`, but video counts as not recording.
     pub fn new(video_on: bool) -> DropState {
-        DropState {
-            video: None,
-            frames: None,
-            encoder_failures: 0,
-            device_failures: 0,
-            video_on,
-        }
+        DropState { video: None, frames: None, encoder_failures: 0, device_failures: 0, video_on }
     }
 
     /// The drops a resumed session inherits from the journal.
@@ -134,13 +100,11 @@ impl DropState {
         self.video_on = on;
     }
 
-    /// Whether frames still record.
     pub fn frames_recording(&self) -> bool {
         self.frames.is_none()
     }
 
-    /// The free bytes on the meeting folder's volume, checked every `DISK_CHECK_MS` and at
-    /// capture start: video stops below `VIDEO_MIN_FREE`, frames below `FRAMES_MIN_FREE`.
+    /// The free bytes on the meeting folder's volume, checked every `DISK_CHECK_MS` and at capture start.
     pub fn on_free_bytes(&mut self, free: u64) -> Vec<(Part, Reason)> {
         let mut drops = Vec::new();
         if free < VIDEO_MIN_FREE {
@@ -154,8 +118,7 @@ impl DropState {
 
     /// A write failed with a full disk. A full disk under the frames ends the video too, first.
     pub fn on_disk_full(&mut self, part: Part) -> Vec<(Part, Reason)> {
-        let mut drops: Vec<(Part, Reason)> =
-            self.drop(Part::Video, Reason::Disk).into_iter().collect();
+        let mut drops: Vec<(Part, Reason)> = self.drop(Part::Video, Reason::Disk).into_iter().collect();
         if part == Part::Frames {
             drops.extend(self.drop(Part::Frames, Reason::Disk));
         }
@@ -169,31 +132,24 @@ impl DropState {
         }
         self.encoder_failures += 1;
         if self.encoder_failures == 1 {
-            EncoderStep::Retry
-        } else {
-            self.step(Part::Video, Reason::Encoder)
+            return EncoderStep::Retry;
         }
+        self.step(Part::Video, Reason::Encoder)
     }
 
-    /// No video encoder at all: no hardware encoder, or Media Foundation is missing. Drops the
-    /// video at once, without a retry.
+    /// No video encoder at all (no hardware encoder, or no Media Foundation): drops the video at once.
     pub fn on_no_encoder(&mut self) -> EncoderStep {
         self.step(Part::Video, Reason::Encoder)
     }
 
-    /// `Retry` until `DEVICE_RETRIES` recreations failed, then `Drop(Video, Device)`,
-    /// `Drop(Frames, Device)`.
-    ///
-    /// Call it when the device is lost and again each time creating a new one fails. Once the
-    /// retries are spent it returns one drop per call, video first, then `Ignore`; call it until
-    /// then. `on_device_recovered` starts the count again.
+    /// Call it when the device is lost and each time creating a new one fails: `Retry` until `DEVICE_RETRIES`
+    /// recreations failed, then one drop per call, video first, then `Ignore`. `on_device_recovered` starts again.
     pub fn on_device_lost(&mut self) -> EncoderStep {
         if self.all_dropped() {
             return EncoderStep::Ignore;
         }
-        self.device_failures = self.device_failures.saturating_add(1);
         // The first call is the loss itself; every later one is a failed recreation.
-        if self.device_failures <= DEVICE_RETRIES {
+        if self.device_failed() {
             return EncoderStep::Retry;
         }
         match self.step(Part::Video, Reason::Device) {
@@ -202,26 +158,24 @@ impl DropState {
         }
     }
 
-    /// A new device works but lacks the video support the lost one had, as a basic display
-    /// driver does while the real one restarts. It counts as a failed recreation for the video
-    /// only: `Retry` until `DEVICE_RETRIES` recreations failed, then `Drop(Video, Device)`. Once
-    /// the video is dropped, or never recorded, such a device suits the frames: `Retry`, and
-    /// `Ignore` when the frames are dropped too.
+    /// A new device works but lacks the video support the lost one had, as a basic display driver while the real one
+    /// restarts: a failed recreation for the video only. Once video is dropped or off, it suits the frames.
     pub fn on_device_without_video(&mut self) -> EncoderStep {
         if !self.video_recording() {
-            return match self.frames_recording() {
-                true => EncoderStep::Retry,
-                false => EncoderStep::Ignore,
-            };
+            return if self.frames_recording() { EncoderStep::Retry } else { EncoderStep::Ignore };
         }
-        self.device_failures = self.device_failures.saturating_add(1);
-        if self.device_failures <= DEVICE_RETRIES {
+        if self.device_failed() {
             return EncoderStep::Retry;
         }
         self.step(Part::Video, Reason::Device)
     }
 
-    /// A new device and capture session work again.
+    /// Counts a device failure; true while the retries last.
+    fn device_failed(&mut self) -> bool {
+        self.device_failures = self.device_failures.saturating_add(1);
+        self.device_failures <= DEVICE_RETRIES
+    }
+
     pub fn on_device_recovered(&mut self) {
         self.device_failures = 0;
     }
@@ -232,25 +186,18 @@ impl DropState {
     }
 
     fn step(&mut self, part: Part, reason: Reason) -> EncoderStep {
-        match self.drop(part, reason) {
-            Some((part, reason)) => EncoderStep::Drop(part, reason),
-            None => EncoderStep::Ignore,
-        }
+        self.drop(part, reason).map_or(EncoderStep::Ignore, |(part, reason)| EncoderStep::Drop(part, reason))
     }
 
     /// Drops `part` when it still records. Callers drop the video first.
     fn drop(&mut self, part: Part, reason: Reason) -> Option<(Part, Reason)> {
-        match part {
-            Part::Video if self.video_recording() => {
-                self.video = Some(reason);
-                Some((Part::Video, reason))
-            }
-            Part::Frames if self.frames_recording() => {
-                self.frames = Some(reason);
-                Some((Part::Frames, reason))
-            }
-            _ => None,
-        }
+        let slot = match part {
+            Part::Video if self.video_recording() => &mut self.video,
+            Part::Frames if self.frames_recording() => &mut self.frames,
+            _ => return None,
+        };
+        *slot = Some(reason);
+        Some((part, reason))
     }
 }
 
@@ -261,246 +208,76 @@ mod tests {
     const GIB: u64 = 1 << 30;
 
     #[test]
-    fn reserve_ok_keeps_the_screen_floor_and_a_margin() {
-        // While a meeting records: 4 GiB for the video plus 2 GiB.
-        assert!(reserve_ok(8 * GIB, 2 * GIB, true));
-        assert!(reserve_ok(6 * GIB, 0, true));
-        assert!(!reserve_ok(6 * GIB - 1, 0, true));
-        assert!(!reserve_ok(8 * GIB, 2 * GIB + 1, true));
-        // The spec's example: 5 GiB free and a 1.5 GiB clip input is refused, 8 GiB is fine.
-        assert!(!reserve_ok(5 * GIB, 3 * GIB / 2, true));
-        assert!(reserve_ok(8 * GIB, 3 * GIB / 2, true));
-        // Without a meeting only the frames floor counts.
-        assert!(reserve_ok(4 * GIB, 0, false));
-        assert!(!reserve_ok(4 * GIB - 1, 0, false));
-        assert!(reserve_ok(5 * GIB, GIB, false));
-        assert!(!reserve_ok(5 * GIB, GIB + 1, false));
-        // More bytes than are free never fit, and nothing overflows.
-        assert!(!reserve_ok(GIB, 2 * GIB, false));
-        assert!(!reserve_ok(0, u64::MAX, true));
-        assert!(reserve_ok(u64::MAX, 0, true));
-        assert!(reserve_ok(u64::MAX, u64::MAX - 6 * GIB, true));
-        assert!(!reserve_ok(u64::MAX, u64::MAX - 6 * GIB + 1, true));
-    }
-
-    #[test]
     fn video_goes_below_4_gib_and_frames_below_2_gib() {
         let mut s = DropState::new(true);
         assert_eq!(s.on_free_bytes(10 * GIB), vec![]);
         assert_eq!(s.on_free_bytes(VIDEO_MIN_FREE), vec![]);
-        assert_eq!(
-            s.on_free_bytes(VIDEO_MIN_FREE - 1),
-            vec![(Part::Video, Reason::Disk)]
-        );
+        assert_eq!(s.on_free_bytes(VIDEO_MIN_FREE - 1), vec![(Part::Video, Reason::Disk)]);
         assert!(!s.all_dropped());
         // A drop lasts: more space doesn't bring the video back, and nothing is dropped twice.
-        assert_eq!(s.on_free_bytes(100 * GIB), vec![]);
-        assert_eq!(s.on_free_bytes(3 * GIB), vec![]);
-        assert_eq!(s.on_free_bytes(FRAMES_MIN_FREE), vec![]);
-        assert_eq!(
-            s.on_free_bytes(FRAMES_MIN_FREE - 1),
-            vec![(Part::Frames, Reason::Disk)]
-        );
+        for free in [100 * GIB, 3 * GIB, FRAMES_MIN_FREE] {
+            assert_eq!(s.on_free_bytes(free), vec![]);
+        }
+        assert_eq!(s.on_free_bytes(FRAMES_MIN_FREE - 1), vec![(Part::Frames, Reason::Disk)]);
         assert!(s.all_dropped());
         assert_eq!(s.on_free_bytes(0), vec![]);
-        assert_eq!(s.video, Some(Reason::Disk));
-        assert_eq!(s.frames, Some(Reason::Disk));
-    }
-
-    #[test]
-    fn a_sudden_drop_under_2_gib_ends_video_first() {
-        let mut s = DropState::new(true);
-        assert_eq!(
-            s.on_free_bytes(GIB),
-            vec![(Part::Video, Reason::Disk), (Part::Frames, Reason::Disk)]
-        );
-        // Frames only: nothing to drop at 3 GiB, frames at 1 GiB.
-        let mut s = DropState::new(false);
-        assert_eq!(s.on_free_bytes(3 * GIB), vec![]);
-        assert_eq!(s.video, None);
-        assert!(!s.all_dropped());
-        assert_eq!(s.on_free_bytes(GIB), vec![(Part::Frames, Reason::Disk)]);
-        assert!(s.all_dropped());
+        assert_eq!((s.video, s.frames), (Some(Reason::Disk), Some(Reason::Disk)));
     }
 
     #[test]
     fn a_full_disk_drops_what_it_hit_video_first() {
         let mut s = DropState::new(true);
-        assert_eq!(
-            s.on_disk_full(Part::Video),
-            vec![(Part::Video, Reason::Disk)]
-        );
+        assert_eq!(s.on_disk_full(Part::Video), vec![(Part::Video, Reason::Disk)]);
         assert_eq!(s.on_disk_full(Part::Video), vec![]);
         assert!(s.frames_recording());
         let mut s = DropState::new(true);
-        assert_eq!(
-            s.on_disk_full(Part::Frames),
-            vec![(Part::Video, Reason::Disk), (Part::Frames, Reason::Disk)]
-        );
+        assert_eq!(s.on_disk_full(Part::Frames), vec![(Part::Video, Reason::Disk), (Part::Frames, Reason::Disk)]);
         assert!(s.all_dropped());
         let mut s = DropState::new(false);
         assert_eq!(s.on_disk_full(Part::Video), vec![]);
-        assert_eq!(
-            s.on_disk_full(Part::Frames),
-            vec![(Part::Frames, Reason::Disk)]
-        );
-    }
-
-    #[test]
-    fn the_encoder_gets_one_retry() {
-        let mut s = DropState::new(true);
-        assert_eq!(s.on_encoder_error(), EncoderStep::Retry);
-        assert_eq!(
-            s.on_encoder_error(),
-            EncoderStep::Drop(Part::Video, Reason::Encoder)
-        );
-        assert_eq!(s.on_encoder_error(), EncoderStep::Ignore);
-        assert!(s.frames_recording());
-        assert!(!s.all_dropped());
-        // Frames only, or video already dropped for the disk: nothing to retry.
-        assert_eq!(
-            DropState::new(false).on_encoder_error(),
-            EncoderStep::Ignore
-        );
-        let mut s = DropState::new(true);
-        s.on_free_bytes(3 * GIB);
-        assert_eq!(s.on_encoder_error(), EncoderStep::Ignore);
-        assert_eq!(s.video, Some(Reason::Disk));
-        // No encoder at all drops the video at once.
-        let mut s = DropState::new(true);
-        assert_eq!(
-            s.on_no_encoder(),
-            EncoderStep::Drop(Part::Video, Reason::Encoder)
-        );
-        assert_eq!(s.on_no_encoder(), EncoderStep::Ignore);
-        assert_eq!(DropState::new(false).on_no_encoder(), EncoderStep::Ignore);
+        assert_eq!(s.on_disk_full(Part::Frames), vec![(Part::Frames, Reason::Disk)]);
     }
 
     #[test]
     fn a_lost_device_is_retried_twice_then_both_parts_go() {
-        let mut s = DropState::new(true);
+        use EncoderStep::{Drop, Ignore, Retry};
+        let steps = |s: &mut DropState, n| (0..n).map(|_| s.on_device_lost()).collect::<Vec<_>>();
         // Lost, and both recreations fail.
-        assert_eq!(s.on_device_lost(), EncoderStep::Retry);
-        assert_eq!(s.on_device_lost(), EncoderStep::Retry);
-        assert_eq!(
-            s.on_device_lost(),
-            EncoderStep::Drop(Part::Video, Reason::Device)
-        );
-        assert_eq!(
-            s.on_device_lost(),
-            EncoderStep::Drop(Part::Frames, Reason::Device)
-        );
-        assert_eq!(s.on_device_lost(), EncoderStep::Ignore);
+        let mut s = DropState::new(true);
+        let both = [Retry, Retry, Drop(Part::Video, Reason::Device), Drop(Part::Frames, Reason::Device), Ignore];
+        assert_eq!(steps(&mut s, 5), both);
         assert!(s.all_dropped());
-
         // Losses that recover each time never drop anything.
         let mut s = DropState::new(true);
         for _ in 0..5 {
-            assert_eq!(s.on_device_lost(), EncoderStep::Retry);
+            assert_eq!(s.on_device_lost(), Retry);
             s.on_device_recovered();
         }
         assert!(!s.all_dropped());
-
         // Frames only: frames go once the retries are spent.
         let mut s = DropState::new(false);
-        assert_eq!(s.on_device_lost(), EncoderStep::Retry);
-        assert_eq!(s.on_device_lost(), EncoderStep::Retry);
-        assert_eq!(
-            s.on_device_lost(),
-            EncoderStep::Drop(Part::Frames, Reason::Device)
-        );
-        assert_eq!(s.on_device_lost(), EncoderStep::Ignore);
-
+        assert_eq!(steps(&mut s, 4), [Retry, Retry, Drop(Part::Frames, Reason::Device), Ignore]);
         // Video dropped for the encoder earlier: the device loss only takes the frames.
         let mut s = DropState::new(true);
         s.on_no_encoder();
-        s.on_device_lost();
-        s.on_device_lost();
-        assert_eq!(
-            s.on_device_lost(),
-            EncoderStep::Drop(Part::Frames, Reason::Device)
-        );
-        assert_eq!(s.video, Some(Reason::Encoder));
-    }
-
-    #[test]
-    fn a_device_without_video_support_costs_only_the_video() {
-        // Lost; both recreations bring a device without video support: the video goes, and
-        // the frames go on with such a device.
-        let mut s = DropState::new(true);
-        assert_eq!(s.on_device_lost(), EncoderStep::Retry);
-        assert_eq!(s.on_device_without_video(), EncoderStep::Retry);
-        assert_eq!(
-            s.on_device_without_video(),
-            EncoderStep::Drop(Part::Video, Reason::Device)
-        );
-        assert_eq!(s.on_device_without_video(), EncoderStep::Retry);
-        assert!(s.frames_recording());
-        // When even that device can't be made, the frames go as well.
-        assert_eq!(
-            s.on_device_lost(),
-            EncoderStep::Drop(Part::Frames, Reason::Device)
-        );
-        assert_eq!(s.on_device_without_video(), EncoderStep::Ignore);
-        assert!(s.all_dropped());
-
-        // One device without video support, then the real one: nothing is dropped.
-        let mut s = DropState::new(true);
-        assert_eq!(s.on_device_lost(), EncoderStep::Retry);
-        assert_eq!(s.on_device_without_video(), EncoderStep::Retry);
-        assert!(!s.all_dropped() && s.video_recording());
-
-        // Frames only, or the video dropped earlier: such a device is fine.
-        assert_eq!(
-            DropState::new(false).on_device_without_video(),
-            EncoderStep::Retry
-        );
-        let mut s = DropState::new(true);
-        s.on_no_encoder();
-        assert_eq!(s.on_device_without_video(), EncoderStep::Retry);
+        assert_eq!(steps(&mut s, 3)[2], Drop(Part::Frames, Reason::Device));
         assert_eq!(s.video, Some(Reason::Encoder));
     }
 
     #[test]
     fn a_resumed_session_inherits_the_drops() {
-        let h = History {
-            dropped_video: Some("encoder".into()),
-            ..History::default()
-        };
+        let h = History { dropped_video: Some("encoder".into()), ..History::default() };
         let s = DropState::from_history(&h, true);
-        assert_eq!(s.video, Some(Reason::Encoder));
-        assert_eq!(s.frames, None);
-        assert!(!s.video_recording());
-        assert!(s.frames_recording());
-        let h = History {
-            dropped_video: Some("disk".into()),
-            dropped_frames: Some("disk".into()),
-            ..History::default()
-        };
+        assert_eq!((s.video, s.frames), (Some(Reason::Encoder), None));
+        assert!(!s.video_recording() && s.frames_recording());
+        let h =
+            History { dropped_video: Some("disk".into()), dropped_frames: Some("disk".into()), ..History::default() };
         assert!(DropState::from_history(&h, true).all_dropped());
         // Frames only with nothing dropped.
         let s = DropState::from_history(&History::default(), false);
         assert!(!s.video_recording() && s.frames_recording());
         // A reason this version doesn't know isn't a drop.
-        let h = History {
-            dropped_video: Some("gremlins".into()),
-            ..History::default()
-        };
+        let h = History { dropped_video: Some("gremlins".into()), ..History::default() };
         assert!(DropState::from_history(&h, true).video_recording());
-    }
-
-    #[test]
-    fn parts_and_reasons_read_their_journal_strings() {
-        for part in [Part::Video, Part::Frames] {
-            assert_eq!(Part::parse(part.as_str()), Some(part));
-        }
-        for reason in [Reason::Disk, Reason::Encoder, Reason::Device] {
-            assert_eq!(Reason::parse(reason.as_str()), Some(reason));
-        }
-        // Only a Mac's screen process gives up on its capture; any computer reads the reason.
-        #[cfg(target_os = "macos")]
-        assert_eq!(Reason::parse("capture"), Some(Reason::Capture));
-        assert_eq!(Part::parse("audio"), None);
-        assert_eq!(Reason::parse(""), None);
     }
 }

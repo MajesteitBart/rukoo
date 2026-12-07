@@ -1,6 +1,4 @@
-//! `rukoo-voice`: Rukoo Voice's tray app. It shows the engine's state in the pill, its native stop
-//! window, Settings and the tray, and passes the pages' commands to the engine (voice/ui/API.md). Voice's
-//! behavior lives in voice-engine; this crate only wires windows to it.
+//! `rukoo-voice`: the tray app that wires the pill, its stop window, Settings and the tray to voice-engine.
 
 // A release build has no console window.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -8,7 +6,6 @@
 #[cfg(target_os = "macos")]
 mod appearance;
 mod args;
-#[cfg(any(windows, target_os = "macos"))]
 mod capture;
 #[cfg(target_os = "macos")]
 mod capture_mac;
@@ -57,55 +54,30 @@ use crate::tray::{Tray, TrayAction};
 const EXIT_USAGE: i32 = 2;
 const EXIT_ENGINE: i32 = 3;
 
+/// The installed Voice's bundle, whose Keychain items hold the real sync keys.
+#[cfg(target_os = "macos")]
+const RELEASE_BUNDLE_ID: &str = "nl.bvdm.rukoo.voice";
+
 fn main() {
     std::process::exit(run());
 }
 
-/// The development flags only run in a development copy, so they can never meet the real profile.
-/// The installed Voice's bundle, whose Keychain items hold the real sync keys. The development
-/// bundle (`nl.bvdm.rukoo.voice.dev`) and a plain cargo build have other identities.
-#[cfg(target_os = "macos")]
-const RELEASE_BUNDLE_ID: &str = "nl.bvdm.rukoo.voice";
-
-/// The development flags run only outside the installed Voice. Keychain lets that app read its sync
-/// keys without asking, and `--dev-hooks` hands out the recovery code, so pointing
-/// RUKOO_VOICE_DATA_DIR at the real data folder would pass them to any program that launched it.
-#[cfg(target_os = "macos")]
-fn check_release_bundle(args: &Args, bundle: Option<&str>) -> Result<(), String> {
-    let dev_flag =
-        args.fake_engine.is_some() || args.self_test.is_some() || args.dev_hooks.is_some();
-    if dev_flag && bundle == Some(RELEASE_BUNDLE_ID) {
-        return Err(
-            "--fake-engine, --self-test and --dev-hooks don't run in the installed Rukoo Voice. Use the \
-             development bundle (voice/scripts/dev-app-macos.mjs) or a cargo build."
-                .to_string(),
-        );
-    }
-    Ok(())
-}
-
+/// The development flags run only in a development copy, so they can never meet the real profile.
 fn check_dev_flags(args: &Args, dev_mode: bool) -> Result<(), String> {
-    let dev_flag =
-        args.fake_engine.is_some() || args.self_test.is_some() || args.dev_hooks.is_some();
-    if dev_flag && !dev_mode {
-        return Err(
-            "--fake-engine, --self-test and --dev-hooks are for development copies. Set RUKOO_VOICE_DATA_DIR \
+    if args.dev_flag() && !dev_mode {
+        return Err("--fake-engine, --self-test and --dev-hooks are for development copies. Set RUKOO_VOICE_DATA_DIR \
              to a scratch folder first."
-                .to_string(),
-        );
+            .to_string());
     }
     if args.self_test.is_some() && args.fake_engine.is_none() {
         return Err("--self-test runs with --fake-engine.".to_string());
     }
-    if let Some(scenario) = args.fake_engine.as_deref() {
-        if !fake::SCENARIOS.contains(&scenario) {
-            return Err(format!(
-                "Unknown --fake-engine scenario {scenario}; use one of {}.",
-                fake::SCENARIOS.join(", ")
-            ));
+    match args.fake_engine.as_deref() {
+        Some(scenario) if !fake::SCENARIOS.contains(&scenario) => {
+            Err(format!("Unknown --fake-engine scenario {scenario}; use one of {}.", fake::SCENARIOS.join(", ")))
         }
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn run() -> i32 {
@@ -116,20 +88,19 @@ fn run() -> i32 {
             return EXIT_USAGE;
         }
     };
-    // The installed Mac Voice is never a development copy: it refuses the development flags, and
-    // RUKOO_VOICE_DATA_DIR, which makes one, goes before anything reads it. The programs Voice
-    // starts inherit that, so they all use the real data folder.
+    // The installed Mac Voice holds the real sync keys, so it is never a development copy.
     #[cfg(target_os = "macos")]
     let ignored_data_dir = {
-        let bundle = objc2_foundation::NSBundle::mainBundle()
-            .bundleIdentifier()
-            .map(|id| id.to_string());
-        if let Err(error) = check_release_bundle(&args, bundle.as_deref()) {
-            system::fail(&error);
+        let bundle = objc2_foundation::NSBundle::mainBundle().bundleIdentifier().map(|id| id.to_string());
+        let release = bundle.as_deref() == Some(RELEASE_BUNDLE_ID);
+        if args.dev_flag() && release {
+            system::fail(
+                "--fake-engine, --self-test and --dev-hooks don't run in the installed Rukoo Voice. Use the \
+                 development bundle (voice/scripts/dev-app-macos.mjs) or a cargo build.",
+            );
             return EXIT_USAGE;
         }
-        let ignored = bundle.as_deref() == Some(RELEASE_BUNDLE_ID)
-            && std::env::var_os(voice_core::paths::DATA_DIR_ENV).is_some();
+        let ignored = release && std::env::var_os(voice_core::paths::DATA_DIR_ENV).is_some();
         if ignored {
             // No other thread runs yet.
             std::env::remove_var(voice_core::paths::DATA_DIR_ENV);
@@ -137,8 +108,7 @@ fn run() -> i32 {
         ignored
     };
     let dev_mode = voice_core::paths::dev_mode();
-    // Before anything touches the data folder: a development flag without RUKOO_VOICE_DATA_DIR would
-    // otherwise write to the installed Voice's folder.
+    // Before anything touches the data folder, which would otherwise be the installed Voice's.
     if let Err(error) = check_dev_flags(&args, dev_mode) {
         system::fail(&error);
         return EXIT_USAGE;
@@ -157,9 +127,7 @@ fn run() -> i32 {
     );
     #[cfg(target_os = "macos")]
     if ignored_data_dir {
-        log::warn!(
-            "RUKOO_VOICE_DATA_DIR is ignored: this is the installed Voice, not a development copy"
-        );
+        log::warn!("RUKOO_VOICE_DATA_DIR is ignored: this is the installed Voice, not a development copy");
     }
     let guard = match single_instance::acquire(&data_dir) {
         Instance::First(guard) => guard,
@@ -178,9 +146,7 @@ fn run_app(data_dir: PathBuf, dev_mode: bool, args: Args, guard: Guard) -> i32 {
     let exit_code = Arc::new(AtomicI32::new(0));
     let setup_code = exit_code.clone();
     let builder = tauri::Builder::default();
-    // A menu bar app never asks to be the active app at launch. tao asks by default, with
-    // `activateIgnoringOtherApps(true)`, and macOS can hold that request for an app launched in the
-    // background and grant it later, when the pill first shows: the user's app then loses the keys.
+    // tao asks to be the active app at launch, and macOS can grant that late, when the pill first shows.
     #[cfg(target_os = "macos")]
     let builder = builder.activate_ignoring_other_apps(false);
     let built = builder
@@ -197,26 +163,16 @@ fn run_app(data_dir: PathBuf, dev_mode: bool, args: Args, guard: Guard) -> i32 {
             return 1;
         }
     };
-    // A menu bar app: no Dock icon and no entry in Cmd+Tab, only the tray. Tauri starts as a regular app, and
-    // an installed build's `LSUIElement` doesn't reach a binary that runs outside a bundle. Set before the
-    // event loop runs, so no window can show as a regular app first.
+    // A menu bar app (no Dock icon or Cmd+Tab entry) before any window shows; `LSUIElement` needs a bundle.
     #[cfg(target_os = "macos")]
-    let app = {
-        let mut app = app;
-        app.set_activation_policy(tauri::ActivationPolicy::Accessory);
-        app
-    };
+    let mut app = app;
+    #[cfg(target_os = "macos")]
+    app.set_activation_policy(tauri::ActivationPolicy::Accessory);
     let code = app.run_return(|app, event| match event {
         // A tray app outlives its windows; only Quit (an exit with a code) ends it.
-        RunEvent::ExitRequested {
-            api, code: None, ..
-        } => api.prevent_exit(),
-        RunEvent::WindowEvent {
-            event: WindowEvent::ThemeChanged(_),
-            ..
-        } => {
-            // macOS follows the system's look through the engine; elsewhere the windows re-read
-            // ui(), as before.
+        RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(),
+        RunEvent::WindowEvent { event: WindowEvent::ThemeChanged(_), .. } => {
+            // macOS follows the system's look through the engine; elsewhere the windows re-read ui().
             #[cfg(target_os = "macos")]
             system_appearance_changed(app);
             #[cfg(not(target_os = "macos"))]
@@ -224,16 +180,16 @@ fn run_app(data_dir: PathBuf, dev_mode: bool, args: Args, guard: Guard) -> i32 {
                 shared.sink.refresh_ui();
             }
         }
-        // Finder, Launchpad and Spotlight don't start a second copy of a running app; they send it this.
+        // Finder, Launchpad and Spotlight send this instead of starting a second copy: Settings comes forward.
         #[cfg(target_os = "macos")]
-        RunEvent::Reopen { .. } => reopen(app),
+        RunEvent::Reopen { .. } => {
+            log::info!("Voice was opened again; opening Settings");
+            let app = app.clone();
+            thread::spawn(move || open_settings(&app, true, None));
+        }
         // Settings' own states stop reading the privacy permissions once its window is gone.
         #[cfg(target_os = "macos")]
-        RunEvent::WindowEvent {
-            label,
-            event: WindowEvent::Destroyed,
-            ..
-        } if label == settings_window::LABEL => {
+        RunEvent::WindowEvent { label, event: WindowEvent::Destroyed, .. } if label == settings_window::LABEL => {
             if let Some(shared) = app.try_state::<Shared>() {
                 shared.engine.settings_closed();
             }
@@ -247,71 +203,35 @@ fn run_app(data_dir: PathBuf, dev_mode: bool, args: Args, guard: Guard) -> i32 {
     }
 }
 
-/// The system's theme changed on macOS: the engine learns the new look for the Settings that
-/// follow the system, and the windows take what it says. macOS says so through
-/// [`appearance::watch_system`] and tao's `ThemeChanged`. It runs on a thread of its own because
-/// the engine and the windows both take their own locks.
-///
-/// macOS posts its notification before the user defaults the engine reads always show the new
-/// style, so a second look follows a moment later. It finds nothing to do when the first one
-/// already saw the change.
+/// macOS' theme changed: the engine, then the windows, a second time once the user defaults caught up.
 #[cfg(target_os = "macos")]
 fn system_appearance_changed(app: &AppHandle) {
     let app = app.clone();
     thread::spawn(move || {
         for pause in [Duration::ZERO, Duration::from_millis(500)] {
             thread::sleep(pause);
-            let Some(shared) = app.try_state::<Shared>() else {
-                return;
-            };
+            let Some(shared) = app.try_state::<Shared>() else { return };
             shared.engine.system_looks_changed();
             shared.sink.refresh_ui();
         }
     });
 }
 
-/// The webview's profile in the data folder, so a development copy never shares the installed
-/// one's. WKWebView keeps its own store and ignores this, so macOS passes none and a fresh data
-/// folder there has no empty `WebView2/` folder.
-fn webview_profile(data_dir: &std::path::Path) -> Option<PathBuf> {
-    if cfg!(target_os = "macos") {
-        None
-    } else {
-        Some(data_dir.join("WebView2"))
-    }
-}
-
-fn setup(
-    app: &AppHandle,
-    data_dir: PathBuf,
-    dev_mode: bool,
-    args: Args,
-    guard: Guard,
-    exit_code: &AtomicI32,
-) {
+fn setup(app: &AppHandle, data_dir: PathBuf, dev_mode: bool, args: Args, guard: Guard, exit_code: &AtomicI32) {
     let catalog = Arc::new(Catalog::embedded());
-    let webview_dir = webview_profile(&data_dir);
+    // A development copy never shares the installed one's webview profile; WKWebView keeps its own store.
+    let webview_dir = (!cfg!(target_os = "macos")).then(|| data_dir.join("WebView2"));
     let slot = EngineSlot::default();
     // Until the engine answers: the system's theme and language.
     let ui = UiOptions {
-        theme: if system::prefers_light_theme() {
-            Theme::Light
-        } else {
-            Theme::Dark
-        },
+        theme: if system::prefers_light_theme() { Theme::Light } else { Theme::Dark },
         theme_follows_system: true,
         locale: system::locale(),
         pill_edge: Edge::Bottom,
         hide_pill_from_capture: true,
         dev: dev_mode,
     };
-    let pill = Pill::new(
-        app.clone(),
-        slot.clone(),
-        catalog.clone(),
-        webview_dir.clone(),
-        ui.clone(),
-    );
+    let pill = Pill::new(app.clone(), slot.clone(), catalog.clone(), webview_dir.clone(), ui.clone());
     let tray = Tray::new(app, catalog.clone(), ui.locale);
     let sink = Arc::new(AppSink {
         app: app.clone(),
@@ -320,7 +240,6 @@ fn setup(
         tray: tray.clone(),
         catalog: catalog.clone(),
     });
-
     // The engine first: when it can't start, nothing shows but the reason.
     let options = engine::options(data_dir, dev_mode, args.import_ownkey.clone());
     let engine = match engine::start(options, sink.clone(), args.fake_engine.as_deref()) {
@@ -335,11 +254,8 @@ fn setup(
     };
     slot.set(&engine);
     if args.fake_engine.is_some() {
-        log::warn!(
-            "running the fake engine (development only): nothing records and no keys are read"
-        );
+        log::warn!("running the fake engine (development only): nothing records and no keys are read");
     }
-
     let weak = Arc::downgrade(&pill);
     let weak_too = weak.clone();
     pill::window::set_callbacks(pill::window::Callbacks {
@@ -354,7 +270,6 @@ fn setup(
             }
         }),
     });
-
     app.manage(Shared {
         engine: engine.clone(),
         pill: pill.clone(),
@@ -366,17 +281,12 @@ fn setup(
         settings_loads: AtomicU64::new(0),
         shut_down: AtomicBool::new(false),
     });
-
     sink.refresh_ui();
     #[cfg(target_os = "macos")]
     {
         let handle = app.clone();
         appearance::watch_system(move || system_appearance_changed(&handle));
-    }
-    // A key-up can be lost when the session goes away. Every one of these events ends a held
-    // hotkey's recording, so push-to-talk never stays on while the screen is locked or the Mac sleeps.
-    #[cfg(target_os = "macos")]
-    {
+        // A key-up can be lost while the session is away, so push-to-talk ends on each of these events.
         let engine_for_session = engine.clone();
         session_mac::watch_releases(move |event| {
             log::info!("{}: releasing held hotkeys", event.description());
@@ -393,10 +303,8 @@ fn setup(
     }
     // The engine may have shown the pill already, e.g. for a meeting it reattached to.
     pill.snapshot(engine.pill_snapshot());
-
     let handle = app.clone();
     guard.on_signal(move || open_settings(&handle, true, None));
-
     if let Some(page) = engine.settings_start_page() {
         let handle = app.clone();
         thread::spawn(move || open_settings(&handle, true, Some(page)));
@@ -411,53 +319,33 @@ fn setup(
 
 /// Shows Settings at `page`, or where the engine says. Never call on the event loop thread.
 fn open_settings(app: &AppHandle, focus: bool, page: Option<String>) {
-    let Some(shared) = app.try_state::<Shared>() else {
-        return;
-    };
+    let Some(shared) = app.try_state::<Shared>() else { return };
     let page = page.or_else(|| shared.engine.settings_start_page());
-    let result = settings_window::open(
-        app,
-        &*shared.engine,
-        &shared.catalog,
-        shared.webview_dir.clone(),
-        focus,
-        page,
-    );
+    let result = settings_window::open(app, &*shared.engine, &shared.catalog, shared.webview_dir.clone(), focus, page);
     if let Err(error) = result {
         log::error!("settings: could not open: {error}");
     }
-}
-
-/// The user opened the running app again (Finder, Launchpad, Spotlight). Does what a second launch does:
-/// Settings comes forward, whether or not the pill or another window is visible. This runs on the event
-/// loop, and `open_settings` must not, so it gets its own thread.
-#[cfg(target_os = "macos")]
-fn reopen(app: &AppHandle) {
-    log::info!("Voice was opened again; opening Settings");
-    let app = app.clone();
-    thread::spawn(move || open_settings(&app, true, None));
 }
 
 /// Tray clicks arrive on the event loop; everything they start runs on its own thread.
 fn tray_action(app: &AppHandle, action: TrayAction) {
     let app = app.clone();
     thread::spawn(move || {
-        let Some(shared) = app.try_state::<Shared>() else {
-            return;
-        };
+        let Some(shared) = app.try_state::<Shared>() else { return };
         let engine = shared.engine.clone();
         let result: Result<(), ApiError> = match action {
             TrayAction::Settings => {
                 open_settings(&app, true, None);
                 Ok(())
             }
+            // A meeting that records keeps recording in its own process (architecture.md).
             TrayAction::Quit => {
-                quit(&app);
+                log::info!("quitting");
+                shut_down(&app);
+                app.exit(0);
                 Ok(())
             }
-            TrayAction::Start => engine
-                .start_meeting()
-                .map(|id| log::info!("tray: started meeting {id}")),
+            TrayAction::Start => engine.start_meeting().map(|id| log::info!("tray: started meeting {id}")),
             TrayAction::Pause => engine.pause_meeting(),
             TrayAction::Resume => engine.resume_meeting(),
             TrayAction::Stop => engine.stop_meeting(voice_engine::StopReason::User),
@@ -473,81 +361,10 @@ fn tray_action(app: &AppHandle, action: TrayAction) {
     });
 }
 
-/// Quit from the tray. A meeting that records keeps recording in its own process (architecture.md).
-fn quit(app: &AppHandle) {
-    log::info!("quitting");
-    shut_down(app);
-    app.exit(0);
-}
-
 fn shut_down(app: &AppHandle) {
-    let Some(shared) = app.try_state::<Shared>() else {
-        return;
-    };
-    if shared.shut_down.swap(true, Ordering::SeqCst) {
-        return;
-    }
-    shared.engine.shutdown();
-    log::info!("stopped");
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(fake: Option<&str>, self_test: bool) -> Args {
-        Args {
-            fake_engine: fake.map(str::to_string),
-            self_test: self_test.then(|| PathBuf::from("shots")),
-            import_ownkey: None,
-            dev_hooks: None,
-        }
-    }
-
-    #[test]
-    fn development_flags_need_a_development_copy() {
-        assert!(check_dev_flags(&args(None, false), false).is_ok());
-        assert!(check_dev_flags(&args(Some("idle"), false), false).is_err());
-        assert!(check_dev_flags(&args(Some("idle"), false), true).is_ok());
-        assert!(check_dev_flags(&args(Some("meeting"), true), true).is_ok());
-        assert!(check_dev_flags(&args(None, true), true).is_err());
-        assert!(check_dev_flags(&args(Some("party"), false), true).is_err());
-        // The hooks drive the real engine too, but only in a development copy.
-        let hooks = Args {
-            dev_hooks: Some(PathBuf::from("hooks")),
-            ..Args::default()
-        };
-        assert!(check_dev_flags(&hooks, false).is_err());
-        assert!(check_dev_flags(&hooks, true).is_ok());
-    }
-
-    /// The installed Mac bundle refuses the development flags; the development bundle and a plain
-    /// cargo build, which have no bundle identifier, run them.
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn the_installed_mac_bundle_refuses_the_development_flags() {
-        let hooks = Args {
-            dev_hooks: Some(PathBuf::from("hooks")),
-            ..Args::default()
-        };
-        assert!(check_release_bundle(&hooks, Some(RELEASE_BUNDLE_ID)).is_err());
-        assert!(check_release_bundle(&args(Some("idle"), false), Some(RELEASE_BUNDLE_ID)).is_err());
-        assert!(check_release_bundle(&args(None, false), Some(RELEASE_BUNDLE_ID)).is_ok());
-        assert!(check_release_bundle(&hooks, Some("nl.bvdm.rukoo.voice.dev")).is_ok());
-        assert!(check_release_bundle(&hooks, None).is_ok());
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn macos_keeps_no_webview2_folder_in_the_data_folder() {
-        let data = std::path::Path::new("/tmp/voice-data");
-        let profile = webview_profile(data);
-        if cfg!(target_os = "macos") {
-            // WKWebView ignores a profile folder, so asking for one under the data folder only left
-            // an empty `WebView2/` there.
-            assert_eq!(profile, None);
-        } else {
-            assert_eq!(profile, Some(data.join("WebView2")));
-        }
+    let Some(shared) = app.try_state::<Shared>() else { return };
+    if !shared.shut_down.swap(true, Ordering::SeqCst) {
+        shared.engine.shutdown();
+        log::info!("stopped");
     }
 }

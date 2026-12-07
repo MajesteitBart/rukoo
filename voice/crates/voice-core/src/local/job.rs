@@ -1,9 +1,6 @@
-//! A kill-on-close job object for Voice's workers on Windows: the local speech worker and the
-//! speaker label worker.
-//!
-//! When Voice exits or crashes, Windows closes the job handle and ends the worker with it, so a
-//! 1 GB model never lingers in a process nobody talks to. Only workers go in here: the meeting
-//! recorder must outlive the app.
+//! A kill-on-close job object for Voice's workers on Windows: when Voice exits or crashes, Windows
+//! closes the handle and ends every worker in it, so a 1 GB model never lingers. Only workers go in
+//! here: the meeting recorder must outlive the app.
 
 use std::process::Child;
 
@@ -23,8 +20,7 @@ impl Job {
 
         // SAFETY: plain Win32 calls with valid arguments; the handle is closed in Drop.
         unsafe {
-            let handle = CreateJobObjectW(None, PCWSTR::null()).ok()?;
-            let job = Job(handle);
+            let job = Job(CreateJobObjectW(None, PCWSTR::null()).ok()?);
             let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
             info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
             SetInformationJobObject(
@@ -38,15 +34,14 @@ impl Job {
         }
     }
 
-    /// Puts a child in the job. Returns false if Windows refused, in which case the worker still
-    /// runs and is stopped by the engine, just not by Windows on a crash.
+    /// Puts a child in the job. False if Windows refused: the engine still stops the worker, just
+    /// not Windows on a crash.
     pub fn assign(&self, child: &Child) -> bool {
         use std::os::windows::io::AsRawHandle;
         use windows::Win32::Foundation::HANDLE;
         use windows::Win32::System::JobObjects::AssignProcessToJobObject;
 
-        // SAFETY: both handles are valid for the duration of the call: the job is owned by self
-        // and the process handle by `child`.
+        // SAFETY: the job is owned by self and the process handle by `child` for the whole call.
         unsafe { AssignProcessToJobObject(self.0, HANDLE(child.as_raw_handle())).is_ok() }
     }
 }

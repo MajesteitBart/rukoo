@@ -1,9 +1,6 @@
-//! Reading a growing JSON-lines file with the recorder's rules: only complete lines count, a
-//! line that doesn't parse is skipped.
-//!
-//! The offset always sits after the last complete line read, never inside a partial one: a
-//! writer that starts again cuts off a torn last line before it appends, so a partial line is
-//! read again from its start on the next poll instead of being glued to what replaces it.
+//! Reading a growing JSON-lines file with the recorder's rules: only complete lines count, a line that doesn't parse
+//! is skipped. The offset sits after the last complete line read, never inside a partial one: a writer that starts
+//! again cuts a torn last line before it appends, so a partial line is read again from its start.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
@@ -22,8 +19,7 @@ impl Follower {
         Follower { path, offset: 0 }
     }
 
-    /// The complete lines written since the last poll that parse as `T`. A missing file reads
-    /// as nothing yet.
+    /// The complete lines written since the last poll that parse as `T`. A missing file reads as nothing yet.
     pub(crate) fn poll<T: DeserializeOwned>(&mut self) -> io::Result<Vec<T>> {
         let mut file = match File::open(&self.path) {
             Ok(file) => file,
@@ -48,19 +44,13 @@ impl Follower {
 }
 
 /// Every complete line of `bytes` that parses, and how many bytes the complete lines take.
-pub(crate) fn parse_complete<T: DeserializeOwned>(bytes: &[u8]) -> (Vec<T>, usize) {
-    let Some(last) = bytes.iter().rposition(|&b| b == b'\n') else {
-        return (Vec::new(), 0);
-    };
+fn parse_complete<T: DeserializeOwned>(bytes: &[u8]) -> (Vec<T>, usize) {
+    let Some(last) = bytes.iter().rposition(|&b| b == b'\n') else { return (Vec::new(), 0) };
     let lines = bytes[..last]
         .split(|&b| b == b'\n')
-        .filter_map(|line| {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            if line.iter().all(u8::is_ascii_whitespace) {
-                return None;
-            }
-            serde_json::from_slice(line).ok()
-        })
+        .map(|line| line.strip_suffix(b"\r").unwrap_or(line))
+        .filter(|line| !line.iter().all(u8::is_ascii_whitespace))
+        .filter_map(|line| serde_json::from_slice(line).ok())
         .collect();
     (lines, last + 1)
 }

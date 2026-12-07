@@ -22,9 +22,7 @@ const TEXT = {
         `Someone asked for a code to make a Rukoo account on ${host} with this address. This address already has an account there, so there is no code.`,
         'Sign in with your password instead. If you forgot it, use your recovery key.',
         'If it wasn’t you, you can ignore this email.'
-      ],
-      middle: [],
-      after: []
+      ]
     },
     unlock: {
       subject: 'Your Rukoo sign-in code',
@@ -56,9 +54,7 @@ const TEXT = {
         `Iemand vroeg een code aan om met dit adres een Rukoo-account te maken op ${host}. Dit adres heeft daar al een account, dus er is geen code.`,
         'Log in met je wachtwoord. Ben je het vergeten, gebruik dan je herstelsleutel.',
         'Was jij het niet? Dan kun je deze e-mail negeren.'
-      ],
-      middle: [],
-      after: []
+      ]
     },
     unlock: {
       subject: 'Je Rukoo-inlogcode',
@@ -82,17 +78,11 @@ const TEXT = {
 // the server's address as the request reached it. operator: OPERATOR_NAME or null.
 export function codeMail(kind, { code = null, token = null, host, operator = null, lang = 'en' }) {
   const T = TEXT[lang] || TEXT.en;
-  const part = T[kind];
-  const before = part.before(host);
-  const [use, instead] = part.middle;
+  // exists has no codes, so no lines around them.
+  const { subject, middle: [use, instead] = [], after = [] } = T[kind];
+  const before = T[kind].before(host);
   const footer = T.footer(host, operator);
-  const text = [
-    ...before,
-    ...(code ? [code, use, instead, token] : []),
-    ...part.after,
-    '--',
-    footer
-  ].join('\n\n');
+  const text = [...before, ...(code ? [code, use, instead, token] : []), ...after, '--', footer].join('\n\n');
   const paragraph = (line) => `<p style="margin:0 0 16px">${escape(line)}</p>`;
   const codes = code
     ? [
@@ -105,10 +95,10 @@ export function codeMail(kind, { code = null, token = null, host, operator = nul
   const html = `<!doctype html>
 <html lang="${lang === 'nl' ? 'nl' : 'en'}">
 <body style="font:16px/1.5 system-ui,sans-serif;color:#1f2328;max-width:32rem;margin:0 auto;padding:24px 16px">
-${[...before.map(paragraph), ...codes, ...part.after.map(paragraph)].join('\n')}
+${[...before.map(paragraph), ...codes, ...after.map(paragraph)].join('\n')}
 <p style="margin:24px 0 0;font-size:13px;color:#59636e">${escape(footer)}</p>
 </body>
 </html>
 `;
-  return { subject: part.subject, text, html };
+  return { subject, text, html };
 }

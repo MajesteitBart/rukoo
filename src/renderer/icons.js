@@ -1,29 +1,18 @@
-// Line icons: 24px grid, 1.6px round strokes.
-const p = (d, extra = '') =>
-  `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
-
+const p = (d, extra = '') => `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" ${extra}>${d}</svg>`;
 export const icons = {
-  menu: p('<path d="M4 6.5h16M4 12h16M4 17.5h16"/>'),
-  search: p('<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20 20"/>'),
+  menu: p('<path d="M4 6.5h16M4 12h16M4 17.5h16"/>'), search: p('<circle cx="10.5" cy="10.5" r="6.5"/><path d="M15.5 15.5 20 20"/>'),
   more: p('<circle cx="12" cy="5.5" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1.3" fill="currentColor" stroke="none"/><circle cx="12" cy="18.5" r="1.3" fill="currentColor" stroke="none"/>'),
   star: p('<path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z"/>'),
   starFilled: p('<path d="m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z" fill="currentColor"/>'),
   clip: p('<path d="M15.5 7.5 8.6 14.4a1.8 1.8 0 0 0 2.5 2.5l7.3-7.3a3.6 3.6 0 0 0-5.1-5.1l-7.4 7.4a5.3 5.3 0 0 0 7.5 7.5l6-6"/>'),
   compose: p('<rect x="3.5" y="3.5" width="17" height="17" rx="4"/><path d="m9 15 .6-2.6 5.6-5.6a1.4 1.4 0 0 1 2 2l-5.6 5.6z"/>'),
-  expand: p('<path d="M14 4h6v6M20 4l-6.5 6.5M10 20H4v-6M4 20l6.5-6.5"/>'),
-  collapse: p('<path d="M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5"/>'),
-  up: p('<path d="m5 15 7-7 7 7"/>'),
-  down: p('<path d="m5 9 7 7 7-7"/>'),
-  // A pile of emails: a folded stack in the list.
-  stack: p('<rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M6.5 6.5h11M9 3.5h6"/>'),
-  back: p('<path d="m15 4-8 8 8 8"/>'),
-  close: p('<path d="M5 5l14 14M19 5 5 19"/>'),
-  reply: p('<path d="M20 7v4a4 4 0 0 1-4 4H5"/><path d="m9 11-4 4 4 4"/>'),
-  replyAll: p('<path d="M21 7v4a4 4 0 0 1-4 4H8"/><path d="m12 11-4 4 4 4"/><path d="m8 11-4 4 4 4"/>'),
-  forward: p('<path d="M4 12h15M13 6l6 6-6 6"/>'),
+  expand: p('<path d="M14 4h6v6M20 4l-6.5 6.5M10 20H4v-6M4 20l6.5-6.5"/>'), collapse: p('<path d="M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5"/>'),
+  up: p('<path d="m5 15 7-7 7 7"/>'), down: p('<path d="m5 9 7 7 7-7"/>'),
+  stack: p('<rect x="4" y="10" width="16" height="10" rx="2.5"/><path d="M6.5 6.5h11M9 3.5h6"/>'), back: p('<path d="m15 4-8 8 8 8"/>'),
+  close: p('<path d="M5 5l14 14M19 5 5 19"/>'), reply: p('<path d="M20 7v4a4 4 0 0 1-4 4H5"/><path d="m9 11-4 4 4 4"/>'),
+  replyAll: p('<path d="M21 7v4a4 4 0 0 1-4 4H8"/><path d="m12 11-4 4 4 4"/><path d="m8 11-4 4 4 4"/>'), forward: p('<path d="M4 12h15M13 6l6 6-6 6"/>'),
   trash: p('<path d="M4 6.5h16M9.5 6.5V4.5h5v2M6.5 6.5l1 13.5h9l1-13.5M10 10.5v6M14 10.5v6"/>'),
   send: p('<path d="M20.5 3.5 10 14"/><path d="m20.5 3.5-6.5 17-4-6.5-6.5-4z"/>'),
-  // A cog with eight deep teeth, so it still reads as one at 16px: tips at r 9.5, roots on a 7px circle, a 3.3px hole.
   settings: p('<circle cx="12" cy="12" r="3.3"/><path d="M10.1 5.3 10.6 2.6h2.8l.5 2.7A7 7 0 0 1 15.4 5.9l2.2-1.5 2 2-1.5 2.2a7 7 0 0 1 .6 1.5l2.7.5v2.8l-2.7.5a7 7 0 0 1-.6 1.5l1.5 2.2-2 2-2.2-1.5a7 7 0 0 1-1.5.6l-.5 2.7h-2.8l-.5-2.7a7 7 0 0 1-1.5-.6l-2.2 1.5-2-2 1.5-2.2a7 7 0 0 1-.6-1.5l-2.7-.5v-2.8l2.7-.5a7 7 0 0 1 .6-1.5L4.4 6.4l2-2 2.2 1.5a7 7 0 0 1 1.5-.6z"/>'),
   inbox: p('<rect x="3.5" y="4" width="17" height="16" rx="3"/><path d="M3.5 13.5H8l1.2 2.5h5.6l1.2-2.5h4.5"/>'),
   unread: p('<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m4 7 8 6 8-6"/>'),
@@ -32,35 +21,26 @@ export const icons = {
   sent: p('<rect x="3.5" y="5.5" width="13" height="12" rx="2.5"/><path d="m4 7 6 4.5L16 7"/><path d="M15 16h6M18.5 13.5 21 16l-2.5 2.5"/>'),
   junk: p('<circle cx="12" cy="12" r="8.5"/><path d="M6 6l12 12"/>'),
   archive: p('<rect x="3.5" y="4" width="17" height="4.5" rx="1.5"/><path d="M5 8.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V8.5M10 12.5h4"/>'),
-  folder: p('<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>'),
-  check: p('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
+  folder: p('<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/>'), check: p('<path d="m5 12.5 4.5 4.5L19 7.5"/>'),
   eye: p('<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>'),
   eyeOff: p('<path d="M4 4l16 16M10 6c.6-.1 1.3-.2 2-.2 6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3 3.6M6.6 7.3C4 9 2.5 12 2.5 12S6 18.5 12 18.5c1.6 0 3-.4 4.2-1"/><path d="M9.9 10a3 3 0 0 0 4.1 4.1"/>'),
-  undo: p('<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'),
-  redo: p('<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>'),
+  undo: p('<path d="M9 14 4 9l5-5"/><path d="M4 9h10a6 6 0 0 1 0 12h-3"/>'), redo: p('<path d="m15 14 5-5-5-5"/><path d="M20 9H10a6 6 0 0 0 0 12h3"/>'),
   image: p('<rect x="3.5" y="4" width="17" height="16" rx="3"/><circle cx="9" cy="9.5" r="1.7"/><path d="m4 17 5-4.5 4 3.5 2.5-2 4.5 3.5"/>'),
-  bold: p('<path d="M7 4.5h6a3.5 3.5 0 0 1 0 7H7zM7 11.5h7a4 4 0 0 1 0 8H7z" stroke-width="2.4"/>'),
-  italic: p('<path d="M10 4.5h8M6 19.5h8M15 4.5l-6 15"/>'),
-  underline: p('<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20.5h14"/>'),
-  textColor: p('<path d="M6 4.5h12M12 4.5v11"/><path d="M5 20.5h14" stroke-width="2.4"/>'),
+  bold: p('<path d="M7 4.5h6a3.5 3.5 0 0 1 0 7H7zM7 11.5h7a4 4 0 0 1 0 8H7z" stroke-width="2.4"/>'), italic: p('<path d="M10 4.5h8M6 19.5h8M15 4.5l-6 15"/>'),
+  underline: p('<path d="M7 4v7a5 5 0 0 0 10 0V4M5 20.5h14"/>'), textColor: p('<path d="M6 4.5h12M12 4.5v11"/><path d="M5 20.5h14" stroke-width="2.4"/>'),
   highlight: p('<rect x="5" y="3.5" width="14" height="12.5" rx="2"/><path d="M9 7h6M12 7v6"/><path d="M5 20.5h14" stroke-width="2.4"/>'),
   ol: p('<path d="M10 6h10M10 12h10M10 18h10"/><path d="M4 4.5h1.5V8M4 8h3M4 10.5h2.5L4 13.5h3M4 16h3l-1.5 1.5L7 19H4" stroke-width="1.2"/>'),
   ul: p('<path d="M9 6h11M9 12h11M9 18h11"/><circle cx="4.5" cy="6" r="1.2" fill="currentColor"/><circle cx="4.5" cy="12" r="1.2" fill="currentColor"/><circle cx="4.5" cy="18" r="1.2" fill="currentColor"/>'),
-  indent: p('<path d="M4 5h16M11 10h9M11 14h9M4 19h16M4 9.5l3 2.5-3 2.5"/>'),
-  outdent: p('<path d="M4 5h16M11 10h9M11 14h9M4 19h16M7 9.5 4 12l3 2.5"/>'),
+  indent: p('<path d="M4 5h16M11 10h9M11 14h9M4 19h16M4 9.5l3 2.5-3 2.5"/>'), outdent: p('<path d="M4 5h16M11 10h9M11 14h9M4 19h16M7 9.5 4 12l3 2.5"/>'),
   caret: p('<path d="m7 10 5 5 5-5" fill="currentColor"/>'),
-  sync: p('<path d="M20 11a8 8 0 0 0-14.3-4.6L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.6L20 15.5M20 20v-4.5h-4.5"/>'),
-  plus: p('<path d="M12 5v14M5 12h14"/>'),
+  sync: p('<path d="M20 11a8 8 0 0 0-14.3-4.6L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.6L20 15.5M20 20v-4.5h-4.5"/>'), plus: p('<path d="M12 5v14M5 12h14"/>'),
   file: p('<path d="M6.5 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13.5 3.5v4h4"/>'),
-  download: p('<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/>'),
-  person: p('<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>'),
+  download: p('<path d="M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"/>'), person: p('<circle cx="12" cy="8.5" r="3.8"/><path d="M4.5 20a7.5 7.5 0 0 1 15 0"/>'),
   phone: p('<rect x="6.5" y="2.5" width="11" height="19" rx="2.5"/><path d="M10.5 18.5h3"/>'),
   mailOpen: p('<path d="M3.5 10 12 4l8.5 6v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19z"/><path d="m4 10.5 8 5.5 8-5.5"/>'),
   info: p('<circle cx="12" cy="12" r="8.5"/><path d="M12 11v5.5M12 7.8v.2"/>'),
-  panelLeft: p('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/>'),
-  chevronDown: p('<path d="m7 10 5 5 5-5"/>'),
-  chevronRight: p('<path d="m10 7 5 5-5 5"/>'),
-  chevronUpDown: p('<path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/>'),
+  panelLeft: p('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M9.5 4.5v15"/>'), chevronDown: p('<path d="m7 10 5 5 5-5"/>'),
+  chevronRight: p('<path d="m10 7 5 5-5 5"/>'), chevronUpDown: p('<path d="m8 9.5 4-4 4 4M8 14.5l4 4 4-4"/>'),
   markUnread: p('<path d="M20.5 11.5V17a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V8A2.5 2.5 0 0 1 6 5.5h8.5"/><path d="m4 7.5 8 6 4.5-3.4"/><circle cx="19" cy="6" r="2.3" fill="currentColor" stroke="none"/>'),
   move: p('<path d="M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z"/><path d="M8.5 13.5h7M13 11l2.5 2.5L13 16"/>'),
   popOut: p('<path d="M13.5 4.5h6v6M19.5 4.5l-8 8"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>'),
@@ -76,72 +56,52 @@ export const icons = {
   textFormat: p('<path d="M3.5 18 8 6h1.2l4.5 12M5.3 14h6.6"/><path d="M16 12.3c.6-.5 1.4-.8 2.2-.8 1.6 0 2.3.9 2.3 2.4V18M20.5 15c-3-.3-5 .3-5 1.6 0 1.8 3.8 1.7 5-.4"/>'),
   unsubscribe: p('<rect x="3.5" y="5.5" width="17" height="13" rx="2.5"/><path d="m4 7 8 6 8-6"/><path d="M15.5 16.5h6" stroke-width="2"/>', 'class="ic-unsub"'),
   keyboard: p('<rect x="2.5" y="6" width="19" height="12" rx="2.5"/><path d="M6 10h.01M9 10h.01M12 10h.01M15 10h.01M18 10h.01M7.5 14h9"/>'),
-  // The chat panel and anything an agent did.
   filter: p('<path d="M4 6h16M7 12h10M10 18h4"/>'),
   lock: p('<rect x="5" y="10.5" width="14" height="10" rx="2.5"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/><path d="M12 14.5v2.5"/>'),
   tabs: p('<rect x="3.5" y="5" width="17" height="14" rx="2.5"/><path d="M3.5 9.5h17M9 5v4.5M14.5 5v4.5"/>'),
   devices: p('<rect x="2.5" y="5" width="13" height="10" rx="1.8"/><path d="M6 18.5h6"/><rect x="16.5" y="8.5" width="5" height="10" rx="1.4"/>'),
   sparkle: p('<path d="M10.5 4.5Q11.2 12.3 19 13 11.2 13.7 10.5 21.5 9.8 13.7 2 13 9.8 12.3 10.5 4.5z"/><path d="M18.5 3v4.5M16.25 5.25h4.5"/>'),
   clock: p('<circle cx="12" cy="12" r="8.5"/><path d="M12 7.5V12l3 2"/>'),
-  // The chat panel's list of chats, which counts the answers you have not read.
   bell: p('<path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2h-14z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/>'),
-  // Settings > Inbox categories: a category whose notifications are off.
   bellOff: p('<path d="M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2h-14z"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/><path d="M4 3.5 20 20.5"/>'),
   panelRight: p('<rect x="3.5" y="4.5" width="17" height="15" rx="2.5"/><path d="M14.5 4.5v15"/>'),
-  // The calendar.
   calendar: p('<rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4"/>'),
   calendarPlus: p('<rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M12 12.5v5M9.5 15h5"/>'),
   chevronLeft: p('<path d="m14 7-5 5 5 5"/>'),
   pin: p('<path d="M12 20.5s-6.5-5.4-6.5-10.5a6.5 6.5 0 0 1 13 0c0 5.1-6.5 10.5-6.5 10.5z"/><circle cx="12" cy="10" r="2.4"/>'),
-  video: p('<rect x="3" y="6.5" width="12.5" height="11" rx="2.5"/><path d="m15.5 10.5 5.5-3v9l-5.5-3"/>'),
-  notes: p('<path d="M5 6.5h14M5 11h14M5 15.5h9"/>'),
+  video: p('<rect x="3" y="6.5" width="12.5" height="11" rx="2.5"/><path d="m15.5 10.5 5.5-3v9l-5.5-3"/>'), notes: p('<path d="M5 6.5h14M5 11h14M5 15.5h9"/>'),
   people: p('<circle cx="9" cy="8.5" r="3.3"/><path d="M3 19.5a6 6 0 0 1 12 0"/><path d="M15.5 5.6a3.3 3.3 0 0 1 0 5.8M17.5 14a6 6 0 0 1 3.5 5.5"/>'),
-  // Meetings (meeting.js): the microphone, recording and its controls.
   mic: p('<rect x="9" y="3" width="6" height="11.5" rx="3"/><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3"/>'),
   record: p('<circle cx="12" cy="12" r="8.5"/><circle cx="12" cy="12" r="3.6" fill="currentColor" stroke="none"/>'),
-  // Lucide's "monitor": the screen Rukoo Voice records in a meeting.
   monitor: p('<rect x="2.5" y="3.5" width="19" height="13" rx="2"/><path d="M8 20.5h8M12 16.5v4"/>'),
   pause: p('<rect x="6.5" y="5" width="3.6" height="14" rx="1.2"/><rect x="13.9" y="5" width="3.6" height="14" rx="1.2"/>'),
   play: p('<path d="M7.5 5.6v12.8a1 1 0 0 0 1.5.9l10.2-6.4a1 1 0 0 0 0-1.7L9 4.8a1 1 0 0 0-1.5.8z"/>'),
-  // The previous and next clip in the People card's player.
   skipBack: p('<path d="M17.5 6.3v11.4a.9.9 0 0 1-1.4.7l-7.9-5.6a1 1 0 0 1 0-1.6l7.9-5.6a.9.9 0 0 1 1.4.7z"/><path d="M6.5 6v12"/>'),
   skipForward: p('<path d="M6.5 6.3v11.4a.9.9 0 0 0 1.4.7l7.9-5.6a1 1 0 0 0 0-1.6L7.9 5.6a.9.9 0 0 0-1.4.7z"/><path d="M17.5 6v12"/>'),
   stop: p('<rect x="6" y="6" width="12" height="12" rx="2.6"/>'),
   flag: p('<path d="M5.5 21V4M5.5 4.5h11.2a.6.6 0 0 1 .5.9l-2.1 3.6 2.1 3.6a.6.6 0 0 1-.5.9H5.5"/>'),
   repeat: p('<path d="m17 3.5 3 3-3 3"/><path d="M4 11.5V10a3.5 3.5 0 0 1 3.5-3.5H20"/><path d="m7 20.5-3-3 3-3"/><path d="M20 12.5V14a3.5 3.5 0 0 1-3.5 3.5H4"/>'),
-  // An event booked through the booking page: a calendar with a check.
   booking: p('<rect x="3.5" y="5" width="17" height="15.5" rx="3"/><path d="M3.5 10h17M8 3v4M16 3v4M9 15l2 2 4-4"/>'),
-  // Duplicate an event: two sheets.
   copy: p('<rect x="8.5" y="8.5" width="11.5" height="11.5" rx="2.5"/><path d="M15.5 8.5V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7.5a2 2 0 0 0 2 2h2.5"/>'),
-  // Select all in an email: lines of text inside a dashed frame.
   selectAll: p('<path d="M4 7.5V6a2 2 0 0 1 2-2h1.5M10.5 4h3M16.5 4H18a2 2 0 0 1 2 2v1.5M20 10.5v3M20 16.5V18a2 2 0 0 1-2 2h-1.5M13.5 20h-3M7.5 20H6a2 2 0 0 1-2-2v-1.5M4 13.5v-3M8.5 9.5h7M8.5 12h7M8.5 14.5h4.5"/>'),
-  // The composer's context menu: cut (scissors), paste (a clipboard), paste as plain text (a clipboard with a T) and
-  // add to dictionary (a book with a plus).
   cut: p('<circle cx="6.5" cy="17.5" r="2.5"/><circle cx="17.5" cy="17.5" r="2.5"/><path d="M8.4 15.8 17.5 4M15.6 15.8 6.5 4"/>'),
   paste: p('<path d="M9 4.5H7.5a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V6.5a2 2 0 0 0-2-2H15"/><rect x="9" y="3" width="6" height="3" rx="1"/>'),
   pastePlain: p('<path d="M9 4.5H7.5a2 2 0 0 0-2 2V19a2 2 0 0 0 2 2h9a2 2 0 0 0 2-2V6.5a2 2 0 0 0-2-2H15"/><rect x="9" y="3" width="6" height="3" rx="1"/><path d="M9 10.5h6M12 10.5v6.5"/>'),
   dictionary: p('<path d="M5 18.5V6a2.5 2.5 0 0 1 2.5-2.5H19v13H7.5A2.5 2.5 0 0 0 5 19a2.5 2.5 0 0 0 2.5 2.5H19"/><path d="M12 6.5v6M9 9.5h6"/>'),
-  // A time zone, such as a booking guest's.
   globe: p('<circle cx="12" cy="12" r="8.5"/><path d="M3.5 12h17M12 3.5c2.3 2.4 3.5 5.2 3.5 8.5s-1.2 6.1-3.5 8.5c-2.3-2.4-3.5-5.2-3.5-8.5s1.2-6.1 3.5-8.5z"/>'),
-  // The conflict line: something overlaps.
   warning: p('<path d="M10.3 4.6 3.4 16.8a2 2 0 0 0 1.7 3h13.8a2 2 0 0 0 1.7-3L13.7 4.6a2 2 0 0 0-3.4 0z"/><path d="M12 9.5v4M12 16.8h.01"/>'),
-  // Team chat (chat.js, chat-view.js): the mode, a channel, a mention, a thread, a muted room and leaving one.
   chat: p('<path d="M6 4.5h12a2.5 2.5 0 0 1 2.5 2.5v7.5a2.5 2.5 0 0 1-2.5 2.5h-7l-4.5 3.5V17H6a2.5 2.5 0 0 1-2.5-2.5V7A2.5 2.5 0 0 1 6 4.5z"/>'),
   hash: p('<path d="M9.5 4 8 20M16 4l-1.5 16M4.5 9h15M4 15h15"/>'),
   at: p('<circle cx="12" cy="12" r="3.6"/><path d="M15.6 8.4v4.8a2.4 2.4 0 0 0 4.8 0V12a8.4 8.4 0 1 0-3.3 6.7"/>'),
   thread: p('<path d="M3.5 5.5A2 2 0 0 1 5.5 3.5h8a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2H9l-3.5 3v-3a2 2 0 0 1-2-2z"/><path d="M18.5 8.5a2 2 0 0 1 2 2v5a2 2 0 0 1-2 2v3l-3.5-3h-4.5a2 2 0 0 1-2-2"/>'),
   mute: p('<path d="M6.5 16.5V11a5.5 5.5 0 0 1 8.4-4.7M17.5 10.5v6l1.5 2h-14"/><path d="M10 20.5a2.2 2.2 0 0 0 4 0"/><path d="M4 3.5 20 20.5"/>'),
   leave: p('<path d="M13.5 4.5h-6a2 2 0 0 0-2 2v11a2 2 0 0 0 2 2h6"/><path d="M11 12h9.5M17 8.5l3.5 3.5-3.5 3.5"/>'),
-  // A person with a plus: Add people and Invite people in team chat.
   userPlus: p('<circle cx="10" cy="8.5" r="3.6"/><path d="M3.5 19.5a6.5 6.5 0 0 1 11.6-4"/><path d="M18.5 13.5v6M15.5 16.5h6"/>'),
-  // Team chat's reactions, emoji and formatting (chat-rich.js, chat-input.js).
   smile: p('<circle cx="12" cy="12" r="8.5"/><path d="M8.5 14.2a4.3 4.3 0 0 0 7 0"/><path d="M9.2 9.6v.3M14.8 9.6v.3" stroke-width="2"/>'),
-  // Add a reaction: a face with a plus at its upper right.
   smilePlus: p('<path d="M20.3 12.6A8.5 8.5 0 1 1 11.4 3.5"/><path d="M8.5 14.2a4.3 4.3 0 0 0 7 0"/><path d="M9.2 9.6v.3M14.8 9.6v.3" stroke-width="2"/><path d="M18.5 2.8v6M15.5 5.8h6"/>'),
   strike: p('<path d="M4.5 12h15"/><path d="M16.5 7.3c-.6-1.7-2.3-2.8-4.5-2.8-2.6 0-4.4 1.4-4.4 3.3 0 1.4.9 2.4 2.6 3"/><path d="M8 16.5c.5 1.9 2.2 3 4.2 3 2.6 0 4.5-1.4 4.5-3.4 0-.8-.3-1.5-.9-2.1"/>'),
   quote: p('<path d="M5 5.5v13"/><path d="M9.5 8h10M9.5 12h10M9.5 16h6.5"/>'),
   codeBlock: p('<rect x="3.5" y="4.5" width="17" height="15" rx="3"/><path d="m9.5 10-2.5 2.5L9.5 15M14.5 10l2.5 2.5-2.5 2.5"/>'),
-  // File kinds on a file's card: a sheet with what kind it is drawn on it.
   fileText: p('<path d="M6.5 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13.5 3.5v4h4M8.5 12h7M8.5 15.5h7M8.5 8.5h2.5"/>'),
   fileVideo: p('<path d="M6.5 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13.5 3.5v4h4"/><path d="M10 11.5v5l4-2.5z"/>'),
   fileAudio: p('<path d="M6.5 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13.5 3.5v4h4"/><circle cx="10" cy="16" r="1.6"/><path d="M11.6 16v-5l2.9-.8"/>'),
@@ -149,10 +109,7 @@ export const icons = {
   fileSheet: p('<path d="M6.5 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13.5 3.5v4h4"/><rect x="8" y="11" width="7.5" height="6.5" rx="1"/><path d="M8 14.2h7.5M11.5 11v6.5"/>'),
   fileSlides: p('<path d="M6.5 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13.5 3.5v4h4"/><rect x="8" y="11" width="7.5" height="5" rx="1"/><path d="M11.75 16v2"/>'),
   filePdf: p('<path d="M6.5 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z"/><path d="M13.5 3.5v4h4"/><path d="M8.5 17.5c1.6-1 3.4-3.6 3.7-6 .2-1.6-1.4-1.6-1.3 0 .2 2.6 2.4 4.6 4.6 4.8 1 .1 1.1-.9.2-1.1-2-.4-5.2.4-7.2 2.3z"/>'),
-  // The skin tone choice in the emoji picker: a raised hand.
   hand: p('<path d="M8.5 12.5V6a1.5 1.5 0 0 1 3 0v5M11.5 10.5V4.8a1.5 1.5 0 0 1 3 0v5.7M14.5 10.5V6.3a1.5 1.5 0 0 1 3 0v7.2a7 7 0 0 1-7 7h-.6a6 6 0 0 1-4.6-2.2l-2.5-3.1a1.5 1.5 0 0 1 2.3-1.9l1.4 1.7"/>'),
-  // The emoji picker's group tabs (emojiGroupIcons below): nature, food and drink, travel, activities, objects and
-  // symbols.
   leaf: p('<path d="M5.5 18.5C5 10.5 10 5.3 19 5c.4 9-4.6 14-13.5 13.5z"/><path d="M5 19l8-8"/>'),
   cup: p('<path d="M5 9.5h11v4a5.5 5.5 0 0 1-5.5 5.5A5.5 5.5 0 0 1 5 13.5z"/><path d="M16 10.5h1.3a2.5 2.5 0 0 1 0 5H16"/><path d="M8.5 3.5v3M12.5 3.5v3"/>'),
   car: p('<rect x="3.5" y="11.5" width="17" height="5.5" rx="1.5"/><path d="m5.5 11.5 1.6-4a2 2 0 0 1 1.9-1.3h6a2 2 0 0 1 1.9 1.3l1.6 4M6.5 17v2M17.5 17v2"/><path d="M7 14.2h.01M17 14.2h.01" stroke-width="2.2"/>'),
@@ -160,22 +117,10 @@ export const icons = {
   bulb: p('<path d="M9.5 17.5h5M10.3 20.5h3.4"/><path d="M8.7 14.3a5.5 5.5 0 1 1 6.6 0c-.5.4-.8 1-.8 1.7v1.5h-5V16c0-.7-.3-1.3-.8-1.7z"/>'),
   heart: p('<path d="M12 19.5s-7.5-4.5-7.5-10A4 4 0 0 1 12 7.3a4 4 0 0 1 7.5 2.2c0 5.5-7.5 10-7.5 10z"/>')
 };
-
-// The icon on each emoji group's tab in the picker (chat-rich.js), by the group IDs of emoji/data-*.js. A tab shows a
-// line icon, not the group's first emoji: a tab that looks like an emoji gets clicked as one, and then nothing goes in.
 export const emojiGroupIcons = Object.freeze({
-  'smileys-emotion': 'smile',
-  'people-body': 'person',
-  'animals-nature': 'leaf',
-  'food-drink': 'cup',
-  'travel-places': 'car',
-  activities: 'ball',
-  objects: 'bulb',
-  symbols: 'heart',
-  flags: 'flag'
+  'smileys-emotion': 'smile', 'people-body': 'person', 'animals-nature': 'leaf', 'food-drink': 'cup', 'travel-places': 'car', activities: 'ball',
+  objects: 'bulb', symbols: 'heart', flags: 'flag'
 });
-
-// Provider tiles on the setup screen.
 export const providerLogos = {
   google: `<svg viewBox="0 0 48 48" width="56" height="56"><path fill="#EA4335" d="M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.7 13.3l7.9 6.1C12.5 13.6 17.8 9.5 24 9.5z"/><path fill="#4285F4" d="M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 2.9-2.2 5.4-4.7 7.1l7.6 5.9c4.4-4.1 6.9-10.1 6.9-17.5z"/><path fill="#FBBC05" d="M10.6 28.6A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.6l-7.9-6.1A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7z"/><path fill="#34A853" d="M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.2 0-11.5-4.2-13.4-9.9l-8 6.1C6.6 42.6 14.6 48 24 48z"/></svg>`,
   yahoo: `<svg viewBox="0 0 48 48" width="56" height="56"><rect x="5" y="10" width="38" height="28" rx="3" fill="#4b0099"/><path d="m6 13 18 13 18-13" fill="none" stroke="#fff" stroke-width="3.5"/></svg>`,

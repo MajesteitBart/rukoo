@@ -8,6 +8,7 @@ rust-version.workspace = true
 publish = false
 
 [dependencies]
+voice-worker = { path = "../voice-worker" }
 base64 = "0.22"
 bzip2 = "0.6"
 serde = { version = "1", features = ["derive"] }
@@ -31,13 +32,8 @@ windows = { version = "=0.62.2", features = [
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
-# The local worker tests spawn this test binary as a fake `rukoo-voice-local`, so it needs its own main.
-[[test]]
-name = "local_worker"
-harness = false
-
-# The same for the speaker label worker: run with VOICE_CORE_TEST_ROLE=speakers, this test binary
-# is a fake `rukoo-voice-speakers`.
+# The speaker worker client tests spawn this test binary as a fake `rukoo-voice-speakers`, so it
+# needs its own main.
 [[test]]
 name = "speaker_worker"
 harness = false

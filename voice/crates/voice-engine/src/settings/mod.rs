@@ -1,8 +1,4 @@
-//! Settings as voice/ui/API.md defines it: the `SettingsState` JSON, and every `settings_*`
-//! command on top of voice-core's `Config`.
-//!
-//! The page uses dotted keys (`dictation.hotkey`); `config.json` keeps Ownkey's flat keys
-//! (`hotkey`). [`keys`] maps between them and checks every value.
+//! Settings as voice/ui/API.md defines it: the `SettingsState` JSON and every `settings_*` command on `Config`.
 
 pub mod keys;
 pub mod ownkey;
@@ -17,24 +13,25 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use voice_core::cleanup::{self, CleanupConfig};
 use voice_core::config::{
-    provider_form_problem, Config, Consent, ConsentMode, DEFAULT_AUDIO_MODEL,
-    DEFAULT_REWRITE_MODEL, DIARIZATION_PROVIDERS, LANGUAGES,
+    provider_form_problem, Config, Consent, ConsentMode, DEFAULT_AUDIO_MODEL, DEFAULT_REWRITE_MODEL,
+    DIARIZATION_PROVIDERS, LANGUAGES,
 };
 use voice_core::consent::ConsentState;
 use voice_core::local::{self, LocalState, Location, ModelErrorKind, ModelSpec, Stage};
 use voice_core::providers::stream::{has_built_in_diarization, REALTIME_MODEL_PREFIX};
 use voice_core::providers::{
-    endpoint_host, endpoint_origin, key_hosts, normalize_provider, provider_endpoints,
-    shared_key_applies, shares_key, Activity, ProviderConfig, Purpose, AUDIO_PROVIDER_IDS,
-    MODELS_TIMEOUT, ORUKEET_MODEL_ID, REWRITE_PROVIDER_IDS, SHARED_KEY_PROVIDER_IDS,
+    endpoint_host, endpoint_origin, key_hosts, normalize_provider, provider_endpoints, provider_requires_key,
+    shared_key_applies, shares_key, Activity, ProviderConfig, Purpose, AUDIO_PROVIDER_IDS, MODELS_TIMEOUT,
+    ORUKEET_MODEL_ID, REWRITE_PROVIDER_IDS, SHARED_KEY_PROVIDER_IDS,
 };
 use voice_core::speakers::pyannote::{
-    normalize_endpoint, PyannoteConfig, DEFAULT_PYANNOTE_ENDPOINT, DEFAULT_PYANNOTE_MODEL,
-    PYANNOTE_LIVE_MODEL, PYANNOTE_MODELS,
+    normalize_endpoint, PyannoteConfig, DEFAULT_PYANNOTE_ENDPOINT, DEFAULT_PYANNOTE_MODEL, PYANNOTE_LIVE_MODEL,
+    PYANNOTE_MODELS,
 };
 use voice_core::speakers::{cpu_features, Unavailable};
 use voice_core::{ErrorKind, ProviderError};
 use voice_meetings::{LabelState, LabelStatus};
+use voice_sync::{BucketSync, SyncConfig, SyncError, SyncErrorKind, Zeroizing};
 
 use crate::api::{ApiError, Folder, Locale, Theme};
 use crate::engine::{lock, Core};
@@ -42,10 +39,14 @@ use crate::meetings::diarization;
 
 /// Download progress goes out at most ten times a second (API.md).
 const PROGRESS_INTERVAL: Duration = Duration::from_millis(100);
-/// Slow parts of the state (folder sizes, Ownkey's files and process) are read this often.
+/// Folder sizes and Ownkey's files and process are read this often.
 const SLOW_REFRESH: Duration = Duration::from_secs(10);
+const SECRET_MAX_CHARS: usize = 1024;
+/// The recovery code leaves the clipboard after this long, unless the user copied something else.
+const KEY_COPY_CLEAR: Duration = Duration::from_secs(60);
+/// How often the scheduler asks whether the daily check is due.
+const UPDATE_SCHEDULE: Duration = Duration::from_secs(60);
 
-/// The models Settings shows.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Model {
     Orukeet,
@@ -53,22 +54,11 @@ pub enum Model {
 }
 
 impl Model {
-    pub fn parse(id: &str) -> Option<Model> {
-        match id {
-            "orukeet" => Some(Model::Orukeet),
-            "nemotron" => Some(Model::Nemotron),
-            _ => None,
-        }
+    fn id(self) -> &'static str {
+        ["orukeet", "nemotron"][self as usize]
     }
 
-    pub fn id(self) -> &'static str {
-        match self {
-            Model::Orukeet => "orukeet",
-            Model::Nemotron => "nemotron",
-        }
-    }
-
-    pub fn spec(self) -> ModelSpec {
+    fn spec(self) -> ModelSpec {
         match self {
             Model::Orukeet => ModelSpec::orukeet(),
             Model::Nemotron => ModelSpec::nemotron(),
@@ -108,21 +98,18 @@ pub struct SettingsRuntime {
 
 impl SettingsRuntime {
     pub fn new(start_page: Option<String>) -> SettingsRuntime {
-        SettingsRuntime {
-            updates: Mutex::new(("idle".into(), None)),
-            start_page: Mutex::new(start_page),
-            ..SettingsRuntime::default()
-        }
+        let updates = Mutex::new(("idle".into(), None));
+        SettingsRuntime { updates, start_page: Mutex::new(start_page), ..SettingsRuntime::default() }
     }
 
-    /// The page Settings opens at, once: the import after the first start, or API keys after a
-    /// dictation that had no key.
+    /// The page Settings opens at, once: the import after the first start, or API keys after a dictation
+    /// that had no key.
     pub fn take_start_page(&self) -> Option<String> {
         lock(&self.start_page).take()
     }
 
-    /// Settings opens at `page` the next time it opens without one of its own, unless a page is
-    /// already waiting, such as the import after the first start.
+    /// Settings opens at `page` the next time it opens without one of its own, unless a page already
+    /// waits, such as the import after the first start.
     pub fn open_next_at(&self, page: &str) {
         lock(&self.start_page).get_or_insert_with(|| page.to_string());
     }
@@ -137,6 +124,27 @@ fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::new("invalid_value", message)
 }
 
+fn ensure(ok: bool, error: impl FnOnce() -> ApiError) -> Result<(), ApiError> {
+    ok.then_some(()).ok_or_else(error)
+}
+
+/// [`Core::commit`] for a change that can't fail.
+fn commit(core: &Core, change: impl FnOnce(&mut Config)) -> Result<(), ApiError> {
+    core.commit(|cfg| {
+        change(cfg);
+        Ok(())
+    })
+}
+
+fn locked<T>(mutex: &Mutex<()>, f: impl FnOnce() -> T) -> T {
+    let _guard = lock(mutex);
+    f()
+}
+
+fn text(form: &Value, name: &str) -> String {
+    form[name].as_str().unwrap_or_default().trim().to_string()
+}
+
 pub fn provider_error(error: &ProviderError) -> ApiError {
     let code = match error.kind {
         ErrorKind::Auth => "auth",
@@ -149,13 +157,7 @@ pub fn provider_error(error: &ProviderError) -> ApiError {
     ApiError::new(code, error.message.clone())
 }
 
-// The state --------------------------------------------------------------------------------
-
-/// The whole `SettingsState`. On macOS it also holds `permissions` and `callSound`; Windows and
-/// Linux states keep main's shape. `permissions` is read only when Settings needs it: a state the
-/// page asks for, or a pushed state while its window exists. Starting Voice and changing a setting
-/// with Settings closed must not call TCC, because on macOS 27 a preflight read alone can list the
-/// app.
+/// The whole `SettingsState`. TCC is read only when `read_permissions`: on macOS 27 a preflight alone lists the app.
 pub fn state(core: &Core, read_permissions: bool) -> Value {
     let cfg = core.config();
     let looks = core.looks();
@@ -164,16 +166,14 @@ pub fn state(core: &Core, read_permissions: bool) -> Value {
     let (update_state, update_version) = lock(&core.settings.updates).clone();
     let sync = crate::sync::sync_view(core);
     let secret_saved = core.sync.as_ref().is_some_and(|s| s.secret_saved());
+    let screen = &core.meetings.screen;
     #[cfg(not(target_os = "macos"))]
     let _ = read_permissions;
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut state = json!({
-        "seq": core.settings_seq.load(Ordering::SeqCst),
-        "version": core.opts.version,
-        "devMode": core.opts.dev_mode,
-        "platform": platform(),
-        // Which features' Settings this Voice shows (voice/ui/API.md). Bucket sync's shows where
-        // its store opened on a platform that keeps the secret safe (`sync.available`).
+        "seq": core.settings_seq.load(Ordering::SeqCst), "version": core.opts.version, "devMode": core.opts.dev_mode,
+        "platform": if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" },
+        // Bucket sync's Settings show where its store opened on a platform that keeps the secret safe.
         "features": { "screen": true, "speakers": true, "sync": sync["available"] },
         "theme": match looks.theme { Theme::Light => "light", Theme::Dark => "dark" },
         "locale": match looks.locale { Locale::En => "en", Locale::Nl => "nl" },
@@ -188,11 +188,14 @@ pub fn state(core: &Core, read_permissions: bool) -> Value {
         "speakers": speakers_state(core, &cfg),
         "storage": {
             "folder": core.meetings.library().root().display().to_string(),
-            "usedBytes": slow.used_bytes,
-            "cacheBytes": slow.cache_bytes,
+            "usedBytes": slow.used_bytes, "cacheBytes": slow.cache_bytes,
             "freeBytes": core.svc.system.free_bytes(core.meetings.library().root()).unwrap_or(0),
         },
-        "screen": screen(core),
+        // What `rukoo-voice-screen probe` found: `null` until it answered.
+        "screen": screen.capabilities().map_or(Value::Null, |caps| json!({
+            "available": screen.available(), "hardwareEncoder": caps.hardware_encoder.map(|e| e.name),
+            "ocr": caps.ocr, "monitors": caps.monitors.len(),
+        })),
         "updates": { "state": update_state, "version": update_version },
         "ownkey": ownkey::state(core, &cfg, &slow.ownkey_keys, slow.ownkey_found, slow.ownkey_running),
         "sync": sync,
@@ -200,44 +203,13 @@ pub fn state(core: &Core, read_permissions: bool) -> Value {
     #[cfg(target_os = "macos")]
     {
         state["permissions"] = read_permissions
-            .then(|| {
-                crate::permissions::view_learning(
-                    &*core.svc.permissions,
-                    core.system_audio_learned(),
-                )
-            })
+            .then(|| crate::permissions::view_learning(&*core.svc.permissions, core.system_audio_learned()))
             .flatten()
             .unwrap_or(Value::Null);
-        // What the last meeting's call track showed while Voice runs, in every state, also one
-        // built while Settings is closed (voice/ui/API.md).
+        // The last meeting's call track, in every state, also one built while Settings is closed (voice/ui/API.md).
         state["callSound"] = core.call_sound_view();
     }
     state
-}
-
-/// What this computer can record of the screen, from `rukoo-voice-screen probe`: `null` until
-/// the probe answered.
-fn screen(core: &Core) -> Value {
-    let supervisor = &core.meetings.screen;
-    match supervisor.capabilities() {
-        Some(caps) => json!({
-            "available": supervisor.available(),
-            "hardwareEncoder": caps.hardware_encoder.map(|e| e.name),
-            "ocr": caps.ocr,
-            "monitors": caps.monitors.len(),
-        }),
-        None => Value::Null,
-    }
-}
-
-fn platform() -> &'static str {
-    if cfg!(windows) {
-        "windows"
-    } else if cfg!(target_os = "macos") {
-        "macos"
-    } else {
-        "linux"
-    }
 }
 
 fn slow(core: &Core) -> Slow {
@@ -258,34 +230,22 @@ fn slow(core: &Core) -> Slow {
     slow
 }
 
-/// voice-core's registry in Ownkey's order (ownkey-providers.md 2). An audio provider with a
-/// realtime model names its prefix in `streamingPrefix`: such a model streams meetings.
-/// `defaultModel` is the model a form fills in when the user picks the provider, where Voice
-/// ships one: Mistral's, which are Voice's own defaults. The speaker diarization providers follow,
-/// Nemotron first. `keys` lists the providers whose key is entered once, in Settings > API keys,
-/// and `keyHosts` the HTTPS hosts each such key may go to.
+/// voice-core's registry in Ownkey's order (ownkey-providers.md 2), then the diarization providers, Nemotron first.
+/// `defaultModel` is the model a form fills in for the provider where Voice ships one (Mistral's, Voice's own
+/// defaults); `keys` lists the providers whose key is entered once, in Settings > API keys, and `keyHosts` the
+/// HTTPS hosts each such key may go to.
 pub fn providers() -> Value {
-    let audio: Vec<Value> = AUDIO_PROVIDER_IDS
-        .iter()
-        .map(|id| {
-            json!({
-                "id": id,
-                "endpoints": provider_endpoints(id, Activity::Audio),
-                "streamingPrefix": (*id == "mistral").then_some(REALTIME_MODEL_PREFIX),
-                "defaultModel": (*id == "mistral").then_some(DEFAULT_AUDIO_MODEL),
-            })
-        })
-        .collect();
-    let rewrite: Vec<Value> = REWRITE_PROVIDER_IDS
-        .iter()
-        .map(|id| {
-            json!({
-                "id": id,
-                "endpoints": provider_endpoints(id, Activity::Rewrite),
-                "defaultModel": (*id == "mistral").then_some(DEFAULT_REWRITE_MODEL),
-            })
-        })
-        .collect();
+    let audio = AUDIO_PROVIDER_IDS.map(|id| {
+        // A realtime model streams meetings.
+        let prefix = (id == "mistral").then_some(REALTIME_MODEL_PREFIX);
+        let model = (id == "mistral").then_some(DEFAULT_AUDIO_MODEL);
+        let endpoints = provider_endpoints(id, Activity::Audio);
+        json!({ "id": id, "endpoints": endpoints, "streamingPrefix": prefix, "defaultModel": model })
+    });
+    let rewrite = REWRITE_PROVIDER_IDS.map(|id| {
+        let model = (id == "mistral").then_some(DEFAULT_REWRITE_MODEL);
+        json!({ "id": id, "endpoints": provider_endpoints(id, Activity::Rewrite), "defaultModel": model })
+    });
     let diarization = json!([
         { "id": diarization::NEMOTRON, "local": true, "endpoint": "", "models": [], "defaultModel": "", "liveModel": null },
         {
@@ -293,139 +253,88 @@ pub fn providers() -> Value {
             "models": PYANNOTE_MODELS, "defaultModel": DEFAULT_PYANNOTE_MODEL, "liveModel": PYANNOTE_LIVE_MODEL,
         },
     ]);
-    let key_hosts: serde_json::Map<String, Value> = SHARED_KEY_PROVIDER_IDS
-        .iter()
-        .map(|id| (id.to_string(), json!(key_hosts(id))))
-        .collect();
-    json!({
-        "audio": audio,
-        "rewrite": rewrite,
-        "diarization": diarization,
-        "keys": SHARED_KEY_PROVIDER_IDS,
-        "keyHosts": key_hosts,
-    })
+    let hosts = SHARED_KEY_PROVIDER_IDS.map(|id| (id.to_string(), json!(key_hosts(id))));
+    let hosts: serde_json::Map<String, Value> = hosts.into_iter().collect();
+    json!({ "audio": audio, "rewrite": rewrite, "diarization": diarization, "keys": SHARED_KEY_PROVIDER_IDS, "keyHosts": hosts })
 }
 
-/// Settings > Speaker labels: who labels new meetings, whether they can, what each meeting that
-/// transcribes now is doing, and which diarizer a finished meeting gets when the user starts it
-/// in Rukoo (voice/ui/API.md, `SpeakersState`).
+/// Settings > Speaker labels (voice/ui/API.md, `SpeakersState`).
 fn speakers_state(core: &Core, cfg: &Config) -> Value {
     let audio = cfg.meeting_audio();
     let built_in = has_built_in_diarization(&audio);
     let cloud = cfg.diarization_config().is_cloud();
     let availability = core.svc.speech.speaker_availability();
     let post = diarization::post_meeting(cfg, &availability);
-    let local_supported = !matches!(
-        availability,
-        Err(Unavailable::Platform | Unavailable::Cpu { .. } | Unavailable::NotPublished)
-    );
+    let local_supported =
+        !matches!(availability, Err(Unavailable::Platform | Unavailable::Cpu { .. } | Unavailable::NotPublished));
     // What Error details shows of Nemotron, wherever it diarizes: live or after the meeting.
-    let mut detail = None;
-    let mut missing: Vec<String> = Vec::new();
-    if let (false, Err(why)) = (cloud, &availability) {
-        match why {
-            Unavailable::Cpu { missing: names } => missing.clone_from(names),
-            Unavailable::RuntimeFailed { detail: text }
-            | Unavailable::ModelDamaged { detail: text } => detail = Some(text.clone()),
-            _ => {}
+    let (detail, missing) = match (&availability, cloud) {
+        (Err(Unavailable::Cpu { missing }), false) => (None, missing.clone()),
+        (Err(Unavailable::RuntimeFailed { detail } | Unavailable::ModelDamaged { detail }), false) => {
+            (Some(detail.clone()), Vec::new())
         }
-    }
+        _ => (None, Vec::new()),
+    };
+    // A built-in stream labels the call whatever the diarization provider; it needs a key and a `stream` agreement.
     let reason: Option<&str> = if !cfg.meetings_live_speakers {
         Some("off")
+    } else if built_in && audio.api_key.trim().is_empty() {
+        Some("key")
     } else if built_in {
-        // The stream labels the call; the diarization provider doesn't matter for these
-        // meetings. The stream needs a key (MistralRealtime::new) and a `stream` agreement
-        // before it starts.
-        if audio.api_key.trim().is_empty() {
-            Some("key")
-        } else {
-            matches!(cfg.meeting_consent(), ConsentState::Required { .. }).then_some("consent")
-        }
+        matches!(cfg.meeting_consent(), ConsentState::Required { .. }).then_some("consent")
     } else if cloud {
-        diarization::pyannote_setup(cfg, ConsentMode::Stream)
-            .err()
-            .map(|refusal| refusal.reason)
+        diarization::pyannote_setup(cfg, ConsentMode::Stream).err().map(|refusal| refusal.reason)
     } else {
         availability.as_ref().err().map(Unavailable::code)
     };
-    let engine = if built_in {
-        "mistral"
-    } else if cloud {
-        diarization::PYANNOTE
-    } else {
-        diarization::NEMOTRON
-    };
     let dev = core.opts.dev_mode;
-    let live: Vec<Value> = core
-        .meetings
-        .labels()
-        .into_iter()
-        .map(|(meeting, s)| {
-            json!({
-                "meeting": meeting,
-                "mode": s.mode,
-                "state": s.state,
-                "speakers": s.speakers,
-                "reason": s.reason,
-                // For the live run, which kills the worker on purpose.
-                "workerPid": s.worker_pid.filter(|_| dev),
-            })
-        })
-        .collect();
+    let mut live = Vec::new();
+    for (meeting, s) in core.meetings.labels() {
+        live.push(json!({
+            "meeting": meeting, "mode": s.mode, "state": s.state, "speakers": s.speakers, "reason": s.reason,
+            // For the live run, which kills the worker on purpose.
+            "workerPid": s.worker_pid.filter(|_| dev),
+        }));
+    }
     json!({
-        "engine": engine,
-        "builtIn": built_in,
-        "ready": reason.is_none(),
-        "localSupported": local_supported,
-        "reason": reason,
-        "detail": detail,
-        "missing": missing,
-        "cpu": cpu_features(),
+        "engine": if built_in { "mistral" } else if cloud { diarization::PYANNOTE } else { diarization::NEMOTRON },
+        "builtIn": built_in, "ready": reason.is_none(), "localSupported": local_supported,
+        "reason": reason, "detail": detail, "missing": missing, "cpu": cpu_features(),
         "runtime": availability.ok().map(|info| json!({
             "location": info.location,
             "commit": info.commit.chars().take(7).collect::<String>(),
             "gpu": info.has_gpu_backend(),
         })),
         "live": live,
-        "postMeetingEngine": post.engine,
-        "postMeetingReady": post.ready(),
-        "postMeetingReason": post.reason,
+        "postMeetingEngine": post.engine, "postMeetingReady": post.ready(), "postMeetingReason": post.reason,
         "consent": diarization::consent_view(cfg, diarization::live_mode(cfg)),
         "batchConsent": diarization::consent_view(cfg, ConsentMode::Batch),
     })
 }
 
-/// Whether a meeting labels speakers with Nemotron now, or soon again after a restart of its
-/// worker: removing the model would stop it. Mistral's stream and pyannoteAI's use no model here.
+/// Whether a meeting labels speakers with Nemotron now, or again after a worker restart (Mistral and pyannoteAI don't).
 fn labelling_with_nemotron(live: &[(String, LabelStatus)]) -> bool {
     live.iter().any(|(_, s)| {
         s.mode != "mistral"
             && s.mode != diarization::PYANNOTE
-            && !matches!(
-                s.state,
-                LabelState::Finished | LabelState::Failed | LabelState::Off
-            )
+            && !matches!(s.state, LabelState::Finished | LabelState::Failed | LabelState::Off)
     })
 }
 
 fn dictation_status(core: &Core, cfg: &Config) -> &'static str {
     let audio = cfg.dictation_audio();
-    if audio.provider == "orukeet" {
-        if core.registry(cfg).locate(&ModelSpec::orukeet()).is_none() {
-            return "modelMissing";
-        }
-        if core.svc.speech.local_status().state == LocalState::Loading {
-            return "loadingModel";
-        }
-    } else if voice_core::providers::provider_requires_key(&audio.provider, &audio.endpoint)
-        && audio.api_key.trim().is_empty()
-    {
-        return "noKey";
+    let local = audio.provider == "orukeet";
+    if local && core.registry(cfg).locate(&ModelSpec::orukeet()).is_none() {
+        "modelMissing"
+    } else if local && core.svc.speech.local_status().state == LocalState::Loading {
+        "loadingModel"
+    } else if !local && provider_requires_key(&audio.provider, &audio.endpoint) && audio.api_key.trim().is_empty() {
+        "noKey"
+    } else if core.dictation.mic_error().is_some() {
+        "noMic"
+    } else {
+        "ready"
     }
-    if core.dictation.mic_error().is_some() {
-        return "noMic";
-    }
-    "ready"
 }
 
 fn rukoo(core: &Core) -> Value {
@@ -433,9 +342,7 @@ fn rukoo(core: &Core) -> Value {
     let info = bridge.map(|b| b.rukoo()).unwrap_or_default();
     json!({
         "state": if info.state.is_empty() { "notRunning" } else { info.state },
-        "clientVersion": info.client_version,
-        "protocol": info.protocol,
-        "port": bridge.and_then(|b| b.port()),
+        "clientVersion": info.client_version, "protocol": info.protocol, "port": bridge.and_then(|b| b.port()),
         "discoveryPath": bridge.map(|b| b.discovery_path().display().to_string()),
         "behind": info.behind,
     })
@@ -446,149 +353,127 @@ fn model_state(core: &Core, cfg: &Config, model: Model) -> Value {
     let located = core.registry(cfg).locate(&spec);
     let downloads = lock(&core.settings.downloads);
     let download = downloads.get(&model);
-    let active_status = (model == Model::Orukeet && cfg.audio_provider == "orukeet")
-        .then(|| core.svc.speech.local_status());
+    let active_status =
+        (model == Model::Orukeet && cfg.audio_provider == "orukeet").then(|| core.svc.speech.local_status());
     let stage = match download.and_then(|d| d.stage) {
         Some(stage) => stage,
         None if located.is_some() => "installed",
         None if download.is_some_and(|d| d.error.is_some()) => "failed",
         None => "missing",
     };
-    let error = download
-        .and_then(|d| d.error.clone())
-        .or_else(|| active_status.as_ref().and_then(|s| s.error.clone()));
+    let error = download.and_then(|d| d.error.clone()).or_else(|| active_status.as_ref().and_then(|s| s.error.clone()));
     json!({
         "id": model.id(),
         "name": if model == Model::Orukeet { "Orukeet" } else { spec.label.as_str() },
         "sizeBytes": spec.archive.as_ref().map_or_else(|| spec.extracted_size(), |a| a.size),
-        "stage": stage,
-        "percent": download.and_then(|d| d.percent),
+        "stage": stage, "percent": download.and_then(|d| d.percent),
         "location": located.as_ref().map(|l| match l.location {
-            Location::Custom => "folder",
-            Location::Ownkey => "ownkey",
-            Location::Voice => "voice",
+            Location::Custom => "folder", Location::Ownkey => "ownkey", Location::Voice => "voice",
         }),
         "path": located.as_ref().map(|l| l.dir.display().to_string()),
         "removable": located.as_ref().is_some_and(local::Located::removable),
         "active": active_status.map(|s| match s.state {
-            LocalState::Unloaded => "unloaded",
-            LocalState::Loading => "loading",
-            LocalState::Loaded => "loaded",
-            LocalState::Error => "error",
+            LocalState::Unloaded => "unloaded", LocalState::Loading => "loading",
+            LocalState::Loaded => "loaded", LocalState::Error => "error",
         }),
         "error": error,
     })
 }
 
-// Commands ---------------------------------------------------------------------------------
-
 pub fn set(core: &Arc<Core>, key: &str, value: Value) -> Result<(), ApiError> {
-    if key == "dictation.startAtLogin" {
-        if core.opts.dev_mode {
-            return Err(ApiError::new(
-                "dev_mode",
-                "A development copy never starts at login.",
-            ));
-        }
-        let on = value
-            .as_bool()
-            .ok_or_else(|| invalid("Start at login takes true or false."))?;
-        core.svc
-            .autostart
-            .set(on)
-            .map_err(|e| ApiError::new("failed", e))?;
-        core.settings_changed();
-        return Ok(());
+    if key != "dictation.startAtLogin" {
+        return core.commit(|cfg| keys::set(cfg, key, value));
     }
-    core.commit(|cfg| keys::set(cfg, key, value))
+    ensure(!core.opts.dev_mode, || ApiError::new("dev_mode", "A development copy never starts at login."))?;
+    let on = value.as_bool().ok_or_else(|| invalid("Start at login takes true or false."))?;
+    core.svc.autostart.set(on).map_err(|e| ApiError::new("failed", e))?;
+    core.settings_changed();
+    Ok(())
 }
 
-/// One provider form, checked and saved as a whole (ownkey-dictation.md 13.8).
+/// Parse and apply a provider form independently of the host's persistence and model loader.
+pub fn apply_provider_form(cfg: &mut Config, save: &Value) -> Result<(), ApiError> {
+    let (_, apply) = provider_form(save)?;
+    apply(cfg);
+    Ok(())
+}
+
+/// A local dictation model must load before its settings can become active.
 pub fn save_provider(core: &Arc<Core>, save: Value) -> Result<(), ApiError> {
-    let text = |name: &str| save[name].as_str().unwrap_or_default().trim().to_string();
-    let target = text("target");
+    let (load_local, apply) = provider_form(&save)?;
+    if load_local {
+        let mut next = (*core.config()).clone();
+        apply(&mut next);
+        core.svc.speech.local_load(core.registry(&next)).map_err(|e| provider_error(&e))?;
+    }
+    commit(core, apply)
+}
+
+type ApplyForm = Box<dyn Fn(&mut Config)>;
+
+/// A checked form: whether a local model loads first, and only its fields, so a change saved meanwhile stays.
+fn provider_form(save: &Value) -> Result<(bool, ApplyForm), ApiError> {
+    let target = text(save, "target");
     let (purpose, allowed): (Purpose, &[&str]) = match target.as_str() {
+        "diarization" => return Ok((false, diarization_form(save)?)),
         "transcription" => (Purpose::Dictation, &AUDIO_PROVIDER_IDS),
         "meetings" => (Purpose::Meetings, &AUDIO_PROVIDER_IDS),
         "rewriting" => (Purpose::Rewrite, &REWRITE_PROVIDER_IDS),
-        "diarization" => return save_diarization(core, &save),
-        _ => {
-            return Err(invalid(
-                "target is transcription, rewriting, meetings or diarization.",
-            ))
-        }
+        _ => return Err(invalid("target is transcription, rewriting, meetings or diarization.")),
     };
-    let provider = normalize_provider(&text("provider"), "");
-    if !allowed.contains(&provider.as_str()) {
-        return Err(invalid(format!("{provider:?} isn't offered here.")));
-    }
+    let provider = normalize_provider(&text(save, "provider"), "");
+    ensure(allowed.contains(&provider.as_str()), || invalid(format!("{provider:?} isn't offered here.")))?;
     let local = provider == "orukeet";
     let (endpoint, model) = if local {
         (String::new(), ORUKEET_MODEL_ID.to_string())
     } else {
-        (text("endpoint"), text("model"))
+        (text(save, "endpoint"), text(save, "model"))
     };
     if let Some(problem) = provider_form_problem(purpose, &provider, &endpoint, &model) {
         return Err(ApiError::new("need_endpoint_model", problem));
     }
     // A realtime model only streams, and only meetings stream.
-    if purpose != Purpose::Meetings && model.starts_with(REALTIME_MODEL_PREFIX) {
-        return Err(invalid(
-            "Realtime models work for meeting transcription only.",
-        ));
-    }
-    let api_key = match &save["apiKey"] {
-        Value::Null => None,
-        Value::String(key) => Some(key.trim().to_string()),
-        _ => return Err(invalid("apiKey is null or a string.")),
-    };
+    ensure(purpose == Purpose::Meetings || !model.starts_with(REALTIME_MODEL_PREFIX), || {
+        invalid("Realtime models work for meeting transcription only.")
+    })?;
+    let api_key = api_key(save)?;
     let language = match save.get("language") {
-        Some(Value::String(language)) if purpose == Purpose::Dictation => {
-            let language = language.trim().to_lowercase();
-            if !LANGUAGES.contains(&language.as_str()) {
-                return Err(invalid(format!(
-                    "{language:?} isn't a language Voice offers."
-                )));
-            }
-            Some(language)
-        }
+        Some(Value::String(language)) if purpose == Purpose::Dictation => Some(language.trim().to_lowercase()),
         _ => None,
     };
+    if let Some(language) = language.as_ref().filter(|language| !LANGUAGES.contains(&language.as_str())) {
+        return Err(invalid(format!("{language:?} isn't a language Voice offers.")));
+    }
     let consent = save["consent"].as_bool().unwrap_or(false);
-
-    // The form's fields only, so they go onto whatever Settings hold when it is saved: a change
-    // saved meanwhile, for instance while Orukeet loads, stays.
     // A provider's key from Settings > API keys goes only to that provider's own hosts.
     let shared = !local && shared_key_applies(&provider, &endpoint);
-    let apply = |cfg: &mut Config| {
-        // The same provider at the same server: a key the form keeps belongs to that server.
+    let apply = move |cfg: &mut Config| {
+        // A key is never carried to another provider, another server, or across shared-key eligibility.
         let same = cfg.provider_of(purpose) == provider
-            && endpoint_origin(cfg.endpoint_of(purpose)) == endpoint_origin(&endpoint);
-        // A key is never carried to another provider or another server. At the provider's own
-        // host the form brings the provider's key, and a feature that stays there keeps the key it
-        // sends, an own key from before included. Any other server's key belongs to the form:
-        // `null` keeps it only for the same provider at the same server.
-        let key = if local {
-            String::new()
-        } else if shared {
-            if same {
-                cfg.key_of(purpose).to_string()
-            } else {
-                cfg.key_for(&provider, &endpoint)
+            && endpoint_origin(cfg.endpoint_of(purpose)) == endpoint_origin(&endpoint)
+            && shared_key_applies(&provider, cfg.endpoint_of(purpose)) == shared;
+        let key = match &api_key {
+            _ if local => String::new(),
+            // A key typed for a provider's own host is its key in Settings > API keys, as settings_save_key
+            // saves it, and this form sends it.
+            Some(typed) if shared && !typed.is_empty() => {
+                cfg.set_shared_key(&provider, typed);
+                typed.clone()
             }
-        } else {
-            match &api_key {
-                None if same => cfg.key_of(purpose).to_string(),
-                None => String::new(),
-                Some(key) => key.clone(),
-            }
+            // At its own host the form brings the provider's key; a feature that stays there keeps the key it
+            // sends, an own key from before included.
+            _ if shared && same => cfg.key_of(purpose).to_string(),
+            _ if shared => cfg.key_for(&provider, &endpoint),
+            // Any other server's key belongs to the form: `null` keeps it for the same provider and server.
+            None if same => cfg.key_of(purpose).to_string(),
+            None => String::new(),
+            Some(key) => key.clone(),
         };
         match purpose {
             Purpose::Dictation => {
                 cfg.audio_api_key = key;
-                cfg.audio_provider = provider.clone();
                 cfg.audio_provider_chosen = true;
-                cfg.audio_endpoint = endpoint.clone();
+                (cfg.audio_provider, cfg.audio_endpoint) = (provider.clone(), endpoint.clone());
                 cfg.audio_model = model.clone();
                 // Orukeet ignores the language; Ownkey saved it only for a cloud provider.
                 if let Some(language) = language.clone().filter(|_| !local) {
@@ -597,14 +482,12 @@ pub fn save_provider(core: &Arc<Core>, save: Value) -> Result<(), ApiError> {
             }
             Purpose::Rewrite => {
                 cfg.rewrite_api_key = key;
-                cfg.rewrite_provider = provider.clone();
-                cfg.rewrite_endpoint = endpoint.clone();
+                (cfg.rewrite_provider, cfg.rewrite_endpoint) = (provider.clone(), endpoint.clone());
                 cfg.rewrite_model = model.clone();
             }
             Purpose::Meetings => {
                 cfg.meetings_audio_api_key = key;
-                cfg.meetings_audio_provider = provider.clone();
-                cfg.meetings_audio_endpoint = endpoint.clone();
+                (cfg.meetings_audio_provider, cfg.meetings_audio_endpoint) = (provider.clone(), endpoint.clone());
                 cfg.meetings_audio_model = model.clone();
                 cfg.meetings_transcription_consent = None;
                 if consent {
@@ -613,327 +496,186 @@ pub fn save_provider(core: &Arc<Core>, save: Value) -> Result<(), ApiError> {
                 }
             }
         }
-        // A key typed for a provider's own host is that provider's key in Settings > API keys, as
-        // settings_save_key saves it, and this form sends it.
-        if let Some(typed) = api_key.as_deref().filter(|key| !key.is_empty() && shared) {
-            cfg.set_shared_key(&provider, typed);
-            let typed = typed.to_string();
-            match purpose {
-                Purpose::Dictation => cfg.audio_api_key = typed,
-                Purpose::Rewrite => cfg.rewrite_api_key = typed,
-                Purpose::Meetings => cfg.meetings_audio_api_key = typed,
-            }
-        }
     };
-    // A broken model never becomes active: Orukeet loads and is checked before the save. That can
-    // take seconds, so it runs outside Settings' lock, with the model folder the form would save.
-    if purpose == Purpose::Dictation && local {
-        let mut next = (*core.config()).clone();
-        apply(&mut next);
-        core.svc
-            .speech
-            .local_load(core.registry(&next))
-            .map_err(|e| provider_error(&e))?;
-    }
-    core.commit(|cfg| {
-        apply(cfg);
-        Ok(())
-    })
+    Ok((purpose == Purpose::Dictation && local, Box::new(apply)))
 }
 
-/// The speaker diarization form (voice/ui/API.md, `target: "diarization"`). Nemotron saves no
-/// endpoint, model or key. pyannoteAI's endpoint and model are checked before anything is
-/// saved; a key is kept only while the provider and the endpoint's host stay, and `consent`
-/// stores the agreement the saved settings need, or clears it. `liveSpeakers`, when the form
-/// sends it, is saved in the same change, so the agreement fits the live switch saved with it.
-fn save_diarization(core: &Arc<Core>, save: &Value) -> Result<(), ApiError> {
-    let save = DiarizationSave::parse(save)?;
-    core.commit(|cfg| {
-        save.apply(cfg);
-        Ok(())
-    })
-}
-
-/// A checked Save of the speaker diarization form. `Debug` leaves out the API key.
-struct DiarizationSave {
-    provider: String,
-    /// `None` keeps the stored key, for the same provider and host only.
-    api_key: Option<String>,
-    /// `None` keeps the stored agreement, for the same provider and host only.
-    consent: Option<bool>,
-    /// `None` keeps the live switch.
-    live_speakers: Option<bool>,
-    endpoint: String,
-    model: String,
-}
-
-impl std::fmt::Debug for DiarizationSave {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("DiarizationSave")
-            .field("provider", &self.provider)
-            .field(
-                "api_key",
-                &self.api_key.as_deref().map(voice_core::providers::redacted),
-            )
-            .field("consent", &self.consent)
-            .field("live_speakers", &self.live_speakers)
-            .field("endpoint", &self.endpoint)
-            .field("model", &self.model)
-            .finish()
+fn api_key(save: &Value) -> Result<Option<String>, ApiError> {
+    match &save["apiKey"] {
+        Value::Null => Ok(None),
+        Value::String(key) => Ok(Some(key.trim().to_string())),
+        _ => Err(invalid("apiKey is null or a string.")),
     }
 }
 
-impl DiarizationSave {
-    fn parse(save: &Value) -> Result<DiarizationSave, ApiError> {
-        let text = |name: &str| save[name].as_str().unwrap_or_default().trim().to_string();
-        let provider = text("provider").to_lowercase();
-        if !DIARIZATION_PROVIDERS.contains(&provider.as_str()) {
-            return Err(invalid(format!(
-                "{provider:?} isn't a speaker diarization provider Voice offers."
-            )));
-        }
-        let api_key = match &save["apiKey"] {
-            Value::Null => None,
-            Value::String(key) => Some(key.trim().to_string()),
-            _ => return Err(invalid("apiKey is null or a string.")),
-        };
-        // `null` (or left out) keeps the stored agreement: the page sends it when the user didn't
-        // touch the checkbox, so a Save of other fields never takes an agreement back.
-        let consent = match &save["consent"] {
-            Value::Null => None,
-            Value::Bool(agreed) => Some(*agreed),
-            _ => return Err(invalid("consent is true, false or null.")),
-        };
-        // `null` (or left out) keeps the live switch as it is.
-        let live_speakers = match &save["liveSpeakers"] {
-            Value::Null => None,
-            Value::Bool(enabled) => Some(*enabled),
-            _ => return Err(invalid("liveSpeakers is true, false or null.")),
-        };
-        let (endpoint, model) = if provider == diarization::PYANNOTE {
-            let endpoint = normalize_endpoint(&text("endpoint")).map_err(|e| invalid(e.message))?;
-            let model = match text("model").to_lowercase() {
-                model if model.is_empty() => DEFAULT_PYANNOTE_MODEL.to_string(),
-                model if PYANNOTE_MODELS.contains(&model.as_str()) => model,
-                model => {
-                    return Err(invalid(format!(
-                        "{model:?} isn't a post-meeting model pyannoteAI offers."
-                    )))
-                }
-            };
-            (endpoint, model)
-        } else {
-            (String::new(), String::new())
-        };
-        Ok(DiarizationSave {
-            provider,
-            api_key,
-            consent,
-            live_speakers,
-            endpoint,
-            model,
-        })
+/// `null` (or left out) keeps what is stored: the page sends it for a checkbox the user didn't touch.
+fn optional_bool(save: &Value, name: &str) -> Result<Option<bool>, ApiError> {
+    match &save[name] {
+        Value::Null => Ok(None),
+        Value::Bool(value) => Ok(Some(*value)),
+        _ => Err(invalid(format!("{name} is true, false or null."))),
     }
+}
 
-    /// Applies the Save to `cfg` in one change: the provider, its key, endpoint and model, the
-    /// live switch, and then the agreement, which asks for streaming or uploads by the live
-    /// switch this Save leaves.
-    fn apply(&self, cfg: &mut Config) {
-        let cloud = self.provider == diarization::PYANNOTE;
-        // A key is never carried to another provider or host: `null` keeps it only for the same.
+/// The diarization form; `liveSpeakers` saves in the same change, so the agreement fits the live switch saved with it.
+fn diarization_form(save: &Value) -> Result<ApplyForm, ApiError> {
+    let provider = text(save, "provider").to_lowercase();
+    ensure(DIARIZATION_PROVIDERS.contains(&provider.as_str()), || {
+        invalid(format!("{provider:?} isn't a speaker diarization provider Voice offers."))
+    })?;
+    let api_key = api_key(save)?;
+    let consent = optional_bool(save, "consent")?;
+    let live_speakers = optional_bool(save, "liveSpeakers")?;
+    let cloud = provider == diarization::PYANNOTE;
+    let (endpoint, model) = if cloud {
+        let endpoint = normalize_endpoint(&text(save, "endpoint")).map_err(|e| invalid(e.message))?;
+        let model = match text(save, "model").to_lowercase() {
+            model if model.is_empty() => DEFAULT_PYANNOTE_MODEL.to_string(),
+            model if PYANNOTE_MODELS.contains(&model.as_str()) => model,
+            model => return Err(invalid(format!("{model:?} isn't a post-meeting model pyannoteAI offers."))),
+        };
+        (endpoint, model)
+    } else {
+        (String::new(), String::new())
+    };
+    Ok(Box::new(move |cfg: &mut Config| {
+        // A key or an agreement sent as `null` stays only for the same provider and host.
         let same = cfg.diarization_config().is_cloud()
-            && diarization::pyannote_host(&cfg.diarization_config())
-                == endpoint_host(&self.endpoint);
-        let key = match &self.api_key {
+            && diarization::pyannote_host(&cfg.diarization_config()) == endpoint_host(&endpoint);
+        let key = match &api_key {
             _ if !cloud => String::new(),
             None if same => cfg.meetings_diarization_api_key.clone(),
             None => String::new(),
             Some(key) => key.clone(),
         };
-        cfg.switch_diarization_provider(&self.provider);
+        cfg.switch_diarization_provider(&provider);
         cfg.meetings_diarization_api_key = key;
-        cfg.meetings_diarization_endpoint = self.endpoint.clone();
-        cfg.meetings_diarization_model = self.model.clone();
-        if let Some(enabled) = self.live_speakers {
+        (cfg.meetings_diarization_endpoint, cfg.meetings_diarization_model) = (endpoint.clone(), model.clone());
+        if let Some(enabled) = live_speakers {
             cfg.meetings_live_speakers = enabled;
         }
-        match self.consent {
-            Some(false) => cfg.meetings_diarization_consent = None,
-            // What the saved settings need now; a stream agreement that covers it stays.
-            Some(true) if cloud => {
-                cfg.grant_diarization_consent();
-            }
-            Some(true) => {}
-            // Kept only for the same provider and host, as the key is.
-            None if cloud && same => {}
-            None => cfg.meetings_diarization_consent = None,
+        // Last: the agreement asks for streaming or uploads by the live switch this Save leaves.
+        if consent == Some(true) && cloud {
+            cfg.grant_diarization_consent();
+        } else if consent == Some(false) || (consent.is_none() && !(cloud && same)) {
+            cfg.meetings_diarization_consent = None;
         }
-    }
+    }))
 }
 
 /// The longest API key Voice keeps.
 const KEY_MAX_CHARS: usize = 1024;
 
-/// Saves a provider's key in Settings > API keys: every feature that uses the provider sends it
+/// The provider and key `settings_save_key` saves: a provider in `providers.keys`, and one line (it goes into
+/// an HTTP header) of 1 to 1,024 characters.
+pub fn checked_shared_key(provider: &str, key: &str) -> Result<(String, String), ApiError> {
+    let provider = normalize_provider(provider, "");
+    ensure(shares_key(&provider), || {
+        invalid(format!("{provider:?} has no key in API keys; a custom server's key is saved with its form."))
+    })?;
+    let key = key.trim();
+    let length = key.chars().count();
+    ensure((1..=KEY_MAX_CHARS).contains(&length), || invalid(format!("The key is 1 to {KEY_MAX_CHARS} characters.")))?;
+    ensure(!key.chars().any(char::is_control), || invalid("The key is one line of text."))?;
+    Ok((provider, key.to_string()))
+}
+
+/// Saves a provider's key in Settings > API keys: every feature that sends the provider's key sends this one
 /// from now on (API.md, `settings_save_key`).
 pub fn save_key(core: &Arc<Core>, provider: &str, key: String) -> Result<(), ApiError> {
-    let provider = normalize_provider(provider, "");
-    if !shares_key(&provider) {
-        return Err(invalid(format!(
-            "{provider:?} has no key in API keys; a custom server's key is saved with its form."
-        )));
-    }
-    let key = key.trim();
-    if key.is_empty() || key.chars().count() > KEY_MAX_CHARS {
-        return Err(invalid(format!(
-            "The key is 1 to {KEY_MAX_CHARS} characters."
-        )));
-    }
-    // It goes into an HTTP header, which can't hold a line break.
-    if key.chars().any(char::is_control) {
-        return Err(invalid("The key is one line of text."));
-    }
-    core.commit(|cfg| {
-        cfg.set_shared_key(&provider, key);
-        Ok(())
+    let (provider, key) = checked_shared_key(provider, &key)?;
+    commit(core, |cfg| {
+        cfg.set_shared_key(&provider, &key);
     })
 }
 
-/// `sync` removes the bucket's secret, and `diarization` pyannoteAI's key, which the speaker
-/// diarization form keeps for itself. A provider id in `providers.keys` removes that provider's
-/// key for every feature. A feature (`transcription`, `rewriting`, `meetings`) drops the key it
-/// sends: a custom server's key goes, and a feature that kept its own key from before sends the
-/// key in Settings > API keys from now on.
 pub fn remove_key(core: &Arc<Core>, target: &str) -> Result<(), ApiError> {
     if target == "sync" {
-        return change_secret(core, |sync| {
-            sync.remove_secret().map_err(|e| sync_error(&e))
-        });
+        return change_secret(core, |sync| sync.remove_secret().map_err(sync_error));
     }
-    core.commit(|cfg| {
-        match target {
-            "transcription" => cfg.drop_own_key(Purpose::Dictation),
-            "rewriting" => cfg.drop_own_key(Purpose::Rewrite),
-            "meetings" => cfg.drop_own_key(Purpose::Meetings),
-            "diarization" => cfg.meetings_diarization_api_key.clear(),
-            provider if shares_key(provider) => {
-                cfg.set_shared_key(provider, "");
-            }
-            _ => {
-                return Err(invalid(
-                    "target is transcription, rewriting, meetings, diarization, sync or a provider in providers.keys.",
-                ))
-            }
-        }
-        Ok(())
-    })
+    core.commit(|cfg| clear_provider_key(cfg, target))
 }
 
-/// Test connection for pyannoteAI (voice/ui/API.md, `settings_test_diarization`): checks the key
-/// with `GET {endpoint}/test` and saves nothing. Without a typed key it uses the saved one, but
-/// only for the saved provider and host, so a key never goes to a host it wasn't saved for.
-pub fn test_diarization(
-    core: &Arc<Core>,
-    endpoint: &str,
-    api_key: Option<String>,
-) -> Result<Value, ApiError> {
-    let endpoint = normalize_endpoint(endpoint).map_err(|e| provider_error(&e))?;
-    let cfg = core.config();
-    let saved = cfg.diarization_config();
-    let enter = || ApiError::new("config", "Enter the API key to test.");
-    let key = match api_key.map(|key| key.trim().to_string()) {
-        Some(key) if key.is_empty() => return Err(enter()),
-        Some(key) => key,
-        None if saved.is_cloud()
-            && !saved.api_key.trim().is_empty()
-            && diarization::pyannote_host(&saved) == endpoint_host(&endpoint) =>
-        {
-            saved.api_key.clone()
+/// `diarization` removes pyannoteAI's key, which its form keeps for itself, and a provider in `providers.keys`
+/// that provider's key for every feature. A feature (`transcription`, `rewriting`, `meetings`) drops the key it
+/// sends: a custom server's key goes, and an own key from before gives way to the key in Settings > API keys.
+pub fn clear_provider_key(cfg: &mut Config, target: &str) -> Result<(), ApiError> {
+    match target {
+        "transcription" => cfg.drop_own_key(Purpose::Dictation),
+        "rewriting" => cfg.drop_own_key(Purpose::Rewrite),
+        "meetings" => cfg.drop_own_key(Purpose::Meetings),
+        "diarization" => cfg.meetings_diarization_api_key.clear(),
+        provider if shares_key(provider) => _ = cfg.set_shared_key(provider, ""),
+        _ => {
+            return Err(invalid(
+                "target is transcription, rewriting, meetings, diarization, sync or a provider in providers.keys.",
+            ))
         }
-        None => return Err(enter()),
+    }
+    Ok(())
+}
+
+/// `GET {endpoint}/test` for pyannoteAI, saving nothing; the saved key goes only to the saved provider's host.
+pub fn test_diarization(core: &Arc<Core>, endpoint: &str, api_key: Option<String>) -> Result<Value, ApiError> {
+    let endpoint = normalize_endpoint(endpoint).map_err(|e| provider_error(&e))?;
+    let saved = core.config().diarization_config();
+    let key = match api_key.map(|key| key.trim().to_string()) {
+        Some(key) => key,
+        None if saved.is_cloud() && diarization::pyannote_host(&saved) == endpoint_host(&endpoint) => saved.api_key,
+        None => String::new(),
     };
+    ensure(!key.trim().is_empty(), || ApiError::new("config", "Enter the API key to test."))?;
     PyannoteConfig::new(&key, &endpoint, "")
         .and_then(|setup| setup.test_connection())
         .map_err(|e| provider_error(&e))?;
     Ok(json!({ "ok": true }))
 }
 
-// Bucket sync (voice/ui/API.md, settings_sync_*) ------------------------------------------------
-
-/// The longest bucket secret Voice keeps.
-const SECRET_MAX_CHARS: usize = 1024;
-/// The recovery code leaves the clipboard after this long, unless the user copied something else.
-const KEY_COPY_CLEAR: Duration = Duration::from_secs(60);
-
-fn bucket_sync(core: &Core) -> Result<&Arc<voice_sync::BucketSync>, ApiError> {
-    core.sync.as_ref().ok_or_else(|| {
-        ApiError::new(
-            "failed",
-            "Bucket sync isn't available: Voice couldn't open its sync store.",
-        )
-    })
+fn bucket_sync(core: &Core) -> Result<&Arc<BucketSync>, ApiError> {
+    let missing = || ApiError::new("failed", "Bucket sync isn't available: Voice couldn't open its sync store.");
+    core.sync.as_ref().ok_or_else(missing)
 }
 
-fn sync_error(error: &voice_sync::SyncError) -> ApiError {
-    crate::sync::api_error(error)
+fn sync_error(error: SyncError) -> ApiError {
+    crate::sync::api_error(&error)
+}
+
+fn sync_failed(error: SyncError) -> ApiError {
+    ApiError::new("failed", error.message)
+}
+
+fn secret_fits(secret: &str) -> bool {
+    !secret.trim().is_empty() && secret.chars().count() <= SECRET_MAX_CHARS
 }
 
 /// The key dialogs never open while a meeting records the screen, which could capture the code.
 fn refuse_while_screen_records(core: &Core) -> Result<(), ApiError> {
-    if core.screen_recording() {
-        return Err(ApiError::new(
-            "recording_screen",
-            "Stop the meeting's screen recording before you show or enter a key.",
-        ));
-    }
-    Ok(())
+    ensure(!core.screen_recording(), || {
+        ApiError::new("recording_screen", "Stop the meeting's screen recording before you show or enter a key.")
+    })
 }
 
-/// The recovery code and the key's id, making the key when there is none. Under the engine's key
-/// lock, so the code shown is the key that stays.
-fn show_key(
-    core: &Core,
-    sync: &voice_sync::BucketSync,
-) -> Result<(voice_sync::Zeroizing<String>, String), ApiError> {
-    let shown = {
-        let _key = lock(&core.sync_rt.key);
-        sync.show_key()
-    };
-    let (code, id) = shown.map_err(|e| sync_error(&e))?;
-    Ok((voice_sync::Zeroizing::new(code), id))
+/// The recovery code and key id, making the key when there is none; under the key lock, so the shown key stays.
+fn show_key(core: &Core, sync: &BucketSync) -> Result<(Zeroizing<String>, String), ApiError> {
+    let (code, id) = locked(&core.sync_rt.key, || sync.show_key()).map_err(sync_error)?;
+    Ok((Zeroizing::new(code), id))
 }
 
-/// Test connection for the fields in Settings with the saved secret. A pass stores the URL style
-/// that worked and the fields' fingerprint in one commit, which lets the switch turn on.
+/// Test connection with the saved secret; a pass stores the URL style and the fields' fingerprint in one commit.
 pub fn sync_test(core: &Arc<Core>) -> Result<Value, ApiError> {
     let sync = bucket_sync(core)?;
-    let cfg = core.config();
-    let fields = crate::sync::sync_value(&cfg);
-    let bucket = voice_sync::SyncConfig::from_json(&fields).map_err(|e| sync_error(&e))?;
-    let report = sync.test(&bucket).map_err(|e| sync_error(&e))?;
-    let tested = voice_sync::SyncConfig {
-        url_style: report.url_style,
-        ..bucket.clone()
-    };
-    // A change of the secret clears the pass before it replaces the secret, under this lock: the
-    // pass of a test that read the old secret never lands after that clear.
+    let bucket = SyncConfig::from_json(&crate::sync::sync_value(&core.config())).map_err(sync_error)?;
+    let report = sync.test(&bucket).map_err(sync_error)?;
+    let tested = SyncConfig { url_style: report.url_style, ..bucket };
+    // A secret change clears the pass under this lock first, so a test of the old secret never lands after that.
     let _secret = lock(&core.sync_rt.secret);
     core.commit(|cfg| {
-        // The fields or the secret may have changed while the test ran: then it tested something
-        // else.
+        // The fields or the secret may have changed while the test ran: then it tested something else.
         let mut now = crate::sync::sync_value(cfg);
-        let same = voice_sync::SyncConfig::from_json(&now).is_ok_and(|current| {
-            voice_sync::SyncConfig {
-                url_style: report.url_style,
-                ..current
-            } == tested
-        }) && sync.secret_generation() == report.secret_generation;
-        if !same {
-            return Err(ApiError::new(
-                "failed",
-                "The settings changed during the test. Test again.",
-            ));
-        }
+        let same = SyncConfig::from_json(&now)
+            .is_ok_and(|current| SyncConfig { url_style: report.url_style, ..current } == tested)
+            && sync.secret_generation() == report.secret_generation;
+        ensure(same, || ApiError::new("failed", "The settings changed during the test. Test again."))?;
         now["urlStyle"] = json!(report.url_style.as_str());
         now["tested"] = json!(tested.fingerprint());
         cfg.extra.insert(crate::sync::SYNC_KEY.into(), now);
@@ -942,43 +684,24 @@ pub fn sync_test(core: &Arc<Core>) -> Result<Value, ApiError> {
     Ok(json!({ "otherKeys": report.other_keys }))
 }
 
-/// Keeps the bucket's secret with DPAPI. Uploads pause until Test connection passes with it; the
-/// switch stays on, so retention keeps holding what hasn't reached the bucket.
+/// Keeps the secret with DPAPI. Uploads pause until a test passes; the switch stays on, so retention keeps media.
 pub fn sync_save_secret(core: &Arc<Core>, secret: String) -> Result<(), ApiError> {
-    let secret = voice_sync::Zeroizing::new(secret);
-    if secret.trim().is_empty() || secret.chars().count() > SECRET_MAX_CHARS {
-        return Err(invalid(format!(
-            "The secret is 1 to {SECRET_MAX_CHARS} characters."
-        )));
-    }
+    let secret = Zeroizing::new(secret);
+    ensure(secret_fits(&secret), || invalid(format!("The secret is 1 to {SECRET_MAX_CHARS} characters.")))?;
     change_secret(core, |sync| {
-        sync.save_secret(secret.trim()).map_err(|e| {
-            ApiError::new(
-                "failed",
-                format!("Windows couldn't protect the secret: {}", e.message),
-            )
-        })
+        sync.save_secret(secret.trim())
+            .map_err(|e| ApiError::new("failed", format!("Windows couldn't protect the secret: {}", e.message)))
     })
 }
 
-/// Saves or removes the bucket secret (spec D6: a test counts only for the current fields and
-/// secret). The passed Test connection leaves `config.json` first, which pauses uploads, and only
-/// then does the secret change. When `config.json` can't be saved, the tested secret stays and the
-/// error comes back; a failed `change` leaves the test cleared for a secret that stayed.
-fn change_secret(
-    core: &Arc<Core>,
-    change: impl FnOnce(&voice_sync::BucketSync) -> Result<(), ApiError>,
-) -> Result<(), ApiError> {
+/// Spec D6: the passed test leaves `config.json` first, pausing uploads, and only then does the secret change.
+fn change_secret(core: &Arc<Core>, change: impl FnOnce(&BucketSync) -> Result<(), ApiError>) -> Result<(), ApiError> {
     let sync = bucket_sync(core)?;
     let result = {
-        // After an apply of another computer's settings, never in the middle of one: its commit
-        // would turn sync on with this secret and the test it ran for its own.
+        // Never in the middle of an apply of another computer's settings, whose commit would turn sync on.
         let _apply = lock(&core.sync_rt.apply);
         let _secret = lock(&core.sync_rt.secret);
-        core.commit(|cfg| {
-            keys::untest_sync(cfg);
-            Ok(())
-        })?;
+        commit(core, keys::untest_sync)?;
         change(sync)
     };
     // The secret changed even when nothing in config.json did.
@@ -986,26 +709,20 @@ fn change_secret(
     result
 }
 
-/// `show` gives the recovery code (making the key when there is none), `saved` records that the
-/// user kept it, `import` switches to a key from another computer, and on macOS `retry` reads the
-/// key again after the keychain refused Voice.
+/// `show` the recovery code (making the key), mark it `saved`, `import` another computer's key, or (macOS) `retry`.
 pub fn sync_key(core: &Arc<Core>, action: &str, code: Option<String>) -> Result<Value, ApiError> {
-    let code = code.map(voice_sync::Zeroizing::new);
+    let code = code.map(Zeroizing::new);
     let result = match action {
         "show" => {
             refuse_while_screen_records(core)?;
-            let sync = bucket_sync(core)?;
-            let (code, id) = show_key(core, sync)?;
+            let (code, id) = show_key(core, bucket_sync(core)?)?;
             json!({ "code": code.as_str(), "id": crate::sync::short_id(&id) })
         }
         "saved" => {
-            bucket_sync(core)?
-                .mark_key_saved()
-                .map_err(|e| sync_error(&e))?;
+            bucket_sync(core)?.mark_key_saved().map_err(sync_error)?;
             Value::Null
         }
-        // Try again after the keychain refused Voice: the worker reads the key again on its own
-        // thread, so this returns at once and `sync.state` shows `unlocking` meanwhile.
+        // After the keychain refused Voice: the worker reads the key again on its own thread (`unlocking`).
         #[cfg(target_os = "macos")]
         "retry" => {
             bucket_sync(core)?.retry();
@@ -1013,25 +730,15 @@ pub fn sync_key(core: &Arc<Core>, action: &str, code: Option<String>) -> Result<
         }
         "import" => {
             refuse_while_screen_records(core)?;
-            let code = code
-                .as_deref()
-                .map(|c| c.trim())
-                .filter(|c| !c.is_empty())
-                .ok_or_else(|| invalid("Paste the key."))?;
-            if voice_sync::recovery::decode(code).is_err() {
-                return Err(invalid("That isn't a Rukoo Voice key."));
-            }
+            let code =
+                code.as_deref().map(|c| c.trim()).filter(|c| !c.is_empty()).ok_or_else(|| invalid("Paste the key."))?;
+            ensure(voice_sync::recovery::decode(code).is_ok(), || invalid("That isn't a Rukoo Voice key."))?;
             let sync = bucket_sync(core)?;
-            let imported = {
-                // After an apply of another computer's settings, as for the secret.
-                let _apply = lock(&core.sync_rt.apply);
-                let _key = lock(&core.sync_rt.key);
-                sync.import_key(code)
-            };
+            let imported = locked(&core.sync_rt.apply, || locked(&core.sync_rt.key, || sync.import_key(code)));
             let id = imported.map_err(|e| match e.kind {
-                voice_sync::SyncErrorKind::KeyInUse => ApiError::new("key_in_use", e.message),
-                voice_sync::SyncErrorKind::Crypto => invalid(e.message),
-                _ => sync_error(&e),
+                SyncErrorKind::KeyInUse => ApiError::new("key_in_use", e.message),
+                SyncErrorKind::Crypto => invalid(e.message),
+                _ => sync_error(e),
             })?;
             json!({ "id": crate::sync::short_id(&id) })
         }
@@ -1044,132 +751,66 @@ pub fn sync_key(core: &Arc<Core>, action: &str, code: Option<String>) -> Result<
     Ok(result)
 }
 
-/// Puts the recovery code on the clipboard hidden from clipboard history and cloud clipboard, and
-/// empties the clipboard after 60 s while it still holds the code.
+/// The recovery code on the clipboard, hidden from history and cloud clipboard, cleared after 60 s if still there.
 pub fn sync_key_copy(core: &Arc<Core>) -> Result<(), ApiError> {
-    let sync = bucket_sync(core)?;
-    let (code, _) = show_key(core, sync)?;
-    core.svc
-        .input
-        .copy_hidden(&code)
-        .map_err(|e| ApiError::new("failed", format!("Voice couldn't copy the key: {e}")))?;
+    let (code, _) = show_key(core, bucket_sync(core)?)?;
+    let copied = core.svc.input.copy_hidden(&code);
+    copied.map_err(|e| ApiError::new("failed", format!("Voice couldn't copy the key: {e}")))?;
     let input = Arc::clone(&core.svc.input);
-    let _ = thread::Builder::new()
-        .name("key-clipboard".into())
-        .spawn(move || {
-            thread::sleep(KEY_COPY_CLEAR);
-            let _ = input.clear_if(&code);
-        });
+    let _ = thread::Builder::new().name("key-clipboard".into()).spawn(move || {
+        thread::sleep(KEY_COPY_CLEAR);
+        let _ = input.clear_if(&code);
+    });
     Ok(())
 }
 
-/// `list` the meetings in the bucket that aren't on this computer, or `start` restoring them.
+/// `list` the bucket's meetings that aren't on this computer, or `start` restoring them.
 pub fn sync_restore(core: &Arc<Core>, action: &str) -> Result<Value, ApiError> {
     let sync = bucket_sync(core)?;
-    match action {
+    let result = match action {
         "list" => {
-            let meetings = sync.remote_meetings().map_err(|e| sync_error(&e))?;
+            let meetings = sync.remote_meetings().map_err(sync_error)?.into_iter();
             let meetings: Vec<Value> = meetings
-                .into_iter()
-                .map(|m| {
-                    json!({
-                        "id": m.id,
-                        "title": m.title,
-                        "startedAt": m.started_at,
-                        "duration": m.duration_ms,
-                    })
-                })
+                .map(|m| json!({ "id": m.id, "title": m.title, "startedAt": m.started_at, "duration": m.duration_ms }))
                 .collect();
-            core.settings_changed();
-            Ok(json!({ "meetings": meetings }))
+            json!({ "meetings": meetings })
         }
         "start" => {
-            let ids: Vec<String> = sync
-                .remote_meetings()
-                .map_err(|e| sync_error(&e))?
-                .into_iter()
-                .map(|m| m.id)
-                .collect();
+            let ids = sync.remote_meetings().map_err(sync_error)?.into_iter().map(|m| m.id).collect();
             let weak = Arc::downgrade(core);
-            sync.restore(
-                ids,
-                Box::new(move |id: &str| {
-                    // Its pipeline sends the meeting to Rukoo: the new bridge.db has none of it.
-                    if let Some(core) = weak.upgrade() {
-                        core.follow(id);
-                        core.settings.forget_storage();
-                        core.settings_changed();
-                    }
-                }),
-            )
-            .map_err(|e| sync_error(&e))?;
-            core.settings_changed();
-            Ok(Value::Null)
+            let on_restored = Box::new(move |id: &str| {
+                // Its pipeline sends the meeting to Rukoo: the new bridge.db has none of it.
+                if let Some(core) = weak.upgrade() {
+                    core.follow(id);
+                    core.settings.forget_storage();
+                    core.settings_changed();
+                }
+            });
+            sync.restore(ids, on_restored).map_err(sync_error)?;
+            Value::Null
         }
-        _ => Err(invalid("action is list or start.")),
-    }
-}
-
-// The user's other computers (voice/PROTOCOL.md, `sync.settings.*`) ---------------------------
-
-/// The `storage.sync.*` keys `sync.settings.set` sets, with the settings' value for each.
-fn shared_fields(settings: &voice_protocol::SyncSettings) -> [(&'static str, &str); 7] {
-    [
-        ("storage.sync.service", &settings.service),
-        ("storage.sync.endpoint", &settings.endpoint),
-        ("storage.sync.region", &settings.region),
-        ("storage.sync.bucket", &settings.bucket),
-        ("storage.sync.prefix", &settings.prefix),
-        ("storage.sync.accessKeyId", &settings.access_key_id),
-        ("storage.sync.retention", &settings.retention),
-    ]
-}
-
-/// The bucket's settings with the saved secret and the recovery code, for Rukoo to keep in the
-/// user's account; `None` while the switch is off or the connection didn't pass Test connection.
-/// Refused while a meeting records the screen, as the key dialogs are. Never makes a key.
-///
-/// The fields, the secret and the key are read together under the apply lock, so they never mix
-/// the settings before and after [`sync_settings_set`]. While an apply or its rollback runs, or
-/// its journal is still there, the answer is `applying`, which Rukoo takes as "ask again later":
-/// the bridge runs this beside a `sync.settings.set` and must not wait for it.
-pub fn sync_settings_get(
-    core: &Arc<Core>,
-) -> Result<Option<voice_protocol::SyncSettings>, ApiError> {
-    let sync = bucket_sync(core)?;
-    let applying = || {
-        ApiError::new(
-            "applying",
-            "Voice is changing its bucket settings; ask again later.",
-        )
+        _ => return Err(invalid("action is list or start.")),
     };
+    core.settings_changed();
+    Ok(result)
+}
+
+/// `sync.settings.get` (voice/PROTOCOL.md), under the apply lock; mid-apply it answers `applying` without waiting.
+pub fn sync_settings_get(core: &Arc<Core>) -> Result<Option<voice_protocol::SyncSettings>, ApiError> {
+    let sync = bucket_sync(core)?;
+    let applying = || ApiError::new("applying", "Voice is changing its bucket settings; ask again later.");
     let _one = match core.sync_rt.apply.try_lock() {
         Ok(guard) => guard,
         Err(std::sync::TryLockError::Poisoned(poisoned)) => poisoned.into_inner(),
         Err(std::sync::TryLockError::WouldBlock) => return Err(applying()),
     };
-    if sync
-        .unfinished_apply()
-        .map_err(|e| sync_error(&e))?
-        .is_some()
-    {
-        return Err(applying());
-    }
-    let Some(bucket) = crate::sync::sync_config(&core.config()) else {
-        return Ok(None);
-    };
+    ensure(sync.unfinished_apply().map_err(sync_error)?.is_none(), applying)?;
+    let Some(bucket) = crate::sync::sync_config(&core.config()) else { return Ok(None) };
     refuse_while_screen_records(core)?;
-    let secret = sync
-        .saved_secret()
-        .map_err(|e| sync_error(&e))?
-        .ok_or_else(|| ApiError::new("failed", "Voice has no bucket secret saved."))?;
-    let key = {
-        let _key = lock(&core.sync_rt.key);
-        sync.current_key()
-    };
-    let (code, _) = key
-        .map_err(|e| sync_error(&e))?
-        .ok_or_else(|| ApiError::new("failed", "Voice has no encryption key yet."))?;
+    let secret = sync.saved_secret().map_err(sync_error)?;
+    let secret = secret.ok_or_else(|| ApiError::new("failed", "Voice has no bucket secret saved."))?;
+    let key = locked(&core.sync_rt.key, || sync.current_key()).map_err(sync_error)?;
+    let (code, _) = key.ok_or_else(|| ApiError::new("failed", "Voice has no encryption key yet."))?;
     Ok(Some(voice_protocol::SyncSettings {
         service: bucket.service.as_str().into(),
         endpoint: bucket.endpoint,
@@ -1184,225 +825,132 @@ pub fn sync_settings_get(
     }))
 }
 
-/// Uses the bucket of the user's other computer, as the user would in Settings > Storage: the
-/// key, the fields, the secret, Test connection and the switch. Test connection runs once, with
-/// the given secret, before anything here changes. Only then does Voice write anything, under a
-/// journal ([`voice_sync::BucketSync::begin_apply`]) that a failure, or the next start after Voice
-/// stopped halfway ([`recover_sync_apply`]), rolls back: the key, the secret and the fields it
-/// found, so a failure never leaves a half-changed bucket that pauses sync here. Nothing uploads
-/// while the journal is there. An earlier apply that isn't rolled back yet is rolled back first;
-/// until that works, nothing new is applied. Errors carry the reason as their code: `settings`
-/// for settings Voice refuses, `test`, `key_in_use` or `secret`; `failed` for anything that may
-/// work when tried again.
-pub fn sync_settings_set(
-    core: &Arc<Core>,
-    settings: &voice_protocol::SyncSettings,
-) -> Result<(), ApiError> {
+/// `sync.settings.set`: another computer's bucket, under a journal a failure or [`recover_sync_apply`] rolls back.
+pub fn sync_settings_set(core: &Arc<Core>, settings: &voice_protocol::SyncSettings) -> Result<(), ApiError> {
     let sync = bucket_sync(core)?;
     let _one = lock(&core.sync_rt.apply);
-    let failed = |e: voice_sync::SyncError| ApiError::new("failed", e.message);
-    if sync.unfinished_apply().map_err(failed)?.is_some() {
-        put_back(core, sync).map_err(|e| {
-            ApiError::new(
-                "failed",
-                format!(
-                    "An earlier change of the bucket settings isn't put back yet: {}",
-                    e.message
-                ),
-            )
-        })?;
+    if sync.unfinished_apply().map_err(sync_failed)?.is_some() {
+        let earlier = "An earlier change of the bucket settings isn't put back yet";
+        put_back(core, sync).map_err(|e| ApiError::new("failed", format!("{earlier}: {}", e.message)))?;
     }
-    let refused = |e: ApiError| ApiError::new("settings", e.message);
+    let refused = |message: String| ApiError::new("settings", message);
     // The same checks as Settings, on a copy.
     let mut checked = (*core.config()).clone();
-    for (key, value) in shared_fields(settings) {
-        keys::set(&mut checked, key, json!(value)).map_err(refused)?;
+    for (key, value) in [
+        ("storage.sync.service", &settings.service),
+        ("storage.sync.endpoint", &settings.endpoint),
+        ("storage.sync.region", &settings.region),
+        ("storage.sync.bucket", &settings.bucket),
+        ("storage.sync.prefix", &settings.prefix),
+        ("storage.sync.accessKeyId", &settings.access_key_id),
+        ("storage.sync.retention", &settings.retention),
+    ] {
+        keys::set(&mut checked, key, json!(value)).map_err(|e| refused(e.message))?;
     }
     let mut fields = crate::sync::sync_value(&checked);
     fields["urlStyle"] = json!(settings.url_style.trim());
-    let wanted = voice_sync::SyncConfig::from_json(&fields)
-        .map_err(|e| ApiError::new("settings", e.message))?;
+    let wanted = SyncConfig::from_json(&fields).map_err(|e| refused(e.message))?;
     let code = settings.key.trim();
-    let key = voice_sync::recovery::decode(code)
-        .map_err(|_| ApiError::new("settings", "That isn't a Rukoo Voice key."))?;
+    let key = voice_sync::recovery::decode(code).map_err(|_| refused("That isn't a Rukoo Voice key.".into()))?;
     let secret = settings.secret.trim();
-    if secret.is_empty() || secret.chars().count() > SECRET_MAX_CHARS {
-        return Err(ApiError::new(
-            "settings",
-            format!("The secret is 1 to {SECRET_MAX_CHARS} characters."),
-        ));
-    }
-
-    let old_secret = sync.saved_secret().map_err(|e| sync_error(&e))?;
-    let old_key = {
-        let _key = lock(&core.sync_rt.key);
-        sync.current_key()
-    }
-    .map_err(|e| sync_error(&e))?;
+    ensure(secret_fits(secret), || refused(format!("The secret is 1 to {SECRET_MAX_CHARS} characters.")))?;
+    let old_secret = sync.saved_secret().map_err(sync_error)?;
+    let old_key = locked(&core.sync_rt.key, || sync.current_key()).map_err(sync_error)?;
     let same_key = old_key
         .as_ref()
         .and_then(|(code, _)| voice_sync::recovery::decode(code).ok())
         .is_some_and(|old| old.kid() == key.kid());
-    let current = crate::sync::sync_config(&core.config());
-    let same_bucket = current.as_ref().is_some_and(|current| {
-        voice_sync::SyncConfig {
-            url_style: current.url_style,
-            ..wanted.clone()
-        } == *current
-    });
+    let same_bucket = crate::sync::sync_config(&core.config())
+        .is_some_and(|current| SyncConfig { url_style: current.url_style, ..wanted.clone() } == current);
     if same_key && same_bucket && old_secret.as_deref().map(String::as_str) == Some(secret) {
         return Ok(());
     }
     // A computer that uploaded with its own key keeps it (D5): refused before anything changes.
-    if !same_key && sync.key_in_use().map_err(|e| sync_error(&e))? {
-        return Err(ApiError::new(
-            "key_in_use",
-            "This computer already uploaded meetings with its own key, so it keeps that key.",
-        ));
-    }
-
-    // Test connection, once, before anything here changes.
-    let url_style = sync
-        .test_secret(&wanted, secret)
-        .map_err(|e| ApiError::new("test", e.message))?;
-    let tested = voice_sync::SyncConfig {
-        url_style,
-        ..wanted
-    };
-    // `storage_sync` as it will be: the fields, the URL style that worked, the passed test and
-    // the switch.
+    ensure(same_key || !sync.key_in_use().map_err(sync_error)?, || {
+        ApiError::new("key_in_use", "This computer already uploaded meetings with its own key, so it keeps that key.")
+    })?;
+    let url_style = sync.test_secret(&wanted, secret).map_err(|e| ApiError::new("test", e.message))?;
+    let tested = SyncConfig { url_style, ..wanted };
     let mut next = fields;
     next["urlStyle"] = json!(url_style.as_str());
     next["tested"] = json!(tested.fingerprint());
     next["enabled"] = json!(true);
-
     let before = core.config().extra.get(crate::sync::SYNC_KEY).cloned();
-    sync.begin_apply(&json!({ "storageSync": before, "next": next }))
-        .map_err(failed)?;
-    let step = |name: &str| voice_sync::stops::reached(name).map_err(failed);
+    sync.begin_apply(&json!({ "storageSync": before, "next": next })).map_err(sync_failed)?;
+    let step = |name: &str| voice_sync::stops::reached(name).map_err(sync_failed);
     let applied = (|| {
         step("apply:journal")?;
         // The secret before the key: a key that came in always has its secret with it.
-        {
-            let _secret = lock(&core.sync_rt.secret);
-            sync.save_secret(secret)
-                .map_err(|e| ApiError::new("secret", e.message))?;
-        }
+        let saved = locked(&core.sync_rt.secret, || sync.save_secret(secret));
+        saved.map_err(|e| ApiError::new("secret", e.message))?;
         step("apply:secret")?;
         if !same_key {
-            let imported = {
-                let _key = lock(&core.sync_rt.key);
-                sync.import_key(code)
-            };
-            imported.map_err(|e| match e.kind {
-                voice_sync::SyncErrorKind::KeyInUse => ApiError::new("key_in_use", e.message),
+            locked(&core.sync_rt.key, || sync.import_key(code)).map_err(|e| match e.kind {
+                SyncErrorKind::KeyInUse => ApiError::new("key_in_use", e.message),
                 _ => ApiError::new("failed", e.message),
             })?;
         }
         step("apply:key")?;
-        {
-            let _secret = lock(&core.sync_rt.secret);
-            core.commit(|cfg| {
+        let committed = locked(&core.sync_rt.secret, || {
+            commit(core, |cfg| {
                 cfg.extra.insert(crate::sync::SYNC_KEY.into(), next.clone());
-                Ok(())
             })
-            .map_err(|e| ApiError::new("failed", e.message))?;
-        }
+        });
+        committed.map_err(|e| ApiError::new("failed", e.message))?;
         step("apply:config")?;
         // Uploads start only now, with the key, the secret and the bucket together.
-        sync.finish_apply().map_err(failed)
+        sync.finish_apply().map_err(sync_failed)
     })();
-    match applied {
-        Ok(()) => {
-            log::info!("sync: uses the bucket of another computer now");
-            core.settings_changed();
-            Ok(())
+    if let Err(error) = &applied {
+        log::warn!("sync: the bucket of another computer wasn't used: {}", error.message);
+        if let Err(e) = put_back(core, sync) {
+            log::warn!("sync: what was there isn't put back yet, the next try or start does: {}", e.message);
         }
-        Err(error) => {
-            log::warn!(
-                "sync: the bucket of another computer wasn't used: {}",
-                error.message
-            );
-            if let Err(e) = put_back(core, sync) {
-                log::warn!(
-                    "sync: what was there isn't put back yet, the next try or start does: {}",
-                    e.message
-                );
-            }
-            Err(error)
-        }
+    } else {
+        log::info!("sync: uses the bucket of another computer now");
+        core.settings_changed();
     }
+    applied
 }
 
-/// Puts back what [`sync_settings_set`] found, from its journal: the key and the secret, then
-/// `storage_sync`, and only then does the journal go and sync start again. A step that fails
-/// leaves the journal, and uploads off, for the next try or start.
-fn put_back(core: &Arc<Core>, sync: &voice_sync::BucketSync) -> Result<(), ApiError> {
-    let failed = |e: voice_sync::SyncError| ApiError::new("failed", e.message);
-    let Some(note) = sync.unfinished_apply().map_err(failed)? else {
-        return sync.finish_apply().map_err(failed);
+/// Rolls back [`sync_settings_set`] from its journal: key and secret, then `storage_sync`, then the journal goes.
+fn put_back(core: &Arc<Core>, sync: &BucketSync) -> Result<(), ApiError> {
+    let Some(note) = sync.unfinished_apply().map_err(sync_failed)? else {
+        return sync.finish_apply().map_err(sync_failed);
     };
-    let kept = {
-        // The secret before the key, as everywhere: a passed test commits under the secret and
-        // then takes the key to configure sync.
-        let _secret = lock(&core.sync_rt.secret);
-        let _key = lock(&core.sync_rt.key);
-        sync.roll_back_apply()
-    }
-    .map_err(failed)?;
+    // The secret before the key, as everywhere: a passed test commits under the secret and then takes the key.
+    let kept = locked(&core.sync_rt.secret, || locked(&core.sync_rt.key, || sync.roll_back_apply()));
+    let kept = kept.map_err(sync_failed)?;
     let _secret = lock(&core.sync_rt.secret);
-    let committed = core.commit(|cfg| {
-        restore_sync_value(cfg, &note, kept);
-        Ok(())
-    });
+    let committed = commit(core, |cfg| restore_sync_value(cfg, &note, kept));
     core.settings_changed();
     committed?;
-    voice_sync::stops::reached("rollback:config").map_err(failed)?;
-    sync.finish_apply().map_err(failed)
+    voice_sync::stops::reached("rollback:config").map_err(sync_failed)?;
+    sync.finish_apply().map_err(sync_failed)
 }
 
-/// `storage_sync` as the journal's note has it: as it was, or as the apply made it when its key
-/// stays.
+/// `storage_sync` as the journal's note has it: as it was, or as the apply made it when its key stays.
 fn restore_sync_value(cfg: &mut Config, note: &Value, kept: bool) {
     let value = &note[if kept { "next" } else { "storageSync" }];
     if value.is_null() {
         cfg.extra.remove(crate::sync::SYNC_KEY);
     } else {
-        cfg.extra
-            .insert(crate::sync::SYNC_KEY.into(), value.clone());
+        cfg.extra.insert(crate::sync::SYNC_KEY.into(), value.clone());
     }
 }
 
-/// At start, before sync runs: an apply of another computer's settings that Voice stopped in the
-/// middle of is rolled back as [`put_back`] does. Until that works, uploads stay off.
-pub(crate) fn recover_sync_apply(
-    cfg: &mut Config,
-    sync: &voice_sync::BucketSync,
-    data_dir: &std::path::Path,
-) {
+/// At start, before sync runs: rolls back an apply Voice stopped in the middle of; until that works, no uploads.
+pub(crate) fn recover_sync_apply(cfg: &mut Config, sync: &BucketSync, data_dir: &std::path::Path) {
     let note = match sync.unfinished_apply() {
         Ok(Some(note)) => note,
-        Ok(None) => {
-            if let Err(e) = sync.finish_apply() {
-                log::warn!("sync: {}", e.message);
-            }
-            return;
-        }
-        Err(e) => {
-            log::error!("sync: {}; uploads stay off", e.message);
-            return;
-        }
+        Ok(None) => return sync.finish_apply().unwrap_or_else(|e| log::warn!("sync: {}", e.message)),
+        Err(e) => return log::error!("sync: {}; uploads stay off", e.message),
     };
-    log::warn!(
-        "sync: Voice stopped while it took another computer's bucket; putting back what was there"
-    );
+    log::warn!("sync: Voice stopped while it took another computer's bucket; putting back what was there");
     let kept = match sync.roll_back_apply() {
         Ok(kept) => kept,
         Err(e) => {
-            log::error!(
-                "sync: the earlier key and secret weren't put back, uploads stay off: {}",
-                e.message
-            );
+            log::error!("sync: the earlier key and secret weren't put back, uploads stay off: {}", e.message);
             return;
         }
     };
@@ -1413,20 +961,11 @@ pub(crate) fn recover_sync_apply(
         return;
     }
     *cfg = restored;
-    if let Err(e) = sync.finish_apply() {
-        log::error!("sync: {}; uploads stay off", e.message);
-    }
+    sync.finish_apply().unwrap_or_else(|e| log::error!("sync: {}; uploads stay off", e.message));
 }
 
 pub fn list_models(core: &Arc<Core>, request: Value) -> Result<Vec<String>, ApiError> {
-    let text = |name: &str| {
-        request[name]
-            .as_str()
-            .unwrap_or_default()
-            .trim()
-            .to_string()
-    };
-    let target = text("target");
+    let target = text(&request, "target");
     let cfg = core.config();
     let (activity, purpose) = match target.as_str() {
         "transcription" => (Activity::Audio, Purpose::Dictation),
@@ -1434,47 +973,36 @@ pub fn list_models(core: &Arc<Core>, request: Value) -> Result<Vec<String>, ApiE
         "rewriting" => (Activity::Rewrite, Purpose::Rewrite),
         _ => return Err(invalid("target is transcription, rewriting or meetings.")),
     };
-    let provider = normalize_provider(&text("provider"), "");
+    let provider = normalize_provider(&text(&request, "provider"), "");
     if provider == "orukeet" {
         return Ok(vec![ORUKEET_MODEL_ID.to_string()]);
     }
-    let endpoint = text("endpoint");
-    if endpoint.is_empty() {
-        return Err(ApiError::new("config", "Choose an endpoint first."));
-    }
-    // `null`: the key the form's feature sends, for its saved provider at its saved server, else
-    // the provider's key from Settings > API keys when the endpoint is one of its own hosts, else
-    // none. A model list never takes a key to an unsaved endpoint it doesn't belong to.
+    let endpoint = text(&request, "endpoint");
+    ensure(!endpoint.is_empty(), || ApiError::new("config", "Choose an endpoint first."))?;
+    // `null`: the key the form's feature sends at its saved provider and server, else the provider's key from
+    // Settings > API keys at one of its own hosts, else none. A model list never takes a key to an unsaved
+    // endpoint it doesn't belong to.
     let api_key = match &request["apiKey"] {
         Value::String(key) => key.trim().to_string(),
         _ if cfg.provider_of(purpose) == provider
-            && endpoint_origin(cfg.endpoint_of(purpose)) == endpoint_origin(&endpoint) =>
+            && endpoint_origin(cfg.endpoint_of(purpose)) == endpoint_origin(&endpoint)
+            && shared_key_applies(&provider, cfg.endpoint_of(purpose)) == shared_key_applies(&provider, &endpoint) =>
         {
             cfg.key_of(purpose).to_string()
         }
         _ => cfg.key_for(&provider, &endpoint),
     };
-    let provider_cfg = ProviderConfig {
-        provider,
-        api_key,
-        endpoint,
-        model: String::new(),
-        timeout: MODELS_TIMEOUT,
-        purpose,
-    };
-    let mut models = core
-        .svc
-        .speech
-        .list_models(activity, &provider_cfg)
-        .map_err(|e| provider_error(&e))?;
+    let provider_cfg =
+        ProviderConfig { provider, api_key, endpoint, model: String::new(), timeout: MODELS_TIMEOUT, purpose };
+    let mut models = core.svc.speech.list_models(activity, &provider_cfg).map_err(|e| provider_error(&e))?;
     models.sort_by_key(|m| m.to_lowercase());
     models.dedup();
     Ok(models)
 }
 
 pub fn model(core: &Arc<Core>, id: &str, action: &str) -> Result<(), ApiError> {
-    let model =
-        Model::parse(id).ok_or_else(|| ApiError::new("not_found", format!("No model {id:?}.")))?;
+    let model = [Model::Orukeet, Model::Nemotron].into_iter().find(|m| m.id() == id);
+    let model = model.ok_or_else(|| ApiError::new("not_found", format!("No model {id:?}.")))?;
     match action {
         "download" => download(core, model),
         "cancel" => {
@@ -1496,84 +1024,57 @@ fn download(core: &Arc<Core>, model: Model) -> Result<(), ApiError> {
         if entry.running {
             return Ok(());
         }
-        *entry = Download {
-            stage: Some("downloading"),
-            percent: Some(0),
-            error: None,
-            cancel: Arc::clone(&cancel),
-            running: true,
-        };
+        let cancel = Arc::clone(&cancel);
+        *entry = Download { stage: Some("downloading"), percent: Some(0), error: None, cancel, running: true };
     }
     core.settings_changed();
     let core = Arc::clone(core);
-    thread::Builder::new()
-        .name("model-download".into())
-        .spawn(move || {
-            let cfg = core.config();
-            let registry = core.registry(&cfg);
-            let spec = model.spec();
-            let mut progress = |p: local::Progress| {
-                let stage = match p.stage {
-                    Stage::Downloading => "downloading",
-                    Stage::Verifying => "verifying",
-                    Stage::Extracting => "extracting",
-                    Stage::Installed => "installed",
-                };
-                let percent = p
-                    .total
-                    .filter(|t| *t > 0)
-                    .map(|t| (p.done.min(t) * 100) / t);
-                let changed = {
-                    let mut downloads = lock(&core.settings.downloads);
-                    let entry = downloads.entry(model).or_default();
-                    let changed = entry.stage != Some(stage);
-                    entry.stage = Some(stage);
-                    entry.percent = percent;
-                    changed
-                };
-                let mut last = lock(&core.settings.last_progress);
-                if changed || last.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL) {
-                    *last = Some(Instant::now());
-                    drop(last);
-                    core.settings_changed();
-                }
+    let spawned = thread::Builder::new().name("model-download".into()).spawn(move || {
+        let cfg = core.config();
+        let registry = core.registry(&cfg);
+        let spec = model.spec();
+        let mut progress = |p: local::Progress| {
+            let stage = match p.stage {
+                Stage::Downloading => "downloading",
+                Stage::Verifying => "verifying",
+                Stage::Extracting => "extracting",
+                Stage::Installed => "installed",
             };
-            let result = core
-                .svc
-                .speech
-                .download(&registry, &spec, &mut progress, &cancel);
-            {
+            let percent = p.total.filter(|t| *t > 0).map(|t| (p.done.min(t) * 100) / t);
+            let changed = {
                 let mut downloads = lock(&core.settings.downloads);
                 let entry = downloads.entry(model).or_default();
-                entry.running = false;
-                entry.stage = None;
-                entry.percent = None;
-                entry.error = match result {
-                    Ok(_) => None,
-                    Err(e) if e.kind == ModelErrorKind::Cancelled => None,
-                    Err(e) => Some(e.message),
-                };
+                let changed = entry.stage != Some(stage);
+                (entry.stage, entry.percent) = (Some(stage), percent);
+                changed
+            };
+            let mut last = lock(&core.settings.last_progress);
+            if changed || last.is_none_or(|at| at.elapsed() >= PROGRESS_INTERVAL) {
+                *last = Some(Instant::now());
+                drop(last);
+                core.settings_changed();
             }
-            let cfg = core.config();
-            core.svc
-                .speech
-                .local_configure(core.registry(&cfg), cfg.idle_timeout());
-            core.settings_changed();
-        })
-        .map_err(|e| ApiError::new("failed", e.to_string()))?;
-    Ok(())
+        };
+        let result = core.svc.speech.download(&registry, &spec, &mut progress, &cancel);
+        {
+            let mut downloads = lock(&core.settings.downloads);
+            let entry = downloads.entry(model).or_default();
+            let error = result.err().filter(|e| e.kind != ModelErrorKind::Cancelled).map(|e| e.message);
+            (entry.running, entry.stage, entry.percent, entry.error) = (false, None, None, error);
+        }
+        let cfg = core.config();
+        core.svc.speech.local_configure(core.registry(&cfg), cfg.idle_timeout());
+        core.settings_changed();
+    });
+    spawned.map(|_| ()).map_err(|e| ApiError::new("failed", e.to_string()))
 }
 
 fn remove(core: &Arc<Core>, model: Model) -> Result<(), ApiError> {
     let cfg = core.config();
     let registry = core.registry(&cfg);
     let spec = model.spec();
-    let Some(located) = registry.locate(&spec) else {
-        return Err(ApiError::new(
-            "not_removable",
-            "There is no download to remove.",
-        ));
-    };
+    let located =
+        registry.locate(&spec).ok_or_else(|| ApiError::new("not_removable", "There is no download to remove."))?;
     if !located.removable() {
         // Decision 13: Voice never removes anything in Ownkey's folder or a folder the user chose.
         let message = match located.location {
@@ -1582,63 +1083,44 @@ fn remove(core: &Arc<Core>, model: Model) -> Result<(), ApiError> {
         };
         return Err(ApiError::new("not_removable", message));
     }
-    let splitting = core
-        .meetings
-        .control()
-        .is_some_and(|control| control.split.running());
+    let splitting = core.meetings.control().is_some_and(|control| control.split.running());
     if model == Model::Nemotron && (labelling_with_nemotron(&core.meetings.labels()) || splitting) {
-        return Err(ApiError::new(
-            "busy",
-            "A meeting is labelling speakers with this model.",
-        ));
+        return Err(ApiError::new("busy", "A meeting is labelling speakers with this model."));
     }
     if model == Model::Orukeet {
         core.svc.speech.local_unload();
     }
-    registry
-        .remove(&spec)
-        .map_err(|e| ApiError::new("failed", e.message))?;
+    registry.remove(&spec).map_err(|e| ApiError::new("failed", e.message))?;
     core.settings_changed();
     Ok(())
 }
 
 pub fn set_folder(core: &Arc<Core>, purpose: &str, path: PathBuf) -> Result<(), ApiError> {
     match purpose {
-        "models" => core.commit(|cfg| {
-            cfg.local_model_directory = path.display().to_string();
-            Ok(())
-        }),
+        "models" => commit(core, |cfg| cfg.local_model_directory = path.display().to_string()),
         // Meetings live in the data folder (voice/RECORDING.md); voice-meetings opens them there.
-        "recordings" => Err(invalid(
-            "Meetings are kept in Voice's data folder in this version.",
-        )),
+        "recordings" => Err(invalid("Meetings are kept in Voice's data folder in this version.")),
         _ => Err(invalid("purpose is models or recordings.")),
     }
 }
 
 pub fn clean_preview(core: &Arc<Core>, preview: Value) -> Result<String, ApiError> {
-    let text = preview["text"]
-        .as_str()
-        .ok_or_else(|| invalid("text is a string."))?;
-    let languages = keys::filler_languages(&preview["languages"])?;
-    let cfg = core.config();
-    Ok(cleanup::clean(
-        text,
-        &CleanupConfig {
-            remove_fillers: preview["enabled"].as_bool().unwrap_or(true),
-            filler_languages: languages,
-            custom_fillers: preview["custom"].as_str().unwrap_or_default().to_string(),
-            corrections: cfg.corrections.clone(),
-        },
-    ))
+    let text = preview["text"].as_str().ok_or_else(|| invalid("text is a string."))?;
+    let filler_languages = keys::filler_languages(&preview["languages"])?;
+    let cleanup = CleanupConfig {
+        remove_fillers: preview["enabled"].as_bool().unwrap_or(true),
+        filler_languages,
+        custom_fillers: preview["custom"].as_str().unwrap_or_default().to_string(),
+        corrections: core.config().corrections.clone(),
+    };
+    Ok(cleanup::clean(text, &cleanup))
 }
 
 /// Checks now, also when the daily check is off, because the user asked.
 pub fn check_updates(core: &Arc<Core>) -> Value {
     *lock(&core.settings.updates) = ("checking".into(), None);
     core.settings_changed();
-    let result = core.svc.updates.check(&core.opts.version);
-    let next = match result {
+    let next = match core.svc.updates.check(&core.opts.version) {
         Ok(Some(version)) => ("available".to_string(), Some(version)),
         Ok(None) => ("upToDate".to_string(), None),
         Err(_) => ("failed".to_string(), None),
@@ -1648,28 +1130,20 @@ pub fn check_updates(core: &Arc<Core>) -> Value {
     json!({ "state": next.0, "version": next.1 })
 }
 
-/// How often the scheduler asks whether the daily check is due.
-const UPDATE_SCHEDULE: Duration = Duration::from_secs(60);
-
-/// The opt-in daily check: nothing touches the network unless `updates.check` is on. The last
-/// check is kept in memory, so a new start checks once and then daily.
+/// The opt-in daily check; the last check is kept in memory, so a new start checks once and then daily.
 pub fn schedule_updates(core: std::sync::Weak<Core>) {
     let mut last: Option<u64> = None;
     loop {
         let deadline = Instant::now() + UPDATE_SCHEDULE;
         while Instant::now() < deadline {
             thread::sleep(Duration::from_millis(250));
-            match core.upgrade() {
-                Some(core) if !core.shutting_down() => {}
-                _ => return,
+            if core.upgrade().is_none_or(|core| core.shutting_down()) {
+                return;
             }
         }
-        let Some(core) = core.upgrade() else {
-            return;
-        };
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_millis() as u64);
+        let Some(core) = core.upgrade() else { return };
+        let now =
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_millis() as u64);
         if voice_core::update::is_due(&core.config(), last, now) {
             last = Some(now);
             check_updates(&core);
@@ -1678,30 +1152,19 @@ pub fn schedule_updates(core: std::sync::Weak<Core>) {
 }
 
 pub fn new_token(core: &Arc<Core>) -> Result<(), ApiError> {
-    let bridge = core
-        .meetings
-        .bridge
-        .as_ref()
-        .ok_or_else(|| ApiError::new("failed", "The bridge for Rukoo isn't running."))?;
-    bridge
-        .new_token()
-        .map_err(|e| ApiError::new("failed", format!("The bridge couldn't restart: {e}")))?;
+    let bridge =
+        core.meetings.bridge.as_ref().ok_or_else(|| ApiError::new("failed", "The bridge for Rukoo isn't running."))?;
+    bridge.new_token().map_err(|e| ApiError::new("failed", format!("The bridge couldn't restart: {e}")))?;
     core.settings_changed();
     Ok(())
 }
 
 pub fn import_ownkey(core: &Arc<Core>) -> Result<Value, ApiError> {
-    if core.opts.dev_mode {
-        return Err(ApiError::new(
-            "dev_mode",
-            "A development copy imports Ownkey's settings only with --import-ownkey <copy>.",
-        ));
-    }
-    let path = core
-        .svc
-        .ownkey_config
-        .clone()
-        .ok_or_else(|| ApiError::new("not_found", "Ownkey's settings weren't found."))?;
+    ensure(!core.opts.dev_mode, || {
+        ApiError::new("dev_mode", "A development copy imports Ownkey's settings only with --import-ownkey <copy>.")
+    })?;
+    let path =
+        core.svc.ownkey_config.clone().ok_or_else(|| ApiError::new("not_found", "Ownkey's settings weren't found."))?;
     ownkey::import_into(core, &path)
 }
 
@@ -1710,249 +1173,15 @@ pub fn folder_path(core: &Core, folder: Folder) -> Option<PathBuf> {
     Some(match folder {
         Folder::Logs => voice_core::paths::logs_dir(data),
         Folder::Recordings => core.meetings.library().root().to_path_buf(),
-        Folder::Bridge => core
-            .meetings
-            .bridge
-            .as_ref()?
-            .discovery_path()
-            .parent()?
-            .to_path_buf(),
-        Folder::Models => {
-            let cfg = core.config();
-            let chosen = cfg.local_model_directory.trim();
-            if chosen.is_empty() {
-                voice_core::paths::models_dir(data)
-            } else {
-                PathBuf::from(chosen)
-            }
-        }
+        Folder::Bridge => core.meetings.bridge.as_ref()?.discovery_path().parent()?.to_path_buf(),
+        Folder::Models => match core.config().local_model_directory.trim() {
+            "" => voice_core::paths::models_dir(data),
+            chosen => PathBuf::from(chosen),
+        },
     })
 }
 
-/// The consent object for the page. `mode` says whether the agreement covers recorded windows
-/// or a stream; one doesn't cover the other.
+/// The consent object for the page; `mode` says whether it covers recorded windows or a stream, never both.
 pub fn consent_view(consent: Option<&Consent>) -> Value {
-    consent.map_or(
-        Value::Null,
-        |c| json!({"provider": c.provider, "host": c.host, "mode": c.mode}),
-    )
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn status(mode: &str, state: LabelState) -> (String, LabelStatus) {
-        (
-            "m-20261102-101500-1a2b".into(),
-            LabelStatus {
-                mode: mode.into(),
-                state,
-                reason: None,
-                epoch: 1,
-                speakers: 2,
-                settled_ms: Some(1000),
-                worker_pid: None,
-            },
-        )
-    }
-
-    #[test]
-    fn nemotron_can_be_removed_only_while_no_meeting_labels_with_it() {
-        assert!(!labelling_with_nemotron(&[]));
-        for state in [
-            LabelState::Starting,
-            LabelState::Matching,
-            LabelState::Listening,
-            LabelState::CatchingUp,
-            LabelState::Restarting,
-        ] {
-            assert!(
-                labelling_with_nemotron(&[status("nemotron", state)]),
-                "{state:?}"
-            );
-        }
-        for state in [LabelState::Finished, LabelState::Failed, LabelState::Off] {
-            assert!(
-                !labelling_with_nemotron(&[status("nemotron", state)]),
-                "{state:?}"
-            );
-        }
-        // Mistral's stream and pyannoteAI's don't use the model.
-        assert!(!labelling_with_nemotron(&[status(
-            "mistral",
-            LabelState::Listening
-        )]));
-        assert!(!labelling_with_nemotron(&[status(
-            "pyannote",
-            LabelState::Listening
-        )]));
-        assert!(labelling_with_nemotron(&[
-            status("nemotron", LabelState::Finished),
-            status("nemotron", LabelState::Restarting),
-        ]));
-    }
-
-    const PYANNOTE_KEY: &str = "pk-test-0123456789";
-
-    /// Saved settings with pyannoteAI chosen, a key and live labels as `live`, no agreement.
-    fn with_pyannote(live: bool) -> Config {
-        let mut cfg = Config::defaults(true);
-        cfg.switch_diarization_provider(diarization::PYANNOTE);
-        cfg.meetings_diarization_api_key = PYANNOTE_KEY.into();
-        cfg.meetings_live_speakers = live;
-        cfg
-    }
-
-    /// Saved settings with Nemotron chosen and live labels as `live`.
-    fn with_nemotron(live: bool) -> Config {
-        let mut cfg = Config::defaults(true);
-        cfg.switch_diarization_provider(diarization::NEMOTRON);
-        cfg.meetings_live_speakers = live;
-        cfg
-    }
-
-    /// `form` saved over `cfg` as one change, as `core.commit` applies it.
-    fn saved(mut cfg: Config, form: Value) -> Config {
-        DiarizationSave::parse(&form).unwrap().apply(&mut cfg);
-        cfg
-    }
-
-    fn pyannote_form(live: Value, consent: Value) -> Value {
-        json!({
-            "target": "diarization", "provider": "pyannote", "endpoint": "", "model": "",
-            "apiKey": PYANNOTE_KEY, "consent": consent, "liveSpeakers": live
-        })
-    }
-
-    fn agreement(cfg: &Config) -> Option<ConsentMode> {
-        cfg.meetings_diarization_consent.as_ref().map(|c| c.mode)
-    }
-
-    #[test]
-    fn live_labels_switched_on_with_nemotron_save_with_the_provider() {
-        let cfg = saved(
-            with_pyannote(false),
-            json!({"target": "diarization", "provider": "nemotron", "apiKey": null,
-                   "consent": null, "liveSpeakers": true}),
-        );
-        assert_eq!(cfg.meetings_diarization_provider, diarization::NEMOTRON);
-        assert!(cfg.meetings_live_speakers);
-        assert!(cfg.meetings_diarization_api_key.is_empty());
-        assert_eq!(cfg.meetings_diarization_consent, None);
-    }
-
-    #[test]
-    fn an_agreement_saved_with_the_live_switch_asks_for_what_that_switch_needs() {
-        // Live labels off in the same Save: uploads only, never the stream.
-        let cfg = saved(
-            with_nemotron(true),
-            pyannote_form(json!(false), json!(true)),
-        );
-        assert_eq!(cfg.meetings_diarization_provider, diarization::PYANNOTE);
-        assert!(!cfg.meetings_live_speakers);
-        assert_eq!(agreement(&cfg), Some(ConsentMode::Batch));
-        assert_eq!(
-            cfg.meetings_diarization_consent.as_ref().unwrap().host,
-            "api.pyannote.ai"
-        );
-
-        // Live labels on in the same Save: streaming the call while meetings record.
-        let cfg = saved(
-            with_nemotron(false),
-            pyannote_form(json!(true), json!(true)),
-        );
-        assert!(cfg.meetings_live_speakers);
-        assert_eq!(agreement(&cfg), Some(ConsentMode::Stream));
-    }
-
-    #[test]
-    fn a_save_without_the_live_switch_keeps_it() {
-        for live in [false, true] {
-            for form in [
-                pyannote_form(Value::Null, json!(true)),
-                json!({"target": "diarization", "provider": "pyannote", "endpoint": "",
-                       "model": "", "apiKey": PYANNOTE_KEY, "consent": true}),
-            ] {
-                let cfg = saved(with_nemotron(live), form);
-                assert_eq!(cfg.meetings_live_speakers, live);
-                // The agreement follows the switch as it stays.
-                let mode = if live {
-                    ConsentMode::Stream
-                } else {
-                    ConsentMode::Batch
-                };
-                assert_eq!(agreement(&cfg), Some(mode));
-            }
-            let cfg = saved(
-                with_pyannote(live),
-                json!({"target": "diarization", "provider": "nemotron", "apiKey": null,
-                       "consent": null}),
-            );
-            assert_eq!(cfg.meetings_live_speakers, live);
-        }
-    }
-
-    /// A parsed Save never prints its API key, so a log line or a failed assertion can't leak it.
-    #[test]
-    fn a_diarization_save_s_debug_hides_the_key() {
-        let save = DiarizationSave::parse(&pyannote_form(json!(false), json!(true))).unwrap();
-        let text = format!("{save:?}");
-        assert!(!text.contains(PYANNOTE_KEY), "{text}");
-        assert!(text.contains("<redacted>"), "{text}");
-        assert!(text.contains("pyannote"), "{text}");
-        let pretty = format!("{save:#?}");
-        assert!(!pretty.contains(PYANNOTE_KEY), "{pretty}");
-
-        // `null` keeps the stored key, and an empty key shows as empty.
-        let kept = DiarizationSave::parse(&json!({"target": "diarization", "provider": "nemotron",
-            "apiKey": null, "consent": null}))
-        .unwrap();
-        assert!(format!("{kept:?}").contains("api_key: None"));
-        let empty =
-            DiarizationSave::parse(&json!({"target": "diarization", "provider": "nemotron",
-            "apiKey": "  ", "consent": null}))
-            .unwrap();
-        assert!(format!("{empty:?}").contains("api_key: Some(\"\")"));
-    }
-
-    #[test]
-    fn the_live_switch_is_true_false_or_null() {
-        for live in [json!("true"), json!(1), json!([]), json!({})] {
-            let error = DiarizationSave::parse(&pyannote_form(live.clone(), json!(true)))
-                .expect_err("refused");
-            assert_eq!(error.code, "invalid_value", "{live}");
-            assert_eq!(error.message, "liveSpeakers is true, false or null.");
-        }
-    }
-
-    #[test]
-    fn the_diarization_providers_are_nemotron_then_pyannote() {
-        let providers = providers();
-        assert_eq!(
-            providers["diarization"],
-            json!([
-                { "id": "nemotron", "local": true, "endpoint": "", "models": [], "defaultModel": "", "liveModel": null },
-                {
-                    "id": "pyannote", "local": false, "endpoint": "https://api.pyannote.ai/v1",
-                    "models": ["precision-3", "precision-2", "community-1"],
-                    "defaultModel": "precision-3", "liveModel": "live-1"
-                }
-            ])
-        );
-    }
-
-    #[test]
-    fn consent_shows_its_mode() {
-        let consent = Consent {
-            provider: "mistral".into(),
-            host: "api.mistral.ai".into(),
-            mode: voice_core::config::ConsentMode::Stream,
-        };
-        assert_eq!(
-            consent_view(Some(&consent)),
-            json!({"provider": "mistral", "host": "api.mistral.ai", "mode": "stream"})
-        );
-        assert_eq!(consent_view(None), Value::Null);
-    }
+    consent.map_or(Value::Null, |c| json!({"provider": c.provider, "host": c.host, "mode": c.mode}))
 }

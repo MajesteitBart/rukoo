@@ -1,13 +1,10 @@
-// One Durable Object per booking page handle (PROTOCOL.md, Booking pages). It holds the claim on the handle, what the
-// booking device published, and the bookings made on the page. The Worker checks every input and orchestrates;
-// objects don't call each other, except this one's daily check that its account still exists.
-//
-// As in Account, methods first await every hash, seal and key they need, then do all their reading and writing in
-// one synchronous stretch, so no other call can slip in between a check and the write that depends on it. Two guests
-// booking one slot at once: the second one's stretch runs after the first one's insert and finds the slot taken.
-//
-// Methods return plain objects for the Worker to turn into answers; failures are { ok: false, error, ... } with the
-// error codes PROTOCOL.md lists. Nothing here logs guest details, keys or keyed URLs.
+// One Durable Object per booking page handle (PROTOCOL.md, Booking pages): the claim on the handle, what the booking
+// device published, and the bookings made on the page. The Worker checks every input and orchestrates; objects don't
+// call each other, except this one's daily check that its account still exists.
+// As in Account, methods first await every hash, seal and key they need, then read and write in one synchronous
+// stretch, so no other call slips in between a check and the write that depends on it: of two guests booking one slot
+// at once, the second finds it taken. Failures are { ok: false, error, ... } with PROTOCOL.md's error codes. Nothing
+// here logs guest details, keys or keyed URLs.
 
 import { DurableObject } from 'cloudflare:workers';
 import { blob, fromBase64url, randomBytes, sameBytes, sha256, toBase64url, utf8 } from './bytes.js';
@@ -19,13 +16,12 @@ import { DAY, zonedParts } from './zone.js';
 // The owner of a page whose account was deleted: deleted:<hash of the deleting device's handleKey> (wipe()).
 const DELETED = 'deleted:';
 const MINUTE = 60000;
-// A handle given up stays reserved for its last account this long, then becomes free.
+// A handle given up stays reserved for its last account this long, then becomes free; a renamed one redirects.
 export const RESERVED_FOR = 365 * DAY;
-// A renamed handle redirects to the new one this long.
 export const REDIRECT_FOR = 180 * DAY;
-// Published data goes this long after the last publish, once no future bookings remain.
+// Published data goes this long after the last publish, once no future bookings remain; bookings this long after they
+// ended, were cancelled, declined or lapsed.
 export const UNPUBLISHED_FOR = 60 * DAY;
-// Bookings go this long after they ended, were cancelled, declined or lapsed.
 export const KEEP_BOOKINGS = 30 * DAY;
 export const IDEMPOTENCY_FOR = DAY;
 export const NETWORK_DAILY = 3;
@@ -35,6 +31,9 @@ export const MAIL_BUDGET = 10;
 const ACTIVE = ['pending', 'confirmed'];
 // Another attempt, when the page changed while a booking was being sealed: a new key, type or day.
 const RETRY = Symbol('retry');
+// Bookings still ahead, or with a change the booking device hasn't handled yet.
+const AHEAD =
+  "SELECT COUNT(*) AS n FROM bookings WHERE end > ? AND (status IN ('pending', 'confirmed') OR version > handledVersion)";
 
 const SCHEMA = `
   CREATE TABLE page (
@@ -104,6 +103,11 @@ const SCHEMA = `
 `;
 
 const fail = (error, extra = {}) => ({ ok: false, error, ...extra });
+const limited = (limit, page) => fail('limit_reached', { limit, page });
+// A start that isn't open: slot_taken with the nearest open ones.
+const taken = (input, start, extra = {}) => fail('slot_taken', { alternatives: nearest(input, start), ...extra });
+// What restore() puts back after a rename that failed halfway.
+const claimOf = ({ retiredAt, movedTo, movedUntil, enabled }) => ({ retiredAt, movedTo, movedUntil, enabled });
 
 export class Booking extends DurableObject {
   constructor(ctx, env) {
@@ -115,20 +119,32 @@ export class Booking extends DurableObject {
     this.cache = null;
   }
 
+  #first(query, ...args) {
+    return this.sql.exec(query, ...args).toArray()[0] ?? null;
+  }
+
+  #n(query, ...args) {
+    return this.sql.exec(query, ...args).one().n;
+  }
+
+  #setPage(sets, ...args) {
+    this.sql.exec(`UPDATE page SET ${sets} WHERE id = 1`, ...args);
+  }
+
   #page() {
-    return this.ready ? (this.sql.exec('SELECT * FROM page WHERE id = 1').toArray()[0] ?? null) : null;
+    return this.ready ? this.#first('SELECT * FROM page WHERE id = 1') : null;
+  }
+
+  #row(id) {
+    return this.#first('SELECT * FROM bookings WHERE id = ?', id);
   }
 
   // The published profile, windows and busy times, parsed once per publish.
   #published(page) {
     if (!page?.profile) return null;
     if (this.cache?.at !== page.publishedAt) {
-      this.cache = {
-        at: page.publishedAt,
-        profile: JSON.parse(page.profile),
-        windows: JSON.parse(page.windows),
-        busy: JSON.parse(page.busy)
-      };
+      const [profile, windows, busy] = [page.profile, page.windows, page.busy].map((text) => JSON.parse(text));
+      this.cache = { at: page.publishedAt, profile, windows, busy };
     }
     return this.cache;
   }
@@ -142,11 +158,30 @@ export class Booking extends DurableObject {
   // The page as the public routes need it. state: 'none' (nobody has it), 'moved' (renamed, redirecting) or 'page'.
   // times: { staleMs, darkMs } from the Worker's settings.
   view(times) {
+    const at = this.#reach(times);
+    if (at.ok) return { state: 'page', ...at.info };
+    return at.error === 'moved' ? { state: 'moved', movedTo: at.movedTo } : { state: 'none' };
+  }
+
+  // The page now, as { now, page, info }, unless nobody has it or it moved.
+  #reach(times) {
     const now = Date.now();
     const page = this.#page();
-    if (!page) return { state: 'none' };
-    if (this.#moved(page, now)) return { state: 'moved', movedTo: page.movedTo };
-    return { state: 'page', ...this.#info(page, now, times) };
+    if (!page) return fail('not_found');
+    if (this.#moved(page, now)) return fail('moved', { movedTo: page.movedTo });
+    return { ok: true, now, page, info: this.#info(page, now, times) };
+  }
+
+  // #reach() for a page taking bookings, plus the type asked for: by slug, or the only visible one when type is null;
+  // at duration (minutes), or its default length when that is null.
+  #resolve(times, type, duration) {
+    const at = this.#reach(times);
+    if (!at.ok) return at;
+    const { info } = at;
+    if (!info.accepting) return fail('not_accepting', { page: info });
+    const resolved = resolveType(info.profile, type, duration);
+    if (resolved.error) return fail(resolved.error, { page: info, visible: resolved.visible, durations: resolved.durations });
+    return { ...at, type: resolved.type };
   }
 
   #info(page, now, times) {
@@ -157,73 +192,51 @@ export class Booking extends DurableObject {
       profile: pub ? pub.profile : null,
       publishedAt: pub ? page.publishedAt : null,
       enabled: page.enabled === 1,
-      accepting: Boolean(pub) && page.enabled === 1 && !page.retiredAt,
+      accepting: Boolean(pub) && page.enabled === 1,
       stale: age > times.staleMs,
       dark: age > times.darkMs
     };
   }
 
-  // Open starts of one type in [from, to). type null picks the only visible type; duration (minutes) one of its
-  // lengths, null its default. exclude: { id, keyHash } of a booking the guest is moving, which then doesn't count
-  // against its own new time (the key has to match), and whose own length the starts of its type are for
-  // (movingType()); the type returned has that length then.
+  // Open starts of one type in [from, to). exclude: { id, keyHash } of a booking the guest is moving: with a matching
+  // key it doesn't count against its new time, and the starts and the type returned are at its length (movingType()).
   slots({ type, duration = null, from, to, exclude = null }, times) {
-    const now = Date.now();
-    const page = this.#page();
-    if (!page) return fail('not_found');
-    if (this.#moved(page, now)) return fail('moved', { movedTo: page.movedTo });
-    const info = this.#info(page, now, times);
-    if (!info.accepting) return fail('not_accepting', { page: info });
-    const resolved = resolveType(info.profile, type, duration);
-    if (resolved.error) return fail(resolved.error, { page: info, visible: resolved.visible, durations: resolved.durations });
-    this.#expire(now);
-    const moving = this.#excluded(exclude);
-    const slotType = movingType(resolved.type, moving);
-    const input = { ...this.#slotInput(page, slotType, now, info), exclude: moving?.id ?? null };
+    const at = this.#resolve(times, type, duration);
+    if (!at.ok) return at;
+    this.#expire(at.now);
+    const input = this.#movingInput(at, at.type, this.#excluded(exclude));
     const starts = openSlots({ ...input, from, to }).map((s) => s.start);
-    return { ok: true, page: info, type: slotType, starts, now };
+    return { ok: true, page: at.info, type: input.type, starts, now: at.now };
   }
 
   // The open starts of every visible type in [from, to), at most limit each, at each type's default length: the
   // landing page's and llms.txt's "next open times". With slug, that type only (hidden types too), at duration when
   // it is one of its lengths. exclude as for slots().
   overview({ from, to, limit = 40, slug = null, duration = null, exclude = null }, times) {
-    const now = Date.now();
-    const page = this.#page();
-    if (!page) return fail('not_found');
-    if (this.#moved(page, now)) return fail('moved', { movedTo: page.movedTo });
-    const info = this.#info(page, now, times);
-    if (!info.accepting) return { ok: true, page: info, slots: {}, now };
-    this.#expire(now);
+    const at = this.#reach(times);
+    if (!at.ok) return at;
+    if (!at.info.accepting) return { ok: true, page: at.info, slots: {}, now: at.now };
+    this.#expire(at.now);
     const moving = this.#excluded(exclude);
     const slots = {};
-    for (const listed of info.profile.types) {
+    for (const listed of at.info.profile.types) {
       if (slug ? listed.slug !== slug : listed.hidden) continue;
       const type = slug && duration !== null && lengths(listed).includes(duration) ? withLength(listed, duration) : listed;
-      slots[type.slug] = openSlots({ ...this.#slotInput(page, movingType(type, moving), now, info), exclude: moving?.id ?? null, from, to })
-        .slice(0, limit)
-        .map((s) => s.start);
+      const input = this.#movingInput(at, type, moving);
+      slots[type.slug] = openSlots({ ...input, from, to }).slice(0, limit).map((s) => s.start);
     }
-    return { ok: true, page: info, slots, now };
+    return { ok: true, page: at.info, slots, now: at.now };
   }
 
   // Whether one start is open, and if not the nearest open ones: for the booking form a link opens. Reads only.
-  // duration as for slots().
   check({ type, duration = null, start, exclude = null }, times) {
-    const now = Date.now();
-    const page = this.#page();
-    if (!page) return fail('not_found');
-    if (this.#moved(page, now)) return fail('moved', { movedTo: page.movedTo });
-    const info = this.#info(page, now, times);
-    if (!info.accepting) return fail('not_accepting', { page: info });
-    const resolved = resolveType(info.profile, type, duration);
-    if (resolved.error) return fail(resolved.error, { page: info, visible: resolved.visible, durations: resolved.durations });
-    this.#expire(now);
-    const moving = this.#excluded(exclude);
-    const slotType = movingType(resolved.type, moving);
-    const input = { ...this.#slotInput(page, slotType, now, info), exclude: moving?.id ?? null };
+    const at = this.#resolve(times, type, duration);
+    if (!at.ok) return at;
+    this.#expire(at.now);
+    const input = this.#movingInput(at, at.type, this.#excluded(exclude));
     const open = isOpen(input, start);
-    return { ok: true, page: info, type: slotType, open, alternatives: open ? [] : nearest(input, start), now };
+    const alternatives = open ? [] : nearest(input, start);
+    return { ok: true, page: at.info, type: input.type, open, alternatives, now: at.now };
   }
 
   // The booking to leave out of the slot rules, when its manage key matches; else null and nothing is left out.
@@ -232,15 +245,18 @@ export class Booking extends DurableObject {
     return this.#guestRow(exclude.id, exclude.keyHash);
   }
 
-  #slotInput(page, type, now, info) {
-    const pub = this.#published(page);
-    return { profile: pub.profile, windows: pub.windows, busy: pub.busy, bookings: this.#active(now), type, now, dark: info.dark };
-  }
-
-  #active(now) {
-    return this.sql
+  // What openSlots() takes for a type. exclude: the id of a booking that doesn't count against its own new time.
+  #slotInput({ page, now, info }, type, exclude = null) {
+    const { profile, windows, busy } = this.#published(page);
+    const bookings = this.sql
       .exec("SELECT id, type, start, end FROM bookings WHERE status IN ('pending', 'confirmed') AND end > ?", now - DAY)
       .toArray();
+    return { profile, windows, busy, bookings, type, now, dark: info.dark, exclude };
+  }
+
+  // #slotInput() with a booking being moved (or null) left out, its type checked at the booking's own length.
+  #movingInput(at, type, moving) {
+    return this.#slotInput(at, movingType(type, moving), moving?.id ?? null);
   }
 
   // ---- Booking ----
@@ -249,31 +265,17 @@ export class Booking extends DurableObject {
   // uidHost }. duration: the length the guest picked in minutes, or null for the type's default.
   async book(input, times) {
     for (let attempt = 0; attempt < 3; attempt++) {
-      // The page as it is now: its key, the type and the day's salt. A page that can't take the booking stops it
-      // here, before any crypto.
+      // The page as it is now (its key, the type, the day's salt); one that can't take the booking stops it here.
       const snap = this.#prepare(input, times);
       if (!snap.ok) return snap;
 
       const bookingId = toBase64url(randomBytes(16));
       const manageKey = toBase64url(randomBytes(32));
       const end = input.start + snap.type.duration * MINUTE;
-      const sealed = await seal({
-        publicRaw: fromBase64url(snap.publicKey),
-        handle: snap.handle,
-        bookingId,
-        plaintext: {
-          name: input.name,
-          email: input.email,
-          notes: input.notes,
-          timeZone: input.timeZone,
-          locale: input.locale,
-          via: input.via,
-          manageKey,
-          type: snap.type.slug,
-          start: input.start,
-          end
-        }
-      });
+      // guestJson() seals only the guest's details, in a fixed order; the type and end are the ones checked.
+      const plaintext = { ...input, manageKey, type: snap.type.slug, end };
+      const publicRaw = fromBase64url(snap.publicKey);
+      const sealed = await seal({ publicRaw, handle: snap.page.handle, bookingId, plaintext });
       const keyHash = await sha256(utf8(manageKey));
       // Bound to the type and start, so it tells one booking of a time from another and links nothing else.
       const guestHash = await saltedHash(snap.salt, `guest\n${snap.type.slug}\n${input.start}\n${input.email}`);
@@ -287,52 +289,24 @@ export class Booking extends DurableObject {
         };
       }
 
-      const result = this.#commit(snap, input, times, {
-        bookingId,
-        manageKey,
-        end,
-        sealed: sealed.blob,
-        keyHash,
-        guestHash,
-        network,
-        idem
-      });
+      const made = { bookingId, manageKey, end, sealed: sealed.blob, keyHash, guestHash, network, idem };
+      const result = this.#commit(snap, input, times, made);
       if (result === RETRY) continue;
-      if (result.replay) {
-        // A replay writes nothing, so the key can be unwrapped after the stretch.
-        let key = null;
-        try {
-          key = await unwrapManageKey(input.idempotencyKey, result.booking.id, result.wrapped);
-        } catch {
-          key = null;
-        }
-        return { ok: true, outcome: 'replayed', booking: result.booking, key, page: result.page };
-      }
-      return result;
+      if (!result.replay) return result;
+      // A replay writes nothing, so the key can be unwrapped after the stretch.
+      const key = await unwrapManageKey(input.idempotencyKey, result.booking.id, result.wrapped).catch(() => null);
+      return { ok: true, outcome: 'replayed', booking: result.booking, key, page: result.page };
     }
     return fail('server');
   }
 
+  // The type at the length the guest picked: the booking's end, its slot check and the sealed details follow it.
   #prepare(input, times) {
-    const now = Date.now();
-    const page = this.#page();
-    if (!page) return fail('not_found');
-    if (this.#moved(page, now)) return fail('moved', { movedTo: page.movedTo });
-    const info = this.#info(page, now, times);
-    if (!info.accepting) return fail('not_accepting', { page: info });
-    // The type at the length the guest picked: the booking's end, its slot check and the sealed details follow it.
-    const resolved = resolveType(info.profile, input.type, input.duration ?? null);
-    if (resolved.error) return fail(resolved.error, { page: info, visible: resolved.visible, durations: resolved.durations });
-    const day = this.#rollDay(info.profile, now);
-    return {
-      ok: true,
-      handle: page.handle,
-      publicKey: info.profile.publicKey,
-      salt: new Uint8Array(page.salt),
-      daySalt: day.salt,
-      day: day.day,
-      type: resolved.type
-    };
+    const at = this.#resolve(times, input.type, input.duration ?? null);
+    if (!at.ok) return at;
+    const day = this.#rollDay(at.info.profile, at.now);
+    const salt = new Uint8Array(at.page.salt);
+    return { ...at, publicKey: at.info.profile.publicKey, salt, daySalt: day.salt, day: day.day };
   }
 
   // The day's salt and date in the host's zone, made new when the day turned. Counters of other days go with it.
@@ -341,7 +315,7 @@ export class Booking extends DurableObject {
     const current = this.#page();
     if (current.day === today && current.daySalt) return { day: today, salt: new Uint8Array(current.daySalt) };
     const salt = randomBytes(32);
-    this.sql.exec('UPDATE page SET day = ?, daySalt = ? WHERE id = 1', today, blob(salt));
+    this.#setPage('day = ?, daySalt = ?', today, blob(salt));
     this.sql.exec('DELETE FROM counters WHERE day != ?', today);
     return { day: today, salt };
   }
@@ -355,49 +329,38 @@ export class Booking extends DurableObject {
     const resolved = resolveType(info.profile, input.type, input.duration ?? null);
     // The page changed while the details were sealed: seal again against what it is now. A length the guest picked
     // that the type no longer offers fails on the next try; without one, a changed default length gives a new end.
-    if (
-      resolved.error ||
-      resolved.type.slug !== snap.type.slug ||
-      resolved.type.duration !== snap.type.duration ||
-      info.profile.publicKey !== snap.publicKey ||
-      page.day !== snap.day
-    ) {
-      return RETRY;
-    }
     const type = resolved.type;
+    const same = !resolved.error && type.slug === snap.type.slug && type.duration === snap.type.duration;
+    if (!same || info.profile.publicKey !== snap.publicKey || page.day !== snap.day) return RETRY;
     this.#expire(now);
 
     if (made.idem) {
-      const prior = this.sql.exec('SELECT * FROM idem WHERE key = ? AND expiresAt > ?', made.idem.key, now).toArray()[0];
+      const prior = this.#first('SELECT * FROM idem WHERE key = ? AND expiresAt > ?', made.idem.key, now);
       if (prior) {
         if (prior.bodyHash !== made.idem.bodyHash) return fail('idempotency_mismatch', { page: info });
         const booking = this.#row(prior.bookingId);
         if (booking) return { replay: true, booking: publicRow(booking), wrapped: prior.wrappedKey, page: info };
       }
     }
-    const same = this.sql
-      .exec(
-        "SELECT * FROM bookings WHERE type = ? AND start = ? AND guestHash = ? AND status IN ('pending', 'confirmed')",
-        type.slug,
-        input.start,
-        made.guestHash
-      )
-      .toArray()[0];
-    if (same) return { ok: true, outcome: 'already', booking: publicRow(same), key: null, page: info };
+    const already = this.#first(
+      "SELECT * FROM bookings WHERE type = ? AND start = ? AND guestHash = ? AND status IN ('pending', 'confirmed')",
+      type.slug,
+      input.start,
+      made.guestHash
+    );
+    if (already) return { ok: true, outcome: 'already', booking: publicRow(already), key: null, page: info };
 
-    const count = (kind) => this.sql.exec('SELECT n FROM counters WHERE day = ? AND kind = ?', snap.day, kind).toArray()[0]?.n ?? 0;
-    if (count(`network:${made.network}`) >= NETWORK_DAILY) return fail('limit_reached', { limit: 'network', page: info });
-    if (count('new') >= info.profile.dailyCap) return fail('limit_reached', { limit: 'day', page: info });
-    const future = this.sql.exec("SELECT COUNT(*) AS n FROM bookings WHERE status IN ('pending', 'confirmed') AND end > ?", now).one().n;
-    if (future >= FUTURE_MAX) return fail('limit_reached', { limit: 'future', page: info });
+    const network = `network:${made.network}`;
+    if (this.#counter(snap.day, network) >= NETWORK_DAILY) return limited('network', info);
+    if (this.#counter(snap.day, 'new') >= info.profile.dailyCap) return limited('day', info);
+    const future = this.#n("SELECT COUNT(*) AS n FROM bookings WHERE status IN ('pending', 'confirmed') AND end > ?", now);
+    if (future >= FUTURE_MAX) return limited('future', info);
 
-    const slotInput = this.#slotInput(page, type, now, info);
-    if (!isOpen(slotInput, input.start)) {
-      return fail('slot_taken', { alternatives: nearest(slotInput, input.start), page: info, type });
-    }
+    const slotInput = this.#slotInput({ page, now, info }, type);
+    if (!isOpen(slotInput, input.start)) return taken(slotInput, input.start, { page: info, type });
 
     // A type that needs the host's OK, a page not published to for a day, or a day past its mail budget: a request.
-    const confirmed = !type.confirm && !info.stale && count('mail') < MAIL_BUDGET;
+    const confirmed = !type.confirm && !info.stale && this.#counter(snap.day, 'mail') < MAIL_BUDGET;
     const seq = this.#bump();
     this.sql.exec(
       `INSERT INTO bookings (id, type, start, end, bookedStart, bookedEnd, status, version, sealed, keyHash, guestHash, channel,
@@ -421,32 +384,35 @@ export class Booking extends DurableObject {
       `${made.bookingId}@${input.uidHost}`,
       confirmed ? 1 : 0
     );
-    this.#count(snap.day, `network:${made.network}`);
-    this.#count(snap.day, 'new');
-    if (confirmed) this.#count(snap.day, 'mail');
+    this.#tally(snap.day, network);
+    this.#tally(snap.day, 'new');
+    if (confirmed) this.#tally(snap.day, 'mail');
     if (made.idem) {
+      const { key, bodyHash, wrapped } = made.idem;
       this.sql.exec(
         'INSERT OR REPLACE INTO idem (key, bodyHash, bookingId, wrappedKey, expiresAt) VALUES (?, ?, ?, ?, ?)',
-        made.idem.key,
-        made.idem.bodyHash,
+        key,
+        bodyHash,
         made.bookingId,
-        blob(made.idem.wrapped),
+        blob(wrapped),
         now + IDEMPOTENCY_FOR
       );
     }
     return { ok: true, outcome: 'created', booking: publicRow(this.#row(made.bookingId)), key: made.manageKey, page: info };
   }
 
-  #count(day, kind) {
+  #tally(day, kind) {
     this.sql.exec('INSERT INTO counters (day, kind, n) VALUES (?, ?, 1) ON CONFLICT (day, kind) DO UPDATE SET n = n + 1', day, kind);
+  }
+
+  #counter(day, kind) {
+    return this.#first('SELECT n FROM counters WHERE day = ? AND kind = ?', day, kind)?.n ?? 0;
   }
 
   // A counter for the host's today; a day nobody counted in yet is 0.
   #todayCount(page, kind) {
-    const pub = this.#published(page);
-    const today = zonedParts(Date.now(), pub?.profile.timeZone ?? 'UTC').date;
-    if (page.day !== today) return 0;
-    return this.sql.exec('SELECT n FROM counters WHERE day = ? AND kind = ?', today, kind).toArray()[0]?.n ?? 0;
+    const today = zonedParts(Date.now(), this.#published(page)?.profile.timeZone ?? 'UTC').date;
+    return page.day === today ? this.#counter(today, kind) : 0;
   }
 
   // Whether the host's calendar may still mail guests today for their changes; a host confirm always sends.
@@ -455,7 +421,7 @@ export class Booking extends DurableObject {
   }
 
   #countMail(profile) {
-    this.#count(this.#rollDay(profile, Date.now()).day, 'mail');
+    this.#tally(this.#rollDay(profile, Date.now()).day, 'mail');
   }
 
   // ---- What a guest does with their manage key (the Worker hashes the key first) ----
@@ -466,64 +432,57 @@ export class Booking extends DurableObject {
     return row;
   }
 
-  // No such booking here. On a renamed page it may be on the new handle, where the guest's assistant booked it
-  // through the old link: that is where the Worker sends them.
-  #noGuestRow(page, now) {
-    return this.#moved(page, now) ? fail('moved', { movedTo: page.movedTo }) : fail('not_found');
+  // The guest's booking as { now, page, row, info }, once due requests lapsed. A booking that isn't here may be on a
+  // renamed page's new handle, booked by the guest's assistant through the old link: moved sends the Worker there.
+  #guest(id, keyHash, times) {
+    const now = Date.now();
+    const page = this.#page();
+    if (!page) return fail('not_found');
+    this.#expire(now);
+    const row = this.#guestRow(id, keyHash);
+    if (!row) return this.#moved(page, now) ? fail('moved', { movedTo: page.movedTo }) : fail('not_found');
+    return { ok: true, now, page, row, info: this.#info(page, now, times) };
   }
 
   guestGet(id, keyHash, times) {
-    const now = Date.now();
-    const page = this.#page();
-    if (!page) return fail('not_found');
-    this.#expire(now);
-    const row = this.#guestRow(id, keyHash);
-    if (!row) return this.#noGuestRow(page, now);
-    return { ok: true, booking: publicRow(row), page: this.#info(page, now, times) };
+    const at = this.#guest(id, keyHash, times);
+    return at.ok ? { ok: true, booking: publicRow(at.row), page: at.info } : at;
   }
 
   guestCancel(id, keyHash, times) {
-    const now = Date.now();
-    const page = this.#page();
-    if (!page) return fail('not_found');
-    this.#expire(now);
-    const row = this.#guestRow(id, keyHash);
-    if (!row) return this.#noGuestRow(page, now);
-    const info = this.#info(page, now, times);
+    const at = this.#guest(id, keyHash, times);
+    if (!at.ok) return at;
+    const { now, row, info } = at;
     if (row.status === 'cancelled') return { ok: true, booking: publicRow(row), page: info };
     if (!ACTIVE.includes(row.status) || row.end <= now) return fail('not_active', { booking: publicRow(row), page: info });
     // Past the day's budget the host's calendar still removes the event, without mailing the guest.
-    const notify = row.status === 'confirmed' && this.#mailLeft(page);
+    const notify = row.status === 'confirmed' && this.#mailLeft(at.page);
     if (notify) this.#countMail(info.profile);
     this.#change(row.id, { status: 'cancelled', cancelledBy: 'guest', reason: null, notify });
     return { ok: true, booking: publicRow(this.#row(row.id)), page: info };
   }
 
   guestReschedule(id, keyHash, start, times) {
-    const now = Date.now();
-    const page = this.#page();
-    if (!page) return fail('not_found');
-    this.#expire(now);
-    const row = this.#guestRow(id, keyHash);
-    if (!row) return this.#noGuestRow(page, now);
-    const info = this.#info(page, now, times);
-    if (!ACTIVE.includes(row.status) || row.start <= now) return fail('not_active', { booking: publicRow(row), page: info });
+    const at = this.#guest(id, keyHash, times);
+    if (!at.ok) return at;
+    const { row, info } = at;
+    const inactive = () => fail('not_active', { booking: publicRow(row), page: info });
+    if (!ACTIVE.includes(row.status) || row.start <= at.now) return inactive();
     // A move to the time it already has changes nothing: no move used, no new invitation, no mail.
     if (start === row.start) return { ok: true, unchanged: true, booking: publicRow(row), page: info };
     if (!info.accepting) return fail('not_accepting', { page: info });
-    if (row.reschedules >= GUEST_RESCHEDULES) return fail('limit_reached', { limit: 'reschedules', page: info });
+    if (row.reschedules >= GUEST_RESCHEDULES) return limited('reschedules', info);
     const confirmed = row.status === 'confirmed';
-    if (confirmed && !this.#mailLeft(page)) return fail('limit_reached', { limit: 'mail', page: info });
+    if (confirmed && !this.#mailLeft(at.page)) return limited('mail', info);
     // On a stale page the busy times may be out of date, which is why new bookings wait for the host there. Moving a
     // confirmed booking would have the host's calendar mail the guest a time checked against those same busy times,
     // so it is refused; the guest can cancel and book again, as a request. A pending one stays pending anyway.
-    if (confirmed && info.stale) return fail('limit_reached', { limit: 'stale', page: info });
+    if (confirmed && info.stale) return limited('stale', info);
     const type = info.profile.types.find((t) => t.slug === row.type);
-    if (!type) return fail('not_active', { booking: publicRow(row), page: info });
+    if (!type) return inactive();
     // The booking keeps its length, also when the host has changed the type's duration since: the new time must fit it.
-    const slotType = movingType(type, row);
-    const slotInput = { ...this.#slotInput(page, slotType, now, info), exclude: row.id };
-    if (!isOpen(slotInput, start)) return fail('slot_taken', { alternatives: nearest(slotInput, start), page: info, type: slotType });
+    const slotInput = this.#movingInput(at, type, row);
+    if (!isOpen(slotInput, start)) return taken(slotInput, start, { page: info, type: slotInput.type });
     if (confirmed) this.#countMail(info.profile);
     this.#change(row.id, {
       start,
@@ -538,21 +497,23 @@ export class Booking extends DurableObject {
 
   // ---- What the host's devices do (the Worker has checked the session and passes the account's routing name) ----
 
-  // For GET /v1/booking. Without tables the handle is free again: the account still names it, nothing is on it.
-  // deviceId: the caller's session. A booking device whose page another session turned off has now seen that, so its
-  // publishes no longer need a takeover (see publish()).
+  // For GET /v1/booking. Without tables the handle is free again: the account still names it, nothing is on it. A
+  // booking device whose page another session turned off has now seen that: its publishes need no takeover any more.
   ownerView(owner, times, deviceId = null) {
     const page = this.#page();
     if (!page) return { ok: true, empty: true };
     if (page.owner !== owner) return fail('handle_lost');
-    if (deviceId && page.offDevice === deviceId) this.sql.exec('UPDATE page SET offDevice = NULL WHERE id = 1');
+    if (deviceId && page.offDevice === deviceId) this.#setPage('offDevice = NULL');
     return { ok: true, view: this.#ownerView(times) };
   }
 
-  // A publish (or rename) that must take over: from the booking device after another session turned the page off,
-  // before that device read the page again. Publishing what it knew from before would turn the page back on.
-  #unaware(page, deviceId, takeover) {
-    return !takeover && Boolean(deviceId) && page.offDevice === deviceId;
+  // Whether a publish or rename without takeover must be refused: another device handles the page (a retired page has
+  // none), or this is the booking device after another session turned the page off, before it read the page again.
+  // Publishing what it knew from before would turn the page back on.
+  #otherDevice(page, deviceId, takeover) {
+    if (takeover) return false;
+    const other = Boolean(page.deviceId) && page.deviceId !== deviceId && !page.retiredAt;
+    return other || (Boolean(deviceId) && page.offDevice === deviceId);
   }
 
   #ownerView(times) {
@@ -560,7 +521,6 @@ export class Booking extends DurableObject {
     this.#expire(now);
     const page = this.#page();
     const pub = page.retiredAt ? null : this.#published(page);
-    const n = (query, ...args) => this.sql.exec(query, ...args).one().n;
     return {
       handle: page.handle,
       enabled: page.enabled === 1 && !page.retiredAt,
@@ -568,8 +528,8 @@ export class Booking extends DurableObject {
       publishedAt: page.publishedAt,
       keyId: pub ? pub.profile.keyId : null,
       seq: page.seq,
-      pending: n("SELECT COUNT(*) AS n FROM bookings WHERE status = 'pending'"),
-      upcoming: n("SELECT COUNT(*) AS n FROM bookings WHERE status = 'confirmed' AND end > ?", now),
+      pending: this.#n("SELECT COUNT(*) AS n FROM bookings WHERE status = 'pending'"),
+      upcoming: this.#n("SELECT COUNT(*) AS n FROM bookings WHERE status = 'confirmed' AND end > ?", now),
       today: pub
         ? { bookings: this.#todayCount(page, 'new'), cap: pub.profile.dailyCap, mail: this.#todayCount(page, 'mail'), mailMax: MAIL_BUDGET }
         : null,
@@ -590,8 +550,8 @@ export class Booking extends DurableObject {
   // Returns the claim as it was, so the Worker can undo it when the rest of a rename fails.
   async publish(owner, deviceId, takeover, data, times) {
     const now = Date.now();
-    let fresh = false;
-    if (!this.ready) {
+    const fresh = !this.ready;
+    if (fresh) {
       this.ctx.storage.transactionSync(() => {
         this.sql.exec(SCHEMA);
         this.sql.exec(
@@ -604,18 +564,15 @@ export class Booking extends DurableObject {
         );
       });
       this.ready = true;
-      fresh = true;
     }
     const page = this.#page();
     if (page.owner !== owner) {
       // A deleted account's handle goes to the account that brings the deleting device's key, nobody else.
       if (!data.reclaim || page.owner !== `${DELETED}${data.reclaim}`) return fail('other_owner', { retired: Boolean(page.retiredAt) });
-      this.sql.exec('UPDATE page SET owner = ? WHERE id = 1', owner);
-      page.owner = owner;
+      this.#setPage('owner = ?', owner);
     }
-    if (page.deviceId && page.deviceId !== deviceId && !takeover && !page.retiredAt) return fail('other_device');
-    if (this.#unaware(page, deviceId, takeover)) return fail('other_device');
-    const previous = { fresh, retiredAt: page.retiredAt, movedTo: page.movedTo, movedUntil: page.movedUntil, enabled: page.enabled };
+    if (this.#otherDevice(page, deviceId, takeover)) return fail('other_device');
+    const previous = { fresh, ...claimOf(page) };
     this.sql.exec(
       `UPDATE page SET handle = ?, profile = ?, windows = ?, busy = ?, publishedAt = ?, enabled = ?, deviceId = ?,
          offDevice = NULL, retiredAt = NULL, movedTo = NULL, movedUntil = NULL, missingSince = NULL WHERE id = 1`,
@@ -637,9 +594,8 @@ export class Booking extends DurableObject {
   async unclaim(owner, previous) {
     const page = this.#page();
     if (!page || page.owner !== owner || !previous) return;
-    const any = this.sql.exec('SELECT COUNT(*) AS n FROM bookings').one().n;
-    if (previous.fresh && any === 0) await this.#forget();
-    else this.#restore(previous);
+    if (previous.fresh && this.#n('SELECT COUNT(*) AS n FROM bookings') === 0) await this.#forget();
+    else this.restore(owner, previous);
   }
 
   // The first half of a rename: the old handle stops taking bookings and redirects, but keeps what it published
@@ -651,35 +607,20 @@ export class Booking extends DurableObject {
     const page = this.#page();
     if (!page) return { ok: true, previous: null };
     if (page.owner !== owner) return fail('handle_lost');
-    if (deviceId && page.deviceId && page.deviceId !== deviceId && !takeover && !page.retiredAt) return fail('other_device');
-    if (this.#unaware(page, deviceId, takeover)) return fail('other_device');
+    if (deviceId && this.#otherDevice(page, deviceId, takeover)) return fail('other_device');
     this.#expire(now);
-    const ahead = this.sql.exec("SELECT COUNT(*) AS n FROM bookings WHERE end > ? AND (status IN ('pending', 'confirmed') OR version > handledVersion)", now).one().n;
-    if (ahead > 0) return fail('has_bookings');
-    const previous = { retiredAt: page.retiredAt, movedTo: page.movedTo, movedUntil: page.movedUntil, enabled: page.enabled };
-    this.sql.exec(
-      'UPDATE page SET retiredAt = ?, movedTo = ?, movedUntil = ?, enabled = 0 WHERE id = 1',
-      page.retiredAt ?? now,
-      movedTo,
-      movedTo ? now + REDIRECT_FOR : null
-    );
+    if (this.#n(AHEAD, now) > 0) return fail('has_bookings');
+    const previous = claimOf(page);
+    const movedUntil = movedTo ? now + REDIRECT_FOR : null;
+    this.#setPage('retiredAt = ?, movedTo = ?, movedUntil = ?, enabled = 0', page.retiredAt ?? now, movedTo, movedUntil);
     return { ok: true, previous };
   }
 
   restore(owner, previous) {
     const page = this.#page();
     if (!page || page.owner !== owner || !previous) return;
-    this.#restore(previous);
-  }
-
-  #restore(previous) {
-    this.sql.exec(
-      'UPDATE page SET retiredAt = ?, movedTo = ?, movedUntil = ?, enabled = ? WHERE id = 1',
-      previous.retiredAt,
-      previous.movedTo,
-      previous.movedUntil,
-      previous.enabled
-    );
+    const { retiredAt, movedTo, movedUntil, enabled } = previous;
+    this.#setPage('retiredAt = ?, movedTo = ?, movedUntil = ?, enabled = ?', retiredAt, movedTo, movedUntil, enabled);
   }
 
   // The second half of a rename: what the old handle published goes.
@@ -687,7 +628,7 @@ export class Booking extends DurableObject {
     const page = this.#page();
     if (!page || page.owner !== owner || !page.retiredAt) return;
     this.#unpublish();
-    this.sql.exec('UPDATE page SET deviceId = NULL WHERE id = 1');
+    this.#setPage('deviceId = NULL');
   }
 
   // DELETE /v1/booking and account deletion: everything on the page goes; the claim stays, reserved for this account.
@@ -699,7 +640,7 @@ export class Booking extends DurableObject {
     if (!page) return { ok: true };
     if (page.owner !== owner) return fail('handle_lost');
     this.#wipe(Date.now(), deviceId);
-    if (reclaim) this.sql.exec('UPDATE page SET owner = ? WHERE id = 1', `${DELETED}${reclaim}`);
+    if (reclaim) this.#setPage('owner = ?', `${DELETED}${reclaim}`);
     return { ok: true };
   }
 
@@ -726,7 +667,7 @@ export class Booking extends DurableObject {
   }
 
   #unpublish() {
-    this.sql.exec('UPDATE page SET profile = NULL, windows = NULL, busy = NULL, enabled = 0 WHERE id = 1');
+    this.#setPage('profile = NULL, windows = NULL, busy = NULL, enabled = 0');
     this.cache = null;
   }
 
@@ -761,17 +702,14 @@ export class Booking extends DurableObject {
       if (a.version > row.version) return fail('invalid', { field: 'version' });
       // uid: the UID the host's calendar really gave the event, when it kept another than the booking's (Google may
       // ignore the iCalUID a client sends). The guest's calendar file uses it from then on, so the two merge.
-      this.sql.exec(
-        'UPDATE bookings SET handledVersion = MAX(handledVersion, ?), uid = COALESCE(?, uid) WHERE id = ?',
-        a.version,
-        a.uid ?? null,
-        id
-      );
+      const handled = 'UPDATE bookings SET handledVersion = MAX(handledVersion, ?), uid = COALESCE(?, uid) WHERE id = ?';
+      this.sql.exec(handled, a.version, a.uid ?? null, id);
       return { ok: true, booking: ownerRow(this.#row(id)) };
     }
     const stale = () => fail('stale_version', { booking: ownerRow(row) });
     if (a.version !== row.version) return stale();
     const pub = page.retiredAt ? null : this.#published(page);
+    const active = ACTIVE.includes(row.status);
     switch (a.action) {
       case 'confirm':
         if (row.status !== 'pending') return stale();
@@ -784,20 +722,20 @@ export class Booking extends DurableObject {
         this.#change(id, { status: 'declined', notify: false, message: a.message });
         break;
       case 'cancel':
-        if (!ACTIVE.includes(row.status)) return stale();
+        if (!active) return stale();
         // A meeting that is over stays as it went, as a guest's cancellation does (guestCancel).
         if (row.end <= now) return fail('not_active', { booking: ownerRow(row) });
         this.#change(id, { status: 'cancelled', notify: false, cancelledBy: 'host', reason: a.reason, message: a.message });
         break;
       case 'reschedule': {
-        if (!ACTIVE.includes(row.status)) return stale();
+        if (!active) return stale();
         const type = pub?.profile.types.find((t) => t.slug === row.type) ?? null;
         if (!a.host) {
           const info = this.#info(page, now, times);
           if (!type || !info.accepting) return fail('slot_taken', { alternatives: [] });
           // As for a guest's move: checked at the booking's own length.
-          const slotInput = { ...this.#slotInput(page, movingType(type, row), now, info), exclude: id };
-          if (!isOpen(slotInput, a.start)) return fail('slot_taken', { alternatives: nearest(slotInput, a.start) });
+          const slotInput = this.#movingInput({ page, now, info }, type, row);
+          if (!isOpen(slotInput, a.start)) return taken(slotInput, a.start);
         }
         this.#change(id, {
           start: a.start,
@@ -814,13 +752,9 @@ export class Booking extends DurableObject {
 
   // ---- Bookkeeping ----
 
-  #row(id) {
-    return this.sql.exec('SELECT * FROM bookings WHERE id = ?', id).toArray()[0] ?? null;
-  }
-
   #bump() {
     const seq = this.#page().seq + 1;
-    this.sql.exec('UPDATE page SET seq = ? WHERE id = 1', seq);
+    this.#setPage('seq = ?', seq);
     return seq;
   }
 
@@ -845,7 +779,6 @@ export class Booking extends DurableObject {
 
   // Requests nobody confirmed lapse at their expiresAt. Noticed lazily, by whatever reads next; a lapse is a change.
   #expire(now) {
-    if (!this.ready) return;
     const due = this.sql.exec("SELECT id FROM bookings WHERE status = 'pending' AND expiresAt <= ?", now).toArray();
     for (const { id } of due) this.#change(id, { status: 'expired', notify: false });
   }
@@ -857,37 +790,29 @@ export class Booking extends DurableObject {
     return configProblem(this.env) === null && page.jurisdiction === (jurisdiction(this.env) ?? '');
   }
 
-  // Once a day: lapse, purge, drop old idempotency entries and counters, check the account, and let go of what time
-  // has passed.
+  // Once a day: lapse, purge, drop old idempotency entries and counters, check the account, and let go of the past.
   async alarm() {
-    if (!this.ready) return;
     let now = Date.now();
     let page = this.#page();
     if (!page) return;
-    if (page.retiredAt && now - page.retiredAt >= RESERVED_FOR) {
-      await this.#forget();
-      return;
-    }
+    if (page.retiredAt && now - page.retiredAt >= RESERVED_FOR) return this.#forget();
     this.ctx.storage.transactionSync(() => {
       this.#expire(now);
-      this.sql.exec(
-        "DELETE FROM bookings WHERE (status NOT IN ('pending', 'confirmed') AND updatedAt < ?) OR end < ?",
-        now - KEEP_BOOKINGS,
-        now - KEEP_BOOKINGS
-      );
+      const purge = "DELETE FROM bookings WHERE (status NOT IN ('pending', 'confirmed') AND updatedAt < ?) OR end < ?";
+      this.sql.exec(purge, now - KEEP_BOOKINGS, now - KEEP_BOOKINGS);
       this.sql.exec('DELETE FROM idem WHERE expiresAt <= ?', now);
       // A day's counters, network HMACs among them, go with the salt that made them once the host's day is over, also
       // when nobody books the next day. The next booking makes a new salt (#rollDay).
       const pub = page.retiredAt ? null : this.#published(page);
       if (page.day !== zonedParts(now, pub?.profile.timeZone ?? 'UTC').date) {
         this.sql.exec('DELETE FROM counters');
-        this.sql.exec('UPDATE page SET day = NULL, daySalt = NULL WHERE id = 1');
+        this.#setPage('day = NULL, daySalt = NULL');
       }
-      if (page.movedTo && page.movedUntil <= now) this.sql.exec('UPDATE page SET movedTo = NULL, movedUntil = NULL WHERE id = 1');
+      if (page.movedTo && page.movedUntil <= now) this.#setPage('movedTo = NULL, movedUntil = NULL');
       // A retired handle publishes nothing; a rename that stopped halfway leaves its old data for this.
       if (page.retiredAt && page.profile) this.#unpublish();
-      const ahead = this.sql.exec("SELECT COUNT(*) AS n FROM bookings WHERE end > ? AND (status IN ('pending', 'confirmed') OR version > handledVersion)", now).one().n;
-      if (!page.retiredAt && page.publishedAt && now - page.publishedAt >= UNPUBLISHED_FOR && ahead === 0) this.#unpublish();
+      const unused = !page.retiredAt && page.publishedAt && now - page.publishedAt >= UNPUBLISHED_FOR;
+      if (unused && this.#n(AHEAD, now) === 0) this.#unpublish();
     });
 
     page = this.#page();
@@ -898,21 +823,18 @@ export class Booking extends DurableObject {
         alive = await accountObject(this.env, owner).exists();
       } catch {
         // Unknown this time; asked again tomorrow.
-        alive = null;
       }
       now = Date.now();
       page = this.#page();
-      if (page && page.owner === owner) {
+      if (page?.owner === owner) {
         // Gone on two checks a day apart, with no answer in between that found it: only then is the page wiped, which
-        // can't be undone.
+        // can't be undone. The account is gone, so nobody can take the handle back by signing up with its email.
         if (alive === false && page.missingSince !== null) {
           this.#wipe(now);
-          // The account is gone: nobody can take the handle back by signing up with its email.
-          this.sql.exec('UPDATE page SET owner = ? WHERE id = 1', `${DELETED}${toBase64url(randomBytes(32))}`);
-        }
-        else if (alive === false) this.sql.exec('UPDATE page SET checkedAt = ?, missingSince = ? WHERE id = 1', now, now);
-        else if (alive === true) this.sql.exec('UPDATE page SET checkedAt = ?, missingSince = NULL WHERE id = 1', now);
-        else this.sql.exec('UPDATE page SET checkedAt = ? WHERE id = 1', now);
+          this.#setPage('owner = ?', `${DELETED}${toBase64url(randomBytes(32))}`);
+        } else if (alive === false) this.#setPage('checkedAt = ?, missingSince = ?', now, now);
+        else if (alive === true) this.#setPage('checkedAt = ?, missingSince = NULL', now);
+        else this.#setPage('checkedAt = ?', now);
       }
     }
     if (this.ready) await this.ctx.storage.setAlarm(Date.now() + DAY);
@@ -927,49 +849,24 @@ function bodyText(input, type, duration) {
   return JSON.stringify(duration === null ? fields : [...fields, duration]);
 }
 
+const pick = (row, fields) => Object.fromEntries(fields.map((key) => [key, row[key]]));
+
 // A booking as the host's devices get it (PROTOCOL.md, GET /v1/booking/bookings).
+const OWNER_FIELDS = (
+  'id type start end status version handledVersion seq sealed channel createdAt updatedAt expiresAt reschedules uid ' +
+  'notify cancelledBy reason message bookedStart bookedEnd'
+).split(' ');
+
 export function ownerRow(r) {
-  return {
-    id: r.id,
-    type: r.type,
-    start: r.start,
-    end: r.end,
-    status: r.status,
-    version: r.version,
-    handledVersion: r.handledVersion,
-    seq: r.seq,
-    sealed: r.sealed ? toBase64url(new Uint8Array(r.sealed)) : null,
-    channel: r.channel,
-    createdAt: r.createdAt,
-    updatedAt: r.updatedAt,
-    expiresAt: r.expiresAt,
-    reschedules: r.reschedules,
-    uid: r.uid,
-    notify: r.notify === 1,
-    cancelledBy: r.cancelledBy,
-    reason: r.reason,
-    message: r.message,
-    bookedStart: r.bookedStart,
-    bookedEnd: r.bookedEnd
-  };
+  const sealed = r.sealed ? toBase64url(new Uint8Array(r.sealed)) : null;
+  return { ...pick(r, OWNER_FIELDS), sealed, notify: r.notify === 1 };
 }
 
-// What a guest may see of their booking; the Worker writes it out in the public shape.
+// What a guest may see of their booking; the Worker writes it out in the public shape. sequence counts the moves of
+// the confirmed booking: the calendar file's SEQUENCE, in step with the host's invitation.
+const PUBLIC_FIELDS =
+  'id type start end status version expiresAt reschedules sequence cancelledBy message uid createdAt'.split(' ');
+
 export function publicRow(r) {
-  return {
-    id: r.id,
-    type: r.type,
-    start: r.start,
-    end: r.end,
-    status: r.status,
-    version: r.version,
-    expiresAt: r.expiresAt,
-    reschedules: r.reschedules,
-    // Moves of the confirmed booking: the calendar file's SEQUENCE, in step with the host's invitation.
-    sequence: r.sequence,
-    cancelledBy: r.cancelledBy,
-    message: r.message,
-    uid: r.uid,
-    createdAt: r.createdAt
-  };
+  return pick(r, PUBLIC_FIELDS);
 }

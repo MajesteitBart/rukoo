@@ -8,16 +8,20 @@
     "releases": "MajesteitBart/rukoo"
   },
   "scripts": {
+    "prepare": "node scripts/emoji-data.js",
+    "prestart": "node scripts/emoji-data.js",
     "start": "node scripts/start.js",
     "test": "node --test \"test/*.test.js\"",
     "test:e2e": "playwright test",
-    "i18n:check": "node --test test/i18n.test.js",
+    "typecheck": "tsc -p tsconfig.json --noEmit && tsc -p tsconfig.renderer.json --noEmit",
+    "i18n:check": "tsc -p tsconfig.renderer.json --noEmit && node --test test/i18n.test.js",
     "screenshots": "node scripts/screenshots.js docs/screenshots",
     "icon": "node scripts/start-icon.js",
+    "predist": "node scripts/emoji-data.js",
     "dist": "electron-builder",
-    "dist:win": "electron-builder --win --x64",
-    "dist:linux": "electron-builder --linux --x64",
-    "dist:mac": "electron-builder --mac --arm64 --x64 --config.mac.identity=- --config.mac.notarize=false"
+    "dist:win": "npm run dist -- --win --x64",
+    "dist:linux": "npm run dist -- --linux --x64",
+    "dist:mac": "npm run dist -- --mac --arm64 --x64 --config.mac.identity=- --config.mac.notarize=false"
   },
   "author": "Bart van der Meeren",
   "license": "MIT",
@@ -44,9 +48,11 @@
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",
+    "@types/node": "^22.20.7",
     "electron": "^44.5.1",
     "electron-builder": "^26.15.3",
-    "emojibase-data": "^18.0.0"
+    "emojibase-data": "^18.0.0",
+    "typescript": "5.9"
   },
   "productName": "Rukoo Mail",
   "private": true,

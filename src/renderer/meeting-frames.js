@@ -1,6 +1,4 @@
-// Frame objects survive passage updates and most frame updates. OCR may arrive later.
 const cache = new WeakMap();
-
 function features(frame) {
   const { text, textOmitted } = frame;
   let value = cache.get(frame);
@@ -15,7 +13,6 @@ function features(frame) {
   }
   return value;
 }
-
 function similar(frame, anchor) {
   if (!anchor || !frame.words || frame.title !== anchor.title) return false;
   if (frame.anchor !== anchor) {
@@ -27,18 +24,12 @@ function similar(frame, anchor) {
   }
   return frame.same;
 }
-
-// Compare to the first frame so gradual changes cannot hide a new slide.
 export function foldFrames(frames) {
   const groups = [];
   let anchor;
   for (const f of frames) {
     const value = features(f);
-    if (similar(value, anchor)) groups.at(-1).push(f);
-    else {
-      groups.push([f]);
-      anchor = value;
-    }
+    if (similar(value, anchor)) groups.at(-1).push(f); else { groups.push([f]); anchor = value; }
   }
   return groups;
 }

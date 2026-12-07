@@ -27,30 +27,29 @@ pub mod reader;
 mod retention;
 pub mod screen;
 pub mod segmentation;
+#[cfg(test)]
+#[rustfmt::skip]
+#[path = "../../../test-support/tempdir.rs"]
+mod test_support;
+
 mod speakers;
 mod stt;
 pub mod transcript;
 pub mod watcher;
 
-#[cfg(test)]
-mod test_support;
-
 pub use library::{CreateMeeting, Library, MeetingDir, MeetingFile, MEETINGS, MEETING_FILE};
 pub use pipeline::{
-    needed_audio_missing, speaker_of, ConsentCheck, Held, Pipeline, PipelineHandle,
-    PipelineOptions, PipelineState, RetryHold, Timing, AUDIO_MISSING, STREAM_REASON,
+    needed_audio_missing, speaker_of, ConsentCheck, Held, Pipeline, PipelineHandle, PipelineOptions, PipelineState,
+    RetryHold, Timing, AUDIO_MISSING, STREAM_REASON,
 };
 pub use reader::TrackReader;
-pub use retention::{
-    release_held, retention_sweep, retention_sweep_at, retention_sweep_holding, MediaPart, Swept,
-    WEEK_MS,
-};
+pub use retention::{release_held, retention_sweep, retention_sweep_holding, MediaPart, Swept, WEEK_MS};
 pub use screen::{derived_key, ScreenDerived, ScreenFollower};
 pub use speakers::follower::FollowerTiming;
 pub use speakers::split::{
-    catch_up_diarization, catch_up_split, diarize_track, diarized_track, microphone_end,
-    send_split, send_track_diarization, split_microphone, split_microphone_with, split_voices,
-    track_end, PostDiarizer, SplitError, TrackDiarization,
+    catch_up_diarization, catch_up_split, diarize_track, diarized_track, microphone_end, send_split,
+    send_track_diarization, split_microphone, split_microphone_with, split_voices, track_end, PostDiarizer, SplitError,
+    TrackDiarization,
 };
 pub use speakers::turns::Turn;
 pub use speakers::{LabelState, LabelStatus, Labels, StreamOptions};
@@ -58,3 +57,9 @@ pub use stt::{TimedSpeechToText, TimedText};
 pub use transcript::Transcript;
 pub use voice_core::config::Retention;
 pub use watcher::TimelineWatcher;
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+}

@@ -24,19 +24,12 @@ class AccountClientDeviceTest {
     private val clientCerts = HandshakeCertificates.Builder().addTrustedCertificate(held.certificate).build()
     private val http = OkHttpAccountHttp(OkHttpClient.Builder().sslSocketFactory(clientCerts.sslSocketFactory(), clientCerts.trustManager).build())
     private val servers = mutableListOf<TlsServer>()
-
-    @After
-    fun tearDown() {
-        servers.forEach { it.close() }
-    }
-
-    @Test
-    fun headersAndChunkFramingCountOverTls() = runBlocking {
-        val pad = "x".repeat(200 * 1024)
-        val srv = server { out -> TlsServer.chunked(out, """{"ok":true}""".toByteArray(), 100_000, "X-Pad: $pad\r\n") }
+    @After fun tearDown() = servers.forEach { it.close() }
+    private fun server(answer: (OutputStream) -> Unit) = TlsServer(serverCerts, answer = answer).also { servers += it }
+    @Test fun headersAndChunkFramingCountOverTls() = runBlocking {
+        val srv = server { out -> TlsServer.chunked(out, """{"ok":true}""".toByteArray(), 100_000, "X-Pad: ${"x".repeat(200 * 1024)}\r\n") }
         val meter = AtomicLong()
-        val res = http.request(srv.url, "GET", "/v1/info", null, null, meter) as JsonObject
-        assertEquals(JsonPrimitive(true), res["ok"])
+        assertEquals(JsonPrimitive(true), (http.request(srv.url, "GET", "/v1/info", null, null, meter) as JsonObject)["ok"])
         assertTrue(srv.awaitServed())
         val written = srv.written.get()
         // Read encrypted, the answer takes a little more than the server wrote: the handshake and a few bytes per record.
@@ -44,9 +37,7 @@ class AccountClientDeviceTest {
         assertTrue("and not much more: ${meter.get()}", meter.get() < written + 64 * 1024)
         assertEquals("the phone named the server it wanted", listOf("localhost"), srv.serverNames.toList())
     }
-
-    @Test
-    fun aLongChunkExtensionOverTlsEndsTheAnswerAtTheLimit() = runBlocking {
+    @Test fun aLongChunkExtensionOverTlsEndsTheAnswerAtTheLimit() = runBlocking {
         val extension = 64L * 1024 * 1024
         val srv = server { out -> TlsServer.chunked(out, "{}".toByteArray(), extension) }
         val meter = AtomicLong()
@@ -62,6 +53,4 @@ class AccountClientDeviceTest {
         val limit = OkHttpAccountHttp.RAW_LIMIT
         assertTrue("the meter has what was read, up to the limit (${meter.get()})", meter.get() > limit && meter.get() < limit + 1024 * 1024)
     }
-
-    private fun server(answer: (OutputStream) -> Unit) = TlsServer(serverCerts, answer = answer).also { servers += it }
 }

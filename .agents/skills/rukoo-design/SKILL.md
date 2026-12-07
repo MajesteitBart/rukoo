@@ -124,7 +124,7 @@ The app's icons are in `icons.js`: a 24px grid with 1.6px round strokes. The pan
 - Sizes are on the 4px grid, and heights come from the usual set.
 - Motion is short, eases out strongly, plays once and has a reduced-motion fallback.
 - The layout doesn't jump when the state changes.
-- New strings have i18n keys with descriptions, and the Dutch labels fit.
+- New strings have i18n keys in en.js and nl.js, and the Dutch labels fit.
 - It works by keyboard with a visible focus ring, and hover-only controls have another way in.
 - Agent and user text is set with `textContent`.
 - New panel components are in the gallery, and documented screenshots are current.
