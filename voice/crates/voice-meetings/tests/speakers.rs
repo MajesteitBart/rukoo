@@ -2042,6 +2042,98 @@ fn a_stream_that_always_drops_after_the_stop_fails_the_meeting() {
     assert!((3..=4).contains(&sessions), "{sessions} sessions");
 }
 
+/// Rows in a table of `dir`'s `transcript.db`, read while no pipeline writes it.
+fn rows(dir: &MeetingDir, table: &str) -> i64 {
+    let conn = Connection::open_with_flags(
+        dir.path().join("transcript.db"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )
+    .unwrap();
+    conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+/// 11q: a failed Mistral meeting that a pipeline takes up again at Voice's start opens no
+/// stream and writes nothing to its transcript while a diarization of the meeting holds it.
+/// Once that ends, the stream transcribes it.
+#[test]
+fn a_failed_mistral_meeting_streams_nothing_while_a_diarization_holds_it() {
+    let tmp = TempDir::new("speakers-mistral-held");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    let pieces = three_voices(2, 1.5);
+    let rec = finished_call(&lib, &pieces);
+    let fake = FakeStreaming::default();
+    fake.state().fail_all = true;
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), mistral_options(&fake, true));
+    wait_until("the meeting to fail", WAIT, || {
+        matches!(handle.state(), PipelineState::Failed { .. }).then_some(())
+    });
+    handle.shutdown();
+    let (sessions, pushes) = {
+        let state = fake.state();
+        (state.sessions.len(), state.pushes)
+    };
+    let sent = events(&log, &rec.id()).len();
+    let (stored, emitted) = (rows(&rec.dir, "stream_segments"), rows(&rec.dir, "emitted"));
+
+    fake.state().fail_all = false;
+    let free = Arc::new(AtomicBool::new(false));
+    let options = PipelineOptions {
+        retry_hold: {
+            let free = free.clone();
+            Arc::new(move |_| {
+                free.load(Ordering::SeqCst)
+                    .then(|| Arc::new(()) as voice_meetings::Held)
+            })
+        },
+        ..mistral_options(&fake, true)
+    };
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), options);
+    let state = wait_until("the hold", WAIT, || {
+        let state = handle.state();
+        matches!(state, PipelineState::Waiting { .. }).then_some(state)
+    });
+    assert_eq!(
+        state,
+        PipelineState::Waiting {
+            reason: "Voice is telling the meeting's voices apart.".into()
+        }
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    {
+        let state = fake.state();
+        assert_eq!(state.sessions.len(), sessions, "no stream while held");
+        assert_eq!(state.pushes, pushes, "no audio while held");
+    }
+    assert_eq!(
+        events(&log, &rec.id()).len(),
+        sent,
+        "nothing sent while held"
+    );
+    assert_eq!(rows(&rec.dir, "stream_segments"), stored);
+    assert_eq!(rows(&rec.dir, "emitted"), emitted);
+
+    free.store(true, Ordering::SeqCst);
+    handle.wake();
+    wait_done(&handle);
+    handle.shutdown();
+    assert!(fake.state().sessions.len() > sessions);
+    let all = events(&log, &rec.id());
+    assert_no_repeats(&all);
+    let states: Vec<&str> = all
+        .iter()
+        .filter(|e| e.event == "meeting.state")
+        .map(|e| e.data["state"].as_str().unwrap())
+        .collect();
+    assert_eq!(
+        states,
+        ["recording", "processing", "failed", "processing", "done"]
+    );
+}
+
 /// 11g: a meeting whose realtime stream couldn't be set up yet, as without an API key, keeps
 /// its label mode open: the windows fail meanwhile, and a pipeline that has the stream later
 /// streams and labels the call, from `call-1` on.

@@ -392,12 +392,30 @@ impl Core {
             }
             crate::meetings::transcription_allowed(&cfg)
         });
+        // A failed meeting that a pipeline takes up again, at Voice's start too, is held against
+        // diarizations of it until that pipeline ends.
+        if let Some(control) = self.meetings.control() {
+            let split = Arc::downgrade(&control.split);
+            opts.retry_hold = Arc::new(move |id| {
+                let held = split.upgrade()?.hold_retry(id)?;
+                Some(Arc::new(held) as voice_meetings::Held)
+            });
+        }
         opts
     }
 
     /// Transcribes a meeting for Rukoo.
     pub fn follow(self: &Arc<Self>, id: &str) {
         self.meetings.follow(id, self.pipeline_options());
+    }
+
+    /// Transcribes a failed meeting again for `meeting.retry`, whose hold on it the pipeline
+    /// keeps until it ends. When a pipeline follows the meeting already, the hold goes, and that
+    /// pipeline takes its own as it takes the meeting up.
+    pub fn follow_held(self: &Arc<Self>, id: &str, held: voice_meetings::Held) {
+        let mut opts = self.pipeline_options();
+        opts.held = Some(held);
+        self.meetings.follow(id, opts);
     }
 
     /// Follows the meetings a pull brought until Rukoo can get all of them

@@ -155,6 +155,10 @@ pub struct SplitService {
     /// starts while it does. Changed only while `jobs` is held, so a diarization and a
     /// replacement never begin together.
     replacing: Mutex<HashSet<String>>,
+    /// The holds on failed meetings that a pipeline transcribes again, or that `meeting.retry`
+    /// took for one, by meeting ([`SplitService::hold_retry`]): no diarization starts while one
+    /// is held. Changed only while `jobs` is held, as `replacing`.
+    retrying: Mutex<HashMap<String, usize>>,
     stopping: Arc<AtomicBool>,
     this: Weak<SplitService>,
     /// What tests run at a point of a command, to stage another command there.
@@ -175,6 +179,7 @@ impl SplitService {
             timing: FollowerTiming::default(),
             jobs: Mutex::new(HashMap::new()),
             replacing: Mutex::new(HashSet::new()),
+            retrying: Mutex::new(HashMap::new()),
             stopping: Arc::new(AtomicBool::new(false)),
             this: this.clone(),
             #[cfg(test)]
@@ -333,6 +338,22 @@ impl SplitService {
         Ok(())
     }
 
+    /// `busy` while a pipeline transcribes the failed meeting again, or `meeting.retry` holds it
+    /// for one. Called with the jobs lock held.
+    fn not_retrying(&self, id: &str) -> Result<(), ControlError> {
+        if self.retrying().contains_key(id) {
+            return Err(ControlError::busy(
+                id,
+                "Voice is transcribing the meeting again.",
+            ));
+        }
+        Ok(())
+    }
+
+    fn retrying(&self) -> MutexGuard<'_, HashMap<String, usize>> {
+        self.retrying.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// `busy` unless the meeting ended and its transcription is `done` or `failed`.
     fn stopped(&self, id: &str) -> Result<(), ControlError> {
         if self.controller.current().is_some_and(|r| r.id == id) {
@@ -365,6 +386,9 @@ impl SplitService {
                 return answer;
             }
             self.not_replacing(&key.0)?;
+            // `stopped` read the meeting's state without this lock: a retry may have taken the
+            // failed meeting up since.
+            self.not_retrying(&key.0)?;
             jobs.insert(
                 key.clone(),
                 Job::Running {
@@ -414,10 +438,7 @@ impl SplitService {
     /// while one of it runs: its transcript is being written.
     pub fn begin_replace(&self, meeting: &str) -> bool {
         let jobs = self.lock();
-        if jobs
-            .iter()
-            .any(|((m, _), job)| m == meeting && matches!(job, Job::Running { .. }))
-        {
+        if runs_for(&jobs, meeting) {
             return false;
         }
         self.replacing
@@ -436,6 +457,36 @@ impl SplitService {
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
             .remove(meeting);
+    }
+
+    /// Holds the failed meeting for a pipeline that transcribes it again: no diarization of it
+    /// starts until the hold is dropped. `None` while one of it runs, since it writes the
+    /// meeting's transcript until it stored its result, or while newer text replaces the
+    /// transcript. Decided under the jobs lock, which a diarization takes to start, so the two
+    /// never begin together. Holds on one meeting add up: `meeting.retry` takes one before it
+    /// answers and hands it to the pipeline it starts, and a pipeline takes its own when it
+    /// takes up a meeting without one.
+    pub fn hold_retry(&self, meeting: &str) -> Option<RetryGuard> {
+        let jobs = self.lock();
+        if runs_for(&jobs, meeting) || self.not_replacing(meeting).is_err() {
+            return None;
+        }
+        *self.retrying().entry(meeting.to_owned()).or_insert(0) += 1;
+        Some(RetryGuard {
+            service: self.this.clone(),
+            meeting: meeting.to_owned(),
+        })
+    }
+
+    fn release_retry(&self, meeting: &str) {
+        let _jobs = self.lock();
+        let mut retrying = self.retrying();
+        if let Some(count) = retrying.get_mut(meeting) {
+            *count -= 1;
+            if *count == 0 {
+                retrying.remove(meeting);
+            }
+        }
     }
 
     /// Whether Nemotron diarizes a track now, so its model stays. A run with pyannoteAI doesn't
@@ -476,6 +527,28 @@ impl SplitService {
         let hook = take(&mut self.hooks.lock().unwrap_or_else(PoisonError::into_inner));
         if let Some(hook) = hook {
             hook(self);
+        }
+    }
+}
+
+/// Whether a diarization of either track of the meeting runs now: it writes the meeting's
+/// transcript until it stored its result.
+fn runs_for(jobs: &Jobs, meeting: &str) -> bool {
+    jobs.iter()
+        .any(|((m, _), job)| m == meeting && matches!(job, Job::Running { .. }))
+}
+
+/// A hold on a failed meeting that a pipeline transcribes again ([`SplitService::hold_retry`]):
+/// dropping it lets diarizations of the meeting start again, once no other hold is left.
+pub struct RetryGuard {
+    service: Weak<SplitService>,
+    meeting: String,
+}
+
+impl Drop for RetryGuard {
+    fn drop(&mut self) {
+        if let Some(service) = self.service.upgrade() {
+            service.release_retry(&self.meeting);
         }
     }
 }
@@ -859,6 +932,73 @@ mod tests {
             && answer["at"] == 0
             && answer["end"] == 0
             && matches!(answer["stage"].as_str(), Some("uploading" | "queued"))
+    }
+
+    /// A running diarization keeps a retry from taking its meeting, so `meeting.retry` answers
+    /// `busy` instead of starting a pipeline that writes the same transcript; another meeting,
+    /// and the meeting once the run finished, can be held.
+    #[test]
+    fn a_running_diarization_refuses_a_retry_hold() {
+        let fx = Fixture::new("holds", false);
+        drop(fx.service.hold_retry(&fx.id).expect("nothing runs yet"));
+        let running = fx.diarize(false);
+        assert!(is_cloud_running(&running), "{running}");
+        assert!(fx.service.hold_retry(&fx.id).is_none());
+        assert!(fx.service.hold_retry("m-20000101-000000-0000").is_some());
+        fx.gate.open();
+        wait_until("the run to finish", || !fx.job_is_running());
+        assert!(fx.service.hold_retry(&fx.id).is_some());
+    }
+
+    /// While a retry holds the meeting no diarization of it starts; holds add up, and once the
+    /// last is dropped, as when the retry's pipeline ended, the next command starts one.
+    #[test]
+    fn a_retry_hold_refuses_diarizations_until_the_last_is_dropped() {
+        let fx = Fixture::new("held", false);
+        let first = fx.service.hold_retry(&fx.id).unwrap();
+        let second = fx.service.hold_retry(&fx.id).unwrap();
+        let busy = |fx: &Fixture| {
+            let refused = fx.service.diarize(&fx.id, Track::Call, false).unwrap_err();
+            assert_eq!(refused.code, ErrorCode::Busy, "{}", refused.message);
+            assert_eq!(refused.meeting.as_deref(), Some(fx.id.as_str()));
+        };
+        busy(&fx);
+        drop(first);
+        busy(&fx);
+        assert!(!fx.job_is_running());
+        drop(second);
+        fx.gate.open();
+        assert!(fx.diarize(false)["state"] == "running");
+        wait_until("the run to finish", || !fx.job_is_running());
+        assert_eq!(fx.gate.runs(), 1);
+    }
+
+    /// A diarization whose command checked the meeting's state before a retry took the meeting
+    /// up checks again as it starts its job: it answers `busy` and runs nothing.
+    #[test]
+    fn a_diarization_that_checked_first_yields_to_a_retry_that_took_the_meeting_meanwhile() {
+        let fx = Fixture::new("retry-race", false);
+        let taken: Arc<Mutex<Option<RetryGuard>>> = Arc::default();
+        *fx.service.hooks.lock().unwrap() = Hooks {
+            after_known: None,
+            before_start: Some(Box::new({
+                let taken = Arc::clone(&taken);
+                move |service: &SplitService| {
+                    let id = service.controller.library().dirs()[0].id().to_string();
+                    *taken.lock().unwrap() = Some(service.hold_retry(&id).unwrap());
+                }
+            })),
+        };
+        fx.gate.open();
+        let refused = fx.service.diarize(&fx.id, Track::Call, false).unwrap_err();
+        assert_eq!(refused.code, ErrorCode::Busy, "{}", refused.message);
+        assert!(!fx.job_is_running());
+        assert!(fx.service.status(&fx.id, Track::Call).unwrap()["state"] == "none");
+        // The retry ended: the next command runs.
+        drop(taken.lock().unwrap().take());
+        assert!(fx.diarize(false)["state"] == "running");
+        wait_until("the run to finish", || !fx.job_is_running());
+        assert_eq!(fx.gate.runs(), 1);
     }
 
     /// A poll without `force` that passed `known` just before another connection started a forced

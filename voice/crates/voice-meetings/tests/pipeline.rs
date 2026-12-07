@@ -4,7 +4,7 @@
 mod common;
 
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -274,13 +274,533 @@ fn a_recognizer_that_keeps_failing_after_the_stop_fails_the_meeting() {
     );
     assert_eq!(lib.list(1)[0].state, MeetingState::Failed);
 
-    // The audio stays; a later pipeline with a working recognizer finishes the meeting.
+    // The audio stays; a later pipeline with a working recognizer finishes the meeting, and Rukoo
+    // sees it transcribe again first.
     let handle = Pipeline::start(rec.dir.clone(), log.clone(), echo());
     wait_for_state(&handle, |s| *s == PipelineState::Done);
     let all = events(&log, &rec.id());
-    assert_eq!(states(&all), ["recording", "processing", "failed", "done"]);
+    assert_eq!(
+        states(&all),
+        ["recording", "processing", "failed", "processing", "done"]
+    );
+    assert_eq!(
+        *of(&all, "meeting.state")[3],
+        json!({"state":"processing","at":6500,"endedAt":1_793_000_006_500u64,"reason":"retry"})
+    );
     assert_eq!(passages(&all).len(), 2);
     assert_eq!(lib.list(1)[0].state, MeetingState::Done);
+
+    // A finished meeting isn't taken up again.
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), echo());
+    wait_for_state(&handle, |s| *s == PipelineState::Done);
+    assert_eq!(states(&events(&log, &rec.id())).len(), 5);
+}
+
+#[test]
+fn each_try_of_a_failed_meeting_sends_its_own_processing_and_failed() {
+    let tmp = TempDir::new("pipeline-retry");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    let rec = finished_recording(&lib);
+    let offline = || PipelineOptions {
+        timing: fast(),
+        ..PipelineOptions::new(Arc::new(Offline))
+    };
+    for _ in 0..2 {
+        let handle = Pipeline::start(rec.dir.clone(), log.clone(), offline());
+        wait_for_state(&handle, |s| matches!(s, PipelineState::Failed { .. }));
+    }
+    assert_eq!(
+        states(&events(&log, &rec.id())),
+        ["recording", "processing", "failed", "processing", "failed"]
+    );
+    assert_eq!(lib.list(1)[0].state, MeetingState::Failed);
+
+    // A try that waits for the Settings leaves the meeting failed and sends nothing.
+    let agreed = Arc::new(AtomicBool::new(false));
+    let options = PipelineOptions {
+        transcription_allowed: {
+            let agreed = agreed.clone();
+            Arc::new(move || {
+                if agreed.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err("waiting".into())
+                }
+            })
+        },
+        ..echo()
+    };
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), options);
+    wait_for_state(&handle, |s| matches!(s, PipelineState::Waiting { .. }));
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(states(&events(&log, &rec.id())).len(), 5);
+    assert_eq!(lib.list(1)[0].state, MeetingState::Failed);
+
+    agreed.store(true, Ordering::SeqCst);
+    handle.wake();
+    wait_for_state(&handle, |s| *s == PipelineState::Done);
+    assert_eq!(
+        states(&events(&log, &rec.id())),
+        [
+            "recording",
+            "processing",
+            "failed",
+            "processing",
+            "failed",
+            "processing",
+            "done"
+        ]
+    );
+}
+
+/// A stopped recording whose transcription failed after the stop, with nothing transcribed.
+fn failed_recording(lib: &Library, log: &EventLog) -> Recording {
+    let rec = finished_recording(lib);
+    let handle = Pipeline::start(
+        rec.dir.clone(),
+        log.clone(),
+        PipelineOptions {
+            timing: fast(),
+            ..PipelineOptions::new(Arc::new(Offline))
+        },
+    );
+    wait_for_state(&handle, |s| matches!(s, PipelineState::Failed { .. }));
+    handle.shutdown();
+    assert_eq!(lib.list(1)[0].state, MeetingState::Failed);
+    rec
+}
+
+/// The outcome of a try of the meeting taken up again, as a pipeline saves it.
+fn retrying(rec: &Recording, tries: u64) {
+    Transcript::open(rec.dir.path())
+        .unwrap()
+        .set_retry_outcome(
+            &voice_meetings::transcript::Outcome {
+                state: MeetingState::Processing,
+                at: 6500,
+                ended_at: 1_793_000_006_500,
+                reason: Some("retry".into()),
+                done_at: None,
+            },
+            tries,
+        )
+        .unwrap();
+}
+
+fn reasons(events: &[voice_bridge::Stored]) -> Vec<String> {
+    of(events, "meeting.state")
+        .iter()
+        .map(|s| s["reason"].as_str().unwrap_or_default().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_failed_meeting_whose_audio_the_cache_removed_stays_failed() {
+    let tmp = TempDir::new("pipeline-retry-audio");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    let rec = failed_recording(&lib, &log);
+    // The cache limit removed a segment the transcript still needs and left `audio/`.
+    let segment = rec.dir.path().join("audio/mic/000001.wav");
+    let away = segment.with_extension("away");
+    std::fs::rename(&segment, &away).unwrap();
+    assert!(rec.dir.audio_dir().is_dir());
+    assert!(voice_meetings::needed_audio_missing(&rec.dir).unwrap());
+
+    // A pipeline never reads the gone segment as silence: the meeting stays failed, and Rukoo
+    // gets nothing new.
+    let echo_stt = Arc::new(Echo::default());
+    let with = |stt: &Arc<Echo>| PipelineOptions {
+        timing: fast(),
+        ..PipelineOptions::new(stt.clone())
+    };
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), with(&echo_stt));
+    let state = wait_for_state(&handle, PipelineState::is_final);
+    assert_eq!(
+        state,
+        PipelineState::Failed {
+            reason: voice_meetings::AUDIO_MISSING.into()
+        }
+    );
+    handle.shutdown();
+    assert_eq!(
+        states(&events(&log, &rec.id())),
+        ["recording", "processing", "failed"]
+    );
+    assert_eq!(lib.list(1)[0].state, MeetingState::Failed);
+    assert_eq!(echo_stt.calls.load(Ordering::SeqCst), 0);
+
+    // A try that was taken up before the segment went ends `failed` too, after the `processing`
+    // the log still lacked.
+    retrying(&rec, 1);
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), with(&echo_stt));
+    wait_for_state(&handle, PipelineState::is_final);
+    handle.shutdown();
+    let all = events(&log, &rec.id());
+    assert_eq!(
+        states(&all),
+        ["recording", "processing", "failed", "processing", "failed"]
+    );
+    assert_eq!(reasons(&all)[3..], ["retry", voice_meetings::AUDIO_MISSING]);
+    assert_eq!(lib.list(1)[0].state, MeetingState::Failed);
+    assert_eq!(echo_stt.calls.load(Ordering::SeqCst), 0);
+    assert!(passages(&all).is_empty());
+
+    // With the segment back, the next try transcribes all of it.
+    std::fs::rename(&away, &segment).unwrap();
+    assert!(!voice_meetings::needed_audio_missing(&rec.dir).unwrap());
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), with(&echo_stt));
+    wait_for_state(&handle, |s| *s == PipelineState::Done);
+    handle.shutdown();
+    let all = events(&log, &rec.id());
+    assert_eq!(states(&all)[5..], ["processing", "done"]);
+    assert_eq!(passages(&all).len(), 2);
+    assert_no_repeats(&all);
+}
+
+/// [`Echo`], whose first call moves a segment file away, as the cache limit can remove one
+/// while a recognition of the try runs.
+struct Evicting {
+    file: std::path::PathBuf,
+    away: std::path::PathBuf,
+    calls: AtomicUsize,
+}
+
+impl voice_core::SpeechToText for Evicting {
+    fn transcribe(
+        &self,
+        pcm: &[i16],
+        _hints: &voice_core::Hints,
+    ) -> Result<voice_core::Recognized, voice_core::ProviderError> {
+        if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+            std::fs::rename(&self.file, &self.away).unwrap();
+        }
+        Ok(voice_core::Recognized {
+            text: format!("heard {} ms", pcm.len() / 16),
+            language: Some("en".into()),
+        })
+    }
+}
+
+#[test]
+fn a_try_fails_when_the_cache_removes_audio_it_still_needs() {
+    let tmp = TempDir::new("pipeline-retry-evicted");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    // The microphone speaks at 0-2 s and the call at 3-5 s; the first try fails after the stop.
+    let rec = Recording::new(&lib, &[Track::Mic, Track::Call]);
+    rec.session(0, 1);
+    rec.segment("mic", 1, 0, &speech(&[(2.0, true), (4.5, false)]));
+    rec.segment(
+        "call",
+        1,
+        0,
+        &speech(&[(3.0, false), (2.0, true), (1.5, false)]),
+    );
+    rec.stop(6500);
+    let offline = PipelineOptions {
+        timing: fast(),
+        ..PipelineOptions::new(Arc::new(Offline))
+    };
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), offline);
+    wait_for_state(&handle, |s| matches!(s, PipelineState::Failed { .. }));
+    handle.shutdown();
+
+    // The next try starts with all of its audio. While it recognizes the microphone's first
+    // window, the cache limit removes the call's segment, which nothing transcribed yet.
+    let segment = rec.dir.path().join("audio/call/000001.wav");
+    let away = segment.with_extension("away");
+    let stt = Arc::new(Evicting {
+        file: segment.clone(),
+        away: away.clone(),
+        calls: AtomicUsize::new(0),
+    });
+    let handle = Pipeline::start(
+        rec.dir.clone(),
+        log.clone(),
+        PipelineOptions {
+            timing: fast(),
+            ..PipelineOptions::new(stt.clone())
+        },
+    );
+    let state = wait_for_state(&handle, PipelineState::is_final);
+    handle.shutdown();
+    assert!(stt.calls.load(Ordering::SeqCst) > 0, "the try recognized");
+    assert!(away.is_file());
+    // The try fails instead of taking the call for silence and ending `done` without it.
+    assert_eq!(
+        state,
+        PipelineState::Failed {
+            reason: voice_meetings::AUDIO_MISSING.into()
+        }
+    );
+    let all = events(&log, &rec.id());
+    assert_eq!(
+        states(&all),
+        ["recording", "processing", "failed", "processing", "failed"]
+    );
+    assert_eq!(reasons(&all)[4], voice_meetings::AUDIO_MISSING);
+    assert_eq!(lib.list(1)[0].state, MeetingState::Failed);
+    assert!(
+        passages(&all).iter().all(|p| p.0.starts_with("mic")),
+        "{:?}",
+        passages(&all)
+    );
+
+    // With the segment back, the next try transcribes the call too.
+    std::fs::rename(&away, &segment).unwrap();
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), echo());
+    wait_for_state(&handle, |s| *s == PipelineState::Done);
+    handle.shutdown();
+    let all = events(&log, &rec.id());
+    assert_eq!(states(&all)[5..], ["processing", "done"]);
+    assert!(
+        passages(&all).iter().any(|p| p.0.starts_with("call")),
+        "{:?}",
+        passages(&all)
+    );
+    assert_no_repeats(&all);
+}
+
+/// A failed meeting restored from the bucket comes into a log without its events. Its timeline
+/// sends `processing` again; the saved failure follows it, so Rukoo sees `failed` and
+/// `meeting.retry` can take the meeting up once its audio is back.
+#[test]
+fn a_restored_failed_meeting_shows_its_failure_and_counts_the_tries_of_its_log() {
+    let tmp = TempDir::new("pipeline-restored-failed");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    // Two tries failed before the meeting went to the bucket.
+    let rec = failed_recording(&lib, &log);
+    let offline = |attempts: u32| PipelineOptions {
+        timing: Timing {
+            attempts_after_stop: attempts,
+            ..fast()
+        },
+        ..PipelineOptions::new(Arc::new(Offline))
+    };
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), offline(3));
+    wait_for_state(&handle, |s| matches!(s, PipelineState::Failed { .. }));
+    handle.shutdown();
+    assert_eq!(states(&events(&log, &rec.id())).len(), 5);
+    let reason = reasons(&events(&log, &rec.id()))[4].clone();
+
+    // Restored on another computer whose log has none of it, and without a segment the
+    // transcript still needs.
+    let other = TempDir::new("pipeline-restored-failed-log");
+    let restored = EventLog::open(other.path()).unwrap();
+    let segment = rec.dir.path().join("audio/mic/000001.wav");
+    let away = segment.with_extension("away");
+    std::fs::rename(&segment, &away).unwrap();
+    let handle = Pipeline::start(rec.dir.clone(), restored.clone(), echo());
+    let state = wait_for_state(&handle, PipelineState::is_final);
+    handle.shutdown();
+    assert_eq!(
+        state,
+        PipelineState::Failed {
+            reason: voice_meetings::AUDIO_MISSING.into()
+        }
+    );
+    let all = events(&restored, &rec.id());
+    assert_eq!(states(&all), ["recording", "processing", "failed"]);
+    assert_eq!(reasons(&all)[2], reason, "the saved reason");
+    assert_eq!(
+        lib.get(&rec.id(), &restored).unwrap()["meeting"]["state"],
+        "failed"
+    );
+    assert!(passages(&all).is_empty());
+    // A pipeline after a restart sends nothing twice.
+    let handle = Pipeline::start(rec.dir.clone(), restored.clone(), echo());
+    wait_for_state(&handle, PipelineState::is_final);
+    handle.shutdown();
+    assert_eq!(events(&restored, &rec.id()).len(), all.len());
+
+    // With the audio back, the meeting is taken up as the first try this log knows. Voice quits
+    // while it runs, after its `processing` went out; the try goes on after the restart
+    // without sending that `processing` twice.
+    std::fs::rename(&away, &segment).unwrap();
+    let handle = Pipeline::start(rec.dir.clone(), restored.clone(), offline(u32::MAX));
+    wait_until("the try's processing", Duration::from_secs(30), || {
+        (states(&events(&restored, &rec.id())).len() == 4).then_some(())
+    });
+    handle.shutdown();
+    let handle = Pipeline::start(rec.dir.clone(), restored.clone(), echo());
+    wait_for_state(&handle, |s| *s == PipelineState::Done);
+    handle.shutdown();
+    let all = events(&restored, &rec.id());
+    assert_eq!(
+        states(&all),
+        ["recording", "processing", "failed", "processing", "done"]
+    );
+    assert_no_repeats(&all);
+}
+
+#[test]
+fn a_failed_meeting_waits_for_its_hold_and_lets_go_when_the_pipeline_ends() {
+    let tmp = TempDir::new("pipeline-retry-hold");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    /// A hold that counts how many are held.
+    struct Hold(Arc<AtomicUsize>);
+    impl Drop for Hold {
+        fn drop(&mut self) {
+            self.0.fetch_sub(1, Ordering::SeqCst);
+        }
+    }
+    let free = Arc::new(AtomicBool::new(false));
+    let (held, taken) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let options = || PipelineOptions {
+        retry_hold: {
+            let (free, held, taken) = (free.clone(), held.clone(), taken.clone());
+            Arc::new(move |_| {
+                if !free.load(Ordering::SeqCst) {
+                    return None;
+                }
+                held.fetch_add(1, Ordering::SeqCst);
+                taken.fetch_add(1, Ordering::SeqCst);
+                Some(Arc::new(Hold(held.clone())) as voice_meetings::Held)
+            })
+        },
+        ..echo()
+    };
+
+    // A meeting that never failed needs no hold.
+    let other = TempDir::new("pipeline-retry-hold-fresh");
+    let fresh = finished_recording(&Library::open(other.path()).unwrap());
+    let other_log = EventLog::open(other.path()).unwrap();
+    let handle = Pipeline::start(fresh.dir.clone(), other_log, options());
+    wait_for_state(&handle, |s| *s == PipelineState::Done);
+    handle.shutdown();
+    assert_eq!(taken.load(Ordering::SeqCst), 0);
+
+    // A failed one waits while something else writes its transcript, and stays failed.
+    let rec = failed_recording(&lib, &log);
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), options());
+    let state = wait_for_state(&handle, |s| matches!(s, PipelineState::Waiting { .. }));
+    assert_eq!(
+        state,
+        PipelineState::Waiting {
+            reason: "Voice is telling the meeting's voices apart.".into()
+        }
+    );
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(states(&events(&log, &rec.id())).len(), 3);
+    assert_eq!(lib.list(1)[0].state, MeetingState::Failed);
+
+    free.store(true, Ordering::SeqCst);
+    handle.wake();
+    wait_for_state(&handle, |s| *s == PipelineState::Done);
+    assert_eq!(taken.load(Ordering::SeqCst), 1);
+    handle.shutdown();
+    assert_eq!(
+        held.load(Ordering::SeqCst),
+        0,
+        "the hold went with the pipeline"
+    );
+    assert_eq!(
+        states(&events(&log, &rec.id())),
+        ["recording", "processing", "failed", "processing", "done"]
+    );
+}
+
+#[test]
+fn a_try_whose_processing_never_reached_the_log_sends_it_before_going_on() {
+    // A pipeline saved the try's outcome and number together, and the send of its `processing`
+    // failed, or Voice quit, before the log had it.
+    let tmp = TempDir::new("pipeline-retry-unsent");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    let rec = failed_recording(&lib, &log);
+    retrying(&rec, 1);
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), echo());
+    wait_for_state(&handle, |s| *s == PipelineState::Done);
+    handle.shutdown();
+    let all = events(&log, &rec.id());
+    assert_eq!(
+        states(&all),
+        ["recording", "processing", "failed", "processing", "done"]
+    );
+    assert_eq!(
+        *of(&all, "meeting.state")[3],
+        json!({"state":"processing","at":6500,"endedAt":1_793_000_006_500u64,"reason":"retry"})
+    );
+    assert_no_repeats(&all);
+}
+
+#[test]
+fn a_try_whose_failed_reached_the_log_before_its_outcome_is_never_failed_twice() {
+    let tmp = TempDir::new("pipeline-retry-crash");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    let rec = failed_recording(&lib, &log);
+    let offline = || PipelineOptions {
+        timing: fast(),
+        ..PipelineOptions::new(Arc::new(Offline))
+    };
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), offline());
+    wait_for_state(&handle, |s| matches!(s, PipelineState::Failed { .. }));
+    handle.shutdown();
+    // Voice quit after the log took the first try's `failed` and before transcript.db saved it or
+    // noted its key: the store still says the try runs.
+    retrying(&rec, 1);
+    Transcript::open(rec.dir.path())
+        .unwrap()
+        .set_emitted(&HashMap::new())
+        .unwrap();
+    assert_eq!(lib.list(1)[0].state, MeetingState::Processing);
+
+    // The next pipeline reads the try's end from the log, so the meeting is failed again while it
+    // waits for the Settings.
+    let agreed = Arc::new(AtomicBool::new(false));
+    let waiting = PipelineOptions {
+        transcription_allowed: {
+            let agreed = agreed.clone();
+            Arc::new(move || {
+                if agreed.load(Ordering::SeqCst) {
+                    Ok(())
+                } else {
+                    Err("waiting".into())
+                }
+            })
+        },
+        ..offline()
+    };
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), waiting);
+    wait_for_state(&handle, |s| matches!(s, PipelineState::Waiting { .. }));
+    assert_eq!(lib.list(1)[0].state, MeetingState::Failed);
+    // Then it takes the meeting up as the next try, whose own `failed` is the only new one.
+    agreed.store(true, Ordering::SeqCst);
+    handle.wake();
+    wait_for_state(&handle, |s| matches!(s, PipelineState::Failed { .. }));
+    handle.shutdown();
+    let all = events(&log, &rec.id());
+    assert_eq!(
+        states(&all),
+        [
+            "recording",
+            "processing",
+            "failed",
+            "processing",
+            "failed",
+            "processing",
+            "failed"
+        ]
+    );
+    assert_no_repeats(&all);
+
+    // The same with a recognizer that works: one `processing` for the try, then `done`.
+    retrying(&rec, 2);
+    Transcript::open(rec.dir.path())
+        .unwrap()
+        .set_emitted(&HashMap::new())
+        .unwrap();
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), echo());
+    wait_for_state(&handle, |s| *s == PipelineState::Done);
+    handle.shutdown();
+    let all = events(&log, &rec.id());
+    assert_eq!(states(&all)[7..], ["processing", "done"]);
+    assert_no_repeats(&all);
 }
 
 #[test]

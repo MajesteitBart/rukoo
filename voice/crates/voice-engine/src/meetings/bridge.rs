@@ -13,9 +13,10 @@ use serde_json::Value;
 use voice_bridge::{
     BridgeServer, Clients, ControlError, EventLog, Handle, MediaOpenArgs, MeetingControl, Refused,
 };
+use voice_meetings::Held;
 use voice_protocol::{
-    sync_reasons, ErrorCode, MeetingId, MeetingSummary, Refusal, StartArgs, StartedBy, Status,
-    StatusDiarization, SyncSettings, Track,
+    retry_reasons, sync_reasons, ErrorCode, MeetingId, MeetingState, MeetingSummary, Refusal,
+    StartArgs, StartedBy, Status, StatusDiarization, SyncSettings, Track,
 };
 use voice_screen_files::frames::FrameIndex;
 use voice_screen_files::media::{self, ClipCheck, MediaError};
@@ -40,9 +41,17 @@ pub struct Control {
     /// `speakers.split`, `speakers.diarize` and `speakers.status`.
     pub split: Arc<SplitService>,
     deleting: Mutex<()>,
+    /// Starts a meeting's pipeline with the engine's options, for `meeting.retry`, or says why
+    /// the Settings don't let Voice transcribe now. Set once the engine is built.
+    retry: OnceLock<RetryHook>,
     /// The engine, for the commands that change Settings: set once it exists.
     engine: OnceLock<Weak<crate::engine::Core>>,
 }
+
+/// What `meeting.retry` calls once the meeting may be transcribed again, with the hold on it that
+/// the pipeline it starts keeps until it ends, or the reason the Settings don't let Voice
+/// transcribe now.
+pub type RetryHook = Box<dyn Fn(&str, Held) -> Result<(), String> + Send + Sync>;
 
 impl Control {
     pub fn new(
@@ -63,6 +72,7 @@ impl Control {
             split,
             deleting: Mutex::new(()),
             engine: OnceLock::new(),
+            retry: OnceLock::new(),
         }
     }
 
@@ -76,6 +86,63 @@ impl Control {
             .get()
             .and_then(Weak::upgrade)
             .ok_or_else(|| ControlError::failed("Voice is starting or quitting."))
+    }
+
+    /// Lets `meeting.retry` start a pipeline. Only the first call counts.
+    pub fn set_retry(&self, hook: RetryHook) {
+        let _ = self.retry.set(hook);
+    }
+
+    fn retry_meeting(&self, id: &str) -> Result<(), ControlError> {
+        let library = self.controller.library();
+        let (Some(dir), Some(snapshot)) = (library.dir(id), library.get(id, &self.log)) else {
+            return Err(ControlError::not_found("There is no meeting with that id."));
+        };
+        let state = snapshot["meeting"]["state"]
+            .as_str()
+            .and_then(MeetingState::parse);
+        if self.controller.current().is_some_and(|r| r.id == id) {
+            return Err(ControlError::busy(id, "The meeting is still recording."));
+        }
+        // A log that says `processing` while the store saved the failure, as when Voice quit
+        // before a pipeline sent that failure again to a restored meeting's log, is taken up as
+        // failed: nothing transcribes it.
+        let saved_failed = voice_meetings::transcript::stored_outcome(dir.path())
+            .is_some_and(|outcome| outcome.state == MeetingState::Failed);
+        match state {
+            // Transcribed now, after an earlier `meeting.retry` or at Voice's start: it goes on.
+            Some(MeetingState::Processing) if !saved_failed => return Ok(()),
+            Some(MeetingState::Processing | MeetingState::Failed) => {}
+            Some(MeetingState::Done) => {
+                return Err(ControlError::not_available(
+                    "The meeting's transcript is complete.",
+                ))
+            }
+            Some(MeetingState::Recording | MeetingState::Paused) | None => {
+                return Err(ControlError::busy(id, "The meeting is still recording."))
+            }
+        }
+        // A diarization of the meeting writes its transcript, as the pipeline would. The hold is
+        // taken under the lock a diarization takes to start: one that runs now answers `busy`
+        // here, and none starts until the pipeline this starts ends. Every refusal below drops
+        // it again.
+        let held = self.split.hold_retry(id).ok_or_else(|| {
+            ControlError::busy(id, "Voice is still telling the meeting's voices apart.")
+        })?;
+        let missing = voice_meetings::needed_audio_missing(&dir).map_err(|e| {
+            ControlError::failed(format!("Voice couldn't read the meeting's timeline: {e}"))
+        })?;
+        if missing {
+            return Err(ControlError::not_available(voice_meetings::AUDIO_MISSING)
+                .with_reason(retry_reasons::AUDIO));
+        }
+        let hook = self
+            .retry
+            .get()
+            .ok_or_else(|| ControlError::failed("Voice is still starting."))?;
+        hook(id, Arc::new(held)).map_err(|reason| {
+            ControlError::not_available(reason).with_reason(retry_reasons::SETTINGS)
+        })
     }
 
     /// A folder renamed out of the library is a durable deletion intent. Finish it after a
@@ -262,6 +329,10 @@ fn media_error(error: MediaError) -> ControlError {
 impl MeetingControl for Control {
     fn delete(&self, id: &str) -> Result<(), ControlError> {
         self.delete_meeting(id)
+    }
+
+    fn retry(&self, id: &str) -> Result<(), ControlError> {
+        self.retry_meeting(id)
     }
     fn pull_meetings(&self) {
         if let Some(sync) = self.media.bucket_sync() {
