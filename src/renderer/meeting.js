@@ -68,6 +68,8 @@ const M = {
   // The meeting the last meetingGet answered for: until then the view shows that it loads.
   fetched: null,
   loading: 0,
+  // Changes to the meeting on screen arrived while another mode showed: its rows are behind M.data until redrawn.
+  behind: false,
   // In a narrow window the transcript, the notes and the people share the view as tabs.
   tab: 'transcript',
   starting: false,
@@ -470,6 +472,7 @@ async function fetchMeeting(id) {
   M.data = data;
   M.fetched = id;
   if (data && data.meeting) upsertSummary(data.meeting);
+  if (!M.open && data) M.behind = true;
   renderView({ fetched: true });
   ctx.agentSync?.();
   if (data && data.meeting) openedMedia(id);
@@ -564,7 +567,10 @@ function applyDelta(p) {
   if (p.mic) d.mic = p.mic;
   if (p.call) d.call = p.call;
   if (p.notes) notesArrived(p.notes, p.notesOther);
-  if (!M.open) return;
+  if (!M.open) {
+    M.behind = true;
+    return;
+  }
   renderHead();
   renderNotice();
   if (Array.isArray(p.speakers)) {
@@ -635,9 +641,11 @@ function renderView({ fetched = false } = {}) {
     notesMenu = editMenu(area);
     fillNotes(d);
     renderTranscript(true, { bottom: true });
-  } else if (fetched) {
+    M.behind = false;
+  } else if (fetched || M.behind) {
     renderTranscript(true);
     if (d.notes) notesArrived(d.notes, d.notesOther ?? null);
+    M.behind = false;
   }
   el.dataset.tab = M.tab;
   renderHead();
