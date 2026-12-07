@@ -104,10 +104,15 @@ impl Control {
         if self.controller.current().is_some_and(|r| r.id == id) {
             return Err(ControlError::busy(id, "The meeting is still recording."));
         }
+        // A log that says `processing` while the store saved the failure, as when Voice quit
+        // before a pipeline sent that failure again to a restored meeting's log, is taken up as
+        // failed: nothing transcribes it.
+        let saved_failed = voice_meetings::transcript::stored_outcome(dir.path())
+            .is_some_and(|outcome| outcome.state == MeetingState::Failed);
         match state {
             // Transcribed now, after an earlier `meeting.retry` or at Voice's start: it goes on.
-            Some(MeetingState::Processing) => return Ok(()),
-            Some(MeetingState::Failed) => {}
+            Some(MeetingState::Processing) if !saved_failed => return Ok(()),
+            Some(MeetingState::Processing | MeetingState::Failed) => {}
             Some(MeetingState::Done) => {
                 return Err(ControlError::not_available(
                     "The meeting's transcript is complete.",

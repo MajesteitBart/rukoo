@@ -914,6 +914,25 @@ fn rukoo_commands_go_through_meeting_control() {
     allowed.store(false, Ordering::SeqCst);
     control.retry(&id).unwrap();
     assert_eq!(lock(&followed).len(), 1);
+    // A log that still says `processing` while the store saved the failure, as a restored
+    // meeting's log can after Voice quit before sending it, is taken up as failed: here the
+    // Settings refuse it.
+    voice_meetings::Transcript::open(&meeting_dir(&data, &id))
+        .unwrap()
+        .set_outcome(&voice_meetings::transcript::Outcome {
+            state: voice_protocol::MeetingState::Failed,
+            at: 1000,
+            ended_at: 1793003605120,
+            reason: Some("API error 400".into()),
+            done_at: None,
+        })
+        .unwrap();
+    let refused = control.retry(&id).unwrap_err();
+    assert_eq!(
+        (refused.code, refused.reason.as_deref()),
+        (ErrorCode::NotAvailable, Some("settings"))
+    );
+    assert_eq!(lock(&followed).len(), 1);
     state("failed", "API error 400");
     let refused = control.retry(&id).unwrap_err();
     assert_eq!(

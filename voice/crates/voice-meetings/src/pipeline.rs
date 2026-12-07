@@ -82,7 +82,9 @@ pub const STREAM_REASON: &str = "stream";
 const SWITCHED_REASON: &str = "config";
 
 /// The reader for one track of a meeting folder, from the timeline read so far. `lengths` keeps
-/// the samples of segments that ended, which can't change any more.
+/// the samples of segments that ended, which can't change any more, once their file holds all
+/// of them: a file the cache limit removed, or one that is short, is looked at again each time,
+/// so audio fetched back is read and the pipeline can tell what is gone (`Worker::advance`).
 pub(crate) fn read_track(
     dir: &Path,
     track: Track,
@@ -90,9 +92,17 @@ pub(crate) fn read_track(
     lengths: &mut HashMap<(String, u64), u64>,
 ) -> TrackReader {
     TrackReader::with_lengths(dir, track.as_str(), mapper.segments(), |s| match s.ended {
-        Some(ended) => *lengths
-            .entry((s.track.clone(), s.seq))
-            .or_insert_with(|| segment_samples(&dir.join(&s.file), Some(ended))),
+        Some(ended) => {
+            let key = (s.track.clone(), s.seq);
+            if let Some(&samples) = lengths.get(&key) {
+                return samples;
+            }
+            let samples = segment_samples(&dir.join(&s.file), Some(ended));
+            if samples == ended {
+                lengths.insert(key, samples);
+            }
+            samples
+        }
         None => segment_samples(&dir.join(&s.file), None),
     })
 }
@@ -631,6 +641,14 @@ enum Advance {
     GiveUp(String),
 }
 
+/// A `failed` a try decided on: its meeting time, wall time and reason.
+#[derive(Clone)]
+struct Failing {
+    at: u64,
+    wall: u64,
+    reason: String,
+}
+
 /// Failed recognitions in a row.
 struct Failure {
     attempts: u32,
@@ -769,10 +787,7 @@ pub(crate) fn event_keys(stored: &[Stored]) -> Option<HashMap<String, u64>> {
             }
             continue;
         }
-        if e.event == events::MEETING_STATE
-            && e.data["state"] == MeetingState::Processing.as_str()
-            && e.data["reason"] == RETRY_REASON
-        {
+        if starts_try(e) {
             tries += 1;
         }
         if let Some(key) = event_key(&e.event, &e.data, tries) {
@@ -780,6 +795,13 @@ pub(crate) fn event_keys(stored: &[Stored]) -> Option<HashMap<String, u64>> {
         }
     }
     Some(keys)
+}
+
+/// Whether a logged event starts a try of a failed meeting: `processing` with the reason `retry`.
+fn starts_try(e: &Stored) -> bool {
+    e.event == events::MEETING_STATE
+        && e.data["state"] == MeetingState::Processing.as_str()
+        && e.data["reason"] == RETRY_REASON
 }
 
 /// A meeting that failed, or that a pipeline took up again after it failed.
@@ -964,9 +986,15 @@ struct Worker {
     begun: bool,
     /// Whether this pipeline looked for a `failed` outcome to take up again.
     retried: bool,
+    /// Whether this pipeline transcribes a meeting again after it failed: every window then
+    /// needs its audio, which the cache limit may remove while the try runs.
+    retrying: bool,
     retry_hold: RetryHold,
     /// The hold on the meeting while this pipeline transcribes it again after it failed.
     hold: Option<Held>,
+    /// The `failed` of this try once it is decided: the log may have it, so the worker only
+    /// finishes saving it and never transcribes again.
+    failing: Option<Failing>,
     labels: Labels,
     live_speakers: bool,
     stream: Option<StreamOptions>,
@@ -1031,8 +1059,10 @@ impl Worker {
             next_track: 0,
             begun: false,
             retried: false,
+            retrying: false,
             retry_hold: opts.retry_hold.clone(),
             hold: opts.held.clone(),
+            failing: None,
             labels: opts.labels.clone(),
             live_speakers: opts.live_speakers,
             stream: opts.stream.clone(),
@@ -1401,7 +1431,23 @@ impl Worker {
         if !self.dir.path().is_dir() {
             return Ok(Step::Gone);
         }
+        // A try whose `failed` went out, or was about to, ends with it, also when saving it
+        // failed: a recognizer that works again can't add `done` after it in the same try.
+        if let Some(failing) = self.failing.clone() {
+            self.fail_at(failing.at, failing.wall, failing.reason.clone())?;
+            shared.set(PipelineState::Failed {
+                reason: failing.reason,
+            });
+            return Ok(Step::Finished);
+        }
         if !self.begun {
+            // A meeting that failed before is written by nothing else while this pipeline
+            // holds it. Until then it starts no follower and writes nothing, not even what the
+            // log lacks.
+            if let Some(reason) = self.hold_failed()? {
+                shared.set(PipelineState::Waiting { reason });
+                return Ok(Step::Idle);
+            }
             self.begin(shared)?;
         }
         for derived in self.watcher.poll()? {
@@ -1802,6 +1848,16 @@ impl Worker {
         let reader = self.reader(track);
         let horizon = track_horizon(self.watcher.mapper(), track, &reader, stopped);
         let cursor = self.transcript.cursor(track)?;
+        // A try of a failed meeting needs every second it hasn't transcribed. The cache limit
+        // can remove a segment while the try runs, and the reader would take it for a gap or a
+        // shorter track: the try fails before the cursor moves over it.
+        if self.retrying && self.track_audio_gone(track, cursor) {
+            return Ok(if stopped {
+                Advance::GiveUp(AUDIO_MISSING.into())
+            } else {
+                Advance::Waiting
+            });
+        }
         let (gate, released) = match self.gate(track, &reader, stopped) {
             Gate::Failed(reason) => return Ok(Advance::GiveUp(reason)),
             Gate::At(g) => (Some(g), false),
@@ -2182,9 +2238,9 @@ impl Worker {
     ///
     /// The try's number is saved with its outcome, and its `processing` goes out after them, so
     /// a step after a failed send, or a pipeline after a restart, goes on with the same try and
-    /// sends what the log lacks of it. Both wait for the hold on the meeting ([`RetryHold`]),
+    /// sends what the log lacks of it. Both hold the meeting ([`RetryHold`]) before `begin`,
     /// and both need the audio the transcript still lacks: without it a failed meeting stays
-    /// `failed`, and a try taken up again fails.
+    /// `failed`, and a try taken up again fails, also when the audio goes while it runs.
     fn retry_if_failed(&mut self) -> Result<Retry, Error> {
         let Some(outcome) = self.transcript.outcome()? else {
             return Ok(Retry::Go);
@@ -2192,19 +2248,16 @@ impl Worker {
         if !was_failed(&outcome) {
             return Ok(Retry::Go);
         }
-        if self.hold.is_none() {
-            match (self.retry_hold)(&self.id) {
-                Some(hold) => self.hold = Some(hold),
-                None => return Ok(Retry::Held(RETRY_HELD.into())),
-            }
+        if let Some(reason) = self.hold_failed()? {
+            return Ok(Retry::Held(reason));
         }
         let missing = self.audio_missing()?;
-        let mut tries = stored_tries(&self.transcript)?;
         if outcome.state == MeetingState::Failed {
+            self.publish_failure(&outcome)?;
             if missing {
                 return Ok(Retry::NoAudio);
             }
-            tries += 1;
+            let tries = stored_tries(&self.transcript)? + 1;
             self.transcript.set_retry_outcome(
                 &Outcome {
                     state: MeetingState::Processing,
@@ -2216,6 +2269,7 @@ impl Worker {
                 tries,
             )?;
         }
+        let tries = stored_tries(&self.transcript)?;
         let change = MeetingStateChange {
             state: MeetingState::Processing,
             at: outcome.at,
@@ -2231,7 +2285,82 @@ impl Worker {
             self.fail_at(outcome.at, outcome.ended_at, AUDIO_MISSING.to_owned())?;
             return Ok(Retry::NoAudio);
         }
+        self.retrying = true;
         Ok(Retry::Go)
+    }
+
+    /// `Some(reason)` while this pipeline may not write to a meeting that failed before: until
+    /// the Settings let it transcribe, so a missing key doesn't hide why it failed, and while
+    /// something else writes its transcript, such as a diarization ([`RetryHold`]). Otherwise
+    /// the pipeline holds the meeting from now on.
+    fn hold_failed(&mut self) -> Result<Option<String>, Error> {
+        if self.hold.is_some() || !self.transcript.outcome()?.is_some_and(|o| was_failed(&o)) {
+            return Ok(None);
+        }
+        if let Err(reason) = (self.allowed)() {
+            return Ok(Some(reason));
+        }
+        match (self.retry_hold)(&self.id) {
+            Some(hold) => {
+                self.hold = Some(hold);
+                Ok(None)
+            }
+            None => Ok(Some(RETRY_HELD.into())),
+        }
+    }
+
+    /// Sends the saved `failed` again when the log's latest state of the meeting is another, as
+    /// for a meeting restored from the bucket into a log without its events: the timeline sent
+    /// `processing` to it again. Rukoo's snapshot and `meeting.retry` read the log, and would
+    /// see a meeting that processes while nothing transcribes it. The event's key, and the
+    /// number of the next try, count the tries this log has, which a restored store may not.
+    fn publish_failure(&mut self, outcome: &Outcome) -> Result<(), Error> {
+        let (_, stored) = self.log.meeting_events(&self.id)?;
+        let latest = stored
+            .iter()
+            .rev()
+            .find(|e| e.event == events::MEETING_STATE);
+        if latest.is_some_and(|e| e.data["state"] == MeetingState::Failed.as_str()) {
+            return Ok(());
+        }
+        let tries = stored.iter().filter(|e| starts_try(e)).count() as u64;
+        if stored_tries(&self.transcript)? != tries {
+            self.transcript.set_retry_outcome(outcome, tries)?;
+        }
+        let change = MeetingStateChange {
+            state: MeetingState::Failed,
+            at: outcome.at,
+            ended_at: Some(outcome.ended_at),
+            reason: outcome.reason.clone(),
+        };
+        self.emit(
+            retry_key(MeetingState::Failed, outcome.at, tries),
+            events::MEETING_STATE,
+            to_data(&change),
+        )
+    }
+
+    /// Whether audio of `track` past `cursor` is gone: a closed segment that the last reader
+    /// couldn't read whole, whose length `read_track` therefore didn't keep, or whose file is
+    /// missing or short now ([`audio_missing`]), as one removed after that reader was made.
+    fn track_audio_gone(&self, track: Track, cursor: u64) -> bool {
+        let segments = self.watcher.mapper().segments();
+        let unread = segments.iter().any(|s| {
+            s.track == track.as_str()
+                && s.ended.is_some_and(|samples| {
+                    samples > 0
+                        && s.t * PER_MS + samples > cursor
+                        && self.lengths.get(&(s.track.clone(), s.seq)) != Some(&samples)
+                })
+        });
+        unread
+            || audio_missing(self.dir.path(), segments, |t| {
+                if t == track.as_str() {
+                    cursor
+                } else {
+                    u64::MAX
+                }
+            })
     }
 
     /// Whether a recorded segment the transcript still needs is gone ([`audio_missing`]).
@@ -2256,7 +2385,13 @@ impl Worker {
     }
 
     /// Sends `failed` for this try at meeting time `at`, `wall` as its wall time, and saves it.
+    /// From here on the worker only finishes this ([`Worker::step`]).
     fn fail_at(&mut self, at: u64, wall: u64, reason: String) -> Result<(), Error> {
+        self.failing = Some(Failing {
+            at,
+            wall,
+            reason: reason.clone(),
+        });
         let change = MeetingStateChange {
             state: MeetingState::Failed,
             at,
@@ -2440,7 +2575,7 @@ mod screen_retry_tests {
         }
     }
 
-    fn append(path: &Path, lines: &[Value]) {
+    pub(super) fn append(path: &Path, lines: &[Value]) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         let mut file = OpenOptions::new()
             .create(true)
@@ -2454,14 +2589,14 @@ mod screen_retry_tests {
 
     /// Takes a table of transcript.db away from the pipeline, as a failing disk would: every
     /// write to it fails until it is back.
-    fn hide(meeting: &Path, table: &str) {
+    pub(super) fn hide(meeting: &Path, table: &str) {
         Connection::open(meeting.join("transcript.db"))
             .unwrap()
             .execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}_away"))
             .unwrap();
     }
 
-    fn restore(meeting: &Path, table: &str) {
+    pub(super) fn restore(meeting: &Path, table: &str) {
         Connection::open(meeting.join("transcript.db"))
             .unwrap()
             .execute_batch(&format!("ALTER TABLE {table}_away RENAME TO {table}"))
@@ -2619,5 +2754,152 @@ mod screen_retry_tests {
             ["dropped-video", "gap-screen-1500"],
             "nothing twice"
         );
+    }
+}
+
+/// A try whose `failed` reached the log ends with it, also when saving it fails.
+#[cfg(test)]
+mod failing_tests {
+    use std::fs;
+    use std::sync::atomic::AtomicBool;
+
+    use serde_json::json;
+    use voice_audio::SegmentWriter;
+    use voice_core::Recognized;
+    use voice_protocol::StartedBy;
+
+    use super::screen_retry_tests::{append, hide, restore};
+    use super::*;
+    use crate::library::{CreateMeeting, Library};
+    use crate::test_support::TempDir;
+
+    /// Fails while `offline` says so, and hears words otherwise.
+    struct Flaky {
+        offline: AtomicBool,
+    }
+
+    impl SpeechToText for Flaky {
+        fn transcribe(&self, _pcm: &[i16], _hints: &Hints) -> Result<Recognized, ProviderError> {
+            if self.offline.load(Ordering::SeqCst) {
+                return Err(ProviderError::new(
+                    voice_core::ErrorKind::Network,
+                    "Network error. Check your connection.",
+                ));
+            }
+            Ok(Recognized {
+                text: "words".into(),
+                language: None,
+            })
+        }
+    }
+
+    fn states(log: &EventLog, meeting: &str) -> Vec<String> {
+        log.meeting_events(meeting)
+            .unwrap()
+            .1
+            .into_iter()
+            .filter(|e| e.event == events::MEETING_STATE)
+            .map(|e| e.data["state"].as_str().unwrap().to_owned())
+            .collect()
+    }
+
+    #[test]
+    fn a_try_whose_failed_went_out_never_transcribes_again() {
+        let tmp = TempDir::new("pipeline-failing");
+        let lib = Library::open(tmp.path()).unwrap();
+        let log = EventLog::open(tmp.path()).unwrap();
+        let dir = lib
+            .create(&CreateMeeting {
+                title: "Failing".into(),
+                tracks: vec![Track::Mic],
+                sources: Default::default(),
+                screen: ScreenMode::Off,
+                started_by: StartedBy::Voice,
+                context: None,
+            })
+            .unwrap();
+        let id = dir.id().to_string();
+        let meeting = dir.path().to_path_buf();
+
+        // Two seconds of sound on the microphone, then the stop.
+        let timeline = meeting.join("timeline.jsonl");
+        let file = "audio/mic/000001.wav";
+        fs::create_dir_all(meeting.join("audio/mic")).unwrap();
+        let mut writer = SegmentWriter::create(&meeting.join(file)).unwrap();
+        let sound: Vec<i16> = (0..32_000)
+            .map(|i| if (i / 27) % 2 == 0 { 4000 } else { -4000 })
+            .collect();
+        writer.append(&sound).unwrap();
+        let samples = writer.close().unwrap();
+        append(
+            &timeline,
+            &[
+                json!({"kind":"session","t":0,"wall":1_793_000_000_000u64,"session":1,"pid":1,"resumed":false,"version":1}),
+                json!({"kind":"segment","t":0,"track":"mic","seq":1,"file":file}),
+                json!({"kind":"segment_end","t":samples / 16,"track":"mic","seq":1,"samples":samples}),
+                json!({"kind":"stop","t":2000,"wall":1_793_000_002_000u64,"reason":"user"}),
+            ],
+        );
+
+        let stt = Arc::new(Flaky {
+            offline: AtomicBool::new(true),
+        });
+        let allowed = Arc::new(AtomicBool::new(false));
+        let opts = PipelineOptions {
+            // The first failed recognition after the stop gives up, at once.
+            timing: Timing {
+                retry_first: Duration::ZERO,
+                attempts_after_stop: 1,
+                ..Timing::default()
+            },
+            transcription_allowed: {
+                let allowed = allowed.clone();
+                Arc::new(move || {
+                    if allowed.load(Ordering::SeqCst) {
+                        Ok(())
+                    } else {
+                        Err("waiting".into())
+                    }
+                })
+            },
+            ..PipelineOptions::new(stt.clone())
+        };
+        let mut worker = Worker::open(dir.clone(), log.clone(), &opts)
+            .unwrap()
+            .unwrap();
+        worker.screen = None;
+        let shared = Shared::default();
+        // The first step sends what the timeline says and waits for consent.
+        assert!(matches!(worker.step(&shared), Ok(Step::Idle)));
+        assert_eq!(states(&log, &id), ["recording", "processing"]);
+
+        // The recognizer fails and the try gives up: the log takes its `failed`, and noting that
+        // in transcript.db fails, so the failure isn't saved either.
+        hide(&meeting, "emitted");
+        allowed.store(true, Ordering::SeqCst);
+        assert!(worker.step(&shared).is_err());
+        restore(&meeting, "emitted");
+        assert_eq!(states(&log, &id), ["recording", "processing", "failed"]);
+        assert_eq!(
+            worker.transcript.outcome().unwrap().unwrap().state,
+            MeetingState::Processing
+        );
+
+        // The recognizer works again, but the try is over: the worker saves its failure and
+        // transcribes nothing, so no `done` follows the `failed`.
+        stt.offline.store(false, Ordering::SeqCst);
+        assert!(matches!(worker.step(&shared), Ok(Step::Finished)));
+        assert_eq!(
+            shared.state(),
+            PipelineState::Failed {
+                reason: "Network error. Check your connection.".into()
+            }
+        );
+        assert_eq!(states(&log, &id), ["recording", "processing", "failed"]);
+        assert_eq!(
+            worker.transcript.outcome().unwrap().unwrap().state,
+            MeetingState::Failed
+        );
+        assert!(worker.transcript.passages().unwrap().is_empty());
     }
 }
