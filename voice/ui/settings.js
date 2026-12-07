@@ -539,7 +539,11 @@ function keyFix(target) {
 // post-meeting diarization, whose sentences don't speak about live labels.
 function reasonText(reason, engine, { post = false } = {}) {
   const s = state.speakers || {};
-  const key = (engine === 'pyannote' && PYANNOTE_REASONS[reason]) || (post && POST_REASONS[reason]) || SPEAKER_REASONS[reason];
+  const key =
+    (engine === 'pyannote' && PYANNOTE_REASONS[reason]) ||
+    (reason === 'key' && !keyFromApiKeys('meetings') && 'settings.speakers.reason.keyForm') ||
+    (post && POST_REASONS[reason]) ||
+    SPEAKER_REASONS[reason];
   if (!key) return t('settings.meetings.speakersUnavailable');
   const missing = (s.missing?.length ? s.missing : Object.keys(s.cpu || {}).filter((name) => s.cpu[name] === false)).map((name) => CPU_FEATURE_NAMES[name] || name.toUpperCase());
   return t(key, { missing: list(missing), provider: providerLabel(state.config.meetings.provider, 'meetings') });
@@ -1599,7 +1603,6 @@ function keyRows(id, primary) {
   const name = providerLabel(id);
   const saved = keySavedFor(id);
   const users = featuresOn(id);
-  const waiting = users.filter((target) => featureUsed(target) && waitsForKey(target));
   const editing = keyFieldOpen(id);
   const ks = keyStatus[id];
   // "Used for" names the features that send this key; one with another key, or none, has its own note below.
@@ -1613,13 +1616,10 @@ function keyRows(id, primary) {
           t('common.replace')
         )}</button><button class="btn sm secondary danger" data-a="key-remove:${id}">${esc(t('common.remove'))}</button></div>`
       : `<div class="side"><button class="btn sm secondary" data-a="key-edit:${id}">${icons.plus}${esc(t('settings.keys.add'))}</button></div>`;
-  // While the field is open it is the thing to do, so the note would only repeat it.
   const note =
-    waiting.length && !saved && !editing
-      ? `<div class="desc note warn">${icons.warning}<span>${esc(t('settings.keys.addFor', { features: featureNames(waiting) }))}</span></div>`
-      : ks?.kind === 'saved'
-        ? `<div class="desc note ok">${icons.check}<span>${esc(t('settings.provider.saved'))}</span></div>`
-        : '';
+    ks?.kind === 'saved'
+      ? `<div class="desc note ok">${icons.check}<span>${esc(t('settings.provider.saved'))}</span></div>`
+      : '';
   let html = row({ title: name, desc: desc.join(' '), below: note, side, cls: 'key-row' });
   if (editing) {
     const failed = ks?.kind === 'failed' || ks?.kind === 'invalid';
@@ -2340,7 +2340,7 @@ async function saveKey(id) {
   render();
   try {
     await invoke('settings_save_key', { provider: id, key });
-    delete drafts.key[id];
+    if (drafts.key && String(drafts.key[id] || '').trim() === key) delete drafts.key[id];
     keyEditing.delete(id);
     delete keyAlso[id];
     keyStatus[id] = { kind: 'saved' };
@@ -2425,11 +2425,16 @@ async function useProvider(target, provider, button) {
 async function refreshModels(target) {
   const provider = formValue(target, 'provider');
   const endpoint = String(formValue(target, 'endpoint')).trim();
-  const typed = String(drafts[target]?.apiKey || '').trim();
+  const typedFor = (p, ep) => (sharedKeyApplies(p, ep) ? '' : String(drafts[target]?.apiKey || '').trim());
+  const typed = typedFor(provider, endpoint);
   const asked = `${provider}|${endpoint}|${typed}`;
   modelLists[target] = { status: 'loading', list: modelLists[target]?.list || [], for: asked };
   render();
-  const still = () => modelLists[target]?.for === asked && `${formValue(target, 'provider')}|${String(formValue(target, 'endpoint')).trim()}|${String(drafts[target]?.apiKey || '').trim()}` === asked;
+  const still = () => {
+    const p = formValue(target, 'provider');
+    const ep = String(formValue(target, 'endpoint')).trim();
+    return modelLists[target]?.for === asked && `${p}|${ep}|${typedFor(p, ep)}` === asked;
+  };
   try {
     const models = await invoke('settings_list_models', { request: { target, provider, endpoint, apiKey: typed || null } });
     if (!still()) return;
@@ -3259,6 +3264,13 @@ page.addEventListener('input', (e) => {
   const [form, ...rest] = field.split('.');
   const name = rest.join('.');
   if (e.target.type === 'checkbox') return;
+  if (PROVIDER_FORMS.includes(form) && name === 'endpoint' && serverOf(formValue(form, 'endpoint')) !== serverOf(e.target.value)) {
+    const d = draft(form);
+    d.apiKey = '';
+    d.replacingKey = false;
+    const keyInput = page.querySelector(`[data-field="${form}.apiKey"]`);
+    if (keyInput) keyInput.value = '';
+  }
   draft(form)[name] = e.target.value;
   if (form === 'local' && name === 'idleMinutes') {
     const minutes = Number(e.target.value);
@@ -3401,14 +3413,18 @@ window.addEventListener('focus', refreshPermissions);
 // Opens a sub-page, or the top page scrolled to a group (status, dictation, meetings, general, about). From
 // ?page=<page> when Settings opens, and from settings://page when the app brings an open window forward for a page,
 // such as API keys after a dictation without a key (API.md).
-function openAt(wanted) {
+async function openAt(wanted) {
   if (wanted === 'meetingtranscription' || wanted === 'meeting-transcription') wanted = 'meetingTranscription';
   if (PAGES.includes(wanted) && wanted !== 'main') {
     if (current() !== wanted) go(wanted);
     return;
   }
   if (!GROUP_ANCHORS.includes(wanted) && wanted !== 'main') return;
-  while (stack.length > 1) back();
+  while (stack.length > 1) {
+    const depth = stack.length;
+    await back();
+    if (stack.length >= depth) return;
+  }
   if (GROUP_ANCHORS.includes(wanted)) page.querySelector(`#group-${wanted}`)?.scrollIntoView({ block: 'start' });
 }
 

@@ -745,7 +745,8 @@ export function createMock(params) {
     !dictationChosen &&
     state.config.transcription.provider === 'orukeet' &&
     !Object.values(state.config.apiKeys).some((k) => k.saved) &&
-    !KEY_FORMS.some((target) => state.config[target].keySaved);
+    !KEY_FORMS.some((target) => state.config[target].keySaved) &&
+    !state.config.meetings.diarizationKeySaved;
   const snapshot = () => {
     state.speakers = speakersState(state, forcedSpeakers);
     state.dictation.firstSetup = firstSetup();

@@ -429,6 +429,9 @@ fn a_first_setup_is_orukeet_by_default_and_no_key_anywhere() {
     let mut custom = cfg.clone();
     custom.rewrite_api_key = "server-key".into();
     assert!(!custom.first_setup(), "a key of any form counts");
+    let mut diarization = cfg.clone();
+    diarization.meetings_diarization_api_key = "pk-pyannote".into();
+    assert!(!diarization.first_setup(), "a saved diarization key counts");
     // So does choosing dictation's provider, Orukeet included.
     cfg.audio_provider_chosen = true;
     assert!(!cfg.first_setup());

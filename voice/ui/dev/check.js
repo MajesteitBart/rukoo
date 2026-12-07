@@ -459,6 +459,51 @@ check('the app can move an open Settings window to API keys', async ({ open, pag
   assert.equal(await page.locator('h1').innerText(), 'Transcription');
   await page.evaluate(() => window.__settingsMockOpenPage('meetings'));
   await page.waitForSelector('h1:text("Rukoo Voice")');
+  // With an unsaved diarization change, group navigation asks once and stops if the user keeps editing.
+  await open('settings.html?mock=1&lang=en&page=meetingTranscription&meetingModel=orukeet&diarization=pyannote-nokey');
+  await page.fill('[data-field="diarization.apiKey"]', 'pk-unsaved');
+  await page.evaluate(() => window.__settingsMockOpenPage('meetings'));
+  await page.waitForSelector('.scrim .dialog');
+  assert.equal(await page.locator('.scrim .dialog').count(), 1);
+  await page.click('.scrim .dialog button:has-text("Keep editing")');
+  await page.waitForSelector('.scrim', { state: 'detached' });
+  assert.equal(await page.locator('h1').innerText(), 'Meeting transcription');
+});
+
+check('switching from a proxy endpoint to the provider host clears the proxy draft key before Refresh', async ({ open, page, calls }) => {
+  await open('settings.html?mock=1&lang=en&page=transcription');
+  await page.selectOption('[data-field="transcription.provider"]', 'openai');
+  await page.fill('[data-field="transcription.endpoint"]', 'https://proxy-a.example/v1/audio/transcriptions');
+  await page.locator('[data-field="transcription.endpoint"]').blur();
+  await page.fill('[data-field="transcription.apiKey"]', 'sk-proxy-a');
+  // Switching to another proxy clears both the draft and the visible password field.
+  await page.fill('[data-field="transcription.endpoint"]', 'https://proxy-b.example/v1/audio/transcriptions');
+  await page.locator('[data-field="transcription.endpoint"]').blur();
+  assert.equal(await page.inputValue('[data-field="transcription.apiKey"]'), '', 'visible key clears on host change');
+  await page.fill('[data-field="transcription.apiKey"]', 'sk-proxy-secret');
+  await page.fill('[data-field="transcription.endpoint"]', 'https://api.openai.com/v1/audio/transcriptions');
+  await page.locator('[data-field="transcription.endpoint"]').blur();
+  await page.click('[data-a="refresh:transcription"]');
+  await page.waitForFunction(() => window.__settingsMockCalls.some(([cmd]) => cmd === 'settings_list_models'));
+  const refresh = (await calls()).find(([cmd]) => cmd === 'settings_list_models')[1].request;
+  assert.equal(refresh.endpoint, 'https://api.openai.com/v1/audio/transcriptions');
+  assert.equal(refresh.apiKey, null, 'proxy draft key must not be sent to OpenAI');
+});
+
+check('a Mistral realtime proxy without a key directs Speaker labels to Meeting transcription', async ({ open, page }) => {
+  await open('settings.html?mock=1&lang=en&page=meetingTranscription&speakers=mistral');
+  await page.fill('[data-field="meetings.endpoint"]', 'https://proxy.example/v1/audio/transcriptions');
+  await page.locator('[data-field="meetings.endpoint"]').blur();
+  await page.locator('[data-field="meetings.consent"]').check();
+  await page.click('[data-a="save:meetings"]');
+  await page.waitForSelector('.form-status.ok');
+  await page.click('[data-a="back"]');
+  await page.waitForSelector('h1:text("Rukoo Voice")');
+  await page.click('[data-a="go:speakers"]');
+  await page.waitForSelector('h1:text("Speaker labels")');
+  const body = await page.locator('.page-inner').innerText();
+  assert.match(body, /Add it in Meeting transcription\./);
+  assert.doesNotMatch(body, /Add it in API keys\./);
 });
 
 check('removing a key a feature uses asks first, and removes it for every feature', async ({ open, page, mockState, calls }) => {

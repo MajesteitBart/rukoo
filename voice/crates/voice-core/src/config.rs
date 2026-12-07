@@ -911,6 +911,7 @@ impl Config {
             && KEY_FEATURES
                 .iter()
                 .all(|feature| self.key_of(*feature).trim().is_empty())
+            && self.meetings_diarization_api_key.trim().is_empty()
     }
 
     /// Switches a feature to its provider's shared key, dropping a key of its own: it sends the

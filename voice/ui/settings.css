@@ -894,10 +894,7 @@ kbd {
 .key-saved > span.plain {
   color: var(--text-2);
 }
-/* A provider a feature waits for, or a key just saved, under the provider's row. */
-.row .desc.note.warn svg {
-  color: var(--orange);
-}
+/* A key just saved, under the provider's row. */
 .row .desc.note.ok {
   color: var(--ok);
 }

@@ -360,6 +360,7 @@
   "settings.speakers.reason.model": "Download het sprekermodel om sprekers te labelen.",
   "settings.speakers.reason.modelDamaged": "Het sprekermodel is beschadigd. Verwijder het en download het opnieuw.",
   "settings.speakers.reason.key": "Transcriptie en labels wachten op een API-sleutel van {provider}. Voeg hem toe bij API-sleutels.",
+  "settings.speakers.reason.keyForm": "Transcriptie en labels wachten op een API-sleutel van {provider}. Voeg hem toe bij Vergadertranscriptie.",
   "settings.speakers.reason.consent": "Transcriptie en labels wachten tot je akkoord gaat met het streamen van vergaderaudio naar {provider}.",
   "settings.speakers.gpu": "GPU-versnelling",
   "settings.speakers.gpuHelp": "Gebruik je grafische processor voor lokale sprekerlabels in nieuwe vergaderingen. Valt terug op de CPU als GPU-versnelling niet beschikbaar is.",

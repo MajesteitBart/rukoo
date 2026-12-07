@@ -1390,7 +1390,11 @@
   },
   "settings.speakers.reason.key": {
     "message": "Transcription and labels wait for a {provider} API key. Add it in API keys.",
-    "description": "Settings > Speaker labels and the Meetings row: meetings stream to a realtime model, which can't start without the meeting API key. Meeting transcription is the page with that key (settings.meetingTranscription.title). {provider}: provider name such as Mistral. voice/ui/settings.js (speakersReason)."
+    "description": "Settings > Speaker labels and the Meetings row: meetings stream to a realtime model at the provider's own host, which can't start without the provider's API key. API keys is the page with that key (settings.keys.title). {provider}: provider name such as Mistral. voice/ui/settings.js (reasonText)."
+  },
+  "settings.speakers.reason.keyForm": {
+    "message": "Transcription and labels wait for a {provider} API key. Add it in Meeting transcription.",
+    "description": "Settings > Speaker labels and the Meetings row: meetings stream to a realtime model at a proxy or custom server, which can't start without that server's API key. Meeting transcription is the page with that key (settings.meetingTranscription.title). {provider}: provider name such as Mistral. voice/ui/settings.js (reasonText)."
   },
   "settings.speakers.reason.consent": {
     "message": "Transcription and labels wait until you agree to stream meeting audio to {provider}.",
