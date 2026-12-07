@@ -178,6 +178,7 @@ async function refreshOnce() {
   leaveHiddenMode(); modesChanged(); renderShell();
   if (first) { takeSendFailures(); takeModeOff(); takeMailSetup(); }
   if (!data.accounts.length) return noMailAccount();
+  closeSetup({ firstOnly: true });
   renderSearch(); renderSidebar(); renderList(); reconcileReader();
   if (S.checked.size > 1) renderReader(); else renderReaderNav();
   retryAfterSync(); autoOpen();

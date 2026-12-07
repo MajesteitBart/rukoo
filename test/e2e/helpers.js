@@ -24,7 +24,13 @@ function launchElectron(profile, { args = [], env: overrides, keyring, executabl
 
 async function firstWindow(app, size) {
   const win = await app.firstWindow();
-  if (size) await app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), size);
+  if (size) {
+    await app.evaluate(({ BrowserWindow }, [w, h]) => {
+      const b = BrowserWindow.getAllWindows()[0];
+      b.setSize(w, h);
+      if (!b.isVisible()) b.once('show', () => b.setSize(w, h));
+    }, size);
+  }
   return win;
 }
 

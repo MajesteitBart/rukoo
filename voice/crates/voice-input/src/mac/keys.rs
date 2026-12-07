@@ -56,7 +56,7 @@ pub fn is_key_down(key: Key) -> bool {
     let (right_code, left_code, flags) = (read(own_code), read(pair.left_code), flags());
     // One read, one decision and one settle, so two readers can't decide from one memory and store another.
     let mut down = false;
-    let _ = REMEMBERED.fetch_update(SeqCst, SeqCst, |word| {
+    let _ = REMEMBERED.try_update(SeqCst, SeqCst, |word| {
         let (right, remember) = right_down(pair, right_code, left_code, flags, word & pair.remembered != 0);
         down = right;
         let next = if remember { word | pair.remembered } else { word & !pair.remembered };

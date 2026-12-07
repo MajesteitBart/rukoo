@@ -255,6 +255,7 @@ test.describe("Inbox categories", () => {
     dataDir = profile;
     await launch();
     await chooseDemo(win);
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1400, 950));
   });
 
   test.afterEach(async () => {
