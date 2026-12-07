@@ -133,7 +133,24 @@ impl Diarizer for WorkerDiarizer {
                     .get("gpu")
                     .and_then(Value::as_bool)
                     .unwrap_or(want_gpu);
-                (loaded, using_gpu)
+                if want_gpu && !using_gpu {
+                    let fallback_cpu = cpu_runtime();
+                    if fallback_cpu.dir != initial_runtime.dir {
+                        self.labels.remember_gpu_failure();
+                        eprintln!(
+                            "voice: GPU speaker initialization fell back to CPU, restarting on CPU runtime"
+                        );
+                        drop(slot.take());
+                        slot = spawn(true)?;
+                        let loaded = load(&mut slot, &fallback_cpu, false)
+                            .map_err(|error| self.load_failed(&fallback_cpu, error))?;
+                        (loaded, false)
+                    } else {
+                        (loaded, false)
+                    }
+                } else {
+                    (loaded, using_gpu)
+                }
             }
             Err(error) if want_gpu => {
                 // A failed model creation already retried inside the worker. A missing
@@ -368,7 +385,10 @@ impl DiarStream for WorkerStream {
                     return Err(err);
                 }
             };
-            self.take_frames(&reply, &mut probs)?;
+            if let Err(err) = self.take_frames(&reply, &mut probs) {
+                self.note_gpu_error(&err);
+                return Err(err);
+            }
         }
         Ok(probs)
     }
@@ -392,12 +412,19 @@ impl DiarStream for WorkerStream {
             }
         };
         let mut probs = self.empty();
-        self.take_frames(&reply, &mut probs)?;
+        if let Err(err) = self.take_frames(&reply, &mut probs) {
+            self.note_gpu_error(&err);
+            return Err(err);
+        }
         Ok(probs)
     }
 
     fn worker_pid(&self) -> Option<u32> {
         self.worker.as_ref().map(|worker| worker.child.id())
+    }
+
+    fn using_gpu(&self) -> bool {
+        self.using_gpu
     }
 }
 

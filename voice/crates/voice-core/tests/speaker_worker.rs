@@ -135,7 +135,8 @@ fn fake_worker() {
                 } else if !model.is_file() {
                     refuse("model", "The model file is missing.")
                 } else {
-                    loaded_gpu = request["gpu"] == true;
+                    loaded_gpu =
+                        request["gpu"] == true && !runtime.join("gpu-fallback-cpu").exists();
                     loaded_runtime = Some(runtime);
                     json!({"id": id, "ok": true, "speakers": SPEAKERS, "secondsPerFrame": 0.01, "gpu": loaded_gpu, "loadMs": 1, "runtimeVersion": "fake"})
                 }
@@ -492,18 +493,27 @@ fn assert_loads(dir: &Path, gpu: bool, count: usize) {
 fn installed_runtime_follows_gpu_setting() {
     for request_gpu in [false, true] {
         let (s, gpu) = installed_runtimes(request_gpu);
-        check_frames(&s.open().push(&pcm(1600)).unwrap(), 0, 10);
+        let mut stream = s.open();
+        assert_eq!(stream.using_gpu(), request_gpu);
+        check_frames(&stream.push(&pcm(1600)).unwrap(), 0, 10);
         assert_loads(&gpu, true, usize::from(request_gpu));
         assert_loads(&s.runtime.dir, false, usize::from(!request_gpu));
     }
 }
 
 fn installed_vulkan_load_and_open_failures_retry_and_remember_cpu() {
-    for marker in ["refuse-runtime", "crash-on-load", "fail-on-gpu-open"] {
+    for marker in [
+        "refuse-runtime",
+        "crash-on-load",
+        "fail-on-gpu-open",
+        "gpu-fallback-cpu",
+    ] {
         let (s, gpu) = installed_runtimes(true);
         fs::write(gpu.join(marker), b"").unwrap();
         for opens in 1..=2 {
-            check_frames(&s.open().push(&pcm(1600)).unwrap(), 0, 10);
+            let mut stream = s.open();
+            assert!(!stream.using_gpu());
+            check_frames(&stream.push(&pcm(1600)).unwrap(), 0, 10);
             assert_loads(&gpu, true, 1);
             assert_loads(&s.runtime.dir, false, opens);
             assert_eq!(s.labels.failure(), None);

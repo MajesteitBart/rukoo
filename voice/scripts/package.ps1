@@ -291,15 +291,16 @@ function Assert-NemoRuntime {
 }
 
 function Read-RuntimeManifest {
-  param([string]$Path, [switch]$Vulkan, [switch]$Optional)
+  param([string]$Path, [switch]$Vulkan)
   $manifest = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-  if (-not $manifest.PSObject.Properties['archive'] -or -not $manifest.archive -or
-      -not $manifest.PSObject.Properties['files'] -or -not $manifest.files) {
-    if ($Optional) {
-      Write-Host "The Windows Vulkan runtime is not published yet. Packaging CPU only."
-      return
-    }
-    throw "Runtime manifest $Path must pin an archive and its files."
+  $hasArchive = [bool]($manifest.PSObject.Properties['archive'] -and $null -ne $manifest.archive)
+  $hasFiles = [bool]($manifest.PSObject.Properties['files'] -and @($manifest.files).Count -gt 0)
+  if ($Vulkan -and -not $hasArchive -and -not $hasFiles) {
+    Write-Host "The Windows Vulkan runtime is not published yet. Packaging CPU only."
+    return
+  }
+  if (-not $hasArchive -or -not $hasFiles) {
+    throw "Runtime manifest $Path must pin both an archive and its files."
   }
   $hasVulkan = $manifest.files.path -contains 'ggml-vulkan.dll'
   if ($Vulkan -and -not $hasVulkan) { throw "Vulkan manifest $Path must include ggml-vulkan.dll." }
@@ -452,7 +453,7 @@ if (-not (Sync-Notices $crates)) {
 $explicitVulkan = $PSBoundParameters.ContainsKey('VulkanRuntimeManifest')
 if (-not $explicitVulkan) { $VulkanRuntimeManifest = Join-Path $Voice 'nemo-runtime\manifest-vulkan.json' }
 $VulkanRuntimeManifest = (Resolve-Path -LiteralPath $VulkanRuntimeManifest).Path
-$vulkanManifest = Read-RuntimeManifest $VulkanRuntimeManifest -Vulkan -Optional:(-not $explicitVulkan)
+$vulkanManifest = Read-RuntimeManifest $VulkanRuntimeManifest -Vulkan
 if (-not $RuntimeManifest) { $RuntimeManifest = Join-Path $Voice 'nemo-runtime\manifest.json' }
 $RuntimeManifest = (Resolve-Path -LiteralPath $RuntimeManifest).Path
 $runtimes = [ordered]@{}

@@ -79,6 +79,11 @@ pub trait DiarStream: Send {
     fn worker_pid(&self) -> Option<u32> {
         None
     }
+    /// Whether this stream is running on a GPU backend, so a batch caller whose stream fails can
+    /// retry once after the worker remembers CPU fallback.
+    fn using_gpu(&self) -> bool {
+        false
+    }
 }
 
 /// Opens a fresh stream, in a fresh worker process for the real one.
