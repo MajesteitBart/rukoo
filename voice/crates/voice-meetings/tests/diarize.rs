@@ -198,10 +198,20 @@ struct BurstsUntil(AtomicUsize);
 
 impl TimedSpeechToText for BurstsUntil {
     fn transcribe_timed(&self, pcm: &[i16], hints: &Hints) -> Result<TimedText, ProviderError> {
-        let left = self
-            .0
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
-        if left.is_err() {
+        let mut left = self.0.load(Ordering::SeqCst);
+        let took = loop {
+            if left == 0 {
+                break false;
+            }
+            match self
+                .0
+                .compare_exchange(left, left - 1, Ordering::SeqCst, Ordering::SeqCst)
+            {
+                Ok(_) => break true,
+                Err(now) => left = now,
+            }
+        };
+        if !took {
             return Err(ProviderError::new(
                 voice_core::ErrorKind::Network,
                 "Network error. Check your connection.",
