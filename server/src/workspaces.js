@@ -3,6 +3,7 @@
 // do what. Making a workspace and listing an account's workspaces happen here, because they span the account, the
 // registry and the workspace.
 
+import { billingRoute } from './billing.js';
 import { fromBase64url, hmac, randomBytes, sameBytes, sha256, toBase64url, utf8 } from './bytes.js';
 import {
   ACCOUNT_NAME,
@@ -15,6 +16,7 @@ import {
   previewsOn,
   registryObject,
   signups,
+  stripeOn,
   workspaceLimits,
   workspaceObject,
   workspaceOrigin,
@@ -106,8 +108,16 @@ export async function workspaceInfo(env, url) {
   };
 }
 
+// billing: owners pay per member through Stripe, and owners and admins see the Billing section (billing.js).
 export function capabilities(env) {
-  return ['reactions', 'unread', ...(filesOn(env) ? ['files'] : []), ...(previewsOn(env) ? ['previews'] : []), ...(agentsOn(env) ? ['agents'] : [])];
+  return [
+    'reactions',
+    'unread',
+    ...(filesOn(env) ? ['files'] : []),
+    ...(previewsOn(env) ? ['previews'] : []),
+    ...(agentsOn(env) ? ['agents'] : []),
+    ...(stripeOn(env) ? ['billing'] : [])
+  ];
 }
 
 function agentInfo(env) {
@@ -176,6 +186,7 @@ export async function workspaces(request, env, url, ctx) {
   const stub = workspaceObject(env, id);
   const ask = async (op, args) => send(await stub.request(token, op, args));
   const body = () => input.readJson(request);
+  if (rest[0] === 'billing') return billingRoute(request, env, url, rest, (op, args) => stub.request(token, op, args));
 
   switch (route) {
     case 'GET /':

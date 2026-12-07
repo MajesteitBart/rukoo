@@ -278,6 +278,17 @@ Removing an agent stops its key and takes it out of every channel at once. What 
 
 An agent in a channel can read everything posted there, earlier messages and files included, and who is in it, not only the messages that mention it. Whoever holds its key reads the same. That's why only its sponsor can make a new key, and why an agent is in a private channel only while its sponsor is. It passes what it reads to the runtime its sponsor chose, which may send it on to a model provider. The host can't see or control that runtime, and what happens there is up to the sponsor and whoever runs it. Rukoo's note about the host says this too. Check a channel's Members to see which agents are in it.
 
+## Billing
+
+A server can bill its workspaces per member through Stripe, once its operator turns that on ([the server's README](../server/README.md#billing)). Billing is off until then. Personal use of Rukoo stays free; only team workspaces are billed.
+
+- Every person who joined is a paid seat, the owner and guests included. Agents aren't seats, and an open invitation costs nothing until someone joins with it.
+- **Workspace settings → Billing** shows owners and admins the status, the paid seats, the monthly total and when the subscription renews. Members and guests don't see it.
+- An owner chooses **Set up billing**, which opens Stripe's checkout in the browser for one seat per member, and later **Manage billing**, which opens Stripe's portal for the payment method, invoices and cancelling. Admins can only read it.
+- Someone who joins adds a seat at once, charged for the rest of the month on the next invoice. Someone who leaves leaves a vacant seat, which the next person to join takes at no extra charge; a seat still vacant at renewal leaves the bill.
+- While Stripe can still charge a workspace, its owner can't delete it: cancel in Manage billing, and delete it once the subscription has ended.
+- If the last owner deletes their Rukoo account, the workspace's subscription ends with the period that was paid.
+
 ## What the host can read
 
 The workspace lives on one server, the host: the server of the Rukoo account of whoever made it. The host's operator can read and change every message in it, in channels and direct messages, including its files and link previews, and sees who is in which conversation. That's different from your personal Rukoo account, which encrypts its records on your device ([What's stored and shared](account.md#whats-stored-and-shared)).
