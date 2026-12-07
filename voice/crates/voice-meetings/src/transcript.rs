@@ -1137,6 +1137,16 @@ impl Transcript {
     }
 
     pub fn set_outcome(&mut self, outcome: &Outcome) -> rusqlite::Result<()> {
+        self.store_outcome(outcome, None)
+    }
+
+    /// Saves the outcome of a meeting taken up again after it failed together with the number
+    /// of that try ([`RETRIES_KEY`]), so a crash never leaves one without the other.
+    pub fn set_retry_outcome(&mut self, outcome: &Outcome, tries: u64) -> rusqlite::Result<()> {
+        self.store_outcome(outcome, Some(tries))
+    }
+
+    fn store_outcome(&mut self, outcome: &Outcome, tries: Option<u64>) -> rusqlite::Result<()> {
         let tx = self
             .conn
             .transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1155,8 +1165,25 @@ impl Transcript {
         set("endedAt", Some(outcome.ended_at.to_string()))?;
         set("reason", outcome.reason.clone())?;
         set("doneAt", outcome.done_at.map(|t| t.to_string()))?;
+        if let Some(tries) = tries {
+            set(RETRIES_KEY, Some(tries.to_string()))?;
+        }
         tx.commit()
     }
+}
+
+/// How far `track` is transcribed, in meeting samples, read without creating the file: 0 for a
+/// meeting without a readable `transcript.db`.
+pub fn stored_cursor(meeting_dir: &Path, track: Track) -> u64 {
+    let Some(conn) = open_existing(meeting_dir) else {
+        return 0;
+    };
+    conn.query_row(
+        "SELECT cursor FROM progress WHERE track = ?1",
+        [track.as_str()],
+        |row| row.get::<_, i64>(0),
+    )
+    .map_or(0, to_u64)
 }
 
 /// The outcome stored in a meeting folder's `transcript.db`, without creating the file.

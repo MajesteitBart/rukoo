@@ -188,6 +188,22 @@ pub fn segment_samples(path: &Path, ended: Option<u64>) -> u64 {
     }
 }
 
+/// Whether a closed segment that holds audio at or after `from(track)`, in meeting samples, is
+/// missing from `dir` or holds less than its `segment_end` line says. The cache limit removes the
+/// segment files of a meeting fetched from the bucket one by one and leaves `audio/`; a reader
+/// reads such a segment as silence, and a transcription would take it for a gap. A segment
+/// without a `segment_end` line, as one `finalize` couldn't repair, never had a known length,
+/// so it doesn't count.
+pub fn audio_missing(dir: &Path, segments: &[SegmentRecord], from: impl Fn(&str) -> u64) -> bool {
+    segments.iter().any(|s| {
+        let Some(samples) = s.ended.filter(|&n| n > 0) else {
+            return false;
+        };
+        s.t * PER_MS + samples > from(&s.track)
+            && segment_samples(&dir.join(&s.file), Some(samples)) < samples
+    })
+}
+
 /// The canonical 16 kHz mono 16-bit header, whatever its two size fields say.
 fn is_segment_header(header: &[u8; 44]) -> bool {
     let canonical = segment_header(0);
@@ -294,5 +310,38 @@ mod tests {
         );
         std::fs::write(tmp.path().join("bad.wav"), [0u8; 100]).unwrap();
         assert_eq!(segment_samples(&tmp.path().join("bad.wav"), Some(10)), 0);
+    }
+
+    /// A segment the transcript still needs counts as missing once its file is gone or short,
+    /// while `audio/` stays; one the transcript covers already, or one without a `segment_end`,
+    /// doesn't.
+    #[test]
+    fn audio_missing_looks_only_at_segments_the_transcript_still_needs() {
+        let tmp = TempDir::new("reader-missing");
+        let dir = tmp.path();
+        let mut segs = vec![
+            segment(dir, "mic", 1, 0, &[1; 1600]),
+            segment(dir, "mic", 2, 200, &[2; 1600]),
+            segment(dir, "call", 1, 0, &[3; 1600]),
+        ];
+        let nowhere = |_: &str| 0;
+        assert!(!audio_missing(dir, &segs, nowhere));
+
+        std::fs::remove_file(dir.join(&segs[1].file)).unwrap();
+        assert!(dir.join("audio").is_dir());
+        assert!(audio_missing(dir, &segs, nowhere));
+        // Transcribed past it: nothing of it is needed any more.
+        let past = |track: &str| if track == "mic" { 300 * PER_MS } else { 0 };
+        assert!(!audio_missing(dir, &segs, past));
+
+        // A file shorter than its `segment_end` says is missing audio too.
+        let short = dir.join(&segs[2].file);
+        let bytes = std::fs::read(&short).unwrap();
+        std::fs::write(&short, &bytes[..bytes.len() - 2]).unwrap();
+        assert!(audio_missing(dir, &segs[2..], nowhere));
+
+        // A segment `finalize` couldn't end has no known length.
+        segs[1].ended = None;
+        assert!(!audio_missing(dir, &segs[..2], nowhere));
     }
 }

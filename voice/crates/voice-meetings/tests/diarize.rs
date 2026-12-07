@@ -8,7 +8,7 @@
 mod common;
 
 use std::collections::BTreeMap;
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -16,12 +16,13 @@ use common::*;
 use serde_json::{json, Value};
 use voice_bridge::{EventLog, Stored};
 use voice_core::speakers::pyannote::BatchStage;
-use voice_core::ProviderError;
+use voice_core::{Hints, ProviderError};
 use voice_meetings::transcript::{DIARIZED_CALL_KEY, LABELLED_KEY};
 use voice_meetings::{
     catch_up_diarization, diarize_track, diarized_track, split_microphone, split_microphone_with,
     split_voices, track_end, FollowerTiming, Library, MeetingDir, Pipeline, PipelineOptions,
-    PipelineState, PostDiarizer, SplitError, Timing, TrackDiarization, Transcript,
+    PipelineState, PostDiarizer, SplitError, TimedSpeechToText, TimedText, Timing,
+    TrackDiarization, Transcript,
 };
 use voice_protocol::{SplitStage, Track};
 
@@ -190,6 +191,92 @@ fn meta(rec: &Recording, key: &str) -> Option<String> {
         .unwrap()
         .meta_get(key)
         .unwrap()
+}
+
+/// [`Bursts`] for the first `left` windows, then a provider that went away.
+struct BurstsUntil(AtomicUsize);
+
+impl TimedSpeechToText for BurstsUntil {
+    fn transcribe_timed(&self, pcm: &[i16], hints: &Hints) -> Result<TimedText, ProviderError> {
+        let left = self
+            .0
+            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |n| n.checked_sub(1));
+        if left.is_err() {
+            return Err(ProviderError::new(
+                voice_core::ErrorKind::Network,
+                "Network error. Check your connection.",
+            ));
+        }
+        Bursts.transcribe_timed(pcm, hints)
+    }
+}
+
+/// A call transcribed without labels whose transcription failed partway, and which Identify
+/// speakers diarized after the meeting, gives the passages a retry writes the voices of that
+/// diarization's turns, as the microphone does after a split, instead of `call-1`.
+#[test]
+fn call_passages_a_retry_writes_after_a_call_diarization_take_its_voices() {
+    let tmp = TempDir::new("diarize-retry");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    let rec = Recording::new(&lib, &[Track::Mic, Track::Call]);
+    rec.session(0, 1);
+    rec.segment("mic", 1, 0, &voices(&[(25.5, None)]));
+    rec.segment("call", 1, 0, &voices(&call_before()));
+    rec.segment("call", 2, 20_000, &voices(&call_after()));
+    rec.stop(25_500);
+    // The provider heard the call's first stretch and then went away.
+    let failing = Pipeline::start(
+        rec.dir.clone(),
+        log.clone(),
+        PipelineOptions {
+            timed: Some(Arc::new(BurstsUntil(AtomicUsize::new(1)))),
+            ..timed()
+        },
+    );
+    wait_for_state(&failing, PipelineState::is_final);
+    assert!(matches!(failing.state(), PipelineState::Failed { .. }));
+    failing.shutdown();
+    let heard = last_passages(&events(&log, &rec.id()), "call");
+    assert!(
+        !heard.is_empty() && heard.iter().all(|p| p.3 == "call-1" && p.2 <= 6_000),
+        "{heard:?}"
+    );
+
+    diarize(
+        &rec.dir,
+        &log,
+        Track::Call,
+        &cloud(&FakeBatch::default()),
+        false,
+    )
+    .unwrap();
+    let before = events(&log, &rec.id()).len();
+
+    // Voice transcribes the rest again: each new passage has the voice the stored turns give it.
+    transcribe(&rec, &log);
+    let all = events(&log, &rec.id());
+    assert_eq!(
+        who_has(&all, "call", &call_timeline()),
+        [
+            (Some(1), "call-1".into()),
+            (Some(0), "call-2".into()),
+            (Some(2), "call-3".into()),
+            (Some(1), "call-1".into()),
+        ]
+    );
+    // The new voice reached Rukoo before its first passage.
+    let new = &all[before..];
+    let speaker = new
+        .iter()
+        .position(|e| e.event == "speaker" && e.data["id"] == "call-3")
+        .expect("call-3");
+    let passage = new
+        .iter()
+        .position(|e| e.event == "passage" && e.data["speaker"] == "call-3")
+        .unwrap();
+    assert!(speaker < passage);
+    assert_no_repeats(&all);
 }
 
 #[test]

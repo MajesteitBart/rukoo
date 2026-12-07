@@ -878,15 +878,28 @@ fn rukoo_commands_go_through_meeting_control() {
         "processing data cannot be deleted while a pipeline may write it"
     );
     split_busy("processing");
-    // meeting.retry starts the engine's pipeline once the engine set its hook, also for a meeting
-    // that still processes; the Settings and the audio can refuse it.
+    // meeting.retry of a meeting that still processes answers at once and lets it go on.
+    control.retry(&id).unwrap();
+    let state = |state: &str, reason: &str| {
+        control
+            .log
+            .append(
+                "meeting.state",
+                Some(&id),
+                json!({"state": state, "at": 1000, "endedAt": 1793003605120_u64, "reason": reason}),
+            )
+            .unwrap();
+    };
+    state("failed", "API error 400");
+    // A failed one starts the engine's pipeline once the engine set its hook, handing it the
+    // hold on the meeting; the Settings and the audio can refuse it.
     assert_eq!(control.retry(&id).unwrap_err().code, ErrorCode::Failed);
     let followed = Arc::new(Mutex::new(Vec::<String>::new()));
     let allowed = Arc::new(AtomicBool::new(true));
     control.set_retry({
         let followed = Arc::clone(&followed);
         let allowed = Arc::clone(&allowed);
-        Box::new(move |id| {
+        Box::new(move |id, _held| {
             if !allowed.load(Ordering::SeqCst) {
                 return Err("Allow sending meeting audio first.".into());
             }
@@ -895,17 +908,13 @@ fn rukoo_commands_go_through_meeting_control() {
         })
     });
     control.retry(&id).unwrap();
-    control
-        .log
-        .append(
-            "meeting.state",
-            Some(&id),
-            json!({"state": "failed", "at": 1000, "endedAt": 1793003605120_u64, "reason": "API error 400"}),
-        )
-        .unwrap();
-    control.retry(&id).unwrap();
-    assert_eq!(*lock(&followed), [id.clone(), id.clone()]);
+    assert_eq!(*lock(&followed), [id.as_str()]);
+    // Taken up again: a repeated meeting.retry answers `{}` without looking at the Settings.
+    state("processing", "retry");
     allowed.store(false, Ordering::SeqCst);
+    control.retry(&id).unwrap();
+    assert_eq!(lock(&followed).len(), 1);
+    state("failed", "API error 400");
     let refused = control.retry(&id).unwrap_err();
     assert_eq!(
         (
@@ -920,7 +929,22 @@ fn rukoo_commands_go_through_meeting_control() {
         )
     );
     allowed.store(true, Ordering::SeqCst);
+    // The cache limit removed a segment file the transcript still needs and left `audio/`.
     let audio = meeting_dir(&data, &id).join("audio");
+    let segment = std::fs::read_dir(audio.join("mic"))
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|e| e == "wav"))
+        .expect("a recorded segment");
+    std::fs::rename(&segment, segment.with_extension("away")).unwrap();
+    assert!(audio.is_dir());
+    let refused = control.retry(&id).unwrap_err();
+    assert_eq!(
+        (refused.code, refused.reason.as_deref()),
+        (ErrorCode::NotAvailable, Some("audio"))
+    );
+    std::fs::rename(segment.with_extension("away"), &segment).unwrap();
+    // The whole folder went.
     std::fs::rename(&audio, audio.with_extension("away")).unwrap();
     let refused = control.retry(&id).unwrap_err();
     assert_eq!(
@@ -932,6 +956,8 @@ fn rukoo_commands_go_through_meeting_control() {
         control.retry("m-20000101-000000-0000").unwrap_err().code,
         ErrorCode::NotFound
     );
+    assert_eq!(lock(&followed).len(), 1);
+    control.retry(&id).unwrap();
     assert_eq!(lock(&followed).len(), 2);
     control
         .log

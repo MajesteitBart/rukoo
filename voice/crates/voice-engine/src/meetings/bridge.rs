@@ -13,6 +13,7 @@ use serde_json::Value;
 use voice_bridge::{
     BridgeServer, Clients, ControlError, EventLog, Handle, MediaOpenArgs, MeetingControl, Refused,
 };
+use voice_meetings::Held;
 use voice_protocol::{
     retry_reasons, sync_reasons, ErrorCode, MeetingId, MeetingState, MeetingSummary, Refusal,
     StartArgs, StartedBy, Status, StatusDiarization, SyncSettings, Track,
@@ -47,8 +48,10 @@ pub struct Control {
     engine: OnceLock<Weak<crate::engine::Core>>,
 }
 
-/// What `meeting.retry` calls once the meeting may be transcribed again.
-pub type RetryHook = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+/// What `meeting.retry` calls once the meeting may be transcribed again, with the hold on it that
+/// the pipeline it starts keeps until it ends, or the reason the Settings don't let Voice
+/// transcribe now.
+pub type RetryHook = Box<dyn Fn(&str, Held) -> Result<(), String> + Send + Sync>;
 
 impl Control {
     pub fn new(
@@ -102,7 +105,9 @@ impl Control {
             return Err(ControlError::busy(id, "The meeting is still recording."));
         }
         match state {
-            Some(MeetingState::Processing | MeetingState::Failed) => {}
+            // Transcribed now, after an earlier `meeting.retry` or at Voice's start: it goes on.
+            Some(MeetingState::Processing) => return Ok(()),
+            Some(MeetingState::Failed) => {}
             Some(MeetingState::Done) => {
                 return Err(ControlError::not_available(
                     "The meeting's transcript is complete.",
@@ -112,25 +117,25 @@ impl Control {
                 return Err(ControlError::busy(id, "The meeting is still recording."))
             }
         }
-        // A diarization of the meeting writes its transcript, as the pipeline would: `speakers.split`
-        // and `speakers.diarize` wait for a processing meeting the same way.
-        if self.split.runs_for(id) {
-            return Err(ControlError::busy(
-                id,
-                "Voice is still telling the meeting's voices apart.",
-            ));
-        }
-        if !dir.audio_dir().is_dir() {
-            return Err(ControlError::not_available(
-                "The meeting's audio is no longer on this computer.",
-            )
-            .with_reason(retry_reasons::AUDIO));
+        // A diarization of the meeting writes its transcript, as the pipeline would. The hold is
+        // taken under the lock a diarization takes to start: one that runs now answers `busy`
+        // here, and none starts until the pipeline this starts ends. Every refusal below drops
+        // it again.
+        let held = self.split.hold_retry(id).ok_or_else(|| {
+            ControlError::busy(id, "Voice is still telling the meeting's voices apart.")
+        })?;
+        let missing = voice_meetings::needed_audio_missing(&dir).map_err(|e| {
+            ControlError::failed(format!("Voice couldn't read the meeting's timeline: {e}"))
+        })?;
+        if missing {
+            return Err(ControlError::not_available(voice_meetings::AUDIO_MISSING)
+                .with_reason(retry_reasons::AUDIO));
         }
         let hook = self
             .retry
             .get()
             .ok_or_else(|| ControlError::failed("Voice is still starting."))?;
-        hook(id).map_err(|reason| {
+        hook(id, Arc::new(held)).map_err(|reason| {
             ControlError::not_available(reason).with_reason(retry_reasons::SETTINGS)
         })
     }

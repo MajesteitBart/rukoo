@@ -37,8 +37,8 @@ mod test_support;
 
 pub use library::{CreateMeeting, Library, MeetingDir, MeetingFile, MEETINGS, MEETING_FILE};
 pub use pipeline::{
-    speaker_of, ConsentCheck, Pipeline, PipelineHandle, PipelineOptions, PipelineState, Timing,
-    STREAM_REASON,
+    needed_audio_missing, speaker_of, ConsentCheck, Held, Pipeline, PipelineHandle,
+    PipelineOptions, PipelineState, RetryHold, Timing, AUDIO_MISSING, STREAM_REASON,
 };
 pub use reader::TrackReader;
 pub use retention::{

@@ -306,11 +306,11 @@ pub fn start_with(
     if let Some(control) = core.meetings.control() {
         control.set_engine(Arc::downgrade(&core));
         let weak = Arc::downgrade(&core);
-        control.set_retry(Box::new(move |id| {
+        control.set_retry(Box::new(move |id, held| {
             let core = weak.upgrade().ok_or("Voice is quitting.")?;
             crate::meetings::transcription_allowed(&core.config())?;
             log::info!("meeting: {id}: transcribing again for Rukoo");
-            core.follow(id);
+            core.follow_held(id, held);
             Ok(())
         }));
     }
