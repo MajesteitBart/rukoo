@@ -64,6 +64,7 @@ async function expectSignature(editor) {
 
 test('a pasted signature is cleaned, previewed and saved; its HTML can be edited', async () => {
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="mail"]');
   await win.click('[data-a="signatures"]');
   await expect(win.locator('[data-a="signature"] .value')).toHaveText('None');
   await win.click('[data-a="signature"]');
@@ -112,6 +113,7 @@ test('a pasted signature is cleaned, previewed and saved; its HTML can be edited
 test('an account signature can be formatted, and set back to the general one', async () => {
   await setSignature('<i>General one</i>');
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await win.click('.row:has-text("demo@example.com")');
   const row = win.locator('[data-a^="acc-signature:"]');
   await expect(row.locator('.value')).toHaveText('Uses the general signature');
@@ -338,10 +340,11 @@ test('Settings > Signatures shows what every account sends and edits it there', 
   const page = win.locator('.page.settings');
   const save = () => win.click('.scrim .buttons button:text-is("Save")');
 
-  // One row under the accounts, reached by keyboard too; General no longer has the signature.
+  // One row in the Mail section, reached by keyboard too; the overview has no signature rows of its own.
   await win.click('[data-action="settings"]');
+  await page.locator('[data-section="mail"]').click();
   const open = page.locator('[data-a="signatures"]');
-  await expect(open.locator('.desc')).toHaveText('General and per account');
+  await expect(open.locator('.desc')).toHaveText('General and per email account');
   await expect(page.locator('[data-a="signature"], [data-a="booking-footer"]')).toHaveCount(0);
   await open.focus();
   await win.keyboard.press('Enter');
@@ -415,9 +418,11 @@ test('Settings > Signatures shows what every account sends and edits it there', 
   await win.keyboard.press('Escape');
   await expect(win.locator('.scrim')).toHaveCount(0);
   await win.keyboard.press('Escape');
-  await expect(page.locator('h1')).toHaveText('Email settings');
+  await expect(page.locator('h1')).toHaveText('Settings');
 
-  // The sender addresses page says which signature all of an account's addresses send, and edits it too.
+  // The sender addresses page says which signature all of an account's addresses send, and edits it too. The overview
+  // came back on Mail; the account is under Accounts.
+  await page.locator('[data-section="accounts"]').click();
   await page.locator('.row:has-text("werk@example.com")').first().click();
   await page.locator('[data-a="acc-aliases"]').click();
   await expect(page.locator('h1')).toHaveText('Sender addresses');
@@ -439,6 +444,7 @@ test('Settings > Signatures shows what every account sends and edits it there', 
 test('the signature editor is in Dutch with the rest of the app', async () => {
   await setSettings({ language: 'nl' });
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="mail"]');
   await win.click('[data-a="signatures"]');
   const page = win.locator('.page.settings');
   await expect(page.locator('h1')).toHaveText('Handtekeningen');
@@ -447,7 +453,8 @@ test('the signature editor is in Dutch with the rest of the app', async () => {
   await expect(page.locator('[data-a="signature"] .value')).toHaveText('Geen');
   await expect(page.locator('[data-a^="acc-signature:"] .value')).toHaveText('Algemeen: geen');
   await page.locator('[data-a="back"]').click();
-  await expect(page.locator('[data-a="signatures"] .desc')).toHaveText('Algemeen en per account');
+  await expect(page.locator('[data-a="signatures"] .desc')).toHaveText('Algemeen en per e-mailaccount');
+  await win.click('[data-section="accounts"]');
   await win.click('.row:has-text("demo@example.com")');
   await expect(win.locator('[data-a^="acc-signature:"] .value')).toHaveText('Algemeen: geen');
   await win.click('[data-a^="acc-signature:"]');

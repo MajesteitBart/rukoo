@@ -26,7 +26,7 @@ pub const RIGHT_CONTEXT: usize = 3_200;
 /// A window shorter than 0.08 s isn't worth a recognition call.
 const MIN_DECODE: usize = 1_280;
 /// A window this quiet holds no speech.
-const SILENT_DB: f64 = -55.0;
+pub(crate) const SILENT_DB: f64 = -55.0;
 /// The threshold looks back this many frames: 10 s.
 const HISTORY_FRAMES: usize = 200;
 /// The pause a cut needs: 0.8 s, or 0.3 s once the window is 12 s long.
@@ -100,10 +100,11 @@ pub fn next_boundary_with(samples: &[i16], last: bool, speaker_cuts: &[usize]) -
     }
     let energy = frame_energy(samples);
     let mut run = 0;
+    let mut scratch = Vec::with_capacity(HISTORY_FRAMES);
     let mut heard = false;
     let mut boundary = None;
     for i in 0..energy.len().min(CORE_LIMIT / FRAME) {
-        let quiet = quiet_frame(&energy, i);
+        let quiet = quiet_frame(&energy, i, &mut scratch);
         heard |= !quiet;
         run = if quiet { run + 1 } else { 0 };
         let elapsed = (i + 1) * FRAME;
@@ -185,19 +186,20 @@ pub(crate) fn frame_energy(samples: &[i16]) -> Vec<f64> {
 
 /// Whether frame `i` of `energy` ([`frame_energy`]) holds no speech: it is below the threshold
 /// of the 10 s up to it.
-pub(crate) fn quiet_frame(energy: &[f64], i: usize) -> bool {
-    energy[i] < threshold(&energy[i.saturating_sub(HISTORY_FRAMES - 1)..=i])
+pub(crate) fn quiet_frame(energy: &[f64], i: usize, scratch: &mut Vec<f64>) -> bool {
+    energy[i] < threshold(&energy[i.saturating_sub(HISTORY_FRAMES - 1)..=i], scratch)
 }
 
 /// Ownkey's threshold: 8 % of the 90th percentile of the frames that aren't digital silence,
 /// but at least 60.
-fn threshold(history: &[f64]) -> f64 {
-    let mut heard: Vec<f64> = history.iter().copied().filter(|&e| e > 0.0).collect();
+fn threshold(history: &[f64], heard: &mut Vec<f64>) -> f64 {
+    heard.clear();
+    heard.extend(history.iter().copied().filter(|&e| e > 0.0));
     if heard.is_empty() {
         return 60.0;
     }
-    heard.sort_by(f64::total_cmp);
-    (0.08 * percentile(&heard, 0.9)).max(60.0)
+    heard.sort_unstable_by(f64::total_cmp);
+    (0.08 * percentile(heard, 0.9)).max(60.0)
 }
 
 /// numpy's default percentile: linear between the two nearest ranks.
@@ -494,9 +496,9 @@ mod tests {
             .map(|s| s / 10)
             .collect();
         assert_eq!(next_boundary(&quiet, false).unwrap().reason, Reason::Pause);
-        assert!((threshold(&[0.0, 0.0]) - 60.0).abs() < f64::EPSILON);
+        assert!((threshold(&[0.0, 0.0], &mut Vec::new()) - 60.0).abs() < f64::EPSILON);
         let loud: Vec<f64> = (1..=10).map(|i| f64::from(i) * 1000.0).collect();
-        assert!((threshold(&loud) - 0.08 * 9100.0).abs() < 1e-9);
+        assert!((threshold(&loud, &mut Vec::new()) - 0.08 * 9100.0).abs() < 1e-9);
     }
 
     #[test]

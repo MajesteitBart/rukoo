@@ -26,19 +26,26 @@ on:
       - '!voice/nemo-runtime/pack-macos.mjs'
       - '.github/workflows/voice-nemo-runtime.yml'
   workflow_dispatch:
+    inputs:
+      backend:
+        description: Windows runtime backend
+        type: choice
+        options: [cpu, vulkan]
+        default: cpu
 
 permissions:
   contents: read
 
 concurrency:
-  group: voice-nemo-runtime-${{ github.ref }}
+  group: voice-nemo-runtime-${{ github.ref }}-${{ inputs.backend || 'cpu' }}
   cancel-in-progress: true
 
 env:
   CARGO_TERM_COLOR: always
   # Keep in step with voice/nemo-runtime/manifest.json.
   NEMO_COMMIT: 97a15afa5caa9bce5baaa86c1184103877af4101
-  RUNTIME_NAME: nemo-runtime-97a15af-1
+  NEMO_BACKEND: ${{ inputs.backend || 'cpu' }}
+  RUNTIME_NAME: nemo-runtime-97a15af-1${{ inputs.backend == 'vulkan' && '-vulkan' || '' }}
 
 jobs:
   build:
@@ -68,8 +75,17 @@ jobs:
         with:
           path: ~\AppData\Local\vcpkg\archives
           key: nemo-vcpkg-${{ env.NEMO_COMMIT }}-x64-windows-static-md
+      - name: Install Vulkan SDK
+        if: env.NEMO_BACKEND == 'vulkan'
+        run: |
+          choco install vulkan-sdk -y --no-progress
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $sdk = [Environment]::GetEnvironmentVariable('VULKAN_SDK', 'Machine')
+          if (-not $sdk) { throw 'Vulkan SDK installation did not set VULKAN_SDK' }
+          "VULKAN_SDK=$sdk" >> $env:GITHUB_ENV
+          "$sdk\Bin" >> $env:GITHUB_PATH
       - name: Build the runtime
-        run: ./voice/nemo-runtime/build.ps1 -Source nemo -Out "$env:RUNNER_TEMP\nemo-runtime\nemo_speech" -Runner windows-2025
+        run: ./voice/nemo-runtime/build.ps1 -Backend $env:NEMO_BACKEND -Source nemo -Out "$env:RUNNER_TEMP\nemo-runtime\nemo_speech" -Runner windows-2025
       - name: Save the vcpkg binary cache
         if: steps.vcpkg-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@v6

@@ -744,6 +744,102 @@ test('guest suggestions typed while the dialog pops in line up with the guest fi
   await expect.poll(async () => Math.abs((await edges()).left)).toBeLessThan(0.5);
 });
 
+test("an invitation's card takes its answer from the keyboard: the focus starts on the answers, the arrows move it, Space sends", async () => {
+  await openCalendar();
+  expect((await storedOne('Quarterly planning')).response).toBe('needsAction');
+  // From the keyboard the card takes the focus, on the answers' one Tab stop: Yes while nothing is chosen.
+  await event('Quarterly planning').focus();
+  await win.keyboard.press('Enter');
+  await expect(card().locator('#cal-pop-title')).toHaveText('Quarterly planning');
+  const answers = card().getByRole('radiogroup', { name: 'Going?' });
+  const answer = (name) => answers.getByRole('radio', { name });
+  await expect(answer('Yes')).toBeFocused();
+  await expect(answers.locator('[aria-checked="true"]')).toHaveCount(0);
+  await expect(card().locator('.rsvp-pill')).toHaveCount(0);
+
+  // The arrows move between the answers and send nothing; the card and the week stay.
+  await win.keyboard.press('ArrowRight');
+  await expect(answer('Maybe')).toBeFocused();
+  await expect(card()).toBeVisible();
+  expect((await storedOne('Quarterly planning')).response).toBe('needsAction');
+  // Tab takes the answers as one stop and stays in the card: past the last stop it goes round to the first.
+  await win.keyboard.press('Tab');
+  await expect(answer('Maybe')).not.toBeFocused();
+  expect(await card().evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await win.keyboard.press('Shift+Tab');
+  await expect(answer('Maybe')).toBeFocused();
+
+  await win.keyboard.press('Space');
+  await expect(toast()).toHaveText('Answered maybe');
+  await expect(answer('Maybe')).toHaveAttribute('aria-checked', 'true');
+  await expect(card().locator('.cal-rsvp .rsvp-pill')).toHaveText('Maybe');
+  await expect(card().locator('.cal-rsvp .rsvp-pill')).toHaveClass(/tentative/);
+  await expect(card().locator('.cal-rsvp .rsvp-note')).toHaveText('This event is in your calendar, which sends your answer to the organizer.');
+  // The card is drawn again with the answer, and the focus stays on the answers.
+  await expect(answer('Maybe')).toBeFocused();
+  expect((await storedOne('Quarterly planning')).response).toBe('tentative');
+});
+
+// The answer is saved, but the calendar can't be read again after it: the card shows the answer and takes the next
+// one, without waiting for a redraw that doesn't come.
+test("an invitation's card shows a saved answer and takes the next one when the calendar can't be read afterwards", async () => {
+  await openCalendar();
+  await event('Quarterly planning').click();
+  const answers = card().getByRole('radiogroup', { name: 'Going?' });
+  const answer = (name) => answers.getByRole('radio', { name });
+  await expect(answers.locator('[aria-checked="true"]')).toHaveCount(0);
+  // Every read of the calendar fails from here until the test puts it back.
+  await app.evaluate(() => {
+    const calendars = global.__semCalendars;
+    global.__semView = calendars.view;
+    calendars.view = async () => {
+      throw new Error('The calendar is out of reach');
+    };
+  });
+
+  await answer('Maybe').click();
+  // The reload after the answer failed.
+  await expect(toast()).toHaveText('The calendar is out of reach');
+  await expect(answer('Maybe')).toHaveAttribute('aria-checked', 'true');
+  await expect(answers).not.toHaveAttribute('aria-busy', 'true');
+  await expect(answers.locator('[aria-disabled="true"]')).toHaveCount(0);
+  await expect(card().locator('.cal-rsvp .rsvp-pill')).toHaveText('Maybe');
+  await expect(card().locator('.cal-rsvp .rsvp-note')).toHaveText('This event is in your calendar, which sends your answer to the organizer.');
+
+  // The card takes the next answer, which goes too.
+  await answer('No').click();
+  await expect(answer('No')).toHaveAttribute('aria-checked', 'true');
+  await expect(card().locator('.cal-rsvp .rsvp-pill')).toHaveText('Not going');
+  await expect(answers.locator('[aria-disabled="true"]')).toHaveCount(0);
+  await app.evaluate(() => {
+    global.__semCalendars.view = global.__semView;
+  });
+  await expect.poll(async () => (await storedOne('Quarterly planning')).response).toBe('declined');
+});
+
+test("an answer clicked on a series' card takes the Tab stop, so Tab stays in the card after the series question is cancelled", async () => {
+  await openCalendar();
+  await event('Stand-up').click();
+  const answers = card().getByRole('radiogroup', { name: 'Going?' });
+  const answer = (name) => answers.getByRole('radio', { name });
+  // Yes is the answer and holds the Tab stop; a click on No asks about the series.
+  await expect(answer('Yes')).toHaveAttribute('aria-checked', 'true');
+  await expect(answers.locator('[tabindex="0"]')).toHaveText('Yes');
+  await answer('No').click();
+  await expect(win.locator('.dialog .radio-row', { hasText: 'All events in the series' })).toBeVisible();
+  await win.locator('.dialog .buttons button', { hasText: 'Cancel' }).click();
+  await expect(win.locator('.scrim')).toHaveCount(0);
+  // The focus is back on No, which now holds the Tab stop; nothing was sent.
+  await expect(answer('No')).toBeFocused();
+  await expect(answers.locator('[tabindex="0"]')).toHaveText('No');
+  await expect(answer('Yes')).toHaveAttribute('aria-checked', 'true');
+  expect((await storedOne('Stand-up')).response).toBe('accepted');
+  await win.keyboard.press('Tab');
+  expect(await card().evaluate((el) => el.contains(document.activeElement))).toBe(true);
+  await win.keyboard.press('Shift+Tab');
+  await expect(answer('No')).toBeFocused();
+});
+
 test('a booking request opens its card from the grid: Accept, and Decline with a message', async () => {
   await openCalendar();
   await fakeBooking();

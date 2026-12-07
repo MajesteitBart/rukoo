@@ -6,7 +6,7 @@
 //! for the network, except the Settings commands the app runs on its blocking pool.
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Mutex;
+use std::sync::{Mutex, Weak};
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
@@ -14,7 +14,10 @@ use voice_core::config::Config;
 use voice_meetings::{release_held, MediaPart};
 use voice_sync::keys::KeyStore;
 use voice_sync::protect::Protector;
-use voice_sync::{BucketSync, LastError, SyncConfig, SyncError, SyncState, SyncStatus};
+use voice_sync::{
+    BucketSync, LastError, PullHooks, PullOrigin, SyncConfig, SyncError, SyncErrorKind, SyncState,
+    SyncStatus,
+};
 
 use crate::engine::{lock, Core};
 use crate::meetings::now_ms;
@@ -32,6 +35,103 @@ const DAY: Duration = Duration::from_millis(DAY_MS);
 const FAILING_BODY: &str = "Voice couldn't upload to your bucket for a day. Your audio stays on this computer until it can, as long as 10 GB stay free.";
 const LOST_BODY: &str = "The disk was almost full, so Voice removed meeting media that hadn't reached your bucket yet. Settings > Storage lists how much.";
 const UNREADABLE_BODY: &str = "The disk was almost full, so Voice removed meeting media it couldn't check against your bucket.";
+
+/// What the engine does with meetings pulled from the other computers (voice-sync `pull`).
+pub(crate) struct EnginePull(pub(crate) Weak<Core>);
+
+impl PullHooks for EnginePull {
+    fn restored(&self, meeting: &str) {
+        let Some(core) = self.0.upgrade() else {
+            return;
+        };
+        // Its pipeline sends the meeting to Rukoo: the event log has none of it.
+        core.follow(meeting);
+        core.settings.forget_storage();
+        core.settings_changed();
+    }
+
+    fn update(
+        &self,
+        meeting: &str,
+        swap: &mut dyn FnMut() -> Result<(), SyncError>,
+    ) -> Result<(), SyncError> {
+        let core = self
+            .0
+            .upgrade()
+            .ok_or_else(|| SyncError::new(SyncErrorKind::Local, "Voice is quitting."))?;
+        if !core.meetings.begin_replace(meeting) {
+            return Err(SyncError::new(
+                SyncErrorKind::Local,
+                "The meeting's transcript is being written here.",
+            ));
+        }
+        core.meetings.stop_following(meeting);
+        let swapped = swap();
+        if swapped.is_ok() {
+            // Before anything follows the meeting again. Whatever doesn't make it, settling the
+            // meeting's `.pulled` file sends later.
+            core.meetings.reconcile_replaced(meeting);
+        }
+        core.meetings.end_replace(meeting);
+        // Again either way: with the newer text it sends what changed. The meeting's `.pulled`
+        // file keeps it followed until Rukoo can get all of it (Meetings::settle_pulled).
+        core.follow(meeting);
+        swapped
+    }
+
+    fn data(
+        &self,
+        meeting: &str,
+        writer: &str,
+        data: serde_json::Map<String, serde_json::Value>,
+    ) -> bool {
+        let Some(core) = self.0.upgrade() else {
+            return false;
+        };
+        let Some(log) = core.meetings.log.as_ref() else {
+            return false;
+        };
+        // Rukoo puts the data into a meeting it knows. A meeting that just came in sends its start
+        // from its pipeline a moment later; until then the next pull brings the data again.
+        if !matches!(
+            log.latest(meeting, voice_protocol::events::MEETING_STARTED),
+            Ok(Some(_))
+        ) {
+            return false;
+        }
+        log.append(
+            voice_protocol::events::MEETING_DATA,
+            Some(meeting),
+            json!({ "writer": writer, "data": data }),
+        )
+        .inspect_err(|e| log::warn!("sync: can't hand Rukoo another computer's notes: {e}"))
+        .is_ok()
+    }
+
+    fn deleted(&self, meeting: &str, from: &PullOrigin<'_>) -> bool {
+        let Some(core) = self.0.upgrade() else {
+            return false;
+        };
+        let Some(control) = core.meetings.control() else {
+            return false;
+        };
+        match control.delete_meeting_from(meeting, Some(from)) {
+            Ok(()) => {
+                log::info!("sync: a meeting deleted on another computer is gone here too");
+                core.settings.forget_storage();
+                core.settings_changed();
+                true
+            }
+            Err(e) => {
+                log::info!(
+                    "sync: a meeting deleted elsewhere stays for now: {}",
+                    e.message
+                );
+                false
+            }
+        }
+    }
+}
 
 /// What the engine remembers about sync between calls.
 #[derive(Default)]
@@ -56,6 +156,10 @@ pub(crate) struct SyncRuntime {
     /// Held while Settings save or remove the bucket secret, from clearing the passed Test
     /// connection to changing the secret, and while a passed test commits.
     pub secret: Mutex<()>,
+    /// Held while settings from another computer are applied (`sync.settings.set`): one at a
+    /// time, as each keeps a journal of what it replaces. Settings' own key import and secret
+    /// changes take it too, before `key` or `secret`, so they never land in the middle of one.
+    pub apply: Mutex<()>,
 }
 
 impl SyncRuntime {
@@ -93,6 +197,32 @@ pub fn sync_value(cfg: &Config) -> Value {
         .filter(|v| v.is_object())
         .cloned()
         .unwrap_or_else(|| json!({}))
+}
+
+/// The cache limit's choices in Settings > Storage (`storage.sync.cache`) and their size in GB.
+pub const CACHE_LIMITS: [(&str, u64); 3] = [("gb2", 2), ("gb5", 5), ("gb20", 20)];
+/// The cache limit when Settings didn't choose one.
+pub const CACHE_DEFAULT: &str = "gb5";
+
+/// `storage.sync.cache`: one of [`CACHE_LIMITS`], else the default.
+pub fn cache_choice(cfg: &Config) -> &'static str {
+    let chosen = sync_value(cfg)["cache"].as_str().map(str::to_owned);
+    CACHE_LIMITS
+        .iter()
+        .map(|(name, _)| *name)
+        .find(|name| chosen.as_deref() == Some(*name))
+        .unwrap_or(CACHE_DEFAULT)
+}
+
+/// The cache limit in bytes: media fetched back from the bucket may use this much of the disk.
+/// `gb` is the bytes a GB stands for, [`voice_sync::SyncTiming::cache_gb`].
+pub fn cache_limit(cfg: &Config, gb: u64) -> u64 {
+    let choice = cache_choice(cfg);
+    let n = CACHE_LIMITS
+        .iter()
+        .find(|(name, _)| *name == choice)
+        .map_or(5, |(_, n)| *n);
+    n.saturating_mul(gb)
 }
 
 /// Whether the switch is on in Settings.

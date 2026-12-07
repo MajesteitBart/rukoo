@@ -1,7 +1,8 @@
 // Settings > Video meetings and video services on the booking page, in the real app against the in-memory account
 // server, with the demo account's calendar as the destination: Jitsi turns on and gives a booking its own room link,
 // Zoom with a client starts the browser sign-in (which is cancelled here, as there is no real Zoom), Teams without
-// one says what it needs, and a type whose service isn't connected brings a notice that leads to the page.
+// one says it isn't available and keeps the import of your own behind Advanced, and a type whose service isn't
+// connected brings a notice that leads to the page.
 const { test, expect, _electron: electron } = require('@playwright/test');
 const path = require('path');
 const { tempDir, removeDir } = require('../tmp');
@@ -50,9 +51,11 @@ const page = () => win.locator('.page.settings');
 const call = (method, ...args) => win.evaluate(([m, a]) => window.mail.call(m, ...a), [method, args]);
 const service = (id) => page().locator(`[data-video="${id}"]`);
 
+// Settings opens on General; Video meetings and the booking page are rows of Calendar & booking.
 async function openSettings() {
   await win.evaluate(() => document.querySelector('[data-action="settings"]').click());
-  await expect(page().locator('h1')).toHaveText('Email settings');
+  await expect(page().locator('h1')).toHaveText('Settings');
+  await page().locator('[data-section="calendar"]').click();
 }
 
 async function pageOn() {
@@ -95,11 +98,26 @@ test('Video meetings turns Jitsi on, starts the Zoom sign-in, and says what Team
   await win.locator('.scrim .buttons button', { hasText: 'Save' }).click();
   await expect(page().locator('[data-a="video-server:jitsi"] .value')).toHaveText('meet.jit.si');
 
-  // Teams has no client in this copy: one sentence, and a way to add one, but no Connect.
-  await expect(service('teams').locator('.desc')).toHaveText('This copy of Rukoo has no Microsoft Teams app to sign in with. Add a client file, as the booking page guide explains.');
+  // Teams has no client in this copy: one plain sentence and no Connect. Your own sign-in setup waits behind Advanced,
+  // with the guide beside the import.
+  await expect(service('teams').locator('.desc')).toHaveText("Microsoft Teams isn't available in this copy of Rukoo.");
   await expect(service('teams').locator('[data-a="video-connect:teams"]')).toHaveCount(0);
-  await expect(service('teams').locator('[data-a="video-import:teams"]')).toHaveText('Add client file…');
+  await expect(page().locator('[data-a="video-import:teams"]')).toHaveCount(0);
   await expect(service('teams').locator('.video-dot')).toHaveAttribute('data-state', 'unavailable');
+  const advanced = service('teams').locator('[data-a="video-advanced:teams"]');
+  await expect(advanced).toHaveText('Advanced');
+  await expect(advanced).toHaveAttribute('aria-expanded', 'false');
+  await advanced.click();
+  await expect(page().locator('[data-a="video-advanced:teams"]')).toHaveAttribute('aria-expanded', 'true');
+  const own = page().locator('[data-video-advanced="teams"]');
+  await expect(own.locator('.desc')).toHaveText('Have your own Microsoft Teams sign-in setup? Import its file. The guide says what it needs.');
+  await expect(own.locator('[data-a="video-import:teams"]')).toHaveText('Import sign-in file…');
+  await own.locator('[data-a="video-guide"]').click();
+  await expect.poll(() => app.evaluate(() => global.__opened)).toBe('https://help.rukoo.io/booking/video/');
+  await page().locator('[data-a="video-advanced:teams"]').click();
+  await expect(page().locator('[data-video-advanced="teams"]')).toHaveCount(0);
+  // No client file word on the page any more.
+  await expect(page().locator('.video-services')).not.toContainText(/client file/i);
 
   // Zoom has one: Connect opens Zoom's sign-in with PKCE and waits; Cancel stops it.
   await expect(service('zoom').locator('.desc')).toHaveText('Makes a meeting in your Zoom account for each booking.');
@@ -116,8 +134,9 @@ test('Video meetings turns Jitsi on, starts the Zoom sign-in, and says what Team
   await expect(win.locator('#toast')).not.toHaveText(/cancelled/);
   expect((await call('videoState')).services.find((s) => s.id === 'zoom').status).toBe('off');
 
-  // The overview names what is connected, after a restart of the page too.
+  // The overview names what is connected, after a restart of the page too. Back shows Calendar & booking again.
   await page().locator('[data-a="back"]').click();
+  await expect(page().locator('[data-section="calendar"]')).toHaveAttribute('aria-selected', 'true');
   await expect(page().locator('[data-a="video-open"] .desc')).toHaveText('Connected: Jitsi Meet');
 });
 

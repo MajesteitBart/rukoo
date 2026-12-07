@@ -161,14 +161,17 @@ async function capture(theme, out) {
     const settings = win.locator('.page.settings');
     await win.click('[data-action="settings"]');
     await win.waitForSelector('.settings .card');
-    await expect(win.locator('.settings h1')).toHaveText('Email settings');
+    await expect(win.locator('.settings h1')).toHaveText('Settings');
+    await expect(settings.locator('[data-section="general"]')).toHaveAttribute('aria-selected', 'true');
     await shot('10-settings.png', 400);
+    await settings.locator('[data-section="calendar"]').click();
     await settings.locator('[data-a="calset-open"]').click();
     await expect(settings.locator('h1')).toHaveText('Calendar');
     await expect(settings.locator('.calset-cal')).toHaveCount(3);
     await shot('19-settings-calendar.png', 400);
+    // Back shows Calendar & booking again. Signed out: this profile has no Rukoo account.
     await settings.locator('[data-a="back"]').click();
-    // Signed out: this profile has no Rukoo account.
+    await expect(settings.locator('[data-section="calendar"]')).toHaveAttribute('aria-selected', 'true');
     await settings.locator('[data-a="booking-open"]').click();
     await expect(settings.locator('h1')).toHaveText('Booking page');
     await expect(settings.locator('.settings-text').first()).toContainText('It runs on your Rukoo account');

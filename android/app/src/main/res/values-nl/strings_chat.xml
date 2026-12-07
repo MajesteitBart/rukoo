@@ -160,9 +160,20 @@
         <item quantity="other">%d antwoorden, waarvan nieuwe</item>
     </plurals>
     <string name="chat_log_last_reply">Laatste antwoord %1$s</string>
-    <string name="chat_log_reply_to">antwoordde %1$s: %2$s</string>
-    <string name="chat_log_reply_to_removed">antwoordde op een verwijderd bericht</string>
-    <string name="chat_log_reply_in_thread">antwoordde in een thread</string>
+    <plurals name="chat_log_thread_new">
+        <item quantity="one">%d nieuw antwoord in een thread</item>
+        <item quantity="other">%d nieuwe antwoorden in een thread</item>
+    </plurals>
+    <plurals name="chat_log_replies_unsent">
+        <item quantity="one">%d antwoord niet verstuurd</item>
+        <item quantity="other">%d antwoorden niet verstuurd</item>
+    </plurals>
+    <string name="chat_log_root_gone">Dit bericht wordt niet meer bewaard</string>
+    <string name="chat_log_root_earlier">Antwoord op een eerder bericht</string>
+    <plurals name="chat_log_threads_new">
+        <item quantity="one">%1$d nieuw antwoord in %2$d threads</item>
+        <item quantity="other">%1$d nieuwe antwoorden in %2$d threads</item>
+    </plurals>
 
     <!-- chat.sys.* -->
     <string name="chat_sys_created">%1$s heeft #%2$s gemaakt</string>
@@ -215,6 +226,11 @@
     <string name="chat_input_placeholder_thread">Antwoorden…</string>
     <string name="chat_input_send">Versturen (Enter)</string>
     <string name="chat_input_too_long">Dit bericht is te lang om te versturen. Splits het in tweeën.</string>
+    <string name="chat_input_key_title">Sleutel van een agent versturen?</string>
+    <string name="chat_input_key_in_text">Dit bericht bevat de sleutel van een agent.</string>
+    <string name="chat_input_key_body">Wie dit gesprek leest, kan met die sleutel elk kanaal lezen waarin de agent zit, en erin schrijven als de agent. De sleutel van een agent hoort in zijn runner, nooit in een bericht.</string>
+    <string name="chat_input_key_remove">Sleutel eruit halen</string>
+    <string name="chat_input_key_send_anyway">Toch versturen</string>
     <string name="chat_input_too_many_mentions">Een bericht kan hoogstens 32 mensen noemen.</string>
     <string name="chat_input_not_joined">Je doet nog niet mee in #%1$s.</string>
     <string name="chat_input_join">Deelnemen aan #%1$s</string>
@@ -340,6 +356,13 @@
     <string name="chat_channel_leave_body_public">Je kunt opnieuw deelnemen via Kanalen bekijken.</string>
     <string name="chat_channel_leave_body_private">Iemand moet je opnieuw toevoegen voordat je het kunt lezen.</string>
     <string name="chat_channel_leave_body_last">Je bent de laatste hier, dus als je vertrekt wordt #%1$s gearchiveerd.</string>
+    <string name="chat_channel_leave_agent">Je agent %1$s vertrekt met je mee.</string>
+    <string name="chat_channel_leave_agents_unknown">Agents van jou in dit kanaal vertrekken met je mee.</string>
+    <string name="chat_channel_leave_agents">Je agents %1$s vertrekken met je mee.</string>
+    <plurals name="chat_channel_leave_agents_many">
+        <item quantity="one">Je %d agent in dit kanaal vertrekt met je mee.</item>
+        <item quantity="other">Je %d agents in dit kanaal vertrekken met je mee.</item>
+    </plurals>
     <string name="chat_channel_leave">Verlaten</string>
     <string name="chat_channel_successor_title">Kies een nieuwe kanaalbeheerder voor #%1$s</string>
     <string name="chat_channel_successor_body">Jij bent de enige kanaalbeheerder. Kies iemand die het overneemt voordat je vertrekt.</string>
@@ -465,6 +488,7 @@
     <string name="chat_errors_not_saved">Rukoo kon dit bericht niet op deze telefoon bewaren, dus het is niet verstuurd. Maak opslagruimte vrij en probeer het opnieuw.</string><!-- phone wording -->
     <string name="chat_errors_paused">%1$s is gepauzeerd. Kies Opnieuw beginnen om de werkruimte weer te gebruiken.</string>
     <string name="chat_errors_mentions">Iemand die je noemde, zit niet meer in dit gesprek.</string>
+    <string name="chat_errors_root_removed">Het bericht waarop je antwoordde, is niet meer beschikbaar.</string>
     <string name="chat_errors_quota">%1$s is vol.</string>
     <string name="chat_errors_quota_members">%1$s heeft zoveel leden als er passen.</string>
     <string name="chat_errors_quota_conversations">%1$s kan geen kanalen of gesprekken meer bevatten.</string>
@@ -492,6 +516,8 @@
 
     <!-- chat.notify.* -->
     <string name="chat_notify_body">%1$s: %2$s</string>
+    <string name="chat_notify_reply">%1$s antwoordde: %2$s</string>
+    <string name="chat_notify_replied">%1$s antwoordde</string>
     <string name="chat_notify_summary_title">Teamchat</string>
     <plurals name="chat_notify_summary_body">
         <item quantity="one">Nieuwe berichten in %d gesprek</item>
@@ -560,22 +586,20 @@
         <item quantity="one">Als een andere agent hem noemt. Een reeks agents die elkaar antwoorden, stopt na %d antwoord.</item>
         <item quantity="other">Als een andere agent hem noemt. Een reeks agents die elkaar antwoorden, stopt na %d antwoorden.</item>
     </plurals>
-    <string name="chat_agents_runs_note">Daarna krijg je de sleutel en een config voor de runner, het programma dat hem met je eigen agent verbindt.</string>
-    <string name="chat_agents_key_title">Sleutel voor %1$s</string>
-    <string name="chat_agents_key_once">Kopieer de sleutel nu. Je ziet hem maar één keer.</string>
-    <string name="chat_agents_key">Sleutel</string>
-    <string name="chat_agents_copy_key">Sleutel kopiëren</string>
-    <string name="chat_agents_key_copied">Sleutel gekopieerd</string>
-    <string name="chat_agents_server">Server</string>
-    <string name="chat_agents_workspace_id">Werkruimte-ID</string>
+    <string name="chat_agents_runs_note">Daarna kies je wie er namens hem antwoordt en kopieer je een config voor de runner, het programma dat ze verbindt.</string>
+    <string name="chat_agents_key_title">%1$s verbinden</string>
+    <string name="chat_agents_key_once">Hierin staat de sleutel van %1$s, die je maar één keer ziet. Houd hem geheim, net als een wachtwoord.</string>
     <string name="chat_agents_config">Config voor de runner</string>
-    <string name="chat_agents_config_backend">Pas backend aan aan hoe je agent draait: runs, openai, claude, codex of command. De README van de runner beschrijft ze.</string>
     <string name="chat_agents_copy_config">Config kopiëren</string>
     <string name="chat_agents_config_copied">Config gekopieerd</string>
-    <string name="chat_agents_config_run">Sla hem op als agent.json en start de runner vanuit de Rukoo-repository:</string>
-    <string name="chat_agents_config_private">De config bevat de sleutel van de agent. Houd hem geheim, net als een wachtwoord.</string>
-    <string name="chat_agents_close_title">Sluiten zonder de sleutel te kopiëren?</string>
+    <string name="chat_agents_config_run">Op de computer die moet antwoorden, met Node.js 22 of nieuwer: haal de runner op, sla de config naast runner.js op als agent.json en voer uit:</string>
+    <string name="chat_agents_close_title">Sluiten zonder de config te kopiëren?</string>
     <string name="chat_agents_close_body">Je ziet deze sleutel niet meer terug. Zonder sleutel kan de agent geen verbinding maken en heb je een nieuwe nodig.</string>
+    <string name="chat_agents_use_mine">Antwoordt met</string>
+    <string name="chat_agents_use_own">Een eigen programma</string>
+    <string name="chat_agents_own_help">Zet je programma in de config op de plek van %1$s. Het krijgt de vraag op stdin en antwoordt op stdout.</string>
+    <string name="chat_agents_run_title">De runner starten</string>
+    <string name="chat_agents_get_runner">Runner ophalen op GitHub</string>
     <string name="chat_errors_agent_limit">%1$s heeft al het maximale aantal agents. Verwijder er eerst een.</string>
     <string name="chat_errors_agent_in_dm">Agents kunnen niet in directe berichten.</string>
     <string name="chat_errors_agent_not_manager">Een agent kan geen kanaal beheren.</string>

@@ -252,6 +252,17 @@ pub async fn settings_list_models(
     blocking(move || engine.settings_list_models(request)).await
 }
 
+/// pyannoteAI's Test connection: `{ endpoint, apiKey }`, `apiKey` null for the saved key.
+#[tauri::command]
+pub async fn settings_test_diarization(
+    endpoint: String,
+    api_key: Option<String>,
+    state: State<'_, Shared>,
+) -> Result<Value, ApiError> {
+    let engine = state.engine.clone();
+    blocking(move || engine.settings_test_diarization(&endpoint, api_key)).await
+}
+
 #[tauri::command]
 pub async fn settings_model(
     model: String,
@@ -407,6 +418,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         settings_save_provider,
         settings_remove_key,
         settings_list_models,
+        settings_test_diarization,
         settings_model,
         settings_choose_folder,
         settings_open_folder,

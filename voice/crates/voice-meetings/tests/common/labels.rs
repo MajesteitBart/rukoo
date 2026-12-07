@@ -1,11 +1,18 @@
 //! Speaker label helpers: calls whose voices are told apart by their loudness, a diarizer that
-//! needs no model, and Mistral's realtime stream without a network.
+//! needs no model, Mistral's realtime stream without a network, and pyannoteAI's live and
+//! post-meeting diarization without a network.
 
 use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use voice_core::providers::stream::{SpeechStream, StreamEvent, StreamSession, StreamingSpeech};
+use voice_core::speakers::pyannote::{
+    BatchDiarizer, BatchStage, LiveCloudDiarizer, LiveCloudStream, LiveDiarEvent, RawTurn,
+    STOPPED_MESSAGE,
+};
 use voice_core::speakers::{DiarError, DiarErrorKind, DiarStream, Diarizer, Probs, StreamGeometry};
 use voice_core::{ErrorKind, ProviderError};
 
@@ -101,9 +108,9 @@ pub struct Script {
 }
 
 impl Script {
-    /// The runtime's commits: 3.04 s chunks with 80 ms of right context, in 10 ms frames.
+    /// The runtime's commits: 9.92 s chunks with 80 ms of right context, in 10 ms frames.
     pub fn like_the_runtime(&mut self) {
-        self.chunk_frames = 304;
+        self.chunk_frames = voice_core::speakers::CHUNK_FRAMES as usize * 8;
         self.right_frames = 8;
     }
 }
@@ -506,5 +513,363 @@ impl SpeechStream for FakeStream {
             self.events.push(StreamEvent::Done);
         }
         Ok(())
+    }
+}
+
+fn seconds_of(samples: u64) -> f64 {
+    samples as f64 / RATE as f64
+}
+
+/// One live session a [`FakeLive`] opened.
+#[derive(Debug, Default)]
+pub struct LiveSession {
+    /// Each push: when it came, counted from the connect, and the samples of the session up to
+    /// and with it.
+    pub pushes: Vec<(Duration, u64)>,
+    pub samples: u64,
+    /// `end_of_stream` came.
+    pub ended: bool,
+    /// Pushes after `end_of_stream`, which pyannoteAI refuses.
+    pub after_end: usize,
+}
+
+/// What a [`FakeLive`] does and saw.
+#[derive(Default)]
+pub struct LiveScript {
+    pub sessions: Vec<LiveSession>,
+    /// `connect` refuses with this kind.
+    pub refuse: Option<ErrorKind>,
+    /// Every push drops the connection from now on.
+    pub fail_all: bool,
+    /// A heartbeat comes every this many samples; 0 means every second.
+    pub heartbeat_every: u64,
+    /// Sessions send no speaker events, only heartbeats.
+    pub mute: bool,
+    /// The first session drops once it heard this many samples: pyannoteAI closes it without
+    /// `end_of_stream`, or with `drop_with_error` sends an `error` event.
+    pub drop_after: Option<u64>,
+    pub drop_with_error: bool,
+}
+
+/// pyannoteAI's live service without a network: each session hears the hidden speakers of
+/// [`voices`] by their loudness, names them `SPEAKER_00`, `SPEAKER_01` and so on in the order it
+/// hears them, so every session names the same voices anew, and sends a start and an end for
+/// each burst and a heartbeat every second of audio. After `end_of_stream` it closes.
+#[derive(Clone, Default)]
+pub struct FakeLive {
+    pub script: Arc<Mutex<LiveScript>>,
+}
+
+impl FakeLive {
+    pub fn with(f: impl FnOnce(&mut LiveScript)) -> FakeLive {
+        let fake = FakeLive::default();
+        f(&mut fake.script());
+        fake
+    }
+
+    pub fn script(&self) -> MutexGuard<'_, LiveScript> {
+        self.script.lock().unwrap()
+    }
+
+    pub fn connects(&self) -> usize {
+        self.script().sessions.len()
+    }
+
+    /// Samples pushed over every session.
+    pub fn pushed(&self) -> u64 {
+        self.script().sessions.iter().map(|s| s.samples).sum()
+    }
+}
+
+impl LiveCloudDiarizer for FakeLive {
+    fn connect(&self) -> Result<Box<dyn LiveCloudStream>, ProviderError> {
+        let mut script = self.script();
+        if let Some(kind) = script.refuse {
+            return Err(ProviderError::new(kind, "The fake pyannoteAI refused."));
+        }
+        script.sessions.push(LiveSession::default());
+        let every = match script.heartbeat_every {
+            0 => RATE as u64,
+            n => n,
+        };
+        let first = script.sessions.len() == 1;
+        Ok(Box::new(FakeLiveStream {
+            script: self.script.clone(),
+            index: script.sessions.len() - 1,
+            started: Instant::now(),
+            every,
+            next_beat: every,
+            mute: script.mute,
+            position: 0,
+            burst: None,
+            labels: HashMap::new(),
+            events: Vec::new(),
+            ended: false,
+            closed: false,
+            drop_after: script.drop_after.filter(|_| first),
+            drop_with_error: script.drop_with_error,
+            dropped: false,
+        }))
+    }
+}
+
+struct FakeLiveStream {
+    script: Arc<Mutex<LiveScript>>,
+    index: usize,
+    started: Instant,
+    every: u64,
+    next_beat: u64,
+    mute: bool,
+    /// Samples heard so far.
+    position: u64,
+    /// The hidden speaker talking now.
+    burst: Option<usize>,
+    labels: HashMap<usize, String>,
+    events: Vec<LiveDiarEvent>,
+    ended: bool,
+    closed: bool,
+    drop_after: Option<u64>,
+    drop_with_error: bool,
+    /// The session dropped: pushes fail, and polls give its last events, then the drop.
+    dropped: bool,
+}
+
+impl FakeLiveStream {
+    fn label(&mut self, hidden: usize) -> String {
+        let n = self.labels.len();
+        self.labels
+            .entry(hidden)
+            .or_insert_with(|| format!("SPEAKER_{n:02}"))
+            .clone()
+    }
+
+    fn end_burst(&mut self) {
+        let Some(k) = self.burst.take() else {
+            return;
+        };
+        let speaker = self.label(k);
+        if !self.mute {
+            self.events.push(LiveDiarEvent::SpeakerEnd {
+                timestamp_s: seconds_of(self.position),
+                speaker,
+            });
+        }
+    }
+
+    fn beat(&mut self) {
+        self.events.push(LiveDiarEvent::Heartbeat {
+            stream_duration_s: seconds_of(self.position),
+            last_predicted_s: seconds_of(self.position),
+        });
+    }
+}
+
+impl LiveCloudStream for FakeLiveStream {
+    fn push(&mut self, pcm: &[i16]) -> Result<(), ProviderError> {
+        if self.dropped {
+            return Err(ProviderError::new(
+                ErrorKind::Network,
+                "The fake pyannoteAI dropped the session.",
+            ));
+        }
+        {
+            let mut script = self.script.lock().unwrap();
+            let fail = script.fail_all;
+            let session = &mut script.sessions[self.index];
+            if session.ended {
+                session.after_end += 1;
+                return Err(ProviderError::provider(
+                    "The live stream to the fake pyannoteAI already ended.",
+                ));
+            }
+            session.samples += pcm.len() as u64;
+            let samples = session.samples;
+            session.pushes.push((self.started.elapsed(), samples));
+            if fail {
+                return Err(ProviderError::new(
+                    ErrorKind::Network,
+                    "The fake live stream dropped the connection.",
+                ));
+            }
+        }
+        for frame in pcm.chunks(FRAME) {
+            match (self.burst, hidden_speaker(frame)) {
+                (Some(now), Some(k)) if now == k => {}
+                (_, Some(k)) => {
+                    self.end_burst();
+                    let speaker = self.label(k);
+                    if !self.mute {
+                        self.events.push(LiveDiarEvent::SpeakerStart {
+                            timestamp_s: seconds_of(self.position),
+                            speaker,
+                        });
+                    }
+                    self.burst = Some(k);
+                }
+                (Some(_), None) => self.end_burst(),
+                (None, None) => {}
+            }
+            self.position += frame.len() as u64;
+            if self.position >= self.next_beat {
+                self.beat();
+                self.next_beat += self.every;
+            }
+        }
+        if self.drop_after.is_some_and(|n| self.position >= n) {
+            self.dropped = true;
+        }
+        Ok(())
+    }
+
+    fn poll(&mut self, _wait: Duration) -> Result<Vec<LiveDiarEvent>, ProviderError> {
+        let mut events = std::mem::take(&mut self.events);
+        if self.dropped {
+            // The events before the drop come first, as from the real service.
+            if self.drop_with_error && events.is_empty() {
+                return Err(ProviderError::provider(
+                    "pyannoteAI's live diarization failed: the fake dropped the session.",
+                ));
+            }
+            if !self.drop_with_error && !self.closed {
+                events.push(LiveDiarEvent::Closed);
+                self.closed = true;
+            }
+            return Ok(events);
+        }
+        if self.ended && !self.closed {
+            events.push(LiveDiarEvent::Closed);
+            self.closed = true;
+        }
+        Ok(events)
+    }
+
+    fn end(&mut self) -> Result<(), ProviderError> {
+        self.end_burst();
+        self.beat();
+        self.ended = true;
+        self.script.lock().unwrap().sessions[self.index].ended = true;
+        Ok(())
+    }
+}
+
+/// What a [`FakeBatch`] does and saw.
+#[derive(Default)]
+pub struct BatchScript {
+    /// The samples of each WAV file it got, and where the file was.
+    pub files: Vec<(PathBuf, Vec<i16>)>,
+    /// Hidden speakers it hears as another: `(a, b)` hears `a` as `b`, as a model that takes two
+    /// voices for one.
+    pub merge: Vec<(usize, usize)>,
+    /// Hidden speakers it doesn't hear at all, as a model that takes a quiet voice for silence.
+    pub silent: Vec<usize>,
+    /// Every job fails with this.
+    pub fail: Option<ProviderError>,
+    /// Set while the job runs, as a quit would set the stop flag.
+    pub stop_during_job: Option<Arc<AtomicBool>>,
+    pub stages: Vec<BatchStage>,
+}
+
+/// pyannoteAI's post-meeting jobs without a network: it reads the WAV file it gets, hears the
+/// hidden speakers of [`voices`] in it by their loudness and returns one turn per burst, in
+/// seconds of the file, under `SPEAKER_00`, `SPEAKER_01` and so on in the order it hears them.
+#[derive(Clone, Default)]
+pub struct FakeBatch {
+    pub script: Arc<Mutex<BatchScript>>,
+}
+
+impl FakeBatch {
+    pub fn with(f: impl FnOnce(&mut BatchScript)) -> FakeBatch {
+        let fake = FakeBatch::default();
+        f(&mut fake.script());
+        fake
+    }
+
+    pub fn script(&self) -> MutexGuard<'_, BatchScript> {
+        self.script.lock().unwrap()
+    }
+
+    pub fn calls(&self) -> usize {
+        self.script().files.len()
+    }
+}
+
+/// The bursts of hidden speakers in `pcm`: `(hidden speaker, first sample, past the last)`.
+pub fn bursts(pcm: &[i16]) -> Vec<(usize, u64, u64)> {
+    let mut out: Vec<(usize, u64, u64)> = Vec::new();
+    let mut burst: Option<(usize, u64)> = None;
+    let mut at = 0u64;
+    for frame in pcm.chunks(FRAME) {
+        let heard = hidden_speaker(frame);
+        match (burst, heard) {
+            (Some((now, _)), Some(k)) if now == k => {}
+            (current, heard) => {
+                if let Some((k, start)) = current {
+                    out.push((k, start, at));
+                }
+                burst = heard.map(|k| (k, at));
+            }
+        }
+        at += frame.len() as u64;
+    }
+    if let Some((k, start)) = burst {
+        out.push((k, start, at));
+    }
+    out
+}
+
+impl BatchDiarizer for FakeBatch {
+    fn model(&self) -> String {
+        "precision-3".into()
+    }
+
+    fn diarize_wav(
+        &self,
+        wav: &Path,
+        stop: &AtomicBool,
+        progress: &mut dyn FnMut(BatchStage),
+    ) -> Result<Vec<RawTurn>, ProviderError> {
+        progress(BatchStage::Uploading);
+        let (pcm, rate) = voice_audio::read_wav_i16(wav).expect("the WAV file reads");
+        assert_eq!(rate, RATE as u32);
+        let (merge, silent, fail, stopper) = {
+            let mut script = self.script();
+            script.files.push((wav.to_path_buf(), pcm.clone()));
+            script.stages.push(BatchStage::Uploading);
+            (
+                script.merge.clone(),
+                script.silent.clone(),
+                script.fail.clone(),
+                script.stop_during_job.clone(),
+            )
+        };
+        progress(BatchStage::Running);
+        self.script().stages.push(BatchStage::Running);
+        if let Some(stopper) = stopper {
+            stopper.store(true, Ordering::SeqCst);
+        }
+        if stop.load(Ordering::SeqCst) {
+            return Err(ProviderError::provider(STOPPED_MESSAGE));
+        }
+        if let Some(error) = fail {
+            return Err(error);
+        }
+        let mut labels: HashMap<usize, String> = HashMap::new();
+        Ok(bursts(&pcm)
+            .into_iter()
+            .filter(|(k, _, _)| !silent.contains(k))
+            .map(|(k, start, end)| {
+                let k = merge.iter().find(|(a, _)| *a == k).map_or(k, |(_, b)| *b);
+                let n = labels.len();
+                let speaker = labels
+                    .entry(k)
+                    .or_insert_with(|| format!("SPEAKER_{n:02}"))
+                    .clone();
+                RawTurn {
+                    speaker,
+                    start_s: seconds_of(start),
+                    end_s: seconds_of(end),
+                }
+            })
+            .collect())
     }
 }

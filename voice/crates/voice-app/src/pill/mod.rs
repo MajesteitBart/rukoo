@@ -235,16 +235,6 @@ fn button_rect(win: &WebviewWindow, layout: &Layout, target: Target) -> Option<B
     })
 }
 
-#[cfg(windows)]
-fn exclude_from_capture(button: &ButtonWindow, excluded: bool) {
-    window::set_capture_excluded(button.hwnd(), excluded);
-}
-
-#[cfg(target_os = "macos")]
-fn exclude_from_capture(button: &ButtonWindow, excluded: bool) {
-    button.set_capture_excluded(excluded);
-}
-
 /// "Hide pill from capture" on the pill's own window. macOS sets it on the window at once, so a
 /// capture or the `status` hook never sees the previous value.
 #[cfg(target_os = "macos")]
@@ -600,10 +590,10 @@ impl Pill {
                 p.raise_now();
                 p.arm_watchdog(seq);
             }),
-            Action::Hit => self.on_main(|p| p.update_hit()),
+            Action::Hit => self.on_main(|p| p.update_hit(false)),
             Action::HideLater(generation) => {
                 // Hide the stop window at once; the pill itself waits for its exit animation.
-                self.on_main(|p| p.update_hit());
+                self.on_main(|p| p.update_hit(false));
                 let this = self.clone();
                 thread::spawn(move || {
                     thread::sleep(HIDE_AFTER);
@@ -729,7 +719,7 @@ impl Pill {
             }
             i.layout = Some(layout);
         }
-        self.on_main(|p| p.update_hit());
+        self.on_main(|p| p.update_hit(false));
     }
 
     // ---------- event loop thread ----------
@@ -775,7 +765,7 @@ impl Pill {
         let _ = win.set_content_protected(excluded);
         window::show(&win);
         window::raise(&win);
-        self.update_hit();
+        self.update_hit(true);
         window::foreground_hook(true);
         self.arm_watchdog(seq);
     }
@@ -791,7 +781,7 @@ impl Pill {
             i.watch_gen += 1;
         }
         window::foreground_hook(false);
-        self.update_hit();
+        self.update_hit(false);
         if let Some(win) = self.window() {
             window::hide(&win);
         }
@@ -805,7 +795,7 @@ impl Pill {
             window::apply_styles(&win);
             window::raise(&win);
         }
-        self.update_hit();
+        self.update_hit(true);
         self.lock().last_raise = Some(Instant::now());
     }
 
@@ -1074,7 +1064,7 @@ impl Pill {
     /// Shows the stop window over the stop button and the screen window over the screen button
     /// while the pill shows them, else hides them.
     #[cfg(any(windows, target_os = "macos"))]
-    fn update_hit(self: &Arc<Self>) {
+    fn update_hit(self: &Arc<Self>, _raised: bool) {
         let (want_stop, want_screen, layout, excluded) = {
             let i = self.lock();
             let snapshot = i.snapshot.as_ref().filter(|_| i.shown);
@@ -1122,7 +1112,10 @@ impl Pill {
             };
             match rect {
                 Some(r) => {
-                    exclude_from_capture(hit, excluded);
+                    hit.set_capture_excluded(excluded);
+                    #[cfg(windows)]
+                    hit.show_at(r, _raised);
+                    #[cfg(target_os = "macos")]
                     hit.show_at(r);
                 }
                 None => hit.hide(),
@@ -1145,7 +1138,7 @@ impl Pill {
     }
 
     #[cfg(not(any(windows, target_os = "macos")))]
-    fn update_hit(self: &Arc<Self>) {}
+    fn update_hit(self: &Arc<Self>, _raised: bool) {}
 
     // ---------- the paint watchdog ----------
 

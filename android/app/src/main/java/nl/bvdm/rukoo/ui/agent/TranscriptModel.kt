@@ -35,7 +35,8 @@ sealed interface TranscriptRow {
 
 /** Desktop panel.js's addItem, drawRun and showPending, as a pure function of the items. */
 object TranscriptModel {
-    fun rows(items: List<Item>, running: Boolean): List<TranscriptRow> {
+    /** [email]: whether the chat is about an email, for get_context's chip (ToolNames.label). */
+    fun rows(items: List<Item>, running: Boolean, email: Boolean = true): List<TranscriptRow> {
         val waitsFor = waitingTools(items)
         val approvals = items.filterIsInstance<Item.Approval>().associateBy { it.id }
         val out = ArrayList<TranscriptRow>(items.size + 1)
@@ -46,7 +47,7 @@ object TranscriptModel {
             val visible = run.filterNot { tool ->
                 ToolNames.cardToolDone(tool) || waitsFor[tool.id]?.let { approvals[it]?.status != ApprovalStatus.APPROVED } == true
             }
-            val chips = fold(visible)
+            val chips = fold(visible, email)
             if (chips.isNotEmpty()) out += TranscriptRow.Tools("tools:${run.first().id}", chips)
             run = ArrayList()
         }
@@ -82,10 +83,10 @@ object TranscriptModel {
         return out
     }
 
-    private fun fold(tools: List<Item.Tool>): List<ToolChipModel> {
+    private fun fold(tools: List<Item.Tool>, email: Boolean): List<ToolChipModel> {
         val out = ArrayList<ToolChipModel>()
         for (tool in tools) {
-            val label = ToolNames.label(tool)
+            val label = ToolNames.label(tool, email)
             val kind = ToolNames.kind(tool)
             val last = out.lastOrNull()
             if (last != null && last.label == label && last.status == tool.status && last.kind == kind) {

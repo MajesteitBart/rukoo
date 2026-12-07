@@ -180,12 +180,13 @@ test('the sound for new mail is off by default, a switch in Settings, and plays 
   expect(await coos()).toBe(0);
 
   await win.click('[data-action="settings"]');
+  await settings().locator('[data-section="notifications"]').click();
   const sound = settings().locator('[data-a="toggle:newMailSound"]');
   await expect(sound).toContainText('Sound for new mail');
   await expect(sound).toContainText('Play a short coo when new emails arrive.');
-  await expect(sound.locator('.switch')).toHaveAttribute('aria-checked', 'false');
+  await expect(sound).toHaveAttribute('aria-checked', 'false');
   await sound.click();
-  await expect(sound.locator('.switch')).toHaveAttribute('aria-checked', 'true');
+  await expect(sound).toHaveAttribute('aria-checked', 'true');
   await settings().locator('[data-a="back"]').click();
   await expect(settings()).toHaveCount(0);
 
@@ -210,6 +211,7 @@ test('the sound for new mail is off by default, a switch in Settings, and plays 
 test('Settings sends a test notification, also with the window in front, and says what came of it', async () => {
   await focused(true);
   await win.click('[data-action="settings"]');
+  await settings().locator('[data-section="notifications"]').click();
   const row = settings().locator('[data-a="notify-test"]');
   await expect(row.locator('.title')).toHaveText('Send a test notification');
   await expect(row.locator('.desc')).toHaveText('Shows one now, also while Rukoo is in front, so you can check that notifications reach you.');
@@ -240,6 +242,8 @@ test('Settings sends a test notification, also with the window in front, and say
   });
   await settings().locator('[data-a="back"]').click();
   await win.click('[data-action="settings"]');
+  // Settings opens on General again.
+  await settings().locator('[data-section="notifications"]').click();
   await expect(row.locator('.desc')).toHaveText("This computer doesn't offer notifications to Rukoo.");
   await row.click();
   await expect(row.locator('.desc')).toHaveText("This computer doesn't offer notifications to Rukoo.");

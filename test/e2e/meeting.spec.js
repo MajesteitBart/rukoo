@@ -8,7 +8,8 @@ const path = require('path');
 const zlib = require('zlib');
 const { tempDir, removeDir } = require('../tmp');
 const { closeApp } = require('./close');
-const { FakeVoice, startVoiceServer, syntheticMedia } = require('../fixtures/voice-server');
+const { END_OF_LINE, END_OF_TEXT } = require('./keys');
+const { FakeVoice, startVoiceServer, syntheticMedia, DEFAULTS, DIARIZATION } = require('../fixtures/voice-server');
 
 const ROOT = path.join(__dirname, '..', '..');
 const SHOTS = path.join(ROOT, 'tmp', 'e2e-shots', 'meeting');
@@ -28,20 +29,17 @@ async function launch(size = [1500, 950]) {
   delete env.RUKOO_VOICE_BRIDGE;
   app = await electron.launch({ args: ['.'], cwd: ROOT, env });
   win = await app.firstWindow();
-  // Rukoo links a meeting Voice starts to the one calendar event around its start and names a 1:1's voice after the
-  // guest. The demo calendar's events sit at fixed times of the week, so a meeting that starts "now" would be linked
-  // or not depending on the clock (#216). Here it isn't, unless the test calls linkEvents(); again after each launch.
   await expect.poll(() => app.evaluate(() => Boolean(global.__semVoice))).toBe(true);
-  await app.evaluate(() => {
-    const v = global.__semVoice;
-    const link = v.linkEvent.bind(v);
-    v.linkEvent = async (id) => (global.__semLinkEvents ? link(id) : undefined);
-  });
   await setSize(...size);
 }
 
-// Lets Rukoo link the meetings Voice starts from now on, as it does outside the tests, until the next launch.
-const linkEvents = () => app.evaluate(() => (global.__semLinkEvents = true));
+// Links the meeting on screen to a calendar event from the Link button beside "Calendar event", as a person does.
+// Rukoo never links a meeting Voice starts by itself (#362).
+async function linkTo(title) {
+  await win.locator('.meeting [data-mt="event"]').click();
+  await win.locator('.menu button', { hasText: title }).click();
+  await expect(win.locator('.meeting .mt-event-title')).toHaveText(title, { timeout: 10000 });
+}
 
 const setSize = (w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setSize(w, h), [w, h]);
 
@@ -66,6 +64,19 @@ async function resizeTo(width, height, zoom = 1) {
 
 const connected = () => app.evaluate(() => global.__semVoice.connected);
 const isProtected = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => w.isContentProtected()));
+// What Rukoo last asked of each window (protectWindows in main.js), after watchProtection(); null for a window it
+// asked nothing yet. For a Mac, where the window may not report what it was asked (#327, #329).
+const askedProtection = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().map((w) => (typeof w.__askedProtection === 'boolean' ? w.__askedProtection : null)));
+const watchProtection = () =>
+  app.evaluate(({ BrowserWindow }) => {
+    for (const w of BrowserWindow.getAllWindows()) {
+      const set = w.setContentProtection.bind(w);
+      w.setContentProtection = (on) => {
+        w.__askedProtection = on;
+        return set(on);
+      };
+    }
+  });
 
 // ---------- demo screen frames ----------
 
@@ -175,12 +186,13 @@ const callVoice = (n) => ({ id: `call-${n}`, track: 'call', label: `Speaker ${n}
 
 // A meeting Voice starts on its own, as from its pill: the events Voice sends. screen: what it records of the screen.
 // speakers: the voices it sends at the start; without speaker labels that is you and the whole call as one voice.
-// Rukoo doesn't link it to a calendar event unless the test called linkEvents() first.
+// Rukoo doesn't link it to a calendar event; a test that needs one calls linkTo().
 function voiceStarts({ title = '', startedAt = Date.now(), context = null, screen = 'off', speakers = [MIC, CALL_1] } = {}) {
   const id = voice.meetingId();
   voice.append('meeting.started', id, { title, startedAt, tracks: ['mic', 'call'], screen, startedBy: 'voice', context });
   voice.append('meeting.state', id, { state: 'recording', at: 0 });
-  voice.append('status', null, { recording: id, dictating: false });
+  // A status keeps the fields it had, the speaker labelling among them, as Voice's does.
+  voice.append('status', null, { ...voice.status, recording: id, dictating: false });
   for (const s of speakers) voice.append('speaker', id, s);
   return id;
 }
@@ -198,8 +210,7 @@ function frameAt(id, at, text, { width = 1920, height = 1080, push = true } = {}
 // The at of every frame.get Rukoo sent, in order.
 const frameGets = () => voice.commands.filter((c) => c.command === 'frame.get').map((c) => c.args.at);
 
-// The stand-up the demo calendar has every weekday at 09:30: today's while it isn't long past, else the next one. A
-// meeting at that time stays within the 12 hours in which Rukoo links a meeting Voice started to its event.
+// The stand-up the demo calendar has every weekday at 09:30: today's while it isn't long past, else the next one.
 function standupAt(now = new Date()) {
   const d = new Date(now);
   d.setHours(9, 30, 0, 0);
@@ -252,7 +263,7 @@ async function setLanguage(language) {
 
 async function shot(name) {
   fs.mkdirSync(SHOTS, { recursive: true });
-  // The shimmer and the clock keep moving; a moment lets the last change paint.
+  // Let the last change paint before capturing the view.
   await win.waitForTimeout(400);
   await win.screenshot({ path: path.join(SHOTS, `${name}.png`) });
 }
@@ -510,7 +521,57 @@ test('older Voice hides live screen controls and an unsupported deletion keeps t
   expect((await win.evaluate((id) => window.mail.call('meetingGet', id), id)).notes.text).toBe('Keep these decisions.');
 });
 
-test('similar screen frames fold across speech, open as a strip, and the Screen toggle persists after restart', async () => {
+test('notes another computer changed at the same time wait beside these until the user picks', async () => {
+  test.setTimeout(90000);
+  const id = voiceStarts({ title: 'Planning' });
+  say(id, 'call', 1000, 'Thursday works for me.');
+  voice.append('meeting.state', id, { state: 'done', at: 5000, endedAt: Date.now() });
+  voice.append('status', null, { recording: null, dictating: false });
+  await openMeetings();
+  const notes = () => view().locator('.mt-notes-input');
+  await notes().fill('Agreed: launch Friday.');
+  await notes().blur();
+  await expect.poll(async () => (await win.evaluate((id) => window.mail.call('meetingGet', id), id)).notes.text).toBe('Agreed: launch Friday.');
+  // Voice keeps it for the user's other computers.
+  await expect.poll(() => (voice.dataSets || []).map((s) => s.data.fields.notes && s.data.fields.notes.v).at(-1)).toBe('Agreed: launch Friday.');
+  // The desktop wrote other notes a moment earlier, from none of these.
+  const desktop = 'b'.repeat(32);
+  voice.append('meeting.data', id, { writer: 'a'.repeat(32), data: { v: 1, device: desktop, name: 'Desktop', fields: { notes: { v: 'Agreed: launch Thursday. Anna owns QA.', at: Date.now() - 60000, by: desktop, base: 0 } } } });
+  const bar = view().locator('.mt-notes-other');
+  await expect(bar).toBeVisible();
+  await expect(bar).toContainText('These notes also changed on Desktop');
+  await expect(notes()).toHaveText('Agreed: launch Friday.');
+  for (const language of ['en', 'nl']) {
+    await setLanguage(language);
+    for (const theme of ['dark', 'light']) {
+      await setTheme(theme);
+      await bar.locator('[data-mt="notes-other-show"]').click();
+      await expect(bar.locator('.mt-notes-other-preview')).toContainText('Anna owns QA');
+      // Drawn again, the bar keeps the keyboard where it was.
+      await expect(bar.locator('[data-mt="notes-other-show"]')).toBeFocused();
+      await shot(`notes-other-${theme}-${language}`);
+      await bar.locator('[data-mt="notes-other-show"]').click();
+      await expect(bar.locator('.mt-notes-other-preview')).toHaveCount(0);
+    }
+  }
+  await setLanguage('en');
+  await bar.locator('[data-mt="notes-other-use"]').click();
+  await expect(notes()).toHaveText('Agreed: launch Thursday. Anna owns QA.');
+  // Using it is a change of its own, which goes to the other computers too.
+  await expect.poll(() => voice.dataSets.at(-1).data.fields.notes.v).toBe('Agreed: launch Thursday. Anna owns QA.');
+  // The notes it replaced wait in the bar: the same button takes them back.
+  await expect(bar).toContainText('The notes you replaced');
+  await shot('notes-other-replaced-light-en');
+  await bar.locator('[data-mt="notes-other-use"]').click();
+  await expect(notes()).toHaveText('Agreed: launch Friday.');
+  await bar.locator('[data-mt="notes-other-dismiss"]').click();
+  await expect(bar).toBeHidden();
+  // A rename on another computer that came later shows here.
+  voice.append('meeting.data', id, { writer: 'a'.repeat(32), data: { v: 1, device: desktop, name: 'Desktop', fields: { title: { v: 'Launch planning', at: Date.now() + 1000, by: desktop } } } });
+  await expect(view().locator('h1')).toHaveText('Launch planning');
+});
+
+test('similar screen frames fold across speech, open as a strip, and the Frames switch persists after restart', async () => {
   const id = voiceStarts({ title: 'Launch review', screen: 'frames' });
   say(id, 'call', 1000, 'We can ship on Thursday.');
   frameAt(id, 2000, 'Google Meet\nLaunch review\nSanne Joris Bart');
@@ -529,21 +590,84 @@ test('similar screen frames fold across speech, open as a strip, and the Screen 
   await expect(frame(2000).locator('.mt-frame-strip')).toBeVisible();
   await expect(frame(5000)).toHaveClass(/has-image/);
   await expect(frame(8000)).toHaveClass(/has-image/);
+  const existing = await frame(5000).locator('.mt-shot img').elementHandle();
+  const otherGroup = await frame(10000).elementHandle();
   frameAt(id, 9000, 'Google Meet\nLaunch review\nSanne Joris Bart');
   await expect(frame(2000).locator('.mt-frame-count')).toHaveText('+3');
   await expect(frame(2000).locator('.mt-frame-count')).toBeFocused();
+  expect(await existing.evaluate((img) => img.isConnected && img.hasAttribute('src'))).toBe(true);
+  expect(await otherGroup.evaluate((row) => row.isConnected)).toBe(true);
   await shot('folded-frames-strip');
-  await view().locator('[data-mt="show-frames"]').click();
+  // The transcript's switch is Frames with the image icon; the header's Screen recording menu is another control.
+  const frames = view().locator('[data-mt="show-frames"]');
+  await expect(frames).toHaveText('Frames');
+  await expect(frames).toHaveAttribute('role', 'switch');
+  await expect(frames).toHaveAttribute('aria-checked', 'true');
+  await expect(view().locator('.mt-head [data-mt="screen"]')).toHaveText('Screen recording');
+  await frames.click();
+  await expect(frames).toHaveAttribute('aria-checked', 'false');
+  await expect(frames.locator('.switch')).not.toHaveClass(/\bon\b/);
   await expect(view().locator('.mt-frame')).toHaveCount(0);
   await expect(rows()).toHaveCount(2);
   expect(await app.evaluate((_e, id) => global.__semVoice.get(id).frames.length, id)).toBe(6);
   await closeApp(app);
   await launch();
   await expect(view().locator('.mt-title')).toHaveText('Launch review');
-  await expect(view().locator('[data-mt="show-frames"]')).toHaveAttribute('aria-pressed', 'false');
+  await expect(view().locator('[data-mt="show-frames"]')).toHaveAttribute('aria-checked', 'false');
   await expect(view().locator('.mt-frame')).toHaveCount(0);
   await view().locator('[data-mt="show-frames"]').click();
   await expect(win.locator('.mt-transcript > .mt-frame')).toHaveCount(2);
+});
+
+test('splitting an open folded frame strip keeps keyboard focus on the focused thumbnail', async () => {
+  const id = voiceStarts({ title: 'Focus split', screen: 'frames' });
+  frameAt(id, 2000, 'Google Meet\nFocus split\nSanne Joris Bart');
+  frameAt(id, 5000, 'Google Meet\nFocus split\nSanne Joris Bart');
+  frameAt(id, 8000, 'Google Meet\nFocus split\nSanne Joris Bart');
+  frameAt(id, 9000, 'Google Meet\nFocus split\nSanne Joris Bart');
+  await openMeetings();
+  await expect(frame(2000).locator('.mt-frame-count')).toHaveText('+3');
+  await frame(2000).locator('.mt-frame-count').click();
+  await expect(frame(2000).locator('.mt-frame-strip')).toBeVisible();
+  await expect(frame(5000)).toHaveClass(/has-image/);
+  // Settle any pending initial delta batch so the split goes through incremental updateRows().
+  await win.waitForTimeout(250);
+  const existing = await frame(5000).locator('.mt-shot img').elementHandle();
+  const retainedThumb = frame(5000).locator('.mt-shot');
+  await retainedThumb.focus();
+  await expect(retainedThumb).toBeFocused();
+  // An out-of-order frame between 5000 and 8000 splits 8000 and 9000 out of the open strip.
+  frameAt(id, 6000, 'Quarterly budget\nTargets\nHiring plan');
+  await expect(frame(2000).locator('.mt-frame-count')).toHaveText('+1');
+  await expect(retainedThumb).toBeFocused();
+  expect(await existing.evaluate((img) => img.isConnected && img.hasAttribute('src'))).toBe(true);
+  // Focusing a thumbnail that itself splits into a new row restores focus on that frame's button.
+  await frame(8000).locator('.mt-frame-count').click();
+  await expect(frame(8000).locator('.mt-frame-strip')).toBeVisible();
+  await frame(9000).locator('.mt-shot').focus();
+  await expect(frame(9000).locator('.mt-shot')).toBeFocused();
+  frameAt(id, 8500, 'Launch milestones\nChecklist\nOwners');
+  await expect(win.locator('.mt-transcript > .mt-frame')).toHaveCount(5);
+  await expect(frame(9000).locator('.mt-shot')).toBeFocused();
+  // Focusing Show text stays on Show text when its frame row redraws, instead of jumping to the thumbnail.
+  const showText = frame(6000).locator('.mt-frame-toggle');
+  await showText.focus();
+  await expect(showText).toBeFocused();
+  await win.evaluate(() => {
+    const row = document.querySelector('.meeting .mt-frame[data-id="f-000006000"]');
+    if (row) row.dataset.redrawProbe = '1';
+  });
+  // Trigger a redraw of frame 6000 via an adjacent frame folding onto 6000's predecessor / row update.
+  frameAt(id, 5500, 'Quarterly budget\nTargets\nHiring plan');
+  // Frame 6000 now folds into frame 5500's CLOSED strip: focus must move to 5500's visible +1 toggle, not body.
+  await expect(frame(5500).locator('.mt-frame-count')).toHaveText('+1');
+  await expect(frame(5500).locator('.mt-frame-count')).toBeFocused();
+  // Focus Show text on 5500, and force a full renderTranscript redraw via speaker update.
+  const toggle5500 = frame(5500).locator('.mt-frame-toggle').first();
+  await toggle5500.focus();
+  await expect(toggle5500).toBeFocused();
+  voice.append('speaker', id, { id: 'call-1', track: 'call', label: 'Speaker 1' });
+  await expect(toggle5500).toBeFocused();
 });
 
 test('notes share composer formatting, save Markdown and survive a restart, with full width notes and layout captures', async () => {
@@ -559,20 +683,20 @@ test('notes share composer formatting, save Markdown and survive a restart, with
   await openMeetings();
   const notes = () => view().locator('.mt-notes-input');
   await notes().fill('Launch decisions');
-  await notes().press('Control+a');
+  await notes().press('ControlOrMeta+a');
   await view().locator('[data-cmd="formatBlock"]').click();
   await expect(notes().locator('h2')).toHaveText('Launch decisions');
-  await notes().press('End');
+  await notes().press(END_OF_LINE);
   await notes().press('Enter');
-  await notes().press('Control+b');
+  await notes().press('ControlOrMeta+b');
   await win.keyboard.type('Thursday');
-  await notes().press('Control+b');
+  await notes().press('ControlOrMeta+b');
   await notes().press('Enter');
   await view().locator('[data-cmd="insertUnorderedList"]').click();
   await win.keyboard.type('Tell support on Monday');
   await notes().press('Enter');
   await win.keyboard.type('Publish the checklist');
-  await notes().press('Control+k');
+  await notes().press('ControlOrMeta+k');
   await win.locator('.link-pop [data-f="url"]').fill('https://example.com/checklist');
   await win.locator('.link-pop [data-f="url"]').press('Enter');
   await notes().blur();
@@ -816,7 +940,7 @@ test('blank list continuations and long escaped notes survive editing and restar
   }, { id, original });
   await expect.poll(() => notes().evaluate((el) => el.textContent.length)).toBe(50010);
   expect(await notes().evaluate((el) => el.textContent.endsWith('End marker'))).toBe(true);
-  await notes().press('Control+End');
+  await notes().press(END_OF_TEXT);
   await win.keyboard.type(' revised');
   await notes().blur();
   const expected = original + ' revised';
@@ -861,7 +985,7 @@ test('escaped notes over the storage limit keep their saved original and a recov
   const original = '_'.repeat(60000) + '\nEnd marker';
   await app.evaluate((_e, { id, original }) => global.__semVoice.saveNotes(id, original, 0), { id, original });
   await expect.poll(() => notes().evaluate((el) => el.textContent.length)).toBe(60010);
-  await notes().press('Control+End');
+  await notes().press(END_OF_TEXT);
   await win.keyboard.type(' revised');
   await notes().blur();
   await expect(view().locator('.mt-notes-status')).toHaveText('Not saved: shorten the notes');
@@ -896,9 +1020,9 @@ test('soft breaks preserve note formatting and linked labels after restart', asy
   await openMeetings();
   const notes = () => view().locator('.mt-notes-input');
   await notes().fill('First bold line');
-  await notes().press('Control+a');
-  await notes().press('Control+b');
-  await notes().press('End');
+  await notes().press('ControlOrMeta+a');
+  await notes().press('ControlOrMeta+b');
+  await notes().press(END_OF_LINE);
   await notes().press('Shift+Enter');
   await win.keyboard.type('Second bold line');
   await notes().blur();
@@ -985,6 +1109,7 @@ test('records the Stand-up from its card: Rukoo hides first, the transcript stre
       return command(name, args);
     };
   });
+  await watchProtection();
 
   await win.keyboard.press('Control+2');
   await win.locator('[data-cal-view="day"]').click();
@@ -1053,7 +1178,12 @@ test('records the Stand-up from its card: Rukoo hides first, the transcript stre
   await expect(view().locator('.mt-state')).toHaveText('Finishing the transcript');
   expect(voice.commands.find((c) => c.command === 'meeting.stop').args.meeting).toBe(id);
   await expect(indicator()).toBeHidden();
-  if (CAN_HIDE) await expect.poll(isProtected).toEqual([false]);
+  // Rukoo asks every window to show in recordings again. A Mac may keep the window hidden anyway: on macOS 27.2.1
+  // isContentProtected() still returned true after the stop (#327), and Rukoo Voice leaves Rukoo out of its
+  // recordings on a Mac whatever the setting (#329). So on a Mac the test checks what Rukoo asked; on Windows, what
+  // the window took.
+  if (process.platform === 'darwin') await expect.poll(askedProtection).toEqual([false]);
+  else if (CAN_HIDE) await expect.poll(isProtected).toEqual([false]);
   voice.append('meeting.state', id, { state: 'done', at: 16000, endedAt: Date.now() + offset });
   await expect(view().locator('.mt-state')).toHaveCount(0);
   await expect(view().locator('[data-mt="stop"]')).toHaveCount(0);
@@ -1094,17 +1224,29 @@ test('lines that arrive while Calendar is open show when the meeting view comes 
   await expect(rows().nth(3).locator('.mt-text')).toHaveText('Agreed.');
 });
 
-test('a meeting Rukoo Voice starts links the Stand-up, hides Rukoo, and the names picked from its guests survive a restart', async () => {
+test('a meeting Rukoo Voice starts during the Stand-up stays unlinked until you link it, hides Rukoo, and the names picked from its guests survive a restart', async () => {
   test.setTimeout(120000);
-  await linkEvents();
   await openMeetings();
   await expect(view().locator('.mt-empty .t')).toHaveText('Record a meeting');
   const id = voiceStarts({ startedAt: standupAt() + 60 * 1000 });
   say(id, 'call', 1500, 'Shall we start? Joris is still on his way.');
   say(id, 'mic', 5200, 'Yes, let us go through the launch first.');
 
-  // The view opens the new recording, and Rukoo links the one event that fits.
+  // The view opens the new recording. The Stand-up is the one event around its start, but Rukoo doesn't guess
+  // (#362): the meeting is named after its start and the call keeps Voice's label.
   await expect(view().locator('.mt-state')).toHaveText('Recording');
+  await expect(view().locator('.mt-event-box .mt-quiet')).toHaveText('Not linked to an event');
+  await expect(view().locator('[data-mt="event"]')).toHaveText('Link');
+  await expect(view().locator('.mt-title')).toHaveText('Meeting at 09:31');
+  await expect(person('call-1').locator('.mt-person-name')).toHaveText('Speaker 1');
+  await win.waitForTimeout(1000);
+  expect(await app.evaluate((_e, id) => global.__semVoice.get(id).meeting.eventId, id)).toBe(null);
+  await expect(view().locator('.mt-event-title')).toHaveCount(0);
+
+  // The person links it: Link offers the events around the start.
+  await view().locator('[data-mt="event"]').click();
+  await expect(win.locator('.menu .menu-heading')).toHaveText('Events around the start');
+  await win.locator('.menu button', { hasText: 'Stand-up' }).click();
   await expect(view().locator('.mt-event-title')).toHaveText('Stand-up', { timeout: 10000 });
   await expect(view().locator('.mt-title')).toHaveText('Stand-up');
   if (CAN_HIDE) await expect.poll(isProtected).toEqual([true]);
@@ -1160,11 +1302,10 @@ test('a meeting Rukoo Voice starts links the Stand-up, hides Rukoo, and the name
 
 test('three voices on the call keep their names', async () => {
   test.setTimeout(180000);
-  await linkEvents();
   await openMeetings();
   // With speaker labels Voice sends a call voice right before its first passage: at the start there is only you.
   const id = voiceStarts({ startedAt: standupAt() + 60 * 1000, speakers: [MIC] });
-  await expect(view().locator('.mt-event-title')).toHaveText('Stand-up', { timeout: 10000 });
+  await linkTo('Stand-up');
   voice.append('speaker', id, callVoice(1));
   say(id, 'call', 1500, 'Shall we start with the numbers?');
   say(id, 'mic', 4000, 'Yes, go ahead.');
@@ -1247,10 +1388,9 @@ const audioAsked = () => voice.commands.filter((c) => c.command === 'media.open'
 
 test('each voice has a player: it plays a clip of that voice, steps through its clips, and Assign moves on to the next voice', async () => {
   test.setTimeout(240000);
-  await linkEvents();
   await openMeetings();
   const id = voiceStarts({ startedAt: standupAt() + 60 * 1000, speakers: [MIC] });
-  await expect(view().locator('.mt-event-title')).toHaveText('Stand-up', { timeout: 10000 });
+  await linkTo('Stand-up');
   voice.append('speaker', id, callVoice(1));
   say(id, 'call', 1000, 'Shall we start with the numbers?');
   say(id, 'mic', 4500, 'Yes, go ahead.');
@@ -1292,6 +1432,8 @@ test('each voice has a player: it plays a clip of that voice, steps through its 
   await expect.poll(playing).toEqual([{ paused: false, wav: true }]);
   await expect(rows().nth(3)).toHaveClass(/is-playing/);
   await expect(hear('call-1')).toHaveAttribute('aria-pressed', 'true');
+  // While it plays, the first clip of the next voice without a name, where Assign goes, comes ahead of time.
+  await expect.poll(audioAsked).toContainEqual([8000, 11000]);
 
   // The keyboard works inside the player: Left takes the previous clip and plays it, Space pauses.
   await player().locator('[data-mt="assign"]').focus();
@@ -1363,10 +1505,9 @@ test('each voice has a player: it plays a clip of that voice, steps through its 
 
 test('the microphone splits into the voices of the people next to you, who can be named, be you, or be one voice again', async () => {
   test.setTimeout(240000);
-  await linkEvents();
   await openMeetings();
   const id = voiceStarts({ startedAt: standupAt() + 60 * 1000, speakers: [MIC] });
-  await expect(view().locator('.mt-event-title')).toHaveText('Stand-up', { timeout: 10000 });
+  await linkTo('Stand-up');
   voice.append('speaker', id, callVoice(1));
   say(id, 'call', 1000, 'Can someone pull the churn figures before Thursday?');
   say(id, 'mic', 4500, 'I can do that, I have the export open already.');
@@ -1477,10 +1618,9 @@ test('the microphone splits into the voices of the people next to you, who can b
 
 test('a voice whose words a correction hides after a split can still be heard, and other clips leave its speech out', async () => {
   test.setTimeout(120000);
-  await linkEvents();
   await openMeetings();
   const id = voiceStarts({ startedAt: standupAt() + 60 * 1000, speakers: [MIC] });
-  await expect(view().locator('.mt-event-title')).toHaveText('Stand-up', { timeout: 10000 });
+  await linkTo('Stand-up');
   voice.append('speaker', id, callVoice(1));
   say(id, 'mic', 1000, 'Thanks, Pieter. I can do that.', { end: 6000 });
   say(id, 'call', 4500, 'Great. Then the launch checklist.', { end: 9000 });
@@ -1520,8 +1660,419 @@ test('a voice whose words a correction hides after a split can still be heard, a
   expect(audioAsked()).toContainEqual([6000, 9000]);
 });
 
+// ---------- identifying the speakers on the call after the meeting (speakers.diarize) ----------
+
+const callRow = () => view().locator('.mt-people .mt-callrow');
+const identify = () => callRow().locator('[data-mt="diarize-call"]');
+// The speakers.diarize commands Rukoo sent, as their arguments.
+const diarizeAsked = () => voice.commands.filter((c) => c.command === 'speakers.diarize').map((c) => c.args);
+// A passage as Voice sends it again after labelling the call: the next revision, with the voice it found.
+const relabel = (id, start, end, text, speaker, revision = 2) => voice.append('passage', id, { id: pid('call', start), track: 'call', speaker, start, end, text, revision, dictation: false, language: 'en' });
+// Voice finished the meeting: its state, and its status without a recording, which keeps the speaker labelling.
+function finish(id, at = 20000) {
+  voice.append('meeting.state', id, { state: 'done', at, endedAt: Date.now() });
+  voice.append('status', null, { ...voice.status, recording: null, dictating: false });
+}
+
+test('Identify speakers on a finished call names the model, shows its progress, then the new voices in the People card and the transcript, and offers to run it again', async () => {
+  test.setTimeout(240000);
+  await openMeetings();
+  const id = voiceStarts({ title: 'Roadmap sync' });
+  say(id, 'call', 1000, 'Shall we look at the roadmap?');
+  say(id, 'mic', 4500, 'Yes, I have it open.');
+  say(id, 'call', 8000, 'I think the third quarter is too full.');
+  say(id, 'call', 12000, 'Agreed, move the export to the fourth. That works for me.', { end: 16000 });
+  await expect(rows()).toHaveCount(4);
+
+  // While Voice records, the row says when it can run, quietly and without a button.
+  await expect(view().locator('.mt-people .mt-group')).toHaveText(['At your microphone', 'On the call']);
+  await expect(callRow()).toContainText('Identify speakers');
+  await expect(callRow()).toContainText('Available once the meeting finishes');
+  await expect(identify()).toHaveCount(0);
+
+  finish(id);
+  await expect(identify()).toBeEnabled({ timeout: 10000 });
+  await expect(identify()).toContainText('Identify speakers');
+  await expect(identify()).toContainText('Uses Nemotron');
+  // Another model chosen in Voice's Settings shows at once, and a cloud service says the call's audio goes to it.
+  voice.append('status', null, { ...voice.status, diarization: { provider: 'pyannoteai', model: 'precision-3', ready: true } });
+  await expect(identify()).toContainText('Sends call audio to pyannoteAI · precision-3');
+  await shot('diarize-identify-en');
+
+  // Voice labels the call: running three times, then the new voice, the passages that moved and one it cut, then done.
+  voice.diarize = {
+    steps: 3,
+    voices: 2,
+    engine: 'pyannoteai',
+    model: 'precision-3',
+    events(meeting) {
+      this.append('speaker', meeting, callVoice(2));
+      relabel(meeting, 8000, 11000, 'I think the third quarter is too full.', 'call-2');
+      relabel(meeting, 12000, 14000, 'Agreed, move the export to the fourth.', 'call-1');
+      this.append('passage', meeting, { id: pid('call', 14000), track: 'call', speaker: 'call-2', start: 14000, end: 16000, text: 'That works for me.', revision: 1, dictation: false, language: 'en' });
+    }
+  };
+  // By keyboard: the row keeps the focus while its button gives way to the progress. This script measures its progress
+  // in at and end, as an older Voice's pyannoteAI adapter does; a cloud service shows where it is, never a percentage
+  // (Nemotron's measured percentage shows at the microphone's split).
+  await identify().focus();
+  await win.keyboard.press('Enter');
+  await expect(callRow().locator('[aria-live="polite"]')).toHaveText(/^(Identifying speakers…|Uploading call audio to pyannoteAI…)$/);
+  await expect(callRow()).toBeFocused();
+  await expect(callRow().locator('[aria-live="polite"]')).toHaveText('Identifying speakers on pyannoteAI…', { timeout: 5000 });
+  await expect(callRow().locator('[aria-live="polite"]')).not.toContainText('%');
+  await shot('diarize-running-en');
+
+  await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2'], { timeout: 15000 });
+  await expect(rows()).toHaveCount(5);
+  await expect(rows().nth(2).locator('.mt-name')).toHaveText('Speaker 2');
+  await expect(rows().nth(3).locator('.mt-name')).toHaveText('Speaker 1');
+  await expect(rows().nth(3).locator('.mt-text')).toHaveText('Agreed, move the export to the fourth.');
+  await expect(rows().nth(4).locator('.mt-name')).toHaveText('Speaker 2');
+  await expect(rows().nth(4).locator('.mt-text')).toHaveText('That works for me.');
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 10000 });
+  await expect(identify()).toContainText('Sends call audio to pyannoteAI · precision-3. Speaker labels may change; your notes and edits stay.');
+  // force goes with the first command only; the polls ask how it goes.
+  const asked = diarizeAsked();
+  expect(asked[0]).toEqual({ meeting: id, track: 'call', force: true });
+  expect(asked.length).toBe(4);
+  expect(asked.slice(1).every((a) => a.meeting === id && a.track === 'call' && !('force' in a))).toBe(true);
+
+  // Wide and narrow, in both themes and languages.
+  for (const [width, height, size] of [[1500, 950, 'wide'], [760, 900, 'narrow']]) {
+    await resizeTo(width, height);
+    for (const language of ['en', 'nl']) {
+      await setLanguage(language);
+      for (const theme of ['dark', 'light']) {
+        await setTheme(theme);
+        if (size === 'narrow') await view().locator('[data-mt-tab="people"]').click();
+        await expect(identify()).toContainText(language === 'nl' ? 'Sprekers opnieuw herkennen' : 'Re-identify speakers');
+        await expect(identify()).toContainText(
+          language === 'nl'
+            ? 'Stuurt gespreksaudio naar pyannoteAI · precision-3. Sprekerlabels kunnen veranderen; je notities en correcties blijven.'
+            : 'Sends call audio to pyannoteAI · precision-3. Speaker labels may change; your notes and edits stay.'
+        );
+        // Nothing in the row runs past the card.
+        const fits = await callRow().evaluate((el) => el.scrollWidth <= el.clientWidth + 1 && [...el.querySelectorAll('.mt-split-label, .mt-split-hint')].every((x) => x.scrollWidth <= x.clientWidth + 1));
+        expect(fits).toBe(true);
+        await shot(`diarize-done-${size}-${theme}-${language}`);
+      }
+    }
+  }
+  await resizeTo(1500, 950);
+  await setLanguage('en');
+  await setTheme('dark');
+
+  // What the labelling found stays across a restart.
+  await closeApp(app);
+  await launch();
+  await expect.poll(connected, { timeout: 10000 }).toBe(true);
+  await openMeetings();
+  await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2'], { timeout: 20000 });
+  await expect(identify()).toContainText('Re-identify speakers');
+});
+
+test("Re-identify speakers runs the model Voice's Settings chose now over the call's voices, drops a voice it no longer hears, and keeps the user's names, corrections and notes", async () => {
+  test.setTimeout(180000);
+  await openMeetings();
+  const id = voiceStarts({ startedAt: standupAt() + 60 * 1000, speakers: [MIC] });
+  await linkTo('Stand-up');
+  voice.append('speaker', id, callVoice(1));
+  say(id, 'call', 1000, 'Shall we start with the numbers?');
+  say(id, 'mic', 4500, 'Yes, go ahead.');
+  voice.append('speaker', id, callVoice(2));
+  say(id, 'call', 8000, 'The numbers are in.', { speaker: 'call-2' });
+  voice.append('speaker', id, callVoice(3));
+  say(id, 'call', 12000, 'And churn is down again.', { speaker: 'call-3' });
+  finish(id);
+  await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2', 'Speaker 3']);
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 10000 });
+  await expect(identify()).toContainText('Uses Nemotron. Speaker labels may change; your notes and edits stay.');
+
+  // The user names two voices, corrects a passage and writes notes.
+  await person('call-1').click();
+  await menu().locator('button', { hasText: 'Sanne de Vries' }).click();
+  await expect(person('call-1').locator('.mt-person-name')).toHaveText('Sanne de Vries');
+  await person('call-3').click();
+  await menu().locator('button', { hasText: 'Joris Bakker' }).click();
+  await expect(person('call-3').locator('.mt-person-name')).toHaveText('Joris Bakker');
+  await rows().first().locator('.mt-text').dblclick();
+  await view().locator('.mt-edit').fill('Shall we start with the numbers? Joris is late.');
+  await view().locator('.mt-edit').press('Enter');
+  await expect(rows().first().locator('.mt-corrected')).toHaveText('Corrected by you');
+  await view().locator('.mt-notes-input').fill('Numbers first, churn second.');
+  await view().locator('.mt-notes-input').blur();
+  await expect(view().locator('.mt-notes-status')).toHaveText('Saved');
+  await shot('diarize-reidentify-before-en');
+
+  // Another model hears Speaker 3's words as Speaker 2's: Voice moves the passage, then says call-3 is gone.
+  voice.append('status', null, { ...voice.status, diarization: { provider: 'pyannoteai', model: 'precision-3', ready: true } });
+  await expect(identify()).toContainText('Sends call audio to pyannoteAI · precision-3. Speaker labels may change; your notes and edits stay.');
+  voice.diarize = {
+    steps: 1,
+    voices: 2,
+    engine: 'pyannoteai',
+    model: 'precision-3',
+    events(meeting) {
+      relabel(meeting, 12000, 15000, 'And churn is down again.', 'call-2');
+      this.append('speaker.removed', meeting, { id: 'call-3' });
+    }
+  };
+  await identify().click();
+  await expect(peopleNames()).toHaveText(['You', 'Sanne de Vries', 'Speaker 2'], { timeout: 15000 });
+  await expect(person('call-3')).toHaveCount(0);
+  await expect(rows().nth(3).locator('.mt-name')).toHaveText('Speaker 2');
+  await expect(rows().first().locator('.mt-text')).toHaveText('Shall we start with the numbers? Joris is late.');
+  await expect(rows().first().locator('.mt-corrected')).toHaveText('Corrected by you');
+  await expect(rows().first().locator('.mt-name')).toHaveText('Sanne de Vries');
+  await expect(view().locator('.mt-notes-input')).toContainText('Numbers first, churn second.');
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 10000 });
+  expect(diarizeAsked()[0]).toEqual({ meeting: id, track: 'call', force: true });
+  await shot('diarize-reidentify-after-en');
+});
+
+test("when Voice can't identify the speakers the row says why and Try again works; one voice offers Run again", async () => {
+  test.setTimeout(180000);
+  await openMeetings();
+  const id = voiceStarts({ title: 'Vendor call' });
+  say(id, 'call', 1000, 'Thanks for having us.');
+  say(id, 'mic', 4500, 'Welcome, shall we start?');
+  say(id, 'call', 8000, 'Sure, here is the proposal.');
+  finish(id);
+  // A service that isn't set up yet says so before the user asks.
+  voice.append('status', null, { ...voice.status, diarization: { provider: 'pyannoteai', model: 'precision-3', ready: false } });
+  await expect(identify()).toContainText("Sends call audio to pyannoteAI · precision-3. Set it up in Rukoo Voice's Settings first.", { timeout: 10000 });
+
+  // No API key, then no consent to send the audio: each says where to fix it, in both languages, and Try again says
+  // where the audio goes.
+  voice.diarize = { error: { code: 'not_available', reason: 'key' } };
+  await identify().click();
+  await expect(callRow()).toContainText("Add the API key for speaker labels in Rukoo Voice's Settings.");
+  await expect(callRow().locator('.link-btn[data-mt="diarize-call"]')).toHaveText('Try again');
+  await expect(callRow().locator('.mt-split-hint')).toHaveText('Sends call audio to pyannoteAI · precision-3');
+  const retry = await callRow().locator('.link-btn[data-mt="diarize-call"]').boundingBox();
+  expect(retry.height).toBeGreaterThanOrEqual(44);
+  await shot('diarize-error-key-en');
+  await setLanguage('nl');
+  await expect(callRow()).toContainText('Vul de API-sleutel voor sprekerlabels in bij de instellingen van Rukoo Voice.');
+  await expect(callRow().locator('.link-btn[data-mt="diarize-call"]')).toHaveText('Opnieuw proberen');
+  await expect(callRow().locator('.mt-split-hint')).toHaveText('Stuurt gespreksaudio naar pyannoteAI · precision-3');
+  await shot('diarize-error-key-nl');
+  await setLanguage('en');
+  voice.diarize = { error: { code: 'not_available', reason: 'consent' } };
+  await callRow().locator('.link-btn[data-mt="diarize-call"]').click();
+  await expect(callRow()).toContainText('Allow Rukoo Voice to send audio for speaker labels in its Settings.');
+  for (const theme of ['dark', 'light']) {
+    await setTheme(theme);
+    await shot(`diarize-error-consent-${theme}-en`);
+  }
+  await setTheme('dark');
+  // An older Voice doesn't know the command.
+  voice.diarize = { error: { code: 'unknown_command' } };
+  await callRow().locator('.link-btn[data-mt="diarize-call"]').click();
+  await expect(callRow()).toContainText('Update Rukoo Voice to identify the speakers on the call.');
+  // The microphone's split names the same fixes.
+  voice.handlers['speakers.split'] = () => ({ error: { code: 'not_available', message: 'No API key.', reason: 'key' } });
+  await expect(view().locator('.mt-split [data-mt="split"]')).toContainText('When someone next to you spoke too. Sends microphone audio to pyannoteAI · precision-3.');
+  await view().locator('.mt-split [data-mt="split"]').click();
+  await expect(view().locator('.mt-split')).toContainText("Add the API key for speaker labels in Rukoo Voice's Settings.");
+  await expect(view().locator('.mt-split .mt-split-hint')).toHaveText('Sends microphone audio to pyannoteAI · precision-3');
+  await shot('split-error-key-en');
+
+  // Set up now: Try again finds one voice, and Run again stays at hand and says where the audio goes.
+  voice.append('status', null, { ...voice.status, diarization: { provider: 'pyannoteai', model: 'precision-3', ready: true } });
+  voice.diarize = { steps: 1, voices: 1, engine: 'pyannoteai', model: 'precision-3' };
+  await callRow().locator('.link-btn[data-mt="diarize-call"]').click();
+  await expect(callRow()).toContainText('Only one voice heard on the call', { timeout: 10000 });
+  await expect(callRow().locator('.link-btn[data-mt="diarize-call"]')).toHaveText('Run again');
+  await expect(callRow().locator('.link-btn[data-mt="diarize-call"]')).toHaveAttribute('title', 'Run again with pyannoteAI · precision-3');
+  await expect(callRow().locator('.mt-split-hint')).toHaveText('Sends call audio to pyannoteAI · precision-3');
+  await shot('diarize-one-voice-en');
+  await setLanguage('nl');
+  await expect(callRow()).toContainText('Maar één stem gehoord in het gesprek');
+  await expect(callRow().locator('.mt-split-hint')).toHaveText('Stuurt gespreksaudio naar pyannoteAI · precision-3');
+  await shot('diarize-one-voice-nl');
+  await setLanguage('en');
+
+  // Run again with a model that hears two.
+  voice.diarize = {
+    steps: 1,
+    voices: 2,
+    events(meeting) {
+      this.append('speaker', meeting, callVoice(2));
+      relabel(meeting, 8000, 11000, 'Sure, here is the proposal.', 'call-2', 3);
+    }
+  };
+  await callRow().locator('.link-btn[data-mt="diarize-call"]').click();
+  await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2'], { timeout: 15000 });
+  await expect(identify()).toContainText('Re-identify speakers');
+  expect(diarizeAsked().filter((a) => a.force === true).length).toBe(5);
+
+  // The recording is gone: no Try again that would fail the same way, but how to get it back, for both tracks.
+  voice.diarize = { error: { code: 'not_available', reason: 'audio' } };
+  await identify().click();
+  await expect(callRow().locator('.mt-split-label')).toHaveText("The call's recording is no longer on this computer, so Rukoo Voice can't identify the speakers.");
+  await expect(callRow().locator('.mt-split-hint')).toHaveText("If you have a backup copy, put it back in the meeting's folder in Rukoo Voice's data folder, then restart Rukoo Voice.");
+  await expect(callRow().locator('button')).toHaveCount(0);
+  voice.handlers['speakers.split'] = () => ({ error: { code: 'not_available', message: 'The audio is gone.', reason: 'audio' } });
+  await view().locator('.mt-split [data-mt="split"]').click();
+  await expect(view().locator('.mt-split .mt-split-label')).toHaveText("Your microphone's recording is no longer on this computer, so Rukoo Voice can't split it into voices.");
+  await expect(view().locator('.mt-split button')).toHaveCount(0);
+  await shot('diarize-no-audio-en');
+  await setLanguage('nl');
+  await expect(callRow().locator('.mt-split-label')).toHaveText('De opname van het gesprek staat niet meer op deze computer, dus Rukoo Voice kan de sprekers niet herkennen.');
+  await expect(callRow().locator('.mt-split-hint')).toHaveText('Heb je een reservekopie? Zet die terug in de map van de meeting in de gegevensmap van Rukoo Voice en start Rukoo Voice daarna opnieuw.');
+  await shot('diarize-no-audio-nl');
+  await setLanguage('en');
+  // Voice starts again with the recording back: Re-identify and Split into voices come back.
+  const asked = diarizeAsked().length;
+  voice.diarize = { steps: 0, voices: 2 };
+  voice.drop();
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 15000 });
+  await expect(view().locator('.mt-split [data-mt="split"]')).toBeEnabled();
+  expect(diarizeAsked().length).toBe(asked);
+
+  // An older Voice names no speaker labelling: the row asks for an update, with nothing to click that it can't do.
+  voice.append('status', null, { recording: null, dictating: false });
+  await expect(callRow()).toContainText('Update Rukoo Voice to identify the speakers on the call.', { timeout: 10000 });
+  await expect(identify()).toHaveCount(0);
+  await shot('diarize-older-voice-en');
+  expect(diarizeAsked().length).toBe(asked);
+  voice.append('status', null, { recording: null, dictating: false, diarization: { provider: 'nemotron', model: '', ready: true } });
+  await expect(identify()).toContainText('Uses Nemotron. Speaker labels may change; your notes and edits stay.', { timeout: 10000 });
+
+  // Without Voice the button waits for it.
+  await voice.close();
+  await expect(identify()).toBeDisabled({ timeout: 15000 });
+});
+
+test('a pyannoteAI job shows its upload, queue and work as stages, never a percentage, on the call and at the microphone', async () => {
+  test.setTimeout(180000);
+  await openMeetings();
+  const id = voiceStarts({ title: 'Cloud stages' });
+  say(id, 'call', 1000, 'Shall we go through the launch plan?');
+  say(id, 'mic', 4500, 'Yes, I have it here.');
+  say(id, 'call', 8000, 'The beta opens on Monday.');
+  finish(id);
+  // Voice names pyannoteAI's service pyannote.
+  voice.append('status', null, { ...voice.status, diarization: { provider: 'pyannote', model: 'precision-3', ready: true } });
+  await expect(identify()).toContainText('Sends call audio to pyannoteAI · precision-3', { timeout: 10000 });
+  await expect(view().locator('.mt-split [data-mt="split"]')).toContainText('When someone next to you spoke too. Sends microphone audio to pyannoteAI · precision-3.');
+
+  // Every progress text the People card shows, as it changes. A change of language draws the card again, so the
+  // observer watches the whole document.
+  await win.evaluate(() => {
+    const seen = (window.__progress = []);
+    const note = () => {
+      for (const el of document.querySelectorAll('.meeting .mt-people [aria-live="polite"]')) if (seen.at(-1) !== el.textContent) seen.push(el.textContent);
+    };
+    new MutationObserver(note).observe(document.body, { childList: true, subtree: true, characterData: true });
+  });
+  const progress = () => callRow().locator('[aria-live="polite"]');
+  const split = () => view().locator('.mt-split');
+
+  // Voice's pyannoteAI adapter: at and end stay 0, and the stage says where the job is.
+  voice.diarize = {
+    stages: ['uploading', 'uploading', 'queued', 'queued', 'queued', 'queued', 'running', 'running'],
+    voices: 2,
+    engine: 'pyannote',
+    model: 'precision-3',
+    events(meeting) {
+      this.append('speaker', meeting, callVoice(2));
+      relabel(meeting, 8000, 11000, 'The beta opens on Monday.', 'call-2');
+    }
+  };
+  await identify().click();
+  await expect(progress()).toHaveText('Uploading call audio to pyannoteAI…', { timeout: 5000 });
+  await shot('diarize-cloud-uploading-en');
+  await expect(progress()).toHaveText('Waiting for pyannoteAI…', { timeout: 5000 });
+  await shot('diarize-cloud-queued-en');
+  await setLanguage('nl');
+  await expect(progress()).toHaveText('Wachten op pyannoteAI…');
+  await shot('diarize-cloud-queued-nl');
+  await setLanguage('en');
+  await expect(progress()).toHaveText('Identifying speakers on pyannoteAI…', { timeout: 8000 });
+  await expect(peopleNames()).toHaveText(['You', 'Speaker 1', 'Speaker 2'], { timeout: 15000 });
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 10000 });
+
+  // An older Voice's pyannoteAI adapter names no stage and reports 0 of the track's end while it uploads: no 0% at the
+  // microphone either, and a later at reads as the service working. This split fails, and Try again says so in Dutch.
+  let splitPolls = 0;
+  voice.handlers['speakers.split'] = function () {
+    splitPolls += 1;
+    if (splitPolls <= 3) return { state: 'running', at: 0, end: 60000 };
+    if (splitPolls <= 5) return { state: 'running', at: 30000, end: 60000 };
+    return { error: { code: 'failed', message: 'The service failed.' } };
+  };
+  await split().locator('[data-mt="split"]').click();
+  await expect(split().locator('[aria-live="polite"]')).toHaveText('Uploading microphone audio to pyannoteAI…', { timeout: 5000 });
+  await expect(split().locator('[aria-live="polite"]')).toHaveText('Splitting voices on pyannoteAI…', { timeout: 5000 });
+  await expect(split().locator('.link-btn[data-mt="split"]')).toHaveText('Try again', { timeout: 5000 });
+  await setLanguage('nl');
+  await expect(split().locator('.link-btn[data-mt="split"]')).toHaveText('Opnieuw proberen');
+  await setLanguage('en');
+  delete voice.handlers['speakers.split'];
+
+  // The microphone's split names its own audio.
+  voice.split = { stages: ['uploading', 'uploading', 'queued', 'queued', 'running', 'running'], voices: 1 };
+  await split().locator('[data-mt="split"]').click();
+  await expect(split().locator('[aria-live="polite"]')).toHaveText('Uploading microphone audio to pyannoteAI…', { timeout: 5000 });
+  await expect(split().locator('[aria-live="polite"]')).toHaveText('Waiting for pyannoteAI…', { timeout: 5000 });
+  await expect(split().locator('[aria-live="polite"]')).toHaveText('Splitting voices on pyannoteAI…', { timeout: 5000 });
+  await shot('split-cloud-running-en');
+  await expect(split()).toContainText('Rukoo Voice heard only you at your microphone.', { timeout: 10000 });
+
+  // An older Voice's pyannoteAI adapter reports the end of the track while the job waits: no 99% for that either.
+  let polls = 0;
+  voice.handlers['speakers.diarize'] = function () {
+    polls += 1;
+    if (polls === 1) return { state: 'running', at: 0, end: 0 };
+    if (polls <= 4) return { state: 'running', at: 60000, end: 60000 };
+    return { state: 'done', voices: 2, engine: 'pyannote', model: 'precision-3' };
+  };
+  await identify().click();
+  await expect(progress()).toHaveText('Identifying speakers on pyannoteAI…', { timeout: 5000 });
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 15000 });
+
+  // The same older adapter reports 0 of the track's end while it uploads the call: that reads as uploading, never 0%.
+  let uploads = 0;
+  voice.handlers['speakers.diarize'] = function () {
+    uploads += 1;
+    if (uploads <= 3) return { state: 'running', at: 0, end: 60000 };
+    if (uploads <= 5) return { state: 'running', at: 30000, end: 60000 };
+    return { state: 'done', voices: 2, engine: 'pyannote', model: 'precision-3' };
+  };
+  await identify().click();
+  await expect(progress()).toHaveText('Uploading call audio to pyannoteAI…', { timeout: 5000 });
+  await expect(progress()).toHaveText('Identifying speakers on pyannoteAI…', { timeout: 5000 });
+  await expect(identify()).toContainText('Re-identify speakers', { timeout: 15000 });
+  delete voice.handlers['speakers.diarize'];
+
+  const seen = await win.evaluate(() => window.__progress);
+  expect(seen.filter((x) => /%/.test(x))).toEqual([]);
+  for (const text of ['Uploading call audio to pyannoteAI…', 'Waiting for pyannoteAI…', 'Identifying speakers on pyannoteAI…', 'Uploading microphone audio to pyannoteAI…', 'Splitting voices on pyannoteAI…']) {
+    expect(seen).toContain(text);
+  }
+
+  // The card's actions and what they say are large enough to read and to hit.
+  const sizes = await view().evaluate(() => {
+    const all = (sel) => [...document.querySelectorAll(`.meeting .mt-people ${sel}`)];
+    const font = (sel) => all(sel).map((el) => parseFloat(getComputedStyle(el).fontSize));
+    const play = all('.mt-prow .mt-play')[0].getBoundingClientRect();
+    return {
+      groups: font('.mt-group'),
+      text: font('.mt-split-label, .mt-split-hint'),
+      rows: all('.mt-callrow, .mt-split, .mt-split-btn').map((el) => el.getBoundingClientRect().height),
+      play: [play.width, play.height]
+    };
+  });
+  expect(Math.min(...sizes.groups)).toBeGreaterThanOrEqual(12);
+  expect(Math.min(...sizes.text)).toBeGreaterThanOrEqual(14);
+  expect(Math.min(...sizes.rows)).toBeGreaterThanOrEqual(44);
+  expect(sizes.play).toEqual([44, 44]);
+});
+
 test("a 1:1's guessed name stays when a second voice joins, and the People card asks to check it", async () => {
-  await linkEvents();
   await openMeetings();
   // The Stand-up as if only Sanne were invited: one voice on the call and one guest, so Rukoo fills in her name.
   await app.evaluate(() => {
@@ -1534,7 +2085,7 @@ test("a 1:1's guessed name stays when a second voice joins, and the People card 
   });
   const id = voiceStarts({ startedAt: standupAt() + 60 * 1000 });
   say(id, 'call', 1500, 'Hi, just the two of us today.');
-  await expect(view().locator('.mt-event-title')).toHaveText('Stand-up', { timeout: 10000 });
+  await linkTo('Stand-up');
   await expect(person('call-1').locator('.mt-person-name')).toHaveText('Sanne de Vries');
   await expect(person('call-1').locator('.mt-person-sub')).toHaveText('sanne@example.com');
   // Someone else joins the call: the guess stays, and the card asks to check it.
@@ -1559,28 +2110,34 @@ test("a 1:1's guessed name stays when a second voice joins, and the People card 
   await expect(person('call-1').locator('.mt-person-sub')).toHaveText('sanne@example.com');
 });
 
-test("a meeting during a 1:1 keeps Voice's labels here until the test turns the linking on", async () => {
+test("a meeting Voice starts during a 1:1 keeps Voice's label and no event until the person links it, and unlinking takes the event off again", async () => {
   await openMeetings();
-  const at = followUpAt();
   const names = () => view().locator('.mt-people .mt-person-name');
   const eventOf = (id) => app.evaluate((_e, id) => global.__semVoice.get(id).meeting.eventId || null, id);
 
-  // As in every other test here: no event, so the call keeps its label whatever the demo calendar has at that time.
-  const first = voiceStarts({ title: 'Unlinked follow-up', startedAt: at });
-  await expect(view().locator('.mt-title')).toHaveText('Unlinked follow-up');
+  // The follow-up with Joris is the only event around this moment and Joris its only other guest: exactly the case
+  // Rukoo used to link and name by itself. It doesn't any more (#362).
+  const id = voiceStarts({ startedAt: followUpAt() });
+  await expect(view().locator('.mt-state')).toHaveText('Recording');
+  await expect(view().locator('.mt-title')).toHaveText('Meeting at 11:01');
+  await expect(view().locator('.mt-event-box .mt-quiet')).toHaveText('Not linked to an event');
   await expect(names()).toHaveText(['You', 'Speaker 1']);
-  voice.append('meeting.state', first, { state: 'done', at: 5000, endedAt: at + 5000 });
-  voice.append('status', null, { recording: null, dictating: false });
-  await expect(indicator()).toBeHidden();
+  await win.waitForTimeout(1000);
+  expect(await eventOf(id)).toBe(null);
+  await expect(names()).toHaveText(['You', 'Speaker 1']);
 
-  // With the linking on, a meeting at the same moment is the 1:1 with Joris, so that moment does fall in an event.
-  await linkEvents();
-  const second = voiceStarts({ title: 'Linked follow-up', startedAt: at });
-  await expect(view().locator('.mt-title')).toHaveText('Linked follow-up');
-  await expect(view().locator('.mt-event-title')).toHaveText('Quarterly planning follow-up', { timeout: 10000 });
+  // The person links it from the meeting view: the event names the meeting and its one guest the voice on the call.
+  await linkTo('Quarterly planning follow-up');
+  await expect(view().locator('.mt-title')).toHaveText('Quarterly planning follow-up');
   await expect(names()).toHaveText(['You', 'Joris Bakker']);
-  expect(await eventOf(second)).toBeTruthy();
-  expect(await eventOf(first)).toBe(null);
+  expect(await eventOf(id)).toBeTruthy();
+
+  // Unlink takes it off again.
+  await view().locator('[data-mt="event"]').click();
+  await menu().locator('button', { hasText: 'Unlink the event' }).click();
+  await expect(view().locator('.mt-event-box .mt-quiet')).toHaveText('Not linked to an event');
+  await expect(view().locator('.mt-title')).toHaveText('Meeting at 11:01');
+  expect(await eventOf(id)).toBe(null);
 });
 
 test('the chat follows the meeting: the fake agent reads the transcript, and its second turn gets only what is new', async () => {
@@ -1768,37 +2325,296 @@ test('notes typed while a save is still on its way are kept when another meeting
   await expect(view().locator('.mt-notes-input')).toHaveText('First line. Second line.');
 });
 
-test('without Rukoo Voice the view says to start it, and Settings > Meetings has both switches', async () => {
+// A Codex chat about one meeting is on screen when the person opens another meeting and types before main has looked.
+// That meeting has no chat: the text stays under Codex, where it was typed, as it does for an email. It used to move to
+// the default agent.
+test('text typed while a meeting is looked up keeps the agent it was typed under when the meeting has no chat', async () => {
+  const ended = (id, title, ago) => {
+    voice.append('meeting.started', id, { title, startedAt: Date.now() - ago, tracks: ['mic', 'call'], screen: 'off', startedBy: 'voice', context: null });
+    voice.append('meeting.state', id, { state: 'done', at: 60000, endedAt: Date.now() - ago + 60000 });
+    say(id, 'call', 1000, `A line from ${title}.`);
+  };
+  const first = voice.meetingId();
+  const second = voice.meetingId();
+  ended(first, 'First meeting', 3 * 60 * 60 * 1000);
+  ended(second, 'Second meeting', 2 * 60 * 60 * 1000);
+  await openMeetings();
+  const item = (title) => win.locator('.sidebar [data-mt-open]', { hasText: title });
+  const head = () => win.locator('.agentpane .ap-agent');
+  const chats = () => app.evaluate(() => global.__semAgents.list().map((c) => [c.agent, c.meeting && c.meeting.title, c.status]));
+  await item('First meeting').click();
+  await expect(view().locator('.mt-title')).toHaveText('First meeting');
+  await win.keyboard.press('Control+j');
+  await expect(pane()).toBeVisible();
+  await win.click('.agentpane .bui-pb__modelbtn');
+  await win.locator('.bui-menu .bui-menu__row').filter({ has: win.locator('.bui-menu__label', { hasText: /^Codex$/ }) }).click();
+  await expect(head()).toHaveText('Codex');
+  await input().fill('Hello Codex');
+  await input().press('Enter');
+  await expect.poll(chats, { timeout: 15000 }).toEqual([['codex', 'First meeting', 'idle']]);
+  // Main's lookup of a meeting's chat waits until the test lets it answer.
+  await app.evaluate(() => {
+    const hub = global.__semAgents;
+    const find = hub.findForMeeting.bind(hub);
+    global.__lookup = new Promise((resolve) => (global.__answerLookup = resolve));
+    hub.findForMeeting = (id) => global.__lookup.then(() => find(id));
+  });
+  await item('Second meeting').click();
+  await expect(view().locator('.mt-title')).toHaveText('Second meeting');
+  await expect(transcript().locator('.bui-ub')).toHaveText(['Hello Codex']);
+  await input().fill('For Codex');
+  await app.evaluate(() => global.__answerLookup());
+  await expect(transcript().locator('.bui-ub')).toHaveCount(0);
+  await expect(head()).toHaveText('Codex');
+  expect(await input().evaluate((el) => el.value)).toBe('For Codex');
+  await input().press('Enter');
+  await expect.poll(() => app.evaluate(() => global.__semAgents.list().map((c) => [c.agent, c.meeting && c.meeting.title]).sort())).toEqual([
+    ['codex', 'First meeting'],
+    ['codex', 'Second meeting']
+  ]);
+});
+
+// ---------- Rukoo Voice not there, too old or too new (RUK-308, RUK-309) ----------
+
+// Where this system gets Rukoo Voice (src/renderer/voice-links.js), and the line that says where to open it. Voice has
+// no Linux build, so CI's Linux run and ClarkBox see no download.
+const VOICE_DOWNLOAD = { win32: 'https://rukoo.io/download/voice-installer', darwin: 'https://rukoo.io/download/voice-mac-dmg' }[process.platform] || null;
+const OPEN_HINT = { win32: 'Open it from the Start menu, or install it first.', darwin: 'Open it from Applications, or install it first.' }[process.platform] || 'Rukoo Voice runs on Windows and on Macs with Apple silicon.';
+const voiceStatus = () => app.evaluate(() => global.__semVoice.state().status);
+// What Check again says once its few seconds pass without Voice (stillText in src/renderer/meeting-settings.js).
+const STILL_ABSENT = "Rukoo Voice still isn't running. Rukoo connects by itself once you open it.";
+
+// Voice stops and its connection file goes; main says so once its retry finds no file.
+async function voiceGone() {
   await voice.close();
   voice.removeDiscovery();
   await expect.poll(connected).toBe(false);
+  await expect.poll(voiceStatus, { timeout: 15000 }).toBe('absent');
+}
+
+// Links Rukoo opens in the browser, kept instead of opened.
+const catchLinks = () =>
+  app.evaluate(({ shell }) => {
+    global.__opened = [];
+    shell.openExternal = async (url) => global.__opened.push(url);
+  });
+const openedLinks = () => app.evaluate(() => global.__opened);
+
+test('without Rukoo Voice the view says how to get it, Record waits with the reason, and Settings > Meetings & Voice has the same steps and both switches', async () => {
+  test.setTimeout(60000);
+  await voiceGone();
+  await catchLinks();
   await openMeetings();
-  await expect(view().locator('.mt-empty .t')).toHaveText('Start Rukoo Voice to record meetings');
+  const empty = view().locator('.mt-empty');
+  await expect(empty.locator('.t')).toHaveText("Rukoo Voice isn't running");
+  await expect(empty.locator('.mt-empty-body')).toHaveText(`Rukoo Voice records your microphone and the call. The transcript shows here as people speak, next to your agent. ${OPEN_HINT}`);
   await expect(win.locator('.sidebar .sync-status .t')).toHaveText('Voice not running');
-  await win.locator('.sidebar [data-mt-side="record"]').click();
-  await expect(win.locator('#toast')).toHaveText('Start Rukoo Voice to record meetings.');
+
+  // Record waits for Voice, and says why under it as well as in its tooltip.
+  const record = win.locator('.sidebar [data-mt-side="record"]');
+  await expect(record).toBeDisabled();
+  await expect(record).toHaveAttribute('title', 'Open Rukoo Voice to record.');
+  await expect(win.locator('.sidebar [data-mt-side="record-menu"]')).toBeDisabled();
+  await expect(win.locator('.sidebar .mt-record-why > span')).toHaveText('Open Rukoo Voice to record.');
+
+  // Get Rukoo Voice opens this system's download, from the view and from under Record. Linux gets none.
+  if (VOICE_DOWNLOAD) {
+    await expect(empty.locator('.mt-steps .btn')).toHaveText(['Get Rukoo Voice', 'Check again']);
+    await empty.locator('[data-mt="voice-get"]').click();
+    await win.locator('.sidebar [data-mt-side="voice-get"]').click();
+    await expect.poll(openedLinks).toEqual([VOICE_DOWNLOAD, VOICE_DOWNLOAD]);
+  } else {
+    await expect(empty.locator('.mt-steps .btn')).toHaveText(['Check again']);
+    await expect(win.locator('.sidebar [data-mt-side="voice-get"]')).toHaveCount(0);
+  }
   await shot('voice-absent');
 
-  // The sidebar's status line leads to Settings > Meetings.
+  // Check again looks for a few seconds and shows that it does; the keyboard stays on it, and a toast says when Voice
+  // still isn't there.
+  const again = empty.locator('[data-mt="voice-check"]');
+  await again.focus();
+  await win.keyboard.press('Enter');
+  await expect(again).toHaveText('Checking…');
+  await expect(again).toHaveAttribute('aria-busy', 'true');
+  await expect(again).toBeFocused();
+  await expect(win.locator('#toast')).toHaveText(STILL_ABSENT, { timeout: 10000 });
+  await expect(again).toHaveText('Check again');
+  await expect(again).not.toHaveAttribute('aria-busy', 'true');
+  await expect(again).toBeFocused();
+
+  // The sidebar's status line opens Settings on its Meetings & Voice section, which offers the same steps.
   await win.locator('.sidebar .sync-status').click();
   const page = win.locator('.page.settings');
-  await expect(page.locator('h1')).toHaveText('Meetings');
-  await expect(page.locator('.mtset-pill')).toHaveText('Not running');
-  const hide = page.locator('[data-a="toggle:meetingHideWindow"]');
-  const agents = page.locator('[data-a="toggle:meetingAgentsCanRead"]');
+  await expect(page.locator('h1')).toHaveText('Settings');
+  await expect(page.locator('[data-section="meetings"]')).toHaveAttribute('aria-selected', 'true');
+  const pane = page.locator('[data-pane="meetings"]');
+  await expect(pane).toBeVisible();
+  await expect(pane.locator('.mtset-status .title')).toHaveText("Rukoo Voice isn't running");
+  await expect(pane.locator('.mtset-steps .btn')).toHaveText(VOICE_DOWNLOAD ? ['Get Rukoo Voice', 'Check again'] : ['Check again']);
+  if (VOICE_DOWNLOAD) {
+    await pane.locator('[data-a="mtset-get"]').click();
+    await expect.poll(openedLinks).toEqual([VOICE_DOWNLOAD, VOICE_DOWNLOAD, VOICE_DOWNLOAD]);
+  } else {
+    await expect(pane.locator('.mtset-status .desc')).toHaveText("Rukoo Voice runs on Windows and on Macs with Apple silicon, so this computer can't record meetings with it.");
+  }
+  const hide = pane.locator('[data-a="toggle:meetingHideWindow"]');
+  const agents = pane.locator('[data-a="toggle:meetingAgentsCanRead"]');
   if (CAN_HIDE) {
     await expect(hide.locator('.switch')).toHaveClass(/on/);
     await hide.click();
-    await expect(page.locator('[data-a="toggle:meetingHideWindow"] .switch')).not.toHaveClass(/on/);
+    await expect(pane.locator('[data-a="toggle:meetingHideWindow"] .switch')).not.toHaveClass(/on/);
     expect(await win.evaluate(() => window.mail.call('state').then((s) => s.settings.meetingHideWindow))).toBe(false);
   } else {
     await expect(hide).toHaveCount(0);
   }
   await expect(agents.locator('.switch')).toHaveClass(/on/);
   await agents.click();
-  await expect(page.locator('[data-a="toggle:meetingAgentsCanRead"] .switch')).not.toHaveClass(/on/);
+  await expect(pane.locator('[data-a="toggle:meetingAgentsCanRead"] .switch')).not.toHaveClass(/on/);
   expect(await win.evaluate(() => window.mail.call('state').then((s) => s.settings.meetingAgentsCanRead))).toBe(false);
   await shot('settings-meetings-off');
+
+  // Check again has main look for Voice right away. With the bridge's own watcher and poll paused, only Check again
+  // can find a Voice that started meanwhile. While Voice is still away, it says so.
+  await app.evaluate(() => {
+    const bridge = global.__semVoice.bridge;
+    clearInterval(bridge.pollTimer);
+    bridge.pollTimer = null;
+    if (bridge.watcher) bridge.watcher.close();
+    bridge.watcher = null;
+  });
+  const check = pane.locator('[data-a="mtset-check"]');
+  await check.click();
+  await expect(check).toHaveText('Checking…');
+  await expect(check).toHaveText('Check again', { timeout: 10000 });
+  await expect(win.locator('#toast')).toHaveText(STILL_ABSENT);
+  voice = await startVoiceServer({ file: path.join(dataDir, 'voice-bridge.json') });
+  voiceHandlers(voice);
+  voice.writeDiscovery();
+  await win.waitForTimeout(1500);
+  await expect(pane.locator('.mtset-status .title')).toHaveText("Rukoo Voice isn't running");
+  await check.click();
+  // The open section follows main's state events, and the keyboard moves from the button to the status.
+  await expect(pane.locator('.mtset-status .title')).toHaveText(/^Connected to Rukoo Voice/, { timeout: 15000 });
+  await expect(pane.locator('[data-a="mtset-check"]')).toHaveCount(0);
+  await expect(pane.locator('.mtset-status')).toBeFocused();
+});
+
+test('Check again stops looking once Rukoo Voice starts, and the keyboard lands on Record', async () => {
+  await voiceGone();
+  await openMeetings();
+  const again = view().locator('[data-mt="voice-check"]');
+  await again.focus();
+  await win.keyboard.press('Enter');
+  await expect(again).toHaveText('Checking…');
+  // Voice starts while Rukoo looks.
+  const next = new FakeVoice({ file: voice.file });
+  voiceHandlers(next);
+  voice = next;
+  await voice.listen();
+  voice.writeDiscovery();
+  await expect(view().locator('.mt-empty .t')).toHaveText('Record a meeting', { timeout: 10000 });
+  // Check again went with the connecting state; the keyboard waited for Record.
+  await expect(view().locator('[data-mt="record"]')).toBeFocused();
+  await expect(win.locator('.sidebar [data-mt-side="record"]')).toBeEnabled();
+  await expect(win.locator('.sidebar .mt-record-why')).toHaveCount(0);
+  await expect(win.locator('.sidebar .sync-status .t')).toHaveText('Voice connected');
+  // Past the time Check again would have waited: it found Voice, so it says nothing.
+  await win.waitForTimeout(6500);
+  await expect(win.locator('#toast')).not.toHaveText(/still isn't running/);
+});
+
+test('a Voice newer than Rukoo says Update needed in the sidebar too and checks for updates; a connection file others can read says Not connected', async () => {
+  test.setTimeout(60000);
+  await voiceGone();
+  voice.writeDiscovery({ protocol: 99, minProtocol: 99 });
+  await expect.poll(voiceStatus).toBe('incompatible');
+  await openMeetings();
+  const empty = view().locator('.mt-empty');
+  const newer = 'This Rukoo Voice is newer than Rukoo. Update Rukoo to record meetings.';
+  await expect(empty.locator('.t')).toHaveText('Rukoo needs an update');
+  await expect(empty.locator('.mt-empty-body')).toHaveText(newer);
+  // The sidebar says what the view says, not "Voice not running" (RUK-308).
+  const status = win.locator('.sidebar .sync-status');
+  await expect(status.locator('.t')).toHaveText('Update needed');
+  await expect(status).toHaveClass(/\bwarn\b/);
+  await expect(status).toHaveAttribute('title', newer);
+  await expect(win.locator('.sidebar [data-mt-side="record"]')).toBeDisabled();
+  await expect(win.locator('.sidebar .mt-record-why > span')).toHaveText('Update Rukoo to record.');
+  // Checking again would find the same Voice: the one step is Rukoo's update check.
+  await expect(empty.locator('.mt-steps .btn')).toHaveText(['Check for updates']);
+  await expect(empty.locator('[data-mt="voice-updates"]')).toHaveClass(/\bprimary\b/);
+  await shot('voice-newer');
+
+  // Check for updates runs Rukoo's own check. Tests have no GitHub: the checker answers as it would after finding 9.1.0.
+  await app.evaluate(() => {
+    const u = global.__semUpdates;
+    global.__checks = 0;
+    u.check = async () => {
+      global.__checks++;
+      u.available = { version: '9.1.0', name: 'v9.1.0', url: 'https://github.com/MajesteitBart/rukoo/releases/tag/v9.1.0', prerelease: false };
+      u.checkedAt = Date.now();
+      u.failed = false;
+      u.emit('changed', u.state());
+      return u.state();
+    };
+  });
+  await empty.locator('[data-mt="voice-updates"]').click();
+  await expect(win.locator('#toast')).toHaveText('Rukoo 9.1.0 is available');
+  await expect(win.locator('.update-btn')).toHaveText('Update to 9.1.0');
+  // From the keyboard too: the found update draws the sidebar again, and the keyboard stays on the link.
+  const link = win.locator('.sidebar [data-mt-side="voice-updates"]');
+  await link.focus();
+  await win.keyboard.press('Enter');
+  await expect.poll(() => app.evaluate(() => global.__checks)).toBe(2);
+  await expect(link).not.toHaveAttribute('aria-busy', 'true');
+  await expect(link).toBeFocused();
+  await setLanguage('nl');
+  await expect(status.locator('.t')).toHaveText('Update nodig');
+  await expect(empty.locator('.t')).toHaveText('Rukoo moet worden bijgewerkt');
+  await setLanguage('en');
+
+  // Windows checks the file's access list instead of its mode bits.
+  if (process.platform === 'win32') return;
+  voice.removeDiscovery();
+  await expect.poll(voiceStatus).toBe('absent');
+  fs.writeFileSync(voice.file, JSON.stringify(voice.discovery()), { mode: 0o644 });
+  fs.chmodSync(voice.file, 0o644);
+  await expect.poll(voiceStatus).toBe('insecure');
+  await expect(status.locator('.t')).toHaveText('Not connected');
+  await expect(status).toHaveClass(/\berror\b/);
+  await expect(empty.locator('.t')).toHaveText("Rukoo can't connect to Rukoo Voice");
+  await expect(empty.locator('.mt-steps .btn')).toHaveText(['Check again']);
+  await expect(win.locator('.sidebar .mt-record-why > span')).toHaveText('Start Rukoo Voice again to record.');
+  await expect(win.locator('.sidebar .mt-record-why .link-btn')).toHaveCount(0);
+  await shot('voice-insecure');
+});
+
+test("a meeting whose transcript failed says Voice's reason in its notice; a reason that is only a code says none", async () => {
+  const fail = (title, reason) => {
+    const id = voiceStarts({ title });
+    say(id, 'call', 1000, 'Thanks for joining. Can everyone hear me?');
+    voice.append('meeting.state', id, { state: 'processing', at: 9000, endedAt: Date.now(), reason: 'user' });
+    voice.append('meeting.state', id, { state: 'failed', at: 9000, endedAt: Date.now(), reason });
+    voice.append('status', null, { recording: null, dictating: false });
+    return id;
+  };
+  const coded = fail('Older Voice', 'interrupted');
+  fail('Customer call', '  The speech recognizer\n stopped answering  ');
+  await openMeetings();
+  await expect(view().locator('.mt-title')).toHaveText('Customer call');
+  const notice = view().locator('.mt-notice');
+  // One line, ending in a full stop, between the two sentences of the notice.
+  await expect(notice).toHaveText("Part of this meeting wasn't transcribed: The speech recognizer stopped answering. The audio is still on your computer.");
+  await expect(notice).toHaveClass(/\bis-failed\b/);
+  await expect(view().locator('.mt-state.is-failed')).toHaveText('Transcript incomplete');
+  await shot('meeting-failed');
+  await setLanguage('nl');
+  await expect(notice).toHaveText('Een deel van deze meeting is niet uitgeschreven: The speech recognizer stopped answering. De audio staat nog op je computer.');
+  await setLanguage('en');
+
+  await win.locator(`.sidebar [data-mt-open="${coded}"]`).click();
+  await expect(view().locator('.mt-title')).toHaveText('Older Voice');
+  await expect(notice).toHaveText("Rukoo Voice couldn't transcribe all of this meeting. The audio is still on your computer.");
 });
 
 // ---------- the screen (RUK-108) ----------
@@ -1912,11 +2728,13 @@ test('frames sit between the lines at their moments, load as they come into view
   await expect(frame(297500).locator('.mt-frame-full')).toBeVisible();
   await expect(frame(297500).locator('.mt-frame-full')).toHaveText('Next steps\nWrite the follow-up');
   // The row draws again as it opens, so measure within one poll: between two reads the image can be gone for a moment.
-  // The row was the last one in view; the opened image scrolled into view instead of growing below it.
+  // The row was the last one in view; the opened image scrolled into view instead of growing below it. It keeps the
+  // frame's 16:9 shape at 360px high at most, so the lines around it stay on screen.
   const opened = async () => {
     const wide = await frame(297500).locator('.mt-shot').boundingBox();
     const port = await view().locator('.mt-scroll').boundingBox();
-    return Boolean(wide && port && wide.width > 300 && wide.y + wide.height <= port.y + port.height + 1);
+    const shape = wide && Math.abs(wide.width / wide.height - 16 / 9) < 0.03;
+    return Boolean(wide && port && shape && wide.width > 300 && wide.height <= 361 && wide.y + wide.height <= port.y + port.height + 1);
   };
   await expect.poll(opened).toBe(true);
   await shot('frame-open');
@@ -1949,6 +2767,46 @@ test('frames sit between the lines at their moments, load as they come into view
   await expect(frame(152500)).not.toHaveClass(/has-image/);
   await expect(frame(4000)).toHaveClass(/has-image/);
   await shot('frames-offline');
+});
+
+test('an opened frame stays within reach of the lines around it: the image at 360px high at most, a screen full of text scrolling in its frame', async () => {
+  const id = voiceStarts({ title: 'Contract review', screen: 'frames' });
+  say(id, 'call', 1000, 'Let me share the contract.');
+  const page = Array.from({ length: 40 }, (_, i) => `Clause ${i + 1}: the parties agree to the terms in this section.`);
+  frameAt(id, 4000, ['Contract draft', ...page].join('\n'));
+  say(id, 'mic', 6000, 'Clause 12 needs another look.');
+  await setSize(1920, 1080);
+  await openMeetings();
+  await expect(frame(4000)).toHaveClass(/has-image/);
+  await frame(4000).locator('.mt-shot').click();
+  await expect(frame(4000)).toHaveClass(/is-open/);
+  const text = frame(4000).locator('.mt-frame-full');
+  await expect(text).toBeVisible();
+  // Wide as the transcript is here, the image keeps its 16:9 shape at 360px high.
+  const measure = () =>
+    frame(4000).evaluate((row) => {
+      const shot = row.querySelector('.mt-shot').getBoundingClientRect();
+      const full = row.querySelector('.mt-frame-full');
+      return { shot: [Math.round(shot.width), Math.round(shot.height)], text: full.clientHeight, scrolls: full.scrollHeight > full.clientHeight + 1, row: Math.round(row.getBoundingClientRect().height) };
+    });
+  await expect.poll(async () => (await measure()).shot).toEqual([640, 360]);
+  const m = await measure();
+  expect(m.text).toBeLessThanOrEqual(240);
+  expect(m.scrolls).toBe(true);
+  expect(m.row).toBeLessThan(720);
+  // All of the text is there to select and copy, and the line after the frame is on screen with it.
+  await expect(text).toContainText('Clause 40: the parties agree to the terms in this section.');
+  await expect(rows().last()).toBeInViewport();
+  await shot('frame-open-long-text');
+  // The keys scroll the text, not the transcript's rows, and Space doesn't close the frame.
+  await text.focus();
+  await expect(text).toBeFocused();
+  await win.keyboard.press('ArrowDown');
+  await win.keyboard.press('ArrowDown');
+  await expect.poll(() => text.evaluate((el) => el.scrollTop)).toBeGreaterThan(0);
+  await win.keyboard.press('Space');
+  await expect(frame(4000)).toHaveClass(/is-open/);
+  await expect(text).toBeFocused();
 });
 
 test("the view keeps at most the cached frames' images, and a frame scrolled back to loads its image again", async () => {
@@ -1984,6 +2842,233 @@ test("the view keeps at most the cached frames' images, and a frame scrolled bac
   await expect(frame(back)).toHaveClass(/has-image/);
   // Asked again at least once; a row near the edge of the view can leave the cache and come back more than once.
   expect(frameGets().filter((at) => at === back).length).toBeGreaterThanOrEqual(2);
+});
+
+// A meeting that finished on another computer and came through the bucket as text: its media is in the bucket.
+function fromTheBucket({ title = 'Planning from the laptop', total = 48_000_000 } = {}) {
+  const id = voice.meetingId();
+  const startedAt = Date.now() - 2 * 3600 * 1000;
+  voice.append('meeting.started', id, { title, startedAt, tracks: ['mic', 'call'], screen: 'frames', startedBy: 'voice', context: null });
+  for (const s of [MIC, CALL_1]) voice.append('speaker', id, s);
+  say(id, 'mic', 1000, 'Shall we look at the roadmap first?');
+  frameAt(id, 4000, 'Q3 roadmap\nLaunch in September');
+  say(id, 'call', 6000, 'Yes, the launch moved to September.');
+  frameAt(id, 9000, 'Pricing page\nThree plans');
+  say(id, 'call', 11000, 'And the pricing page goes first.');
+  voice.append('meeting.state', id, { state: 'done', at: 15000, endedAt: startedAt + 15000 });
+  voice.keeps.set(id, { keep: false, have: 0, total, stalled: false });
+  return id;
+}
+
+test('a frame from the bucket shows that it loads, then its image; the bucket and Voice being away are said as such', async () => {
+  test.setTimeout(90000);
+  let pending = 3;
+  voice.handlers['frame.get'] = ((own) =>
+    function (args) {
+      const res = own.call(this, args);
+      // Voice fetches the first slide back from the bucket, and can't reach the bucket for the second.
+      if (args.at >= 4000 && args.at < 9000 && pending-- > 0) return { frame: res.frame, image: null, pending: true };
+      if (args.at >= 9000) return { frame: res.frame, image: null, inBucket: true };
+      return res;
+    })(voice.handlers['frame.get']);
+  const id = fromTheBucket();
+  await openMeetings();
+  await expect(rows()).toHaveCount(3);
+  await expect(frame(4000)).toHaveClass(/is-loading/);
+  await expect(frame(4000).locator('.mt-frame-note')).toHaveText('Loading from your bucket…');
+  await expect(frame(4000).locator('.mt-shot .spinner')).toHaveCount(1);
+  await expect(frame(4000).locator('.mt-frame-line')).toHaveText('Q3 roadmap');
+  await expect(frame(4000)).toHaveClass(/has-image/, { timeout: 15000 });
+  await expect(frame(4000)).not.toHaveClass(/is-loading/);
+  await expect(frame(4000).locator('.mt-frame-note')).toHaveCount(0);
+  // Rukoo asked again until the image came, and asked Voice once to fetch the meeting's other frames ahead.
+  expect(frameGets().filter((at) => at === 4000).length).toBe(4);
+  expect(voice.commands.filter((c) => c.command === 'media.prefetch').map((c) => c.args)).toEqual([{ meeting: id, kind: 'frames' }]);
+  await expect(frame(9000).locator('.mt-frame-note')).toHaveText('The image shows once Rukoo Voice can reach your bucket.');
+  await expect(frame(9000).locator('.mt-frame-line')).toHaveText('Pricing page');
+
+  // Without Voice, the transcript and the frames' text stay; the media says it is in the bucket.
+  await voice.close();
+  voice.removeDiscovery();
+  await expect.poll(connected).toBe(false);
+  await expect(frame(9000).locator('.mt-frame-note')).toHaveText('The image shows once Rukoo Voice can reach your bucket.');
+  await expect(frame(4000)).toHaveClass(/has-image/);
+  await hear('call-1').click();
+  await expect(player().locator('.mt-pnote')).toHaveText('The audio is in your bucket. Clips play once Rukoo Voice can reach the bucket.');
+  await expect(rows()).toHaveCount(3);
+});
+
+test('a frame Voice could not fetch from the bucket is asked for again while the meeting stays open, and opening the meeting asks Voice to fetch its frames ahead each time', async () => {
+  test.setTimeout(120000);
+  let down = true;
+  voice.handlers['frame.get'] = ((own) =>
+    function (args) {
+      const res = own.call(this, args);
+      // Voice is still fetching the first slide from the bucket, and can't reach the bucket for the second.
+      if (args.at >= 4000 && args.at < 9000 && down) return { frame: res.frame, image: null, pending: true };
+      if (args.at >= 9000 && down) return { frame: res.frame, image: null, inBucket: true };
+      return res;
+    })(voice.handlers['frame.get']);
+  const id = fromTheBucket();
+  const prefetches = () => voice.commands.filter((c) => c.command === 'media.prefetch').map((c) => c.args);
+  await openMeetings();
+  await expect(rows()).toHaveCount(3);
+  // Opening the meeting asks Voice to fetch its frames ahead.
+  await expect.poll(prefetches).toEqual([{ meeting: id, kind: 'frames' }]);
+  await expect(frame(4000).locator('.mt-frame-note')).toHaveText('Loading from your bucket…');
+  await expect(frame(9000).locator('.mt-frame-note')).toHaveText('The image shows once Rukoo Voice can reach your bucket.');
+  // While the meeting stays open, Rukoo asks again: 5 s later, then waiting longer.
+  const asked = () => frameGets().filter((at) => at === 9000).length;
+  const polled = () => frameGets().filter((at) => at === 4000).length;
+  const first = asked();
+  await expect.poll(asked, { timeout: 10000 }).toBeGreaterThan(first);
+  // Away from the meetings it stops asking, also for the image Voice is still fetching.
+  await win.keyboard.press('Control+1');
+  await expect(win.locator('[data-mode="mail"]')).toHaveAttribute('aria-selected', 'true');
+  // An answer on its way when the view closed may still arrive.
+  await win.waitForTimeout(1500);
+  const away = asked();
+  const awayPolled = polled();
+  await win.waitForTimeout(12000);
+  expect(asked()).toBe(away);
+  expect(polled()).toBe(awayPolled);
+  // Back with the bucket in reach, both images come without Voice reconnecting, and Voice is asked to fetch ahead again.
+  down = false;
+  await openMeetings();
+  await expect(frame(4000)).toHaveClass(/has-image/, { timeout: 20000 });
+  await expect(frame(4000).locator('.mt-frame-note')).toHaveCount(0);
+  expect(polled()).toBeGreaterThan(awayPolled);
+  await expect(frame(9000)).toHaveClass(/has-image/, { timeout: 20000 });
+  await expect(frame(9000).locator('.mt-frame-note')).toHaveCount(0);
+  await expect.poll(prefetches).toEqual([
+    { meeting: id, kind: 'frames' },
+    { meeting: id, kind: 'frames' }
+  ]);
+});
+
+test('a passage from the bucket starts playing once its first piece is here, and plays on into the piece that came later', async () => {
+  test.setTimeout(90000);
+  fromTheBucket();
+  // Voice ends a piece where a segment ends, each 7 s here, and the segment after 7 s is slow to come from the bucket.
+  voice.pieceMs = 7000;
+  let release = false;
+  voice.handlers['media.open'] = ((own) =>
+    function (args) {
+      if (args.kind === 'audio' && args.piece === true && args.start === 7000 && !release) return { media: `md-${'A'.repeat(22)}`, ready: false };
+      return own.call(this, args);
+    })(DEFAULTS['media.open']);
+  const pieces = () => voice.commands.filter((c) => c.command === 'media.open' && c.args.kind === 'audio' && c.args.piece === true).map((c) => [c.args.start, c.args.end]);
+  // How long each WAV the window started playing lasts, in seconds.
+  const played = () => win.evaluate(() => window.__played || []);
+  await openMeetings();
+  await expect(rows()).toHaveCount(3);
+  await win.evaluate(() => {
+    window.__played = [];
+    document.addEventListener('playing', (e) => window.__played.push(Math.round(e.target.duration * 10) / 10), true);
+  });
+  // The voice's first passage, 6 to 9 s, plays its first second while the rest is still on its way.
+  await hear('call-1').click();
+  await expect.poll(played).toEqual([1]);
+  expect(pieces()[0]).toEqual([6000, 9000]);
+  await expect.poll(pieces).toContainEqual([7000, 9000]);
+  // The first piece ended: the player waits for the rest, still in the same clip.
+  await expect(playButton()).toHaveAttribute('aria-label', 'Pause');
+  await expect(player().locator('.mt-pnote')).toHaveCount(0);
+  // The rest comes and plays on.
+  release = true;
+  await expect.poll(played, { timeout: 20000 }).toEqual([1, 2]);
+  await expect(playButton()).toHaveAttribute('aria-label', 'Play', { timeout: 15000 });
+  expect(await played()).toEqual([1, 2]);
+});
+
+// The recording ends at 8 s, inside the passage of 6 to 9 s: Voice cuts the last piece's end to it and leaves more out.
+// A newer Voice ends the first piece at the segment boundary at 7 s with more; an older one ignores piece and answers
+// with all of it at once.
+for (const [who, pieceMs, heard] of [
+  ['this Voice', 7000, [1, 1]],
+  ['an older Voice', 0, [2]]
+]) {
+  test(`a passage that runs past the recording plays the audio there is and stops, from ${who}`, async () => {
+    test.setTimeout(60000);
+    fromTheBucket();
+    voice.pieceMs = pieceMs;
+    voice.audioEndMs = 8000;
+    const opens = () => voice.commands.filter((c) => c.command === 'media.open' && c.args.kind === 'audio' && c.args.piece === true).map((c) => c.args.start);
+    const played = () => win.evaluate(() => window.__played || []);
+    await openMeetings();
+    await expect(rows()).toHaveCount(3);
+    await win.evaluate(() => {
+      window.__played = [];
+      document.addEventListener('playing', (e) => window.__played.push(Math.round(e.target.duration * 10) / 10), true);
+    });
+    await hear('call-1').click();
+    await expect.poll(played, { timeout: 20000 }).toEqual(heard);
+    await expect(playButton()).toHaveAttribute('aria-label', 'Play', { timeout: 15000 });
+    // Done where the audio ends: no piece asked from 8 s, where nothing was recorded, and no error.
+    await expect(player().locator('.mt-pnote')).toHaveCount(0);
+    expect(opens()).not.toContain(8000);
+    expect([...new Set(opens())]).toEqual(pieceMs ? [6000, 7000] : [6000]);
+    expect(await played()).toEqual(heard);
+  });
+}
+
+test('Keep on this computer downloads a meeting from the bucket, shows how far it got, survives a restart and can be turned off', async () => {
+  test.setTimeout(120000);
+  const id = fromTheBucket();
+  // Voice brings a quarter of the meeting each time Rukoo asks how far it got.
+  voice.handlers['media.keep'] = function (args) {
+    const now = this.keeps.get(args.meeting);
+    if (typeof args.keep === 'boolean') now.keep = args.keep;
+    else if (now.keep && !now.stalled) now.have = Math.min(now.total, now.have + 12_000_000);
+    return { ...now };
+  };
+  await openMeetings();
+  await expect(rows()).toHaveCount(3);
+  await expect.poll(() => voice.commands.some((c) => c.command === 'media.keep' && c.args.meeting === id)).toBe(true);
+  const keepItem = () => menu().getByRole('menuitemcheckbox', { name: /Keep on this computer/ });
+  await view().locator('[data-mt="more"]').click();
+  await expect(keepItem()).toHaveAttribute('aria-checked', 'false');
+  await expect(keepItem()).toContainText('For use without a connection');
+  await keepItem().click();
+  expect(voice.commands.filter((c) => c.command === 'media.keep').pop().args).toEqual({ meeting: id, keep: true });
+  await expect(view().locator('.mt-keep')).toContainText(/Downloading \S+ MB of 45\.8 MB/);
+  await expect(view().locator('.mt-keep-bar')).toHaveAttribute('aria-valuenow', /^(25|50|75)$/);
+  // Done: the line goes, and the menu has it checked, in the header and in the sidebar.
+  await expect(view().locator('.mt-keep')).toHaveCount(0, { timeout: 15000 });
+  await view().locator('[data-mt="more"]').click();
+  await expect(keepItem()).toHaveAttribute('aria-checked', 'true');
+  await win.keyboard.press('Escape');
+  await win.locator(`[data-mt-open="${id}"]`).click({ button: 'right' });
+  await expect(keepItem()).toHaveAttribute('aria-checked', 'true');
+  await win.keyboard.press('Escape');
+
+  // After a restart, a kept meeting whose media Voice can't reach says the download waits for the bucket.
+  voice.keeps.set(id, { keep: true, have: 30_000_000, total: 48_000_000, stalled: true });
+  await closeApp(app);
+  await launch();
+  await expect.poll(connected).toBe(true);
+  await openMeetings();
+  await expect(view().locator('.mt-keep')).toHaveText(/Download waits for your bucket/);
+
+  // Turned off, the cache limit applies to it again.
+  voice.keeps.set(id, { keep: true, have: 48_000_000, total: 48_000_000, stalled: false });
+  await view().locator('[data-mt="more"]').click();
+  await keepItem().click();
+  expect(voice.commands.filter((c) => c.command === 'media.keep').pop().args).toEqual({ meeting: id, keep: false });
+  await view().locator('[data-mt="more"]').click();
+  await expect(keepItem()).toHaveAttribute('aria-checked', 'false');
+  await win.keyboard.press('Escape');
+
+  // A Voice that can't keep media offers nothing.
+  voice.handlers['media.keep'] = () => ({ error: { code: 'unknown_command', message: 'media.keep' } });
+  await closeApp(app);
+  await launch();
+  await expect.poll(connected).toBe(true);
+  await openMeetings();
+  await expect.poll(() => voice.commands.filter((c) => c.command === 'media.keep').length).toBeGreaterThan(0);
+  await view().locator('[data-mt="more"]').click();
+  await expect(menu()).toBeVisible();
+  await expect(keepItem()).toHaveCount(0);
 });
 
 test('marks about the screen say what happened to it, apart from the audio', async () => {
@@ -2384,4 +3469,26 @@ test('screenshots: a recording meeting in dark and light, English and Dutch, wid
   await expect(pane()).toBeVisible();
   await settled();
   await shot('narrow-light-en-chat');
+});
+
+test('a meeting asked for while Meet is off opens after Turn on, that meeting and no other', async () => {
+  const first = voiceStarts({ title: 'Launch review' });
+  say(first, 'call', 1000, 'We agreed to ship on Thursday.');
+  voice.append('meeting.state', first, { state: 'done', at: 5000, endedAt: Date.now() });
+  voice.append('status', null, { recording: null, dictating: false });
+  const second = voiceStarts({ title: 'Budget check' });
+  say(second, 'call', 1000, 'The budget holds.');
+  await openMeetings();
+  await expect(win.locator('.sidebar [data-mt-open]', { hasText: 'Launch review' })).toBeVisible();
+  await expect(view().locator('h1')).toHaveText('Budget check');
+  await win.keyboard.press('Control+1');
+
+  await win.evaluate(() => window.mail.call('updateSettings', { hiddenModes: ['meeting'] }));
+  await expect(win.locator('[data-mode="meeting"]')).toHaveCount(0);
+  // As a meeting's chat in the chat panel asks for it (panel.js openChat).
+  await win.evaluate(async (id) => (await import('./app.js')).ctx.openMeeting(id), first);
+  await expect(win.locator('#toast')).toContainText("Meet is turned off, so Rukoo can't show this meeting.");
+  await win.locator('#toast button').click();
+  await expect(win.locator('[data-mode="meeting"]')).toHaveAttribute('aria-selected', 'true');
+  await expect(view().locator('h1')).toHaveText('Launch review');
 });

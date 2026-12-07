@@ -1,5 +1,5 @@
 {
-  "note": "Examples for voice/PROTOCOL.md, version 2. Voice (voice/crates/voice-protocol) and Rukoo (src/main/voice/) must both accept every message under valid, reject every message under invalid, compute every path under paths, and agree on negotiation and replay. Paths are written with the separators of their platform, whatever system runs the test.",
+  "note": "Examples for voice/PROTOCOL.md, version 2. Voice (voice/crates/voice-protocol) and Rukoo (src/main/voice/) must both accept every message under valid, reject every message under invalid, accept and refuse the speakers.split, speakers.diarize and speakers.status results under splitResults the same way, compute every path under paths, and agree on negotiation and replay. Paths are written with the separators of their platform, whatever system runs the test.",
   "protocol": 2,
   "valid": [
     {
@@ -388,6 +388,11 @@
       "message": { "type": "command", "id": "c-50", "command": "media.open", "args": { "meeting": "m-20261030-171203-4f2a", "kind": "audio", "start": 600000, "end": 1200000 } }
     },
     {
+      "name": "open the first piece of a range of audio",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-55", "command": "media.open", "args": { "meeting": "m-20261030-171203-4f2a", "kind": "audio", "start": 61000, "end": 73000, "piece": true } }
+    },
+    {
       "name": "open the frame at a moment",
       "from": "rukoo",
       "message": { "type": "command", "id": "c-51", "command": "media.open", "args": { "meeting": "m-20261030-171203-4f2a", "kind": "frame", "start": 412500 } }
@@ -416,6 +421,11 @@
       "name": "media that is ready",
       "from": "voice",
       "message": { "type": "reply", "id": "c-50", "ok": true, "result": { "media": "md-a1B2c3D4e5F6g7H8i9J0kL", "ready": true, "type": "audio/wav", "size": 19200044, "start": 600000, "end": 1200000 } }
+    },
+    {
+      "name": "the first piece of a range of audio, with more to come",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-55", "ok": true, "result": { "media": "md-b2C3d4E5f6G7h8I9j0K1lM", "ready": true, "type": "audio/wav", "size": 128044, "start": 61000, "end": 65000, "more": true } }
     },
     {
       "name": "a piece of media",
@@ -461,9 +471,289 @@
       "name": "a microphone passage that moved to another voice",
       "from": "voice",
       "message": { "type": "event", "seq": 1201, "event": "passage", "meeting": "m-20261030-171203-4f2a", "createdAt": 1793003700100, "data": { "id": "mic-000081000", "track": "mic", "speaker": "mic-2", "start": 81000, "end": 84500, "text": "I can do that, I have the export open already.", "revision": 2, "dictation": false, "language": "en" } }
+    },
+    {
+      "name": "keep what Rukoo owns of a meeting",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-62", "command": "meeting.data.set", "args": { "meeting": "m-20261030-171203-4f2a", "data": { "v": 1, "device": "0f1e2d3c4b5a69788796a5b4c3d2e1f0", "name": "Laptop", "fields": { "title": { "v": "Weekly with Anna", "at": 1793000600000, "by": "0f1e2d3c4b5a69788796a5b4c3d2e1f0" } } } } }
+    },
+    {
+      "name": "another computer's copy of what Rukoo owns of a meeting",
+      "from": "voice",
+      "message": { "type": "event", "seq": 1204, "event": "meeting.data", "meeting": "m-20261030-171203-4f2a", "createdAt": 1793003700400, "data": { "writer": "3f9a1c0e5b7d2a4c6e8f0a1b2c3d4e5f", "data": { "v": 1, "device": "a1b2c3d4e5f60718293a4b5c6d7e8f90", "name": "Desktop", "fields": { "notes": { "v": "Ship on Thursday.", "at": 1793000700000, "by": "a1b2c3d4e5f60718293a4b5c6d7e8f90", "base": 0 } } } } }
+    },
+    {
+      "name": "look for meetings from the other computers",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-61", "command": "sync.pull", "args": {} }
+    },
+    {
+      "name": "ask for the bucket settings to share with the other computers",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-65", "command": "sync.settings.get", "args": {} }
+    },
+    {
+      "name": "the bucket settings with the secret and the recovery code",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-65", "ok": true, "result": { "settings": { "service": "other", "endpoint": "https://s3.example.com", "region": "us-east-1", "bucket": "meetings", "prefix": "voice", "accessKeyId": "EXAMPLEKEYID", "urlStyle": "path", "retention": "keep", "secret": "example-secret-0123", "key": "RKV1-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000" } } }
+    },
+    {
+      "name": "no bucket settings while sync is off",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-65", "ok": true, "result": { "settings": null } }
+    },
+    {
+      "name": "no bucket settings while the screen records",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-65", "ok": false, "error": { "code": "busy", "message": "Stop the meeting's screen recording first.", "reason": "screen" } }
+    },
+    {
+      "name": "no bucket settings while Voice changes them",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-65", "ok": false, "error": { "code": "busy", "message": "Voice is changing its bucket settings; ask again later.", "reason": "applying" } }
+    },
+    {
+      "name": "use the bucket of another computer",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-66", "command": "sync.settings.set", "args": { "settings": { "service": "other", "endpoint": "https://s3.example.com", "region": "us-east-1", "bucket": "meetings", "prefix": "voice", "accessKeyId": "EXAMPLEKEYID", "urlStyle": "path", "retention": "keep", "secret": "example-secret-0123", "key": "RKV1-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000" } } }
+    },
+    {
+      "name": "the bucket is in use here now",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-66", "ok": true, "result": {} }
+    },
+    {
+      "name": "the other computer's bucket failed its test here",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-66", "ok": false, "error": { "code": "failed", "message": "The bucket refused the access key.", "reason": "test" } }
+    },
+    {
+      "name": "this Voice keeps its own key",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-66", "ok": false, "error": { "code": "busy", "message": "This computer already uploaded meetings with its own key, so it keeps that key.", "reason": "key_in_use" } }
+    },
+    {
+      "name": "frame reply whose image comes back from the bucket",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-36", "ok": true, "result": { "frame": { "id": "f-000412000", "at": 412000, "width": 1920, "height": 1080, "text": "Q3 roadmap" }, "image": null, "pending": true } }
+    },
+    {
+      "name": "frame reply whose image is in the bucket Voice can't reach now",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-36", "ok": true, "result": { "frame": { "id": "f-000412000", "at": 412000, "width": 1920, "height": 1080, "text": "Q3 roadmap" }, "image": null, "inBucket": true } }
+    },
+    {
+      "name": "fetch a meeting's frame images ahead",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-62", "command": "media.prefetch", "args": { "meeting": "m-20261030-171203-4f2a", "kind": "frames" } }
+    },
+    {
+      "name": "keep a meeting's media on this computer",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-63", "command": "media.keep", "args": { "meeting": "m-20261030-171203-4f2a", "keep": true } }
+    },
+    {
+      "name": "ask how keeping a meeting's media stands",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-64", "command": "media.keep", "args": { "meeting": "m-20261030-171203-4f2a" } }
+    },
+    {
+      "name": "a kept meeting's media halfway down",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-64", "ok": true, "result": { "keep": true, "have": 48234496, "total": 96468992, "stalled": false } }
+    },
+    {
+      "name": "diarize the call track",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-70", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": "call" } }
+    },
+    {
+      "name": "diarize the microphone",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-71", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": "mic" } }
+    },
+    {
+      "name": "diarize the call track again",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-72", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": "call", "force": true } }
+    },
+    {
+      "name": "diarize with force false, which counts as left out",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-73", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": "mic", "force": false } }
+    },
+    {
+      "name": "diarize with a null force, which counts as left out",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-74", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": "call", "force": null } }
+    },
+    {
+      "name": "a diarization under way",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-70", "ok": true, "result": { "state": "running", "at": 412000, "end": 3605120 } }
+    },
+    {
+      "name": "a pyannoteAI diarization whose job waits, which names its stage instead of how far it got",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-70", "ok": true, "result": { "state": "running", "at": 0, "end": 0, "stage": "queued" } }
+    },
+    {
+      "name": "a finished diarization with pyannoteAI",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-70", "ok": true, "result": { "state": "done", "voices": 4, "engine": "pyannote", "model": "precision-3" } }
+    },
+    {
+      "name": "a finished diarization with Nemotron, which names no model",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-71", "ok": true, "result": { "state": "done", "voices": 2, "engine": "nemotron" } }
+    },
+    {
+      "name": "a finished diarization that names no engine",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-71", "ok": true, "result": { "state": "done", "voices": 1 } }
+    },
+    {
+      "name": "a diarization without an API key",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-72", "ok": false, "error": { "code": "not_available", "message": "Add a pyannoteAI API key in Voice's Settings.", "reason": "key" } }
+    },
+    {
+      "name": "a diarization the user hasn't agreed to send to the cloud",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-72", "ok": false, "error": { "code": "not_available", "message": "Agree to send meeting audio to pyannoteAI in Voice's Settings.", "reason": "consent" } }
+    },
+    {
+      "name": "a diarization with settings Voice can't use",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-72", "ok": false, "error": { "code": "not_available", "message": "The pyannoteAI endpoint must use https.", "reason": "config" } }
+    },
+    {
+      "name": "a diarization of a track whose audio is gone",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-73", "ok": false, "error": { "code": "not_available", "message": "The microphone's audio of this meeting is no longer on this computer.", "reason": "audio" } }
+    },
+    {
+      "name": "a diarization of a meeting Voice still transcribes",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-74", "ok": false, "error": { "code": "busy", "message": "Voice is still transcribing the meeting.", "meeting": "m-20261030-171203-4f2a" } }
+    },
+    {
+      "name": "a rerun of the call that came out the same, which names its generation",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-72", "ok": true, "result": { "state": "done", "voices": 4, "engine": "pyannote", "model": "precision-3", "generation": 2 } }
+    },
+    {
+      "name": "ask how the call's diarization stands",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-80", "command": "speakers.status", "args": { "meeting": "m-20261030-171203-4f2a", "track": "call" } }
+    },
+    {
+      "name": "ask how the microphone's diarization stands",
+      "from": "rukoo",
+      "message": { "type": "command", "id": "c-81", "command": "speakers.status", "args": { "meeting": "m-20261030-171203-4f2a", "track": "mic" } }
+    },
+    {
+      "name": "the status of a track Voice never diarized",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-80", "ok": true, "result": { "state": "none" } }
+    },
+    {
+      "name": "the status of a diarization under way",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-80", "ok": true, "result": { "state": "running", "at": 0, "end": 0, "stage": "running" } }
+    },
+    {
+      "name": "the status of a stored diarization",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-80", "ok": true, "result": { "state": "done", "voices": 3, "engine": "pyannote", "model": "precision-3", "generation": 1 } }
+    },
+    {
+      "name": "the status of a meeting Voice doesn't have",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-81", "ok": false, "error": { "code": "not_found", "message": "There is no meeting with that id." } }
+    },
+    {
+      "name": "the status of a meeting whose transcript newer text replaces",
+      "from": "voice",
+      "message": { "type": "reply", "id": "c-81", "ok": false, "error": { "code": "busy", "message": "Voice is taking newer text of the meeting from another computer.", "meeting": "m-20261030-171203-4f2a" } }
+    },
+    {
+      "name": "a call passage that diarizing again gave another voice",
+      "from": "voice",
+      "message": { "type": "event", "seq": 1209, "event": "passage", "meeting": "m-20261030-171203-4f2a", "createdAt": 1793003800100, "data": { "id": "call-000065320", "track": "call", "speaker": "call-2", "start": 65320, "end": 71880, "text": "Let's move the launch to Thursday.", "revision": 3, "dictation": false, "language": "en" } }
+    },
+    {
+      "name": "a speaker removed after the call was diarized again",
+      "from": "voice",
+      "message": { "type": "event", "seq": 1210, "event": "speaker.removed", "meeting": "m-20261030-171203-4f2a", "createdAt": 1793003800200, "data": { "id": "call-3" } }
+    },
+    {
+      "name": "status event with the diarizer",
+      "from": "voice",
+      "message": { "type": "event", "seq": 1211, "event": "status", "createdAt": 1793003900000, "data": { "recording": null, "dictating": false, "screenDefault": "frames", "diarization": { "provider": "pyannote", "model": "precision-3", "ready": true } } }
+    },
+    {
+      "name": "status event with Nemotron, which can't run here",
+      "from": "voice",
+      "message": { "type": "event", "seq": 1212, "event": "status", "createdAt": 1793003900000, "data": { "recording": null, "dictating": false, "diarization": { "provider": "nemotron", "model": "", "ready": false } } }
+    },
+    {
+      "name": "status event with the longest diarization provider and model",
+      "from": "voice",
+      "message": { "type": "event", "seq": 1213, "event": "status", "createdAt": 1793003900000, "data": { "recording": null, "dictating": false, "diarization": { "provider": "pppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", "ready": true } } }
+    },
+    {
+      "name": "status event with a null diarization, which counts as left out",
+      "from": "voice",
+      "message": { "type": "event", "seq": 1214, "event": "status", "createdAt": 1793003900000, "data": { "recording": null, "dictating": false, "diarization": null } }
+    },
+    {
+      "name": "welcome with the diarizer",
+      "from": "voice",
+      "message": { "type": "welcome", "protocol": 2, "voiceVersion": "0.2.0", "instance": "Vb3kQ9m2X7pL1sR4tY8wZQ", "head": 1214, "oldest": 1, "replay": "partial", "status": { "recording": null, "dictating": false, "screenDefault": "off", "diarization": { "provider": "nemotron", "model": "", "ready": true } } }
+    },
+    {
+      "name": "welcome with a null diarization, which counts as left out",
+      "from": "voice",
+      "message": { "type": "welcome", "protocol": 2, "voiceVersion": "0.2.0", "instance": "Vb3kQ9m2X7pL1sR4tY8wZQ", "head": 1214, "oldest": 1, "replay": "partial", "status": { "recording": null, "dictating": false, "diarization": null } }
     }
   ],
   "invalid": [
+    { "name": "diarize without a track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-70", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a" } } },
+    { "name": "diarize an unknown track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-70", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": "room" } } },
+    { "name": "diarize with a null track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-70", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": null } } },
+    { "name": "diarize with a force that isn't true or false", "from": "rukoo", "reason": "force", "message": { "type": "command", "id": "c-72", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": "call", "force": "yes" } } },
+    { "name": "diarize with a force of 1", "from": "rukoo", "reason": "force", "message": { "type": "command", "id": "c-72", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": "call", "force": 1 } } },
+    { "name": "diarize without a meeting", "from": "rukoo", "reason": "meeting", "message": { "type": "command", "id": "c-70", "command": "speakers.diarize", "args": { "track": "call" } } },
+    { "name": "diarize a malformed meeting", "from": "rukoo", "reason": "meeting", "message": { "type": "command", "id": "c-70", "command": "speakers.diarize", "args": { "meeting": "m-1", "track": "call" } } },
+    { "name": "status without a track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-80", "command": "speakers.status", "args": { "meeting": "m-20261030-171203-4f2a" } } },
+    { "name": "status of an unknown track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-80", "command": "speakers.status", "args": { "meeting": "m-20261030-171203-4f2a", "track": "room" } } },
+    { "name": "status with a null track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-80", "command": "speakers.status", "args": { "meeting": "m-20261030-171203-4f2a", "track": null } } },
+    { "name": "status without a meeting", "from": "rukoo", "reason": "meeting", "message": { "type": "command", "id": "c-80", "command": "speakers.status", "args": { "track": "call" } } },
+    { "name": "status of a malformed meeting", "from": "rukoo", "reason": "meeting", "message": { "type": "command", "id": "c-80", "command": "speakers.status", "args": { "meeting": "m-1", "track": "call" } } },
+    { "name": "a removed speaker without a meeting", "from": "voice", "reason": "meeting", "message": { "type": "event", "seq": 5, "event": "speaker.removed", "createdAt": 1793000000000, "data": { "id": "call-3" } } },
+    { "name": "a removed speaker with an empty id", "from": "voice", "reason": "id", "message": { "type": "event", "seq": 5, "event": "speaker.removed", "meeting": "m-20261030-171203-4f2a", "createdAt": 1793000000000, "data": { "id": "" } } },
+    { "name": "a removed speaker without an id", "from": "voice", "reason": "id", "message": { "type": "event", "seq": 5, "event": "speaker.removed", "meeting": "m-20261030-171203-4f2a", "createdAt": 1793000000000, "data": {} } },
+    { "name": "status with an empty diarization provider", "from": "voice", "reason": "diarization", "message": { "type": "event", "seq": 5, "event": "status", "createdAt": 1793000000000, "data": { "recording": null, "dictating": false, "diarization": { "provider": "", "model": "", "ready": true } } } },
+    { "name": "status with a diarization provider of 65 characters", "from": "voice", "reason": "diarization", "message": { "type": "event", "seq": 5, "event": "status", "createdAt": 1793000000000, "data": { "recording": null, "dictating": false, "diarization": { "provider": "ppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppppp", "model": "", "ready": true } } } },
+    { "name": "status with a diarization model of 129 characters", "from": "voice", "reason": "diarization", "message": { "type": "event", "seq": 5, "event": "status", "createdAt": 1793000000000, "data": { "recording": null, "dictating": false, "diarization": { "provider": "pyannote", "model": "mmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmmm", "ready": true } } } },
+    { "name": "status with a diarization ready that isn't true or false", "from": "voice", "reason": "diarization", "message": { "type": "event", "seq": 5, "event": "status", "createdAt": 1793000000000, "data": { "recording": null, "dictating": false, "diarization": { "provider": "nemotron", "model": "", "ready": "yes" } } } },
+    { "name": "status with a diarization without ready", "from": "voice", "reason": "diarization", "message": { "type": "event", "seq": 5, "event": "status", "createdAt": 1793000000000, "data": { "recording": null, "dictating": false, "diarization": { "provider": "nemotron", "model": "" } } } },
+    { "name": "status with a diarization model that isn't text", "from": "voice", "reason": "diarization", "message": { "type": "event", "seq": 5, "event": "status", "createdAt": 1793000000000, "data": { "recording": null, "dictating": false, "diarization": { "provider": "pyannote", "model": null, "ready": true } } } },
+    { "name": "status with a diarization that isn't an object", "from": "voice", "reason": "diarization", "message": { "type": "event", "seq": 5, "event": "status", "createdAt": 1793000000000, "data": { "recording": null, "dictating": false, "diarization": "nemotron" } } },
+    { "name": "welcome with a diarization ready that isn't true or false", "from": "voice", "reason": "diarization", "message": { "type": "welcome", "protocol": 2, "voiceVersion": "0.2.0", "instance": "Vb3kQ9m2X7pL1sR4tY8wZQ", "head": 0, "oldest": 1, "replay": "full", "status": { "recording": null, "dictating": false, "diarization": { "provider": "nemotron", "model": "", "ready": 1 } } } },
+    { "name": "welcome with a diarization that isn't an object", "from": "voice", "reason": "diarization", "message": { "type": "welcome", "protocol": 2, "voiceVersion": "0.2.0", "instance": "Vb3kQ9m2X7pL1sR4tY8wZQ", "head": 0, "oldest": 1, "replay": "full", "status": { "recording": null, "dictating": false, "diarization": [] } } },
+    { "name": "sync settings without settings", "from": "rukoo", "reason": "settings", "message": { "type": "command", "id": "c-66", "command": "sync.settings.set", "args": {} } },
+    { "name": "sync settings without the secret", "from": "rukoo", "reason": "secret", "message": { "type": "command", "id": "c-66", "command": "sync.settings.set", "args": { "settings": { "service": "other", "endpoint": "https://s3.example.com", "region": "", "bucket": "meetings", "prefix": "", "accessKeyId": "EXAMPLEKEYID", "urlStyle": "path", "retention": "keep", "key": "RKV1-00000" } } } },
+    { "name": "sync settings with an empty bucket", "from": "rukoo", "reason": "bucket", "message": { "type": "command", "id": "c-66", "command": "sync.settings.set", "args": { "settings": { "service": "other", "endpoint": "https://s3.example.com", "region": "", "bucket": " ", "prefix": "", "accessKeyId": "EXAMPLEKEYID", "urlStyle": "path", "retention": "keep", "secret": "s", "key": "RKV1-00000" } } } },
+    { "name": "sync settings with a region that isn't text", "from": "rukoo", "reason": "region", "message": { "type": "command", "id": "c-66", "command": "sync.settings.set", "args": { "settings": { "service": "other", "endpoint": "https://s3.example.com", "region": 1, "bucket": "meetings", "prefix": "", "accessKeyId": "EXAMPLEKEYID", "urlStyle": "path", "retention": "keep", "secret": "s", "key": "RKV1-00000" } } } },
+    { "name": "a meeting's data without whose copy it is", "from": "voice", "reason": "writer", "message": { "type": "event", "seq": 1205, "event": "meeting.data", "meeting": "m-20261030-171203-4f2a", "createdAt": 1793003700500, "data": { "data": {} } } },
+    { "name": "a meeting's data that isn't an object", "from": "rukoo", "reason": "data", "message": { "type": "command", "id": "c-63", "command": "meeting.data.set", "args": { "meeting": "m-20261030-171203-4f2a", "data": "notes" } } },
+    { "name": "prefetch of another kind than frames", "from": "rukoo", "reason": "kind", "message": { "type": "command", "id": "c-62", "command": "media.prefetch", "args": { "meeting": "m-20261030-171203-4f2a", "kind": "audio" } } },
+    { "name": "prefetch without a kind", "from": "rukoo", "reason": "kind", "message": { "type": "command", "id": "c-62", "command": "media.prefetch", "args": { "meeting": "m-20261030-171203-4f2a" } } },
+    { "name": "keep without a meeting", "from": "rukoo", "reason": "meeting", "message": { "type": "command", "id": "c-63", "command": "media.keep", "args": { "keep": true } } },
+    { "name": "piece that isn't true or false", "from": "rukoo", "reason": "piece", "message": { "type": "command", "id": "c-55", "command": "media.open", "args": { "meeting": "m-20261030-171203-4f2a", "kind": "audio", "start": 61000, "end": 73000, "piece": 1 } } },
+    { "name": "keep that isn't true or false", "from": "rukoo", "reason": "keep", "message": { "type": "command", "id": "c-63", "command": "media.keep", "args": { "meeting": "m-20261030-171203-4f2a", "keep": "yes" } } },
     { "name": "split without a track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-60", "command": "speakers.split", "args": { "meeting": "m-20261030-171203-4f2a" } } },
     { "name": "split of the call track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-60", "command": "speakers.split", "args": { "meeting": "m-20261030-171203-4f2a", "track": "call" } } },
     { "name": "split without a meeting", "from": "rukoo", "reason": "meeting", "message": { "type": "command", "id": "c-60", "command": "speakers.split", "args": { "track": "mic" } } },
@@ -552,6 +842,39 @@
     { "name": "read no bytes of media", "from": "rukoo", "reason": "length", "message": { "type": "command", "id": "c-1", "command": "media.read", "args": { "media": "md-a1B2c3D4e5F6g7H8i9J0kL", "offset": 0, "length": 0 } } },
     { "name": "read more than 1 MiB of media", "from": "rukoo", "reason": "length", "message": { "type": "command", "id": "c-1", "command": "media.read", "args": { "media": "md-a1B2c3D4e5F6g7H8i9J0kL", "offset": 0, "length": 1048577 } } }
   ],
+  "splitResults": {
+    "note": "Results of speakers.split, speakers.diarize and speakers.status replies. A reply doesn't say which command it answers, so the side that sent the command checks the result: every one under valid is accepted and serializes back without its null fields, every one under invalid is refused for its reason.",
+    "valid": [
+      { "name": "running", "result": { "state": "running", "at": 412000, "end": 3605120 } },
+      { "name": "running in the cloud, uploading the track", "result": { "state": "running", "at": 0, "end": 0, "stage": "uploading" } },
+      { "name": "running in the cloud, its job queued", "result": { "state": "running", "at": 0, "end": 0, "stage": "queued" } },
+      { "name": "running in the cloud, its job running", "result": { "state": "running", "at": 0, "end": 0, "stage": "running" } },
+      { "name": "running with a null stage, which counts as left out", "result": { "state": "running", "at": 1200, "end": 5000, "stage": null } },
+      { "name": "done as speakers.split answers it", "result": { "state": "done", "voices": 3 } },
+      { "name": "done with pyannoteAI and its model", "result": { "state": "done", "voices": 4, "engine": "pyannote", "model": "precision-3" } },
+      { "name": "done with Nemotron, which names no model", "result": { "state": "done", "voices": 2, "engine": "nemotron" } },
+      { "name": "done with a null engine and model, which count as left out", "result": { "state": "done", "voices": 1, "engine": null, "model": null } },
+      { "name": "done with its generation", "result": { "state": "done", "voices": 4, "engine": "pyannote", "model": "precision-3", "generation": 2 } },
+      { "name": "done with the first generation", "result": { "state": "done", "voices": 1, "engine": "nemotron", "generation": 1 } },
+      { "name": "done with a null generation, which counts as left out", "result": { "state": "done", "voices": 2, "engine": "pyannote", "model": "precision-3", "generation": null } },
+      { "name": "none, as speakers.status answers for a track without a run or a stored result", "result": { "state": "none" } }
+    ],
+    "invalid": [
+      { "name": "done with an engine that isn't text", "reason": "engine", "result": { "state": "done", "voices": 2, "engine": 5 } },
+      { "name": "done with a model that isn't text", "reason": "model", "result": { "state": "done", "voices": 2, "engine": "pyannote", "model": ["precision-3"] } },
+      { "name": "done with no voices", "reason": "voices", "result": { "state": "done", "voices": 0, "engine": "nemotron" } },
+      { "name": "done without voices", "reason": "voices", "result": { "state": "done" } },
+      { "name": "running without at", "reason": "at", "result": { "state": "running", "end": 5 } },
+      { "name": "running in a stage Voice doesn't name", "reason": "stage", "result": { "state": "running", "at": 0, "end": 0, "stage": "done" } },
+      { "name": "running with a stage that isn't text", "reason": "stage", "result": { "state": "running", "at": 0, "end": 0, "stage": 2 } },
+      { "name": "done with a generation of 0", "reason": "generation", "result": { "state": "done", "voices": 2, "engine": "pyannote", "model": "precision-3", "generation": 0 } },
+      { "name": "done with a negative generation", "reason": "generation", "result": { "state": "done", "voices": 2, "engine": "pyannote", "generation": -1 } },
+      { "name": "done with a fractional generation", "reason": "generation", "result": { "state": "done", "voices": 2, "engine": "pyannote", "generation": 1.5 } },
+      { "name": "done with a generation that isn't a number", "reason": "generation", "result": { "state": "done", "voices": 2, "engine": "pyannote", "generation": "2" } },
+      { "name": "an unknown state", "reason": "state", "result": { "state": "waiting" } },
+      { "name": "none written in capitals", "reason": "state", "result": { "state": "None" } }
+    ]
+  },
   "discovery": {
     "valid": [
       { "name": "Voice 0.1", "file": { "protocol": 1, "minProtocol": 1, "port": 49821, "token": "q7hR0lJ3x2b8Yc5vN1mK4sT9wE6uA0dF3gH2jL5pZ8o", "pid": 12345, "instance": "Vb3kQ9m2X7pL1sR4tY8wZQ", "voiceVersion": "0.1.0", "startedAt": 1793000000000 } }

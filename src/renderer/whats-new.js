@@ -1,7 +1,12 @@
-// "What's new in Rukoo 2.1": one guided window that explains inbox categories, then sets them up in order: the
-// categories, an account to sync them, Jev if wanted, and only then the first sort. Everyone sees it once on the
-// first start of 2.1 (main's whatsNewState); Settings > What's new opens it again. The first step also names the
-// calendar's additions and the booking page, which need no setting up here.
+// "Set up inbox categories": one guided window that explains inbox categories, then sets them up in order: the
+// categories, an account to sync them, Jev if wanted, and only then the first sort. Someone who used Rukoo before 2.1
+// sees it once on its first start (main's whatsNewState); Settings > General > Set up inbox categories opens it again.
+// Release notes live on rukoo.io (Settings > Updates & about > What's new). The first step also names the calendar's
+// additions and the booking page, which need no setting up here.
+//
+// A new profile makes these choices in the first-run setup wizard instead (setup.js): its Email step asks for inbox
+// categories and Jev, its Rukoo account step for the account, and it marks this guide seen so the guide doesn't ask
+// again. Both set categories up through setUpCategories below.
 import { t } from './i18n.js';
 import { icons } from './icons.js';
 import { api, esc, toast } from './ui.js';
@@ -11,6 +16,23 @@ const STEPS = ['welcome', 'categories', 'account', 'jev', 'done'];
 const MIN_PASSWORD = 12;
 
 let open = null;
+
+// Turns inbox categories on as a guide chose them, and only then lets the first sort run. Rukoo's presets are written
+// first and trimmed to the choice (drop: the ids left out); a profile that has categories already (fixed) keeps them
+// as they are. unsure: the category for mail the rules aren't sure about, or null to keep the one set. jev: true to
+// turn Jev on with key ('' keeps the key saved), false to turn it off when it was on (jevWasOn). enable: false when
+// categories are on already, so the first sort doesn't start again.
+export async function setUpCategories({ fixed = false, drop = [], unsure = null, jev = false, key = '', jevWasOn = false, enable = true } = {}) {
+  if (!fixed) {
+    await api('categoriesSeed');
+    for (const id of drop) await api('categoriesRemove', id);
+  }
+  if (unsure) await api('categoriesSetUnsure', unsure);
+  const trimmed = String(key || '').trim();
+  if (jev) await api('categoriesSetJev', trimmed ? { key: trimmed, on: true } : { on: true });
+  else if (jevWasOn) await api('categoriesSetJev', { on: false });
+  if (enable) await api('categoriesSetEnabled', true);
+}
 
 // Opens the guide; resolves to true after "Sort my inbox" (or "Done"), else null.
 export async function openWhatsNew() {
@@ -138,10 +160,10 @@ async function run() {
       categories: () => {
         const rows = st.cats
           .map(
-            (c) => `<button type="button" class="row wn-cat" data-cat="${esc(c.id)}" ${st.fixed ? 'disabled' : ''}>
+            (c) => `<button type="button" class="row wn-cat" data-cat="${esc(c.id)}" ${st.fixed ? 'disabled' : `role="switch" aria-checked="${Boolean(c.keep)}"`}>
               <span class="wn-dot" style="--cat:${esc(c.color)}"></span>
               <span class="text"><span class="title">${esc(c.name)}</span><span class="desc">${esc(c.description || '')}</span></span>
-              ${st.fixed ? '' : `<span class="switch ${c.keep ? 'on' : ''}" role="switch" aria-checked="${c.keep}"></span>`}
+              ${st.fixed ? '' : `<span class="switch ${c.keep ? 'on' : ''}" aria-hidden="true"></span>`}
             </button>`
           )
           .join('');
@@ -334,14 +356,15 @@ async function run() {
         // A sync that came in since may have brought the account's categories too.
         if (st.signedIn) await reconcile();
         // The presets are written first, then trimmed to the choice; the first sort runs only once it's all set.
-        if (!st.fixed) {
-          await api('categoriesSeed');
-          for (const c of st.cats.filter((x) => !x.keep)) await api('categoriesRemove', c.id);
-        }
-        await api('categoriesSetUnsure', st.unsure);
-        if (st.jev === 'use') await api('categoriesSetJev', st.jevKey.trim() ? { key: st.jevKey.trim(), on: true } : { on: true });
-        else if (cats && cats.jev.on) await api('categoriesSetJev', { on: false });
-        if (!already) await api('categoriesSetEnabled', true);
+        await setUpCategories({
+          fixed: st.fixed,
+          drop: st.cats.filter((x) => !x.keep).map((c) => c.id),
+          unsure: st.unsure,
+          jev: st.jev === 'use',
+          key: st.jevKey,
+          jevWasOn: Boolean(cats && cats.jev.on),
+          enable: !already
+        });
         close(true);
       } catch (ex) {
         toast(ex.message, 6000);

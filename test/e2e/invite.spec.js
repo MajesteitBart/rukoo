@@ -125,12 +125,24 @@ test('an invitation that is in the calendar is answered there, and no email goes
   // The calendar part is the card; invite.ics stays an attachment.
   await expect(win.locator('.reader .att-name')).toHaveText(['invite.ics']);
 
+  // The answers are one question with three answers, and nothing is chosen yet.
+  const answers = card().getByRole('radiogroup', { name: 'Going?' });
+  await expect(answers.getByRole('radio')).toHaveText(['Yes', 'Maybe', 'No']);
+  await expect(answers.locator('[aria-checked="true"]')).toHaveCount(0);
+  await expect(card().locator('.rsvp-pill')).toHaveCount(0);
+
   await card().locator('[data-invite-answer="accepted"]').click();
   await expect(win.locator('#toast')).toHaveText('Invitation accepted');
-  await expect(card().locator('[data-invite-answer="accepted"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(card().locator('[data-invite-answer="accepted"]')).toHaveAttribute('aria-checked', 'true');
+  // After the answer: a pill that says it, and where it went.
+  await expect(card().locator('.invite-note .rsvp-pill')).toHaveText('Going');
+  await expect(card().locator('.invite-note .rsvp-pill')).toHaveClass(/accepted/);
+  await expect(card().locator('.invite-note .rsvp-note')).toHaveText('This event is in your calendar, which sends your answer to the organizer.');
   expect((await planning()).response).toBe('accepted');
   expect(await sent()).toEqual([]);
 
+  // Beside the answers, Open in calendar is a quiet link.
+  await expect(card().locator('[data-invite="open"]')).toHaveClass(/link-btn/);
   await card().locator('[data-invite="open"]').click();
   await expect(win.locator('.cal-pop #cal-pop-title')).toHaveText('Quarterly planning');
 });
@@ -142,6 +154,9 @@ test('an invitation no calendar has is answered by email, stays answered, and ca
   await invitation('Invitation: Lunch talk', ics({ uid: 'lunch-talk-1@example.com', title: 'Lunch talk', start, end: start + 3600000 }));
   await openMail('Invitation: Lunch talk');
   await expect(card().locator('.invite-note')).toHaveText('Your answer goes to joris@example.com by email.');
+  // Adding it without answering is the quiet link beside the answers.
+  await expect(card().locator('[data-invite="add"]')).toHaveText('Add without answering');
+  await expect(card().locator('[data-invite="add"]')).toHaveClass(/link-btn/);
 
   await card().locator('[data-invite-answer="tentative"]').click();
   await expect(win.locator('#toast')).toHaveText('Your answer went to joris@example.com');
@@ -150,8 +165,10 @@ test('an invitation no calendar has is answered by email, stays answered, and ca
   expect(reply.subject).toBe('Tentatively accepted: Lunch talk');
   expect(reply.icalEvent.method).toBe('REPLY');
   expect(reply.icalEvent.content.replace(/\r\n /g, '')).toMatch(/ATTENDEE;CN=Demo User;PARTSTAT=TENTATIVE:mailto:demo@example\.com/);
-  await expect(card().locator('[data-invite-answer="tentative"]')).toHaveAttribute('aria-pressed', 'true');
-  await expect(card().locator('.invite-note')).toHaveText('Your answer went to joris@example.com by email.');
+  await expect(card().locator('[data-invite-answer="tentative"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(card().locator('.invite-note .rsvp-pill')).toHaveText('Maybe');
+  await expect(card().locator('.invite-note .rsvp-pill')).toHaveClass(/tentative/);
+  await expect(card().locator('.invite-note .rsvp-note')).toHaveText('Your answer went to joris@example.com by email.');
   await expect(card().locator('.invite-row').last()).toHaveText('3 guests Joris Bakker (organizer), you, Sanne de Vries');
 
   // The answer is in Sent, and the card still shows it after another email was open.
@@ -159,7 +176,8 @@ test('an invitation no calendar has is answered by email, stays answered, and ca
   await expect(win.locator('.item', { hasText: 'Tentatively accepted: Lunch talk' })).toHaveCount(1);
   await win.locator('.nav-item[data-view="inbox"]').first().click();
   await openMail('Invitation: Lunch talk');
-  await expect(card().locator('[data-invite-answer="tentative"]')).toHaveAttribute('aria-pressed', 'true');
+  await expect(card().locator('[data-invite-answer="tentative"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(card().locator('.invite-note .rsvp-pill')).toHaveText('Maybe');
 
   await card().locator('[data-invite="add"]').click();
   await win.locator('.menu button', { hasText: 'Work' }).click();
@@ -212,15 +230,40 @@ test('an .ics file opens as a card: from a second start, and from an attachment'
   // Windows starts a second Rukoo with the file, which hands it to this one.
   await app.evaluate(({ app }, [args, cwd]) => app.emit('second-instance', {}, args, cwd), [['Rukoo Mail.exe', '--', 'Concert.ics'], dataDir]);
   const dialog = win.locator('.scrim .dialog');
+  const foot = dialog.locator('.buttons');
   await expect(dialog.locator('h2')).toHaveText('Calendar file');
   await expect(dialog.locator('.invite-kind')).toHaveText('Event');
   await expect(dialog.locator('.invite-title')).toHaveText('Concert');
   await expect(dialog.locator('[data-invite-answer]')).toHaveCount(0);
-  await dialog.locator('[data-invite="add"]').click();
+  // The footer: the note on the left, Close as a ghost button, and Add to calendar as the one filled button, with the
+  // focus. The card no longer repeats the action or the note.
+  const note = foot.locator('.invite-foot-note');
+  const close = foot.locator('.invite-close');
+  const add = foot.locator('button.primary[data-invite="add"]');
+  await expect(note).toHaveText("This event isn't in your calendars.");
+  await expect(close).toHaveText('Close');
+  await expect(add).toHaveText('Add to calendar');
+  await expect(add).toBeFocused();
+  await expect(foot.locator('button.primary')).toHaveCount(1);
+  const [noteBox, closeBox, addBox] = await Promise.all([note.boundingBox(), close.boundingBox(), add.boundingBox()]);
+  expect(noteBox.x + noteBox.width).toBeLessThanOrEqual(closeBox.x);
+  expect(closeBox.x + closeBox.width).toBeLessThanOrEqual(addBox.x);
+  expect(await close.evaluate((el) => getComputedStyle(el).backgroundColor)).toBe('rgba(0, 0, 0, 0)');
+  // Join video call stays on the card; Add and the note are in the footer only.
+  await expect(dialog.locator('.invite [data-invite="join"]')).toHaveCount(1);
+  await expect(dialog.locator('.invite [data-invite]:not([data-invite="join"]), .invite .invite-note')).toHaveCount(0);
+  // Add opens the calendar picker and the dialog stays.
+  await add.click();
+  await expect(win.locator('.menu')).toBeVisible();
+  await expect(dialog).toBeVisible();
   await win.locator('.menu button', { hasText: 'Work' }).click();
   await expect(win.locator('#toast')).toHaveText('Added to Work');
-  await expect(dialog.locator('.invite-note')).toHaveText('You added this event to your calendar.');
-  await dialog.locator('[data-invite="open"]').click();
+  await expect(note).toHaveText('You added this event to your calendar.');
+  await expect(foot.locator('button.primary[data-invite="open"]')).toHaveText('Open in calendar');
+  // The picker closed and Add to calendar is gone; the focus stays in the dialog, on the button that took its place.
+  await expect(foot.locator('button.primary[data-invite="open"]')).toBeFocused();
+  await expect(foot.locator('[data-invite="add"]')).toHaveCount(0);
+  await foot.locator('[data-invite="open"]').click();
   await expect(dialog).toHaveCount(0);
   await expect(win.locator('.cal-pop #cal-pop-title')).toHaveText('Concert');
 
@@ -237,6 +280,63 @@ test('an .ics file opens as a card: from a second start, and from an attachment'
   await win.locator('.reader .att', { hasText: 'invite.ics' }).locator('[data-open-att]').click();
   await expect(dialog.locator('.invite-title')).toHaveText('Lunch talk');
   await expect(dialog.locator('.invite-kind')).toHaveText('Invitation from Joris Bakker');
+  // An invitation keeps its answers and the quiet Add without answering on the card. The footer says where the answer
+  // goes, and Close stands alone there.
+  await expect(dialog.getByRole('radiogroup', { name: 'Going?' }).getByRole('radio')).toHaveCount(3);
+  await expect(dialog.locator('.invite [data-invite="add"]')).toHaveText('Add without answering');
+  await expect(foot.locator('.invite-foot-note')).toHaveText('Your answer goes to joris@example.com by email.');
+  await expect(foot.locator('button')).toHaveText(['Close']);
+});
+
+test('the answers are a radio group: the arrow keys move between them without sending, and Space sends one', async () => {
+  await launch();
+  await demo();
+  const start = Date.now() + 3 * 86400000;
+  await invitation('Invitation: Design crit', ics({ uid: 'design-crit-1@example.com', title: 'Design crit', start, end: start + 3600000 }));
+  await openMail('Invitation: Design crit');
+  await expect(card().locator('.invite-note')).toHaveText('Your answer goes to joris@example.com by email.');
+  const answers = card().getByRole('radiogroup', { name: 'Going?' });
+  const answer = (name) => answers.getByRole('radio', { name });
+  // One Tab stop, on Yes while nothing is chosen.
+  await expect(answers.locator('[tabindex="0"]')).toHaveText('Yes');
+  await answer('Yes').focus();
+  await win.keyboard.press('ArrowRight');
+  await expect(answer('Maybe')).toBeFocused();
+  // Down would open the next email in the mailbox; on the answers it moves to the next answer, and Left wraps round.
+  await win.keyboard.press('ArrowDown');
+  await expect(answer('No')).toBeFocused();
+  await win.keyboard.press('Home');
+  await win.keyboard.press('ArrowLeft');
+  await expect(answer('No')).toBeFocused();
+  await expect(answers.locator('[tabindex="0"]')).toHaveText('No');
+  await expect(win.locator('.reader-subject')).toHaveText('Invitation: Design crit');
+  await expect(answers.locator('[aria-checked="true"]')).toHaveCount(0);
+  expect(await sent()).toEqual([]);
+
+  await win.keyboard.press('Space');
+  await expect(win.locator('#toast')).toHaveText('Your answer went to joris@example.com');
+  await expect(answer('No')).toHaveAttribute('aria-checked', 'true');
+  await expect(card().locator('.invite-note .rsvp-pill')).toHaveText('Not going');
+  await expect(card().locator('.invite-note .rsvp-pill')).toHaveClass(/declined/);
+  await expect(card().locator('.invite-note .rsvp-note')).toHaveText('Your answer went to joris@example.com by email.');
+  // The card is drawn again with the answer, and the focus stays on it.
+  await expect(answer('No')).toBeFocused();
+  expect((await sent()).map((m) => m.subject)).toEqual(['Declined: Design crit']);
+
+  // Space on the answer already chosen sends the organizer nothing more: the answers don't start sending.
+  await win.keyboard.press('Space');
+  expect(await answers.getAttribute('aria-busy')).toBeNull();
+  await win.waitForTimeout(500);
+  expect((await sent()).map((m) => m.subject)).toEqual(['Declined: Design crit']);
+  await expect(answer('No')).toHaveAttribute('aria-checked', 'true');
+  await expect(answer('No')).toBeFocused();
+
+  // Another answer still goes, and holds the Tab stop once the card is drawn with it.
+  await answer('Maybe').click();
+  await expect.poll(async () => (await sent()).map((m) => m.subject)).toEqual(['Declined: Design crit', 'Tentatively accepted: Design crit']);
+  await expect(card().locator('.invite-note .rsvp-pill')).toHaveText('Maybe');
+  await expect(answer('Maybe')).toHaveAttribute('aria-checked', 'true');
+  await expect(answers.locator('[tabindex="0"]')).toHaveText('Maybe');
 });
 
 test('Rukoo started with an .ics file shows its card once the window is up', async () => {

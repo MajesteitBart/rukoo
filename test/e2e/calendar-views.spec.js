@@ -773,7 +773,8 @@ test("in the week's all-day row a chip moves by whole days, and a drag over empt
 test("a calendar's menu sets its colour, kept after a reload, and whether it counts toward availability", async () => {
   await openCalendar();
   const colour = (title) => event(title).evaluate((el) => el.style.getPropertyValue('--c'));
-  expect(await colour('Roadmap review')).toBe('#2fd6c0');
+  // Work is the demo's second calendar: the palette's next colour after the account's teal.
+  expect(await colour('Roadmap review')).toBe('#4a7dff');
   const work = win.locator('.sidebar .cal-toggle', { hasText: 'Work' });
   const key = await work.getAttribute('data-cal-toggle');
   await work.click({ button: 'right' });
@@ -808,7 +809,7 @@ test("a calendar's menu sets its colour, kept after a reload, and whether it cou
   await row.locator('[data-cal-menu]').click();
   await expect(menu.locator('[role="menuitemcheckbox"]', { hasText: 'Counts toward availability' })).toHaveAttribute('aria-checked', 'false');
   await menu.locator('button', { hasText: 'Default color' }).click();
-  await expect.poll(() => colour('Roadmap review')).toBe('#2fd6c0');
+  await expect.poll(() => colour('Roadmap review')).toBe('#4a7dff');
   await expect.poll(async () => (await calendarState()).colors[key]).toBeUndefined();
 });
 

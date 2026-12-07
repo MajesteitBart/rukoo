@@ -75,6 +75,13 @@ pub fn view(cfg: &Config, start_at_login: bool, secret_saved: bool) -> Value {
             "stopKey": cfg.meetings_stop_key,
             "screen": enum_text(json!(cfg.meetings_screen)),
             "liveSpeakers": cfg.meetings_live_speakers,
+            "speakersGpu": cfg.meetings_speakers_gpu,
+            // Saved as a whole with settings_save_provider (`target: "diarization"`).
+            "diarizationProvider": cfg.meetings_diarization_provider,
+            "diarizationEndpoint": cfg.meetings_diarization_endpoint,
+            "diarizationModel": cfg.meetings_diarization_model,
+            "diarizationKeySaved": saved(&cfg.meetings_diarization_api_key),
+            "diarizationConsent": super::consent_view(cfg.meetings_diarization_consent.as_ref()),
         },
         "ui": {
             "language": enum_text(json!(cfg.ui_language)),
@@ -93,6 +100,7 @@ pub fn view(cfg: &Config, start_at_login: bool, secret_saved: bool) -> Value {
                 "prefix": sync_text("prefix"),
                 "accessKeyId": sync_text("accessKeyId"),
                 "retention": sync.get("retention").and_then(Value::as_str).unwrap_or("keep"),
+                "cache": crate::sync::cache_choice(cfg),
                 "secretSaved": secret_saved,
                 "tested": tested,
                 // The secret never reaches the page.
@@ -150,6 +158,17 @@ fn set_sync(cfg: &mut Config, key: &str, value: Value) -> Result<(), ApiError> {
                 .filter(|n| voice_sync::BucketRetention::parse(n).is_some())
                 .ok_or_else(|| invalid(key))?;
             sync_object(cfg).insert("retention".into(), json!(name));
+            return Ok(());
+        }
+        "cache" => {
+            let name = text(&value)
+                .filter(|n| {
+                    crate::sync::CACHE_LIMITS
+                        .iter()
+                        .any(|(known, _)| known == n)
+                })
+                .ok_or_else(|| invalid(key))?;
+            sync_object(cfg).insert("cache".into(), json!(name));
             return Ok(());
         }
         "service" => text(&value)
@@ -296,6 +315,7 @@ pub fn set(cfg: &mut Config, key: &str, value: Value) -> Result<(), ApiError> {
         "meetings.screen" => cfg.meetings_screen = choice::<ScreenMode>(key, &value)?,
         // Ownkey's `meetings_auto_speakers` meant "label after Stop"; Voice labels while a
         // meeting records, under its own key, and leaves Ownkey's unread.
+        "meetings.speakersGpu" => cfg.meetings_speakers_gpu = boolean(key, &value)?,
         "meetings.liveSpeakers" => cfg.meetings_live_speakers = boolean(key, &value)?,
         "ui.language" => cfg.ui_language = choice::<UiLanguage>(key, &value)?,
         "ui.theme" => cfg.ui_theme = choice::<Theme>(key, &value)?,
@@ -320,8 +340,14 @@ mod tests {
     #[test]
     fn every_documented_key_round_trips_through_the_view() {
         let mut cfg = Config::defaults(true);
+        // A Mac offers neither F15 nor Pause, and starts on Right Option and Right Command.
+        let (dictate, stop) = if cfg!(target_os = "macos") {
+            ("right shift", "right command")
+        } else {
+            ("f15", "pause")
+        };
         let cases = [
-            ("dictation.hotkey", json!("f15")),
+            ("dictation.hotkey", json!(dictate)),
             ("dictation.rewriteHotkey", json!("off")),
             ("dictation.pasteMode", json!(false)),
             ("dictation.readyChime", json!(true)),
@@ -342,14 +368,7 @@ mod tests {
             ("rewriting.formatting", json!(false)),
             ("rewriting.instructions", json!("Keep greetings.")),
             ("meetings.retention", json!("after_transcription")),
-            (
-                "meetings.stopKey",
-                json!(if cfg!(target_os = "macos") {
-                    "right shift"
-                } else {
-                    "pause"
-                }),
-            ),
+            ("meetings.stopKey", json!(stop)),
             ("meetings.screen", json!("off")),
             ("meetings.liveSpeakers", json!(false)),
             ("ui.language", json!("nl")),
@@ -364,7 +383,7 @@ mod tests {
             let (group, field) = key.split_once('.').unwrap();
             assert_eq!(view[group][field], value, "{key}");
         }
-        assert_eq!(cfg.hotkey, "f15");
+        assert_eq!(cfg.hotkey, dictate);
         assert_eq!(cfg.meetings_retention, Retention::AfterTranscription);
         assert!(!cfg.meetings_live_speakers);
         assert!(
@@ -415,56 +434,64 @@ mod tests {
     #[test]
     fn only_keys_this_keyboard_has_can_be_chosen() {
         let mut cfg = Config::defaults(true);
+        // Stored keys a Mac no longer offers (#360): the config keeps them, Settings can't pick them.
         cfg.hotkey = "f13".into();
         cfg.rewrite_hotkey = "f14".into();
-        for key in ["pause", "scroll lock"] {
-            assert_eq!(
-                set(&mut cfg, "dictation.hotkey", json!(key))
-                    .unwrap_err()
-                    .code,
-                "invalid_value",
-                "{key} isn't on a Mac keyboard"
-            );
+        for key in ["pause", "scroll lock", "f13", "f14", "f15", "right ctrl"] {
+            for role in [
+                "dictation.hotkey",
+                "dictation.rewriteHotkey",
+                "meetings.stopKey",
+            ] {
+                assert_eq!(
+                    set(&mut cfg, role, json!(key)).unwrap_err().code,
+                    "invalid_value",
+                    "{key} isn't on every Mac keyboard ({role})"
+                );
+            }
         }
         set(&mut cfg, "dictation.hotkey", json!("right command")).unwrap();
         assert_eq!(cfg.hotkey, "right command");
+        set(&mut cfg, "meetings.stopKey", json!("right shift")).unwrap();
+        assert_eq!(cfg.meetings_stop_key, "right shift");
     }
 
     #[test]
     fn a_key_can_only_have_one_role() {
         let mut cfg = Config::defaults(true);
-        // Pinned on a Mac, whose development copy has other keys.
-        if cfg!(target_os = "macos") {
-            cfg.hotkey = "f13".into();
-            cfg.rewrite_hotkey = "f14".into();
-        }
+        // Three keys this platform offers: Right Alt, Right Ctrl and Right Shift on Windows,
+        // Right Option, Right Command and Right Shift on a Mac.
+        let keys = offered_hotkeys();
+        let (a, b, c) = (keys[0], keys[1], keys[2]);
+        cfg.hotkey = a.into();
+        cfg.rewrite_hotkey = b.into();
         assert_eq!(
-            set(&mut cfg, "dictation.hotkey", json!("f14"))
+            set(&mut cfg, "dictation.hotkey", json!(b))
                 .unwrap_err()
                 .code,
             "same_key"
         );
         assert_eq!(
-            set(&mut cfg, "dictation.rewriteHotkey", json!("f13"))
+            set(&mut cfg, "dictation.rewriteHotkey", json!(a))
                 .unwrap_err()
                 .code,
             "same_key"
         );
         assert_eq!(
-            set(&mut cfg, "meetings.stopKey", json!("F14"))
+            set(&mut cfg, "meetings.stopKey", json!(b.to_uppercase()))
                 .unwrap_err()
                 .code,
             "same_key"
         );
-        set(&mut cfg, "meetings.stopKey", json!("f15")).unwrap();
+        set(&mut cfg, "meetings.stopKey", json!(c)).unwrap();
         assert_eq!(
-            set(&mut cfg, "dictation.hotkey", json!("f15"))
+            set(&mut cfg, "dictation.hotkey", json!(c))
                 .unwrap_err()
                 .code,
             "same_key"
         );
         set(&mut cfg, "dictation.rewriteHotkey", json!("off")).unwrap();
-        set(&mut cfg, "dictation.hotkey", json!("f14")).unwrap();
+        set(&mut cfg, "dictation.hotkey", json!(b)).unwrap();
     }
 
     #[test]
@@ -491,6 +518,58 @@ mod tests {
         assert_eq!(view["storage"]["sync"]["bucket"], "meetings");
         assert_eq!(view["storage"]["sync"]["secret"], "");
         assert_eq!(view["storage"]["sync"]["secretSaved"], true);
+    }
+
+    #[test]
+    fn the_diarization_provider_shows_but_saves_only_as_a_form() {
+        let mut cfg = Config::defaults(true);
+        let meetings = &view(&cfg, false, false)["meetings"];
+        assert_eq!(meetings["diarizationProvider"], "nemotron");
+        assert_eq!(meetings["diarizationEndpoint"], "");
+        assert_eq!(meetings["diarizationModel"], "");
+        assert_eq!(meetings["diarizationKeySaved"], false);
+        assert_eq!(meetings["diarizationConsent"], Value::Null);
+
+        cfg.switch_diarization_provider("pyannote");
+        cfg.meetings_diarization_api_key = "pk-secret-diarization".into();
+        cfg.meetings_diarization_consent = Some(voice_core::config::Consent {
+            provider: "pyannote".into(),
+            host: "api.pyannote.ai".into(),
+            mode: voice_core::config::ConsentMode::Batch,
+        });
+        let shown = view(&cfg, false, false);
+        assert!(!shown.to_string().contains("pk-secret-diarization"));
+        let meetings = &shown["meetings"];
+        assert_eq!(meetings["diarizationProvider"], "pyannote");
+        assert_eq!(
+            meetings["diarizationEndpoint"],
+            "https://api.pyannote.ai/v1"
+        );
+        assert_eq!(meetings["diarizationModel"], "precision-3");
+        assert_eq!(meetings["diarizationKeySaved"], true);
+        assert_eq!(
+            meetings["diarizationConsent"],
+            json!({"provider": "pyannote", "host": "api.pyannote.ai", "mode": "batch"})
+        );
+        // Only the form saves them, never settings_set.
+        for key in [
+            "meetings.diarizationProvider",
+            "meetings.diarizationEndpoint",
+            "meetings.diarizationModel",
+            "meetings.diarizationKeySaved",
+            "meetings.diarizationConsent",
+            "meetings.diarizationApiKey",
+        ] {
+            assert_eq!(
+                set(&mut cfg, key, json!("nemotron")).unwrap_err().code,
+                "invalid_value",
+                "{key}"
+            );
+        }
+        // The live switch and the GPU checkbox still save on their own.
+        set(&mut cfg, "meetings.speakersGpu", json!(true)).unwrap();
+        set(&mut cfg, "meetings.liveSpeakers", json!(false)).unwrap();
+        assert!(cfg.meetings_speakers_gpu && !cfg.meetings_live_speakers);
     }
 
     #[test]

@@ -1291,6 +1291,35 @@ fn passages_from_a_stall_get_their_speaker_later() {
     assert_eq!(t.epochs().unwrap().len(), 2);
 }
 
+#[test]
+fn silent_call_skips_the_worker_and_resumed_voices_keep_their_meeting_times() {
+    let tmp = TempDir::new("speakers-gated-silence");
+    let lib = Library::open(tmp.path()).unwrap();
+    let log = EventLog::open(tmp.path()).unwrap();
+    let rec = Recording::new(&lib, &[Track::Call]);
+    rec.session(0, 1);
+    let d = ScriptedDiarizer::with(Script::like_the_runtime);
+    rec.segment("call", 1, 0, &voices(&[(30.0, None)]));
+    let handle = Pipeline::start(rec.dir.clone(), log.clone(), labelled(&d));
+    wait_until("silent track to settle", Duration::from_secs(8), || {
+        (handle.labels().settled_ms == Some(30_000)).then_some(())
+    });
+    assert_eq!(d.script().pushes, 0);
+    let rest = [(3.0, Some(0)), (30.0, None), (3.0, Some(1)), (15.0, None)];
+    rec.segment("call", 2, 30_000, &voices(&rest));
+    rec.stop(81_000);
+    wait_done(&handle);
+    assert!(d.script().pushed_samples < 32 * 16_000);
+    let transcript = Transcript::open(rec.dir.path()).unwrap();
+    let turns = transcript.turns(Track::Call, 0, 81_000).unwrap();
+    assert_eq!(turns.len(), 2, "{turns:?}");
+    for (turn, start) in turns.iter().zip([30_000u64, 63_000]) {
+        assert!(turn.start.abs_diff(start) < 400, "{turn:?}");
+        assert!(turn.end.abs_diff(start + 3000) < 400, "{turn:?}");
+    }
+    assert_eq!(transcript.meta_u64(SETTLED_KEY).unwrap(), Some(81_000));
+}
+
 /// 10: a pause and a recorder crash each get padding once, so labels reach the audio before
 /// the gap and the call is transcribed up to it. The diarizer commits in the runtime's chunks:
 /// audio that ends 6.0 s into the stream is where the worker settled 0.445 s short with less

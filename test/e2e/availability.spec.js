@@ -46,6 +46,8 @@ async function openCalendar() {
 async function openPanel() {
   await win.click('[data-cal-panel="free"]');
   await expect(panel().locator('h2')).toHaveText('Availability');
+  // Every period has its label, the composer's default first.
+  await expect(panel().locator('[data-free="range"] option')).toHaveText(['Next 7 days', 'This week', 'Next week', 'Next 14 days']);
   await panel().locator('[data-free="range"]').selectOption('days14');
   await expect(panel().locator('.free-slot').first()).toBeVisible({ timeout: 10000 });
   await expect(panel().locator('.free-days')).not.toHaveClass(/busy/);
@@ -120,6 +122,28 @@ test('length and hours ask main again', async () => {
   await expect(panel().locator('[data-free-length="90"]')).toHaveAttribute('aria-checked', 'true');
   await expect(panel().locator('[data-free="hours"]')).toHaveValue('any');
   await expect(panel().locator('[data-free="range"]')).toHaveValue('days14');
+});
+
+test("the zone field shows only the zone's name, and the line under it says whether it is this computer's", async () => {
+  await openCalendar();
+  await openPanel();
+  const here = await win.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone);
+  const name = here.replace(/_/g, ' ');
+  const select = panel().locator('[data-free="zone"]');
+  const help = panel().locator('#free-zone-help');
+  await expect(select).toHaveValue(here);
+  await expect(select.locator('option:checked')).toHaveText(name);
+  await expect(select).toHaveAttribute('aria-describedby', 'free-zone-help');
+  await expect(help).toHaveText("This computer's time zone");
+  // Another zone: the line names this computer's, and the times are asked again.
+  await select.selectOption(here === 'Asia/Tokyo' ? 'America/Los_Angeles' : 'Asia/Tokyo');
+  await expect(help).toHaveText(`This computer is on ${name}`);
+  await expect(panel().locator('.free-days')).not.toHaveClass(/busy/);
+  // In Dutch, after the panel is built again.
+  await win.evaluate(() => window.mail.call('updateSettings', { language: 'nl' }));
+  await expect(panel().locator('#free-zone-help')).toHaveText(`Deze computer staat op ${name}`);
+  await panel().locator('[data-free="zone"]').selectOption(here);
+  await expect(panel().locator('#free-zone-help')).toHaveText('De tijdzone van deze computer');
 });
 
 test('accounts that could not be read are named, all-day events show under their day, and text stays text', async () => {
@@ -214,6 +238,8 @@ test('Settings → Calendar opens from the reminders notice, and its choices per
   await expect(win.locator('.item, .calendar').first()).toBeVisible({ timeout: 15000 });
   expect(await calendarState()).toMatchObject({ weekends: false, weekStart: 0, workStart: '08:30', workEnd: '16:00' });
   await win.evaluate(() => document.querySelector('[data-action="settings"]').click());
+  // Settings opens on General; the Calendar row is in the Calendar & booking section.
+  await settingsPage().locator('[data-section="calendar"]').click();
   await settingsPage().locator('[data-a="calset-open"]').click();
   await expect(settingsPage().locator('[data-a="calset-weekstart"] .value')).toHaveText('Sunday');
   await expect(settingsPage().locator('[data-calset-time="start"]')).toHaveValue('08:30');
@@ -233,9 +259,11 @@ test('the panel and Settings → Calendar are in Dutch with the rest of the app'
   await expect(win.locator('.calendar [data-ev]').first()).toBeVisible({ timeout: 10000 });
   await win.click('[data-cal-panel="free"]');
   await expect(panel().locator('h2')).toHaveText('Beschikbaarheid');
+  await expect(panel().locator('[data-free="range"] option')).toHaveText(['Komende 7 dagen', 'Deze week', 'Volgende week', 'Komende 14 dagen']);
   await expect(panel().locator('[data-free-act="checked"]')).toHaveText("Bekeken: 2 agenda's", { timeout: 10000 });
   await expect(panel().locator('[data-free-act="copy"]')).toHaveText('Kopiëren als tekst');
   await win.evaluate(() => document.querySelector('[data-action="settings"]')?.click());
+  await settingsPage().locator('[data-section="calendar"]').click();
   await settingsPage().locator('[data-a="calset-open"]').click();
   await expect(settingsPage().locator('h1')).toHaveText('Agenda');
   await expect(settingsPage().locator('[data-a="calset-weekends"] .title')).toHaveText('Weekenden tonen');

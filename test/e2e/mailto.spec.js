@@ -1,6 +1,6 @@
 // mailto: links: a link Rukoo is started with or handed while it runs (as Windows does for the app the user picked),
 // a link in a message, the compose window before any account exists, keeping what a link filled in when its editor
-// closes, and Settings > Email links.
+// closes, and Settings > Mail > Default email app.
 const { test, expect, _electron: electron } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
@@ -123,13 +123,32 @@ test('a link for a running Rukoo opens only its compose window, and a main windo
   await expect.poll(mainVisible).toBe(true);
 });
 
+// The compose window's empty state without an account: its title, its text and its buttons, Close and Set up email.
+async function expectNoAccount(compose, { title, text, buttons }) {
+  await expect(compose.locator('.compose-empty [data-compose-empty]')).toHaveText(title);
+  await expect(compose.locator('.compose-empty .h')).toHaveText(text);
+  await expect(compose.locator('.compose-empty button')).toHaveText(buttons);
+  await expect(compose.locator('.compose-empty [data-c="setup"]')).toHaveClass(/\bprimary\b/);
+}
+const NO_ACCOUNT = {
+  en: { title: 'Add an email account first', text: 'Rukoo needs an account to send this email from.', buttons: ['Close', 'Set up email'] },
+  nl: { title: 'Voeg eerst een e-mailaccount toe', text: 'Rukoo heeft een account nodig om deze e-mail vanaf te versturen.', buttons: ['Sluiten', 'E-mail instellen'] }
+};
+
 test('a link before any account is added says so, and becomes the message once there is one', async () => {
   const win = await launch();
   await win.waitForSelector('.provider-grid');
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].hide());
   await startAgain(['Rukoo Mail.exe', '--', LINK]);
   const compose = await composeWindow();
-  await expect(compose.locator('[data-compose-empty]')).toHaveText('Add an email account in Rukoo Mail before you write an email.');
+  await expectNoAccount(compose, NO_ACCOUNT.en);
+  // The keyboard starts on Set up email. A test window never gets the system's focus, so this asks the document.
+  await expect.poll(() => compose.evaluate(() => document.activeElement && document.activeElement.dataset.c)).toBe('setup');
+  // Centred in the window, under the title bar.
+  const box = await compose.locator('.compose-empty .t').boundingBox();
+  const size = await compose.evaluate(() => ({ width: window.innerWidth, height: window.innerHeight }));
+  expect(Math.abs(box.x + box.width / 2 - size.width / 2)).toBeLessThan(2);
+  expect(box.y).toBeGreaterThan(size.height / 4);
   await expect.poll(mainVisible).toBe(true);
   const titles = async (text) => {
     await expect(compose).toHaveTitle(text);
@@ -138,10 +157,12 @@ test('a link before any account is added says so, and becomes the message once t
   await titles('New message');
   // It follows the language like the editor does, its title included.
   await win.evaluate(() => window.mail.call('updateSettings', { language: 'nl' }));
-  await expect(compose.locator('[data-compose-empty]')).toHaveText('Voeg in Rukoo Mail eerst een e-mailaccount toe voordat je een e-mail schrijft.');
+  await expectNoAccount(compose, NO_ACCOUNT.nl);
   await titles('Nieuw bericht');
+  // The words changed in place: the keyboard is still on Set up email.
+  expect(await compose.evaluate(() => document.activeElement && document.activeElement.dataset.c)).toBe('setup');
   await win.evaluate(() => window.mail.call('updateSettings', { language: 'en' }));
-  await expect(compose.locator('[data-compose-empty]')).toHaveText('Add an email account in Rukoo Mail before you write an email.');
+  await expectNoAccount(compose, NO_ACCOUNT.en);
   await titles('New message');
   // Add an account in the main window, come back: the link's message is ready to write.
   await win.click('[data-s="demo"]');
@@ -155,9 +176,62 @@ test('the compose window for a link before any account can be closed', async () 
   await win.waitForSelector('.provider-grid');
   await startAgain(['Rukoo Mail.exe', '--', LINK]);
   const compose = await composeWindow();
-  await compose.click('.compose-error button');
+  await expect(compose.locator('.compose-empty [data-c="close"]')).toHaveText('Close');
+  // Also with the first click after coming back from the main window.
+  await comeBackAndClick(compose, '.compose-empty [data-c="close"]');
   await expect.poll(() => app.windows().some((p) => p.url().endsWith('compose.html'))).toBe(false);
 });
+
+// Coming back to the compose window from the main window with a click on one of its buttons: the system gives the
+// window its focus at the mousedown, before the click lands. A test window never gets the system's focus, so the page
+// hears it from here. The button is still the one on screen once the focus's own call to main has come back, and the
+// one click presses it.
+async function comeBackAndClick(compose, selector) {
+  await compose.evaluate((selector) => {
+    window.__pressed = document.querySelector(selector);
+    window.dispatchEvent(new Event('blur'));
+    window.dispatchEvent(new Event('focus'));
+  }, selector);
+  // Main answers in order: by the second answer here, the focus's call has had its answer too.
+  await compose.evaluate(async () => {
+    await window.mail.call('state');
+    await window.mail.call('state');
+  });
+  expect(await compose.evaluate((selector) => window.__pressed.isConnected && window.__pressed === document.querySelector(selector), selector)).toBe(true);
+  await compose.evaluate(() => document.addEventListener('mousedown', () => window.dispatchEvent(new Event('focus')), { capture: true, once: true }));
+  await compose.click(selector);
+}
+
+// Where the main window is: hidden in the tray, minimized, or on screen.
+const mainWindowState = () =>
+  app.evaluate(({ BrowserWindow }) => {
+    const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('index.html'));
+    return w ? { visible: w.isVisible(), minimized: w.isMinimized() } : null;
+  });
+
+for (const [name, how] of [
+  ['hidden in the tray', 'hide'],
+  ['minimized', 'minimize']
+]) {
+  test(`Set up email in a compose window without an account brings the main window back from ${name}, on the setup page`, async () => {
+    const win = await launch();
+    await win.waitForSelector('.provider-grid');
+    await startAgain(['Rukoo Mail.exe', '--', LINK]);
+    const compose = await composeWindow();
+    await expectNoAccount(compose, NO_ACCOUNT.en);
+    await app.evaluate(({ BrowserWindow }, how) => BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('index.html'))[how](), how);
+    await expect.poll(mainWindowState).toMatchObject(how === 'hide' ? { visible: false } : { minimized: true });
+    await comeBackAndClick(compose, '.compose-empty [data-c="setup"]');
+    await expect.poll(mainWindowState).toEqual({ visible: true, minimized: false });
+    await expect(win.locator('.page.setup .provider-grid')).toBeVisible();
+    // The compose window stays, and turns into the link's message once the account is there.
+    expect(composeOpen()).toBe(true);
+    await win.click('[data-s="demo"]');
+    await expect(win.locator('.item').first()).toBeVisible({ timeout: 15000 });
+    await compose.evaluate(() => window.dispatchEvent(new Event('focus')));
+    await expectFilled(compose);
+  });
+}
 
 test('a link still opens after the main window closed while a compose window stayed open', async () => {
   // The close button only hides the main window on a Mac; macos.spec.js covers closing it and links there.
@@ -288,16 +362,18 @@ const unavailable = {
   }
 };
 for (const [language, title, value] of [
-  ['en', 'Email links', unavailable.en[process.platform] || unavailable.en.win32],
-  ['nl', 'E-maillinks', unavailable.nl[process.platform] || unavailable.nl.win32]
+  ['en', 'Default email app', unavailable.en[process.platform] || unavailable.en.win32],
+  ['nl', 'Standaard-e-mailapp', unavailable.nl[process.platform] || unavailable.nl.win32]
 ]) {
-  test(`Settings shows Email links, and a run from source can't offer itself (${language})`, async () => {
+  test(`Settings shows Default email app, and a run from source can't offer itself (${language})`, async () => {
     await withDemo();
     await quit();
     const win = await launch([], { language });
     await expect(win.locator('.item').first()).toBeVisible({ timeout: 15000 });
     await win.click('[data-action="settings"]');
+    await win.click('[data-section="mail"]');
     const row = win.locator('[data-mailto]');
+    await expect(row).toBeVisible();
     await expect(row.locator('.title')).toHaveText(title);
     await expect(row.locator('[data-mailto-value]')).toHaveText(value);
     await expect(row.locator('[data-a="mailto-use"]')).toBeDisabled();

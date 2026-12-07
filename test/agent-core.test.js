@@ -351,6 +351,76 @@ test('an answer or error in a chat that is not on screen stays unread until the 
   }
 });
 
+// The panel's chat list (agent/panel.js chatItems) and the title bar's agent chip (renderBusy).
+test('the chat list names a chat by its first request, with its last answer, and says since when its turn runs', async () => {
+  const env = await demo();
+  const { hub } = fakeHub(env);
+  await hub.start();
+  const row = (id) => hub.list().find((x) => x.id === id);
+  try {
+    const c = hub.create({ agent: 'claude', message: null });
+    assert.deepEqual([row(c.id).request, row(c.id).answer, row(c.id).runningSince], ['', '', null]);
+    hub.send(c.id, { text: 'Tell me something long' });
+    await until(() => c.items.some((i) => i.type === 'assistant' && i.status === 'streaming'));
+    const asked = c.items.find((i) => i.type === 'user');
+    assert.deepEqual([row(c.id).status, row(c.id).runningSince], ['running', asked.at]);
+    hub.stop(c.id);
+    await idle(hub, c.id);
+    assert.equal(row(c.id).runningSince, null);
+    hub.send(c.id, { text: 'hello   again' });
+    await idle(hub, c.id);
+    const r = row(c.id);
+    // The first request stays the name; the line under it is the newest answer, on one line.
+    assert.equal(r.request, 'Tell me something long');
+    const last = c.items.filter((i) => i.type === 'assistant' && !i.interim).at(-1);
+    assert.ok(last && /hello again/.test(r.answer), r.answer);
+    assert.equal(r.answer, String(last.text).replace(/\s+/g, ' ').trim().slice(0, r.answer.length));
+    // The name stays when the first message is trimmed from a long transcript.
+    c.items.splice(c.items.findIndex((i) => i.type === 'user'), 1);
+    assert.equal(row(c.id).request, 'Tell me something long');
+    // The email's identity for the list's groups: its account and its Message-ID without angle brackets.
+    const call = env.engine.listMessages({ view: 'inbox' }).find((m) => m.subject === 'Call on Thursday');
+    const e = hub.create({ agent: 'claude', message: { id: call.id } });
+    assert.equal(row(e.id).emailKey, `${call.accountId}|${String(call.messageId).replace(/^<|>$/g, '').toLowerCase()}`);
+    assert.equal(row(c.id).emailKey, null);
+    // A quick action is named by its label, not by Rukoo's prompt.
+    const q = hub.create({ agent: 'claude', message: null });
+    hub.send(q.id, { text: 'Three bullets and whether it needs a reply…', action: 'summary', display: 'Summarize' });
+    await idle(hub, q.id);
+    assert.equal(row(q.id).request, 'Summarize');
+  } finally {
+    await hub.dispose();
+    await env.engine.close();
+  }
+});
+
+test('a chat saved before Rukoo kept its first request is named by its oldest message, also after a new one', async () => {
+  const env = await demo();
+  const first = fakeHub(env);
+  await first.hub.start();
+  let id;
+  try {
+    const c = first.hub.create({ agent: 'claude', message: null });
+    first.hub.send(c.id, { text: 'The original question' });
+    await idle(first.hub, c.id);
+    // As conversations.json had it before.
+    delete c.request;
+    id = c.id;
+  } finally {
+    await first.hub.dispose();
+  }
+  const second = fakeHub(env);
+  await second.hub.start();
+  try {
+    second.hub.send(id, { text: 'A follow-up' });
+    await idle(second.hub, id);
+    assert.equal(second.hub.list().find((x) => x.id === id).request, 'The original question');
+  } finally {
+    await second.hub.dispose();
+    await env.engine.close();
+  }
+});
+
 test('proposal approve starts a follow-up turn; decline leaves a note and a system line', async () => {
   const env = await demo();
   const { hub } = fakeHub(env);

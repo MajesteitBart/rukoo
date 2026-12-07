@@ -824,7 +824,18 @@ impl<P: Platform> Screen<P> {
         let wanted = (video && self.gate.wants_thumb(frame.dirty))
             || (frames && self.saver.needs_thumb(frame.dirty));
         let now = Instant::now();
-        let thumb = if wanted && self.last_thumb_at.is_none_or(|at| now - at >= THUMB_GAP) {
+        // Frames-only capture can sample a small moving tile once a second. A large
+        // change uses the usual cadence immediately, as does the video encoder.
+        let gap = if !video
+            && frame
+                .dirty
+                .is_some_and(|d| d < voice_screen_files::frames::CHANGE)
+        {
+            Duration::from_secs(1)
+        } else {
+            THUMB_GAP
+        };
+        let thumb = if wanted && self.last_thumb_at.is_none_or(|at| now - at >= gap) {
             self.last_thumb_at = Some(now);
             self.thumb(&frame)
         } else {

@@ -818,3 +818,89 @@ test('k: a picture that left the download cache loads again, in the viewer and i
     await small.context.close();
   }
 });
+
+// Issue 377: the picker's group tabs looked like emoji, and a click on one put nothing in. The page runs the same
+// picker: its tabs are line icons that only jump, and a picked emoji goes in at the caret of the composer that opened it.
+test('l: an emoji picked from a composer goes in at its caret, in the channel and in a thread, and a group tab only jumps', async () => {
+  const p = view.page;
+  await openRoom(p, 'general');
+  const main = composer(p);
+  const reply = p.locator('section.chat .ch-thread .ch-input');
+  const value = (input) => input.evaluate((el) => el.value);
+  const picker = p.locator('.ch-emoji');
+  const tabs = picker.locator('.ch-emoji-tab');
+  async function openPicker(scope) {
+    await p.locator(`section.chat ${scope} [data-ch-compose="emoji"]`).click();
+    await expect(picker.locator('.ch-emoji-cell').first()).toBeVisible({ timeout: LIVE_MS });
+  }
+
+  await main.click();
+  await p.keyboard.type('Hello world');
+  for (let i = 0; i < 6; i++) await p.keyboard.press('ArrowLeft');
+  await openPicker('.ch-main');
+  assert.equal(await tabs.locator('svg').count(), await tabs.count(), 'every tab is an icon');
+  assert.doesNotMatch(await picker.locator('.ch-emoji-tabs').textContent(), /\p{Extended_Pictographic}/u);
+  const people = picker.locator('.ch-emoji-tab[data-group="people-body"]');
+  await people.click();
+  await expect(people).toHaveAttribute('aria-selected', 'true');
+  await expect(picker).toBeVisible();
+  assert.equal(await value(main), 'Hello world', 'a tab puts nothing in');
+  await picker.locator('.ch-emoji-sec[data-group="people-body"] .ch-emoji-cell').first().click();
+  await expect(picker).toHaveCount(0);
+  await expect(main).toBeFocused();
+  await p.keyboard.type('!');
+  assert.equal(await value(main), 'Hello\u{1F44B}! world');
+  await shot(p, 'rich-l1-emoji-main');
+
+  await (await hoverTool(message(p, 'The plan for the launch'), 'reply')).click();
+  await expect(reply).toBeFocused();
+  await p.keyboard.type('On it ');
+  await openPicker('.ch-thread');
+  await p.keyboard.type('tada');
+  await p.keyboard.press('Enter');
+  await expect(picker).toHaveCount(0);
+  await expect(reply).toBeFocused();
+  await p.keyboard.type('!');
+  assert.equal(await value(reply), 'On it \u{1F389}!');
+  assert.equal(await value(main), 'Hello\u{1F44B}! world', 'the channel composer kept its text');
+  await shot(p, 'rich-l2-emoji-thread');
+
+  // Leave both composers empty: the thread closes with Escape, the channel's text goes.
+  await p.keyboard.press('ControlOrMeta+A');
+  await p.keyboard.press('Backspace');
+  await p.keyboard.press('Escape');
+  await main.click();
+  await p.keyboard.press('ControlOrMeta+A');
+  await p.keyboard.press('Backspace');
+  assert.equal(await value(main), '');
+  clean(view);
+});
+
+// RUK-294: an agent key in a message or an attached text file asks first, here as on the desktop, and Take the key
+// out sends the message with the mark in the key's place and the file uploaded again without it. A made-up key.
+test('m: a message and a config file with an agent key ask first, and Take the key out sends both without it', async () => {
+  const p = view.page;
+  await openRoom(p, 'general');
+  const key = `rka_${'K'.repeat(22)}.${'s'.repeat(43)}`;
+  const config = Buffer.from(`{\n  "server": "https://rukoo.example",\n  "key": "${key}"\n}\n`);
+  const chooser = p.waitForEvent('filechooser');
+  await p.locator('.ch-main [data-ch-compose="attach"]').click();
+  await (await chooser).setFiles([{ name: 'clark.json', mimeType: 'application/json', buffer: config }]);
+  await expect(tray(p).locator('.ch-tray-item.is-ready')).toHaveCount(1, { timeout: LIVE_MS });
+  await write(p, `Clark's key is ${key}`);
+  const question = p.locator('.scrim .dialog').last();
+  await expect(question.locator('h2')).toHaveText(tr('en', 'chat.input.keyTitle'));
+  await expect(question.locator('.dialog-body p').first()).toHaveText("This message and the file “clark.json” hold an agent's key.");
+  await shot(p, 'rich-m1-key-question');
+  await question.locator('.buttons button').last().click();
+  const row = message(p, "Clark's key is [agent key removed]");
+  const id = await sentId(row);
+  const sent = await serverMessage(id);
+  assert.equal(sent.text, "Clark's key is [agent key removed]");
+  assert.equal(sent.attachments.length, 1);
+  const bytes = await pietGets(sent.attachments[0].id);
+  assert.equal(bytes.toString('utf8'), config.toString('utf8').replace(key, '[agent key removed]'));
+  await expect(tray(p)).toBeHidden();
+  await shot(p, 'rich-m2-sent');
+  clean(view);
+});

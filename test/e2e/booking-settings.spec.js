@@ -55,6 +55,7 @@ const published = () => server.pages.get(HANDLE);
 
 async function openBookingPage() {
   await win.evaluate(() => document.querySelector('[data-action="settings"]').click());
+  await page().locator('[data-section="calendar"]').click();
   await page().locator('[data-a="booking-open"]').click();
   await expect(page().locator('h1')).toHaveText('Booking page');
 }
@@ -116,25 +117,31 @@ test('signed out, the page leads to a new account and back to the setup, which c
   await setup.locator('.booking-cal', { hasText: 'Work' }).locator('input').uncheck();
   await setup.locator('button[type=submit]').click();
 
-  // On: the link, and the three things to do with it.
+  // On: a card that points to the link card below it and offers the signature, and the link card with the link and
+  // the two things to do with it, each once.
   const done = page().locator('.booking-done');
   await expect(done).toBeVisible({ timeout: 20000 });
+  await expect(done.locator('.booking-done-line')).toHaveText('Share the link below, or put it in your signature.');
+  await expect(done.locator('.booking-url, [data-a="booking-copy"], [data-a="booking-preview"]')).toHaveCount(0);
+  const link = page().locator('.booking-link-row');
   const url = `${server.url}/meet/${HANDLE}`;
-  await expect(done.locator('.booking-url')).toHaveText(url);
+  await expect(link.locator('.booking-url')).toHaveText(url);
+  await expect(page().locator('.booking-url')).toHaveCount(1);
   expect(published().enabled).toBe(true);
   expect(published().profile.name).toBe('Demo User');
   const accountId = (await call('state')).accounts[0].id;
   expect((await call('state')).settings.calendar.availability[`${accountId}\nwork`]).toBe(false);
 
-  await done.locator('[data-a="booking-copy"]').click();
+  await link.locator('[data-a="booking-copy"]').click();
   await expect.poll(() => app.evaluate(({ clipboard }) => clipboard.readText())).toBe(url);
-  await done.locator('[data-a="booking-preview"]').click();
+  await link.locator('[data-a="booking-preview"]').click();
   await expect.poll(() => app.evaluate(() => global.__opened)).toBe(url);
   await done.locator('[data-a="booking-signature"]').click();
   await expect(done.locator('.booking-added')).toHaveText('In your signature');
+  await expect(done.locator('.booking-done-line')).toHaveText('Share the link below.');
   expect((await call('state')).settings.bookingFooter).toBe(true);
 
-  // The overview says the page is on.
+  // Back on the overview's Calendar & booking section, the row says the page is on.
   await page().locator('[data-a="back"]').click();
   await expect(page().locator('[data-a="booking-open"] .desc')).toHaveText(`On · ${url.replace(/^https?:\/\//, '')}`);
 });
@@ -459,6 +466,7 @@ test('the availability panel uses booking hours while the page is on and blocks 
   await expect(note).toContainText("Days on your booking page are blocked in its time zone. Show times in " + zone.replace(/_/g, ' '));
   await note.locator('[data-free-act="booking-zone"]').click();
   await expect(panel.locator('[data-free="zone"]')).toHaveValue(zone);
+  await expect(panel.locator('#free-zone-help')).toHaveText(`This computer is on ${here.replace(/_/g, ' ')}`);
   await expect(note).toHaveCount(0);
   const block = panel.locator('[data-free-block]').first();
   await expect(block).toBeVisible({ timeout: 10000 });
@@ -548,6 +556,11 @@ test('the page and the overview keep their place while the booking state comes i
   await call('bookingDisable');
   await page().locator('[data-a="back"]').click();
   await expect(page().locator('[data-a="booking-open"] .desc')).toHaveText('Let people and their AI assistants book time with you');
+  // Back shows Calendar & booking, too short to scroll, so the check scrolls Mail, the longest section, in a lower
+  // window. The booking row stays in the hidden Calendar & booking pane, where a redraw would still replace it.
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1400, 700));
+  await page().locator('[data-section="mail"]').click();
+  await expect(page().locator('[data-pane="mail"]')).toBeVisible();
   await expect.poll(async () => (await call('state')).accounts.every((a) => !a.syncing)).toBe(true);
   const quiet = () => win.evaluate(() => performance.now() - window.__updatedAt.at(-1));
   let checked = null;
@@ -586,6 +599,7 @@ test('in Dutch, a date inside a sentence keeps its lowercase weekday, a publish 
   await call('bookingSync');
   await win.evaluate(() => window.mail.call('updateSettings', { language: 'nl' }));
   await win.evaluate(() => document.querySelector('[data-action="settings"]').click());
+  await page().locator('[data-section="calendar"]').click();
   await page().locator('[data-a="booking-open"]').click();
   await expect(page().locator('h1')).toHaveText('Afsprakenpagina');
   const ann = page().locator('.booking-item', { hasText: 'Ann Example' });

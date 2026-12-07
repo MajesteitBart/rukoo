@@ -17,7 +17,7 @@ const path = require('path');
 const { EventEmitter } = require('events');
 const { VoiceStore } = require('./store');
 const { VoiceBridge, VoiceError } = require('./bridge');
-const { isMeetingId, TITLE_MAX, LABEL_MAX, SCREENS, MEDIA_READ_MAX } = require('./protocol');
+const { isMeetingId, TITLE_MAX, LABEL_MAX, SCREENS, MEDIA_READ_MAX, RUKOO_MESSAGE_MAX, validateMediaOpen, validateSplitResult } = require('./protocol');
 const { candidateEvents, suggest, compareSpeakers, WINDOW_MS } = require('./speakers');
 const { bridgePathHere } = require('./paths');
 
@@ -25,7 +25,6 @@ const PROTECT_DELAY_MS = 100;
 // How often Rukoo tries again to hide or show its windows after a window didn't take it.
 const PROTECT_RETRY_MS = 1000;
 const EMIT_MS = 150;
-const LINK_WITHIN_MS = 12 * 60 * 60 * 1000;
 const EVENT_ID_MAX = 4000;
 // How long a meeting.starting keeps the windows hidden by itself, besides the status it sets: until the meeting's
 // state arrives, or this long.
@@ -68,6 +67,7 @@ function summary(e, now = Date.now()) {
     startedBy: e.startedBy,
     eventId: e.eventId,
     removed: e.removed,
+    media: e.media || null,
     duration: e.startedAt && end ? Math.max(0, end - e.startedAt) : null,
     rev: e.rev
   };
@@ -88,17 +88,62 @@ const AUDIO_CLIP_MAX_MS = 30000;
 const AUDIO_CLIP_BYTES_MAX = Math.ceil((AUDIO_CLIP_MAX_MS / 1000) * 32000) + 4096;
 // How long Rukoo waits for Voice to prepare a clip, for instance while it fetches the audio back from the bucket.
 const AUDIO_PREPARE_MS = 30000;
-const SPLIT_REASONS = new Set(['cpu', 'runtime', 'model', 'audio']);
+// Why Voice can't split or label voices (not_available's reason): its speaker model, runtime or processor support is
+// missing, the audio is gone, or the service its Settings chose lacks an API key, the user's consent to send it audio,
+// or settings that work.
+const SPLIT_REASONS = new Set(['cpu', 'runtime', 'model', 'audio', 'key', 'consent', 'config']);
+// The tracks speakers.diarize labels.
+const DIARIZE_TRACKS = ['call', 'mic'];
+// An engine or model name in speakers.diarize's answer, at most this long.
+const LABEL_NAME_MAX = 128;
+// Opening the meetings asks Voice to look for meetings from the other computers at most this often.
+const PULL_EVERY_MS = 60000;
+// What Rukoo owns of a meeting goes to Voice this long after the last change, so typing sends one document.
+const DATA_AFTER_MS = 1500;
+// A document Voice couldn't take goes again this much later.
+const DATA_RETRY_MS = 30000;
 
-// speakers.split's answer, checked: {state: 'running', at, end} or {state: 'done', voices}.
-function checkSplit(r) {
-  if (r && r.state === 'running' && count(r.at) && count(r.end)) return { state: 'running', at: r.at, end: Math.max(r.at, r.end) };
-  if (r && r.state === 'done' && Number.isInteger(r.voices) && r.voices >= 1) return { state: 'done', voices: r.voices };
-  throw badReply('a split');
-}
+// A running answer as the People card follows it: {state: 'running', at, end, stage}. stage: where a cloud labelling
+// stands (uploading, queued, running), or null when Voice measures its progress in at and end, as Nemotron does.
+const runningJob = (res) => ({ state: 'running', at: res.at, end: Math.max(res.at, res.end), stage: res.stage || null });
 
 const count = (v) => Number.isInteger(v) && v >= 0;
 const badReply = (what) => new VoiceError('failed', `Rukoo Voice sent ${what} Rukoo can't read.`);
+const labelName = (v) => (typeof v === 'string' && v.trim() ? Array.from(v.trim()).slice(0, LABEL_NAME_MAX).join('') : null);
+
+// A speakers.split, speakers.diarize or speakers.status answer, checked: {state: 'running', at, end, stage}, {state:
+// 'done', voices, engine, model, generation} with null for what Voice left out, or {state: 'none'}, which only
+// speakers.status may answer (none: true).
+function checkLabelling(r, what, { none = false } = {}) {
+  const checked = validateSplitResult(r);
+  if (!checked.ok || (checked.result.state === 'none' && !none)) throw badReply(what);
+  const res = checked.result;
+  if (res.state === 'none') return { state: 'none' };
+  if (res.state === 'running') return runningJob(res);
+  return { state: 'done', voices: res.voices, engine: labelName(res.engine), model: labelName(res.model), generation: res.generation || null };
+}
+// speakers.split's answer: running or done.
+const checkSplit = (r) => checkLabelling(r, 'a split');
+// speakers.diarize's answer: running or done.
+const checkDiarize = (r) => checkLabelling(r, 'a speaker labelling');
+// speakers.status's answer: running, done or none.
+const checkDiarizeStatus = (r) => checkLabelling(r, 'a speaker labelling', { none: true });
+
+// A labelling that stopped because the connection dropped or Voice didn't answer in time: Voice may still be running
+// it, or have finished it meanwhile.
+const TRANSIENT = new Set(['offline', 'timeout']);
+// The events a labelling sends before its done (voice/PROTOCOL.md): Rukoo counts them by meeting and track to tell a
+// run Voice did from a stored result it only answered with, when Voice names no generation.
+const RUN_EVENTS = new Set(['speaker', 'speaker.removed', 'passage', 'passage.removed']);
+// The speaker labelling services that run on this computer, as the People card names them (src/renderer/meeting.js).
+// Any other uploads the meeting's audio and costs money.
+const LOCAL_DIARIZERS = new Set(['nemotron', 'sortformer']);
+
+// Why a split or labelling stopped, for the People card: {state: 'error', code, reason}.
+function jobError(err) {
+  const code = (err && err.code) || 'failed';
+  return { state: 'error', code, reason: err && SPLIT_REASONS.has(err.reason) ? err.reason : null };
+}
 
 // clip.get's answer, checked (voice/PROTOCOL.md "Commands"): each clip an MP4 file on this computer.
 function checkClips(result) {
@@ -132,9 +177,15 @@ class VoiceService extends EventEmitter {
   // hide(): whether the user wants Rukoo hidden from screen capture during a meeting. protect(on): hides or shows
   // every window, and returns false or throws when a window didn't take it. calendars, engine: for the linked event
   // and the names of its guests. mediaTimeoutMs: how long media.open and media.read may take, shorter in tests.
-  constructor({ dataDir, discovery = null, appVersion = '', hide = () => true, protect = () => {}, calendars = null, WebSocket, bridge = {}, protectDelayMs = PROTECT_DELAY_MS, protectRetryMs = PROTECT_RETRY_MS, startingHoldMs = STARTING_HOLD_MS, emitMs = EMIT_MS, mediaTimeoutMs = MEDIA_TIMEOUT_MS, now = Date.now, log = () => {} } = {}) {
+  constructor({ dataDir, discovery = null, appVersion = '', hide = () => true, protect = () => {}, calendars = null, WebSocket, bridge = {}, protectDelayMs = PROTECT_DELAY_MS, protectRetryMs = PROTECT_RETRY_MS, startingHoldMs = STARTING_HOLD_MS, emitMs = EMIT_MS, mediaTimeoutMs = MEDIA_TIMEOUT_MS, dataAfterMs = DATA_AFTER_MS, now = Date.now, log = () => {}, deviceName } = {}) {
     super();
-    this.store = new VoiceStore({ dataDir, now, log });
+    this.store = new VoiceStore({ dataDir, now, log, ...(deviceName === undefined ? {} : { deviceName }) });
+    // A change the user made to a meeting goes to Voice, which keeps it in the user's bucket for their other computers.
+    this.store.onOwnChange = () => this.dataSoon();
+    this.dataAfterMs = dataAfterMs;
+    this.dataTimer = null;
+    // An older Voice doesn't take documents: Rukoo stops sending until the next connection.
+    this.dataRefused = false;
     // A meeting file found damaged when a meeting is read: Voice sends the meeting again while it is connected.
     this.store.onDamaged = () => this.recoverDamaged();
     this.bridge = new VoiceBridge({ file: discovery, clientVersion: appVersion, cursor: () => this.store.cursor(), WebSocket, log, ...bridge });
@@ -166,12 +217,26 @@ class VoiceService extends EventEmitter {
     this.protectedNow = null;
     this.lastRecording = null;
     this.deltas = new Map();
+    this.pieceVersions = new Map();
     this.deltaTimer = null;
     // The meetings whose meeting.get is on its way, each with the events for it applied meanwhile (refetch()).
     this.waiting = new Set();
     // The microphone splits Rukoo follows, by meeting (splitMic): {state: 'running', at, end} or {state: 'error', code,
     // reason}. A finished split lives in the store.
     this.splits = new Map();
+    // The labellings of the call's voices Rukoo follows, by meeting (diarize): the same shapes. A finished one lives in
+    // the store. A labelling of the microphone counts as a split.
+    this.diarizes = new Map();
+    // The labellings (diarize) whose connection dropped or timed out before their done, by `${meeting}:${track}`, so
+    // asking again follows the run Voice may still do instead of paying for a second one: {force, started, hadPrior,
+    // beforeGeneration, beforeEngine, beforeModel, beforeEvents}. force: the first command carried it. started: Voice
+    // answered running. hadPrior: the track had a result before. The before fields: that result's generation, engine
+    // and model, and the track's run events (runEvents) when the forced command went.
+    this.unfinished = new Map();
+    // How many speaker and passage events changed each track while Rukoo ran, by `${meeting}:${track}`.
+    this.runEvents = new Map();
+    // How many welcomes came: a poll that sees it move knows the connection dropped and came back while it waited.
+    this.welcomes = 0;
     this.closed = false;
   }
 
@@ -199,7 +264,8 @@ class VoiceService extends EventEmitter {
   state() {
     const s = this.bridge.state();
     const status = this.store.status();
-    return { status: s.status, reason: s.reason, voiceVersion: s.voiceVersion, protocol: s.protocol, older: s.older, recording: status.recording, dictating: status.dictating, screenDefault: status.screenDefault };
+    // diarization: the speaker labelling Voice's Settings chose, {provider, model, ready}, or null from an older Voice.
+    return { status: s.status, reason: s.reason, voiceVersion: s.voiceVersion, protocol: s.protocol, older: s.older, recording: status.recording, dictating: status.dictating, screenDefault: status.screenDefault, diarization: status.diarization };
   }
 
   recording() {
@@ -277,6 +343,7 @@ class VoiceService extends EventEmitter {
   // ---------- from Voice ----------
 
   onWelcome(msg) {
+    this.welcomes += 1;
     this.clipChain = null;
     const { reset, gap } = this.store.welcome(msg);
     this.screenKnown.clear();
@@ -294,6 +361,9 @@ class VoiceService extends EventEmitter {
     }
     this.statusChanged();
     this.endHeldOver();
+    this.dataRefused = false;
+    this.dataSoon(0);
+    this.resumeDiarizes();
     if (reset) this.emit('meeting', { kind: 'list' });
     // Voice already deleted events Rukoo missed: ask for every meeting Rukoo has. A done meeting can't change, but
     // Voice may have deleted it meanwhile, and its meeting.removed may be among the events Rukoo missed.
@@ -356,8 +426,14 @@ class VoiceService extends EventEmitter {
     const was = this.store.status();
     let change = null;
     try {
+      // Read before the event applies: a removal takes the voice or passage, and with it the track it was on.
+      const track = ev.meeting && RUN_EVENTS.has(ev.event) ? this.store.eventTrack(ev) : null;
       change = this.store.apply(ev);
       for (const w of this.waiting) if (w.id === ev.meeting) w.events.push(ev);
+      if (change && track) {
+        const key = `${ev.meeting}:${track}`;
+        this.runEvents.set(key, (this.runEvents.get(key) || 0) + 1);
+      }
     } catch (err) {
       this.log('voice', `applying ${ev.event} failed: ${err.message}`);
     }
@@ -373,6 +449,7 @@ class VoiceService extends EventEmitter {
     // Voice refused a split because the meeting still recorded or processed: once its state moves on, the user can ask
     // again, and the People card shows Split into voices.
     if (ev.event === 'meeting.state' && this.splits.get(ev.meeting)?.code === 'busy') this.splitChanged(ev.meeting, null);
+    if (ev.event === 'meeting.state' && this.diarizes.get(ev.meeting)?.code === 'busy') this.callChanged(ev.meeting, null);
     const screenChange = ev.event === 'mark' && (ev.data.kind === 'screen_mode' || (ev.data.track === 'screen' && ['dropped', 'video_dropped'].includes(ev.data.kind)));
     if (screenChange && live) {
       this.screenGeneration += 1;
@@ -390,8 +467,10 @@ class VoiceService extends EventEmitter {
     }
     if (moved || screenChange || change.kind === 'status' || ev.event === 'meeting.state' || ev.event === 'meeting.removed') this.statusChanged();
     if (change.meeting) this.note(change, before);
-    if (ev.event === 'meeting.started') this.linkEvent(ev.meeting).catch(() => {});
-    if (ev.event === 'speaker') this.autoName(ev.meeting);
+    // A meeting Voice starts on its own stays without a calendar event: a guess from the time can put a recording on
+    // the wrong meeting (#362). The person links one from the meeting view; a start from an event card links that one.
+    // A labelling that leaves one voice on the call of a 1:1 gives it the guest's name too.
+    if (ev.event === 'speaker' || ev.event === 'speaker.removed') this.autoName(ev.meeting);
   }
 
   // ---------- deltas for the renderer ----------
@@ -402,7 +481,7 @@ class VoiceService extends EventEmitter {
     const id = change.meeting;
     let d = this.deltas.get(id);
     if (!d) {
-      d = { from: before, passages: new Set(), removed: new Set(), marks: new Set(), frames: new Set(), speakers: false, notes: false, mic: false, all: false };
+      d = { from: before, passages: new Set(), removed: new Set(), marks: new Set(), frames: new Set(), speakers: false, notes: false, mic: false, call: false, all: false };
       this.deltas.set(id, d);
     }
     if (change.kind === 'passage') {
@@ -417,7 +496,10 @@ class VoiceService extends EventEmitter {
     else if (change.kind === 'notes') d.notes = true;
     // How a split goes. A change to how the microphone shows (the user, joined) moves passages between voices.
     else if (change.kind === 'mic') d.mic = true;
-    else if (change.kind === 'snapshot' || change.kind === 'removed' || change.kind === 'micView') d.all = true;
+    // How a labelling of the call's voices goes, or what the last one found.
+    else if (change.kind === 'call') d.call = true;
+    // Another computer's changes can touch the title, names, notes, the microphone and corrections at once.
+    else if (change.kind === 'snapshot' || change.kind === 'removed' || change.kind === 'micView' || change.kind === 'data') d.all = true;
     if (!this.deltaTimer && !this.closed) {
       this.deltaTimer = setTimeout(() => this.flushDeltas(), this.emitMs);
       if (this.deltaTimer.unref) this.deltaTimer.unref();
@@ -432,29 +514,53 @@ class VoiceService extends EventEmitter {
     for (const [id, d] of list) {
       const full = this.store.meeting(id);
       if (!full) {
+        this.pieceVersions.delete(id);
         this.emit('meeting', { kind: 'removed', id, purge: this.isDeleted(id) });
         continue;
       }
       const payload = { kind: 'meeting', id, from: d.from, rev: full.rev, meeting: summary(full.meeting, this.now()) };
       if (d.all) {
         // A snapshot replaced the lists: the renderer fetches the meeting again.
+        this.rememberPieces(id, full.pieces);
         payload.refetch = true;
       } else {
+        if (d.passages.size || d.removed.size) {
+          const previous = this.pieceVersions.get(id);
+          const pieces = full.pieces;
+          if ((previous?.size || 0) !== pieces.length || pieces.some((p) => {
+            const old = previous?.get(p.id);
+            return !old || old.changed !== p.changed || old.under !== p.under || old.speaker !== p.speaker;
+          })) {
+            payload.pieces = pieces;
+            // A changed correction boundary can hide or reveal an otherwise unchanged passage.
+            const current = this.rememberPieces(id, pieces);
+            for (const pid of previous?.keys() || []) if (!current.has(pid)) d.passages.add(pid);
+            for (const pid of current.keys()) if (!previous?.has(pid)) d.removed.add(pid);
+          }
+        }
         if (d.passages.size) payload.passages = full.passages.filter((p) => d.passages.has(p.id));
         if (d.removed.size) payload.removedPassages = [...d.removed];
-        // A split's pieces can arrive as passages, from another client or the start's catch-up: a correction may hide
-        // them, and the player still plays them.
-        if (d.passages.size || d.removed.size) payload.pieces = full.pieces;
         if (d.marks.size) payload.marks = full.marks.filter((k) => d.marks.has(k.id));
         if (d.frames.size) payload.frames = full.frames.filter((f) => d.frames.has(f.id));
         // With the guests of the linked event to pick from, as meetingGet gives them.
         if (d.speakers) payload.speakers = this.speakers(id);
-        if (d.notes) payload.notes = full.notes;
+        if (d.notes) {
+          payload.notes = full.notes;
+          payload.notesOther = full.notesOther;
+        }
         // A new voice at the microphone can come from a split this Rukoo didn't ask for: the card's split row follows.
         if (d.mic || d.speakers) payload.mic = this.micState(id);
+        // New or removed voices on the call can come from a labelling this Rukoo didn't ask for: the card's row follows.
+        if (d.call || d.speakers) payload.call = this.callState(id);
       }
       this.emit('meeting', payload);
     }
+  }
+
+  rememberPieces(id, pieces) {
+    const versions = new Map(pieces.map(({ id, changed, under, speaker }) => [id, { changed, under, speaker }]));
+    this.pieceVersions.set(id, versions);
+    return versions;
   }
 
   // ---------- the API for main and the tools ----------
@@ -467,6 +573,7 @@ class VoiceService extends EventEmitter {
   get(id) {
     const full = this.store.meeting(id);
     if (!full) return null;
+    if (!this.pieceVersions.has(id)) this.rememberPieces(id, full.pieces);
     this.finishSplit(id, full);
     return {
       meeting: summary(full.meeting, this.now()),
@@ -477,8 +584,10 @@ class VoiceService extends EventEmitter {
       marks: full.marks,
       frames: full.frames,
       notes: full.notes,
+      notesOther: full.notesOther,
       event: this.eventSummary(full.meeting.eventId),
       mic: this.micState(id),
+      call: this.callState(id),
       rev: full.rev
     };
   }
@@ -504,6 +613,61 @@ class VoiceService extends EventEmitter {
   freshCount(id, since = 0) {
     const full = this.store.meeting(id);
     return full ? full.passages.filter((p) => p.changed > since).length : 0;
+  }
+
+  // Asks Voice to look in the bucket for meetings from the user's other computers, at most once a minute. What it
+  // finds arrives as ordinary events. Voice without bucket sync, or an older Voice that doesn't know the command,
+  // answers without bringing anything.
+  pull() {
+    if (!this.connected) return false;
+    const now = this.now();
+    if (this.pulledAt && now - this.pulledAt < PULL_EVERY_MS) return false;
+    this.pulledAt = now;
+    this.bridge.command('sync.pull', {}).catch(() => {});
+    return true;
+  }
+
+  // ---------- what Rukoo owns, on the user's other computers ----------
+
+  dataSoon(ms = this.dataAfterMs) {
+    if (this.dataTimer || this.closed) return;
+    this.dataTimer = setTimeout(() => {
+      this.dataTimer = null;
+      this.sendData().catch(() => {});
+    }, ms);
+    if (this.dataTimer.unref) this.dataTimer.unref();
+  }
+
+  // Each meeting whose document changed since Voice last took it goes to Voice (voice/PROTOCOL.md, meeting.data.set).
+  async sendData() {
+    if (!this.connected || this.dataRefused) return;
+    let retry = false;
+    for (const { id, rev } of this.store.unsentData()) {
+      // Room for the command around the document.
+      const data = this.store.dataDoc(id, RUKOO_MESSAGE_MAX - 1024);
+      if (!data) {
+        this.store.dataTaken(id, rev);
+        continue;
+      }
+      try {
+        await this.bridge.command('meeting.data.set', { meeting: id, data });
+        this.store.dataTaken(id, rev);
+      } catch (err) {
+        if (err.code === 'unknown_command') {
+          this.dataRefused = true;
+          return;
+        }
+        // Voice doesn't have the meeting, or refused the document: it stays on this computer.
+        if (err.code === 'not_found' || err.code === 'bad_request') {
+          if (err.code === 'bad_request') this.log('voice', `meeting.data.set for ${id} refused: ${err.message}`);
+          this.store.dataTaken(id, rev);
+        }
+        else retry = true;
+        if (!this.connected) return;
+      }
+    }
+    // Changes made while these went keep their place; a refused one goes again later.
+    if (this.store.unsentData().length) this.dataSoon(retry ? DATA_RETRY_MS : this.dataAfterMs);
   }
 
   mustConnect() {
@@ -595,8 +759,10 @@ class VoiceService extends EventEmitter {
     return this.bridge.command('meeting.mark', args);
   }
 
-  // The frame at or before at (meeting time in ms): {frame, image: {type, data}}. A frame Rukoo has without its text
-  // (a snapshot left it out) gets the text from the answer, and the renderer hears of it with the next delta.
+  // The frame at or before at (meeting time in ms): {frame, image: {type, data}}, with pending while Voice fetches
+  // the image back from the bucket and inBucket when the bucket has it but Voice can't reach it now. A frame Rukoo has
+  // without its text (a snapshot left it out) gets the text from the answer, and the renderer hears of it with the
+  // next delta.
   async frame(id, at) {
     this.mustConnect();
     const res = await this.bridge.command('frame.get', { meeting: id, at });
@@ -604,6 +770,43 @@ class VoiceService extends EventEmitter {
     const change = this.store.frameText(id, res && res.frame);
     if (change) this.note(change, before);
     return res;
+  }
+
+  // media.prefetch: Voice fetches the meeting's frame images that aren't on this computer ahead, and finds which those
+  // are itself. The meeting view asks each time it opens a meeting whose media is partly in the bucket, so work a
+  // disconnect or the bucket cut short goes on. true once Voice took it; false from an older Voice
+  // (unknown_command) or for a meeting it doesn't have.
+  async prefetchFrames(id) {
+    this.mustConnect();
+    try {
+      await this.bridge.command('media.prefetch', { meeting: id, kind: 'frames' });
+      return true;
+    } catch (err) {
+      if (err.code === 'unknown_command' || err.code === 'not_found') return false;
+      throw err;
+    }
+  }
+
+  // media.keep: keep all of the meeting's media on this computer (keep true), let Voice's cache limit apply again
+  // (false), or only ask how it stands (undefined). {keep, have, total, stalled}, also kept in the meeting's summary.
+  // null from a Voice that can't: an older one, or one without bucket sync.
+  async keepMedia(id, keep) {
+    const e = this.store.entry(id);
+    if (!e || e.removed) throw new VoiceError('not_found', 'No such meeting.');
+    this.mustConnect();
+    const args = { meeting: id };
+    if (typeof keep === 'boolean') args.keep = keep;
+    let r;
+    try {
+      r = await this.bridge.command('media.keep', args);
+    } catch (err) {
+      if (err.code === 'unknown_command' || err.code === 'not_available') return null;
+      throw err;
+    }
+    const valid = r && typeof r.keep === 'boolean' && count(r.have) && count(r.total) && r.total >= r.have;
+    if (!valid) throw badReply('how a meeting\'s media stands');
+    this.change(id, 'meeting', () => this.store.setMedia(id, r));
+    return { keep: r.keep, have: r.have, total: r.total, stalled: r.stalled === true };
   }
 
   // The meeting's video between start and end (ms), cut by Voice into MP4 files on this computer: {clips: [{path,
@@ -745,10 +948,11 @@ class VoiceService extends EventEmitter {
 
   // media.open: { media, ready, type?, size?, start?, end? }. Voice answers at once; call again until ready is true.
   // start and end are meeting ms; end is left out for a frame.
-  async mediaOpen({ meeting, kind, start, end }) {
+  async mediaOpen({ meeting, kind, start, end, piece }) {
     this.mustConnect();
     const args = { meeting, kind, start };
     if (Number.isInteger(end)) args.end = end;
+    if (piece === true) args.piece = true;
     return this.bridge.command('media.open', args, { timeoutMs: this.mediaTimeoutMs });
   }
 
@@ -781,6 +985,16 @@ class VoiceService extends EventEmitter {
     const out = this.store.saveNotes(id, text, rev);
     if (!out) throw new VoiceError('not_found', 'No such meeting.');
     if (!out.conflict && !out.tooLong) this.note({ meeting: id, kind: 'notes' }, before);
+    return out;
+  }
+
+  // Notes another computer changed at the same time: 'use' them, or 'dismiss' them.
+  resolveNotes(id, action) {
+    if (action !== 'use' && action !== 'dismiss') throw new VoiceError('bad_request', 'Use or dismiss the other notes.');
+    const before = this.revOf(id);
+    const out = this.store.resolveNotes(id, action);
+    if (!out) throw new VoiceError('not_found', 'No such meeting or no other notes.');
+    this.note({ meeting: id, kind: 'notes' }, before);
     return out;
   }
 
@@ -817,13 +1031,14 @@ class VoiceService extends EventEmitter {
   // ---------- the microphone's voices ----------
 
   // What the People card shows of the microphone: which voice is the user, whether it is split or joined, and the
-  // split Voice is doing now or couldn't do: state none, running (at of end), done or error (code, reason).
+  // split Voice is doing now or couldn't do: state none, running (at of end, or a cloud service's stage), done or
+  // error (code, reason).
   micState(id) {
     const full = this.store.meeting(id);
     if (!full) return null;
     const job = this.splits.get(id) || null;
     const state = job ? job.state : full.mic.voices !== null ? 'done' : 'none';
-    return { ...full.mic, state, at: job && job.at, end: job && job.end, code: (job && job.code) || null, reason: (job && job.reason) || null };
+    return { ...full.mic, state, at: job && job.at, end: job && job.end, stage: (job && job.stage) || null, code: (job && job.code) || null, reason: (job && job.reason) || null };
   }
 
   splitChanged(id, job) {
@@ -842,27 +1057,245 @@ class VoiceService extends EventEmitter {
     const running = this.splits.get(id);
     if (running && running.state === 'running') return this.micState(id);
     this.mustConnect();
-    this.splitChanged(id, { state: 'running', at: 0, end: 0 });
+    // Voice runs one split of the microphone at a time, whichever command started it: this one follows a labelling of
+    // the microphone the connection cut short, so that follow-up ends here.
+    this.unfinished.delete(`${id}:mic`);
+    this.splitChanged(id, { state: 'running', at: 0, end: 0, stage: null });
     (async () => {
       for (;;) {
+        const link = this.welcomes;
         const r = checkSplit(await this.bridge.command('speakers.split', { meeting: id, track: 'mic' }));
         if (this.closed) return;
         if (r.state === 'done') {
-          this.change(id, 'micView', () => this.store.setSplit(id, r.voices, { keepJoined: confirm }));
+          this.change(id, 'micView', () => this.store.setSplit(id, r.voices, { keepJoined: confirm, engine: r.engine, model: r.model, generation: r.generation }));
           return this.splitChanged(id, null);
         }
-        this.splitChanged(id, { state: 'running', at: r.at, end: r.end });
+        this.splitChanged(id, r);
         await delay(SPLIT_POLL_MS);
         if (this.closed) return;
+        // The connection dropped and came back meanwhile: a Voice that started again lost the split, and the next poll
+        // would upload the microphone again. With a cloud service, the user's Try again decides.
+        if (this.welcomes !== link && this.cloudDiarizer()) throw new VoiceError('offline', 'Rukoo Voice started again.');
       }
     })().catch((err) => {
       if (this.closed) return;
-      const code = (err && err.code) || 'failed';
-      const reason = err && SPLIT_REASONS.has(err.reason) ? err.reason : null;
-      this.log('voice', `speakers.split for ${id} stopped: ${code}${reason ? ` (${reason})` : ''}`);
-      this.splitChanged(id, { state: 'error', code, reason });
+      const job = jobError(err);
+      this.log('voice', `speakers.split for ${id} stopped: ${job.code}${job.reason ? ` (${job.reason})` : ''}`);
+      this.splitChanged(id, job);
     });
     return this.micState(id);
+  }
+
+  // ---------- labelling the voices after the meeting ----------
+
+  // What the People card shows under the call's voices: the labelling Voice is doing now or couldn't do, else what the
+  // last one found. state none, running (at of end, or a cloud service's stage), done (voices, engine, model) or error
+  // (code, reason).
+  callState(id) {
+    const full = this.store.meeting(id);
+    if (!full) return null;
+    const job = this.diarizes.get(id) || null;
+    const c = full.call;
+    const state = job ? job.state : c.voices !== null ? 'done' : 'none';
+    return { state, at: job && job.at, end: job && job.end, stage: (job && job.stage) || null, voices: c.voices, engine: c.engine, model: c.model, code: (job && job.code) || null, reason: (job && job.reason) || null };
+  }
+
+  callChanged(id, job) {
+    if (job) this.diarizes.set(id, job);
+    else this.diarizes.delete(id);
+    this.note({ meeting: id, kind: 'call' }, this.revOf(id));
+  }
+
+  // Asks Voice to label the voices of a finished meeting's track again with the model its Settings chose now
+  // (speakers.diarize), and follows it until it is done. Returns the track's state at once (callState for the call,
+  // micState for the microphone); the People card hears the rest through deltas. Voice sends the voices it found, the
+  // passages that moved and the voices it no longer has (speaker.removed) as events before it answers done. force: run
+  // again over labels the track already has; only the first command carries it, the polls that follow ask how it goes.
+  // splitMic stays for the microphone: an older Voice knows only speakers.split, and its status leaves out diarization,
+  // so nothing goes to it and the track says unknown_command.
+  //
+  // A pyannoteAI run uploads the track and costs money, so a dropped connection or a timeout never starts a second
+  // one by itself. Asking again after one (the user's Try again, or the next welcome: auto) first asks speakers.status,
+  // which never starts a run or uploads audio:
+  // - running: Rukoo follows that run with speakers.status until it is done.
+  // - done: Rukoo takes it when it is the run's result. A forced run over a result the track had before is told apart
+  //   from that result by its generation, also when it changed no voice; from a Voice that names none, by run events on
+  //   this track or another engine or model since the forced command went. The old result means the forced command
+  //   never reached Voice: the welcome leaves the error for the user, whose Try again asks with force.
+  // - none: Voice has no run and no result, because it started again and lost the run, or never got the command. The
+  //   welcome leaves the error for the user, whose Try again starts the run.
+  // An older Voice without speakers.status is asked without force instead, which follows a run it still has but starts
+  // one when it lost it: with a cloud service the welcome leaves the error for the user rather than pay for that.
+  diarize(id, track, { force = false, auto = false } = {}) {
+    const e = this.store.entry(id);
+    if (!e || e.removed) throw new VoiceError('not_found', 'No such meeting.');
+    if (!DIARIZE_TRACKS.includes(track)) throw new VoiceError('bad_request', 'Choose the call or the microphone.');
+    const mic = track === 'mic';
+    const jobs = mic ? this.splits : this.diarizes;
+    const state = () => (mic ? this.micState(id) : this.callState(id));
+    const changed = (job) => (mic ? this.splitChanged(id, job) : this.callChanged(id, job));
+    const was = jobs.get(id) || null;
+    if (was && was.state === 'running') return state();
+    this.mustConnect();
+    if (!this.store.status().diarization) {
+      changed({ state: 'error', code: 'unknown_command', reason: null });
+      return state();
+    }
+    const key = `${id}:${track}`;
+    const resumed = this.unfinished.get(key) || null;
+    const run = resumed || { id, track, force: force === true, started: false, ...this.labelMark(id, track) };
+    this.unfinished.set(key, run);
+    changed({ state: 'running', at: 0, end: 0, stage: null });
+    const finish = (r) => {
+      this.unfinished.delete(key);
+      const result = { engine: r.engine, model: r.model, generation: r.generation };
+      if (mic) this.change(id, 'micView', () => this.store.setSplit(id, r.voices, { keepJoined: false, ...result }));
+      else this.change(id, 'call', () => this.store.setCallDiarized(id, { voices: r.voices, ...result }));
+      changed(null);
+    };
+    // A welcome found no run to follow: the connection's error stays for the user. keep: so does the follow-up, for
+    // their Try again.
+    const leave = (keep = false) => {
+      if (!keep) this.unfinished.delete(key);
+      changed(was && TRANSIENT.has(was.code) ? was : { state: 'error', code: 'offline', reason: null });
+    };
+    // A run Voice answered running for ended without a result of its own.
+    const ended = () => {
+      this.unfinished.delete(key);
+      changed({ state: 'error', code: 'failed', reason: null });
+    };
+    (async () => {
+      let command = resumed ? 'speakers.status' : 'speakers.diarize';
+      let args = { meeting: id, track, ...(!resumed && run.force ? { force: true } : {}) };
+      // probe: speakers.diarize without force asks an older Voice how a run goes that it may never have heard of.
+      let probe = false;
+      // attached: speakers.status answered running in this follow-up.
+      let attached = false;
+      // unattended: no user asked this time (a welcome, or a reconnect while a poll waited).
+      let unattended = auto;
+      let link = this.welcomes;
+      for (let first = true; ; first = false) {
+        if (!first) {
+          await delay(SPLIT_POLL_MS);
+          if (this.closed) return;
+          // The connection dropped and came back while this waited, and the welcome passed a run it saw running. Voice
+          // may have started again and lost the run, so a poll without force could start a second one: ask how it
+          // stands, as a welcome does.
+          if (this.welcomes !== link) {
+            command = 'speakers.status';
+            args = { meeting: id, track };
+            probe = false;
+            attached = false;
+            unattended = true;
+          }
+        }
+        link = this.welcomes;
+        let r;
+        try {
+          const reply = await this.bridge.command(command, args);
+          r = command === 'speakers.status' ? checkDiarizeStatus(reply) : checkDiarize(reply);
+        } catch (err) {
+          if (command !== 'speakers.status' || !err || err.code !== 'unknown_command' || this.closed) throw err;
+          if (unattended && this.cloudDiarizer()) return leave(true);
+          command = 'speakers.diarize';
+          args = { meeting: id, track };
+          probe = !run.started;
+          continue;
+        }
+        if (this.closed) return;
+        if (r.state === 'running') {
+          run.started = true;
+          probe = false;
+          if (command === 'speakers.status') attached = true;
+          changed(r);
+          // Only the first command carries force: the polls ask how the run goes.
+          args = { meeting: id, track };
+          continue;
+        }
+        if (r.state === 'none') {
+          if (attached) return ended();
+          if (unattended) return leave();
+          Object.assign(run, { force: run.force || force === true, started: false, beforeEvents: this.trackEvents(id, track) });
+          command = 'speakers.diarize';
+          args = { meeting: id, track, ...(run.force ? { force: true } : {}) };
+          continue;
+        }
+        if ((command === 'speakers.diarize' && !probe) || this.isRunResult(run, r)) return finish(r);
+        // The result the track had before.
+        if (attached) return ended();
+        if (unattended) return leave();
+        Object.assign(run, { started: false, beforeEvents: this.trackEvents(id, track) });
+        command = 'speakers.diarize';
+        args = { meeting: id, track, force: true };
+        probe = false;
+      }
+    })().catch((err) => {
+      if (this.closed) return;
+      const job = jobError(err);
+      // Voice said why it can't: asking again starts a new run.
+      if (!TRANSIENT.has(job.code)) this.unfinished.delete(key);
+      this.log('voice', `speakers.diarize of the ${track} for ${id} stopped: ${job.code}${job.reason ? ` (${job.reason})` : ''}`);
+      changed(job);
+    });
+    return state();
+  }
+
+  // What the track's stored result and run events are when a labelling starts, so a done answer after a dropped
+  // connection can be told apart from that result: {hadPrior, beforeGeneration, beforeEngine, beforeModel,
+  // beforeEvents}.
+  labelMark(id, track) {
+    const l = this.store.labelling(id, track);
+    const prior = Boolean(l && l.voices !== null);
+    return { hadPrior: prior, beforeGeneration: prior ? l.generation : null, beforeEngine: prior ? l.engine : null, beforeModel: prior ? l.model : null, beforeEvents: this.trackEvents(id, track) };
+  }
+
+  // How many speaker and passage events changed this meeting's track while Rukoo ran.
+  trackEvents(id, track) {
+    return this.runEvents.get(`${id}:${track}`) || 0;
+  }
+
+  // Whether a done answer in a follow-up is the result of the run Rukoo asked for, rather than the result the track had
+  // before, which Voice answers with too when the forced command never reached it.
+  isRunResult(run, r) {
+    if (!run.force || !run.hadPrior) return true;
+    // Voice counts the track's completed labellings: another generation is a new result, also one that changed no voice.
+    if (r.generation !== null && run.beforeGeneration !== null) return r.generation !== run.beforeGeneration;
+    // A Voice that names none and answered running did the run.
+    if (run.started) return true;
+    if (this.trackEvents(run.id, run.track) !== run.beforeEvents) return true;
+    return (run.beforeEngine !== null || run.beforeModel !== null) && (r.engine !== run.beforeEngine || r.model !== run.beforeModel);
+  }
+
+  // Whether the speaker labelling Voice's Settings chose uploads the audio to a service, which costs money. A service
+  // Rukoo doesn't know counts as one.
+  cloudDiarizer() {
+    const dz = this.store.status().diarization;
+    const provider = dz && typeof dz.provider === 'string' ? dz.provider.trim().toLowerCase() : '';
+    return Boolean(provider) && !LOCAL_DIARIZERS.has(provider);
+  }
+
+  // After a reconnect: each labelling the connection cut short asks Voice how it went (diarize, auto), so a run Voice
+  // finished meanwhile comes in without a second upload, and nothing starts one by itself. The People card offers no
+  // Try again for a recording that is gone or a Voice that needs an update, since asking again would give the same
+  // answer; a Voice that started again, after the user put the recording back or updated it, can have its answer
+  // change, so those errors clear here and the buttons come back.
+  resumeDiarizes() {
+    for (const [jobs, changed] of [[this.diarizes, (id) => this.callChanged(id, null)], [this.splits, (id) => this.splitChanged(id, null)]]) {
+      for (const [id, job] of [...jobs]) {
+        if (job.state === 'error' && ((job.code === 'not_available' && job.reason === 'audio') || job.code === 'unknown_command')) changed(id);
+      }
+    }
+    if (!this.store.status().diarization) return;
+    for (const run of [...this.unfinished.values()]) {
+      const job = (run.track === 'mic' ? this.splits : this.diarizes).get(run.id);
+      if (!job || job.state !== 'error' || !TRANSIENT.has(job.code)) continue;
+      try {
+        this.diarize(run.id, run.track, { auto: true });
+      } catch (_) {
+        // The meeting went meanwhile; nothing to follow.
+        this.unfinished.delete(`${run.id}:${run.track}`);
+      }
+    }
   }
 
   // A microphone that shows voices of a split Rukoo never heard finish: Voice stopped, or Rukoo quit, between the
@@ -891,9 +1324,11 @@ class VoiceService extends EventEmitter {
     return this.micState(id);
   }
 
-  // A few seconds of the meeting's audio, for the People card's player: {type, data (base64), start, end}. Voice
-  // mixes the tracks (media.open); a clip is a stretch where one voice speaks.
-  async audioClip(id, start, end) {
+  // A few seconds of the meeting's audio, for the People card's player: {type, data (base64), start, end, more}. Voice
+  // mixes the tracks (media.open); a clip is a stretch where one voice speaks. With piece, Voice may end the mix at a
+  // segment boundary while the rest still comes from the bucket: end says where, more says audio follows, and the
+  // player starts on it and asks for the rest from there.
+  async audioClip(id, start, end, piece = false) {
     const e = this.store.entry(id);
     if (!e || e.removed) throw new VoiceError('not_found', 'No such meeting.');
     if (!count(start) || !count(end) || end <= start || end - start > AUDIO_CLIP_MAX_MS) throw new VoiceError('bad_request', 'A clip is 30 s at most.');
@@ -901,9 +1336,10 @@ class VoiceService extends EventEmitter {
     const until = this.now() + AUDIO_PREPARE_MS;
     let r;
     for (let wait = 250; ; wait = Math.min(1000, wait * 2)) {
-      r = await this.mediaOpen({ meeting: id, kind: 'audio', start, end });
-      if (r && r.ready === true) break;
-      if (!r || r.ready !== false) throw badReply('a media file');
+      const opened = validateMediaOpen(await this.mediaOpen({ meeting: id, kind: 'audio', start, end, piece }));
+      if (!opened.ok) throw badReply('a media file');
+      r = opened.result;
+      if (r.ready) break;
       if (this.now() > until) throw new VoiceError('timeout', 'Rukoo Voice took too long to prepare the clip.');
       await delay(wait);
     }
@@ -918,10 +1354,15 @@ class VoiceService extends EventEmitter {
       parts.push(data);
       offset += data.length;
     }
-    return { type: 'audio/wav', data: Buffer.concat(parts).toString('base64'), start: count(r.start) ? r.start : start, end: count(r.end) ? r.end : end };
+    const stop = r.end > start && r.end <= end ? r.end : end;
+    // more: Voice ended a piece at a segment boundary and audio follows from stop. Without it this is all the audio
+    // there is, also when the recording ends before end.
+    const more = piece && r.more && stop < end;
+    return { type: 'audio/wav', data: Buffer.concat(parts).toString('base64'), start: r.start, end: stop, more };
   }
 
-  // The calendar events this meeting can be, nearest first. {events, failed}.
+  // The calendar events this meeting can be, nearest first, for the meeting view's Link and Change menu: the person
+  // picks one, Rukoo never does. {events, failed}.
   async events(id) {
     const e = this.store.entry(id);
     if (!e || !this.calendars || !Number.isFinite(e.startedAt)) return { events: [], failed: [] };
@@ -946,18 +1387,6 @@ class VoiceService extends EventEmitter {
     return e ? { id: e.id, title: e.title || '', start: e.start, end: e.end, video: Boolean(e.meeting) } : eventId ? { id: eventId, missing: true } : null;
   }
 
-  // A meeting Voice started on its own: when exactly one calendar event fits, link it; the user can change it. Only a
-  // recent one: the first replay brings every meeting Voice has, and an old one isn't worth a calendar read each.
-  async linkEvent(id) {
-    const e = this.store.entry(id);
-    if (!e || e.eventId || !this.calendars || !Number.isFinite(e.startedAt) || this.now() - e.startedAt > LINK_WITHIN_MS) return;
-    const { events } = await this.events(id);
-    if (events.length !== 1 || this.closed) return;
-    const now = this.store.entry(id);
-    if (!now || now.eventId) return;
-    this.setEvent(id, events[0].id);
-  }
-
   // A 1:1 gets its name without asking: one voice on the call and one guest who can be it, and no name yet. When a
   // second voice turns up later the name stays, and speakerView marks it for the user to check.
   autoName(id) {
@@ -978,6 +1407,8 @@ class VoiceService extends EventEmitter {
     this.deltaTimer = null;
     clearTimeout(this.protectRetry);
     this.protectRetry = null;
+    clearTimeout(this.dataTimer);
+    this.dataTimer = null;
     for (const timers of this.holds.values()) for (const timer of timers) clearTimeout(timer);
     this.holds.clear();
     this.screenHolds.clear();

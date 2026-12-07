@@ -4,6 +4,7 @@ import { api, esc, $, hue, initials, toast, showMenu, fileSize } from './ui.js';
 import { sortRooms, dmTitle, displayName, roomBadge, modeBadge as badgeFor } from './chat-model.js';
 import { mountView } from './chat-view.js';
 import * as D from './chat-dialogs.js';
+import { forgetSeen } from './chat-agent-seen.js';
 
 // Team chat: a fourth mode next to Mail, Calendar and Meet (Ctrl+4), shown while the server of the person's Rukoo
 // account has team chat (contract 3.1, 5.2). Main holds the workspaces, their cache and the network
@@ -132,6 +133,10 @@ const fileLimit = () => {
   const n = Number(CH.state?.files?.maxBytes ?? CH.state?.limits?.fileBytes);
   return Number.isSafeInteger(n) && n > 0 ? n : null;
 };
+// The directory view (CH.view.me) and the state's summary of the workspace both say the person's role. Main writes
+// them from the same row, and they come apart: the state at once, the view after the directory reload's wait. Whichever
+// came last says it: applyState writes a role the state changed into the view (stateRole), and the next view brings
+// main's row again.
 const myRole = () => CH.view?.me?.role || summary()?.role || 'member';
 const isGuest = () => myRole() === 'guest';
 const me = () => CH.view?.me?.id || null;
@@ -167,17 +172,18 @@ function tileHtml(w, { dot = false } = {}) {
   return `<span class="ch-ws-tile" style="--h:${hue(w.id)}" aria-hidden="true">${esc(initials({ name: w.name }))}${mark}</span>`;
 }
 
-// The host disclosure (desktop-ui 6): who hosts the workspace, where, and that the host can read it.
+// The host disclosure (desktop-ui 6), consequences first (RUK-312): that the host can read the workspace, then what
+// agents pass on, and under them, quieter, who hosts it, where, and how long messages are kept.
 export function hostNote() {
   const s = CH.state || {};
   const operator = (s.operator && s.operator.name) || s.host || '';
   const where = ['eu', 'us', 'fedramp'].includes(s.jurisdiction) ? t(`settings.rukoo.where.${s.jurisdiction}`) : '';
-  const lines = [`${t('chat.host.lineNoLocation', { operator, host: s.host || '' })}${where ? ` ${where}.` : ''}`];
-  if (s.retention && s.retention.contentDays) lines.push(t('chat.host.retention', { count: s.retention.contentDays }));
-  lines.push(t('chat.host.reads'));
+  let lead = `<strong class="ch-host-reads">${esc(t('chat.host.reads'))}</strong>`;
   // Agents in a channel (server/WORKSPACES.md "Agents") pass what they read to whatever runs them.
-  if (caps().has('agents')) lines.push(t('chat.host.agents'));
-  return `<div class="note ch-host">${lines.map((l) => esc(l)).join(' ')}</div>`;
+  if (caps().has('agents')) lead += ` ${esc(t('chat.host.agents'))}`;
+  const meta = [`${t('chat.host.lineNoLocation', { operator, host: s.host || '' })}${where ? ` ${where}.` : ''}`];
+  if (s.retention && s.retention.contentDays) meta.push(t('chat.host.retention', { count: s.retention.contentDays }));
+  return `<div class="note ch-host"><p class="ch-host-lead">${lead}</p><p class="ch-host-meta">${esc(meta.join(' '))}</p></div>`;
 }
 
 // ---------- errors (contract 3.15) ----------
@@ -211,6 +217,10 @@ export function chatErrorText(err, context = {}) {
     }
     case 'unreadable':
       return WEB ? t('chat.errors.webFileUnreadable') : t('chat.errors.fileUnreadable');
+    case 'file_gone':
+      return t('chat.errors.fileGone');
+    case 'file_changed':
+      return t('chat.errors.fileChanged');
     case 'files_unavailable':
       return t('chat.errors.filesUnavailable');
     case 'invalid_state':
@@ -305,6 +315,10 @@ export function init(context) {
     expectGone: (ws) => goingAway.add(ws),
     cancelGone: (ws) => goingAway.delete(ws),
     firstWorkspace: () => firstWorkspace(),
+    // The name the person goes by in the workspace on screen, the last one they used, as main has it now; '' when there
+    // is none. The view here can still be the one drawn before the workspace's details came on a first sign-in. Make a
+    // workspace and Join start with it (RUK-312).
+    lastName: () => (CH.ws ? api('chatView', CH.ws).then((v) => String(v?.me?.name || '').trim(), () => '') : Promise.resolve('')),
     reload: () => reloadView(),
     refreshState: () =>
       api('chatState')
@@ -770,10 +784,13 @@ function applyState(state, { openFirst = true } = {}) {
   const wasAvailable = available();
   const wasSignedIn = signedIn();
   const first = !CH.known;
+  const roleBefore = { ws: CH.ws, role: summary()?.role || null };
   CH.state = state;
   CH.known = true;
   trackConnection();
   if (!state.signedIn || !state.available) {
+    // When agents were last active is for the person signed in: the next one asks again (chat-agent-seen.js).
+    if (!state.signedIn) forgetSeen();
     if (CH.ws) switchTo(null);
     CH.gone = null;
     CH.wasOnline = false;
@@ -787,6 +804,7 @@ function applyState(state, { openFirst = true } = {}) {
       if (want && want !== state.selected) api('chatSelect', want).catch(() => {});
     }
   }
+  stateRole(roleBefore);
   // Signing in or out decides too whether a window without a mail account shows Chat (app.js noMailAccount).
   if (first || available() !== wasAvailable || signedIn() !== wasSignedIn) ctx.chatAvailability?.();
   else ctx.renderModeSwitch?.();
@@ -794,6 +812,25 @@ function applyState(state, { openFirst = true } = {}) {
   renderPane();
   maybeTakeJoin();
   noticeLostUnsent(state);
+}
+
+// A role the state changed for the workspace on screen (before: what the state said until now) is newer than the
+// directory view the window has: it goes into the view, so everything that asks myRole() follows it at once.
+function stateRole(before) {
+  const role = summary()?.role || null;
+  const me = CH.view?.me;
+  if (!me || !role || CH.ws !== before.ws || role === before.role || role === me.role) return;
+  CH.view = { ...CH.view, me: { ...me, role } };
+  roleChanged();
+}
+
+// The person's role changed: a guest sees no connection state from now on, cached or still on its way
+// (chat-agent-seen.js), and the open mention list and dialogs draw again with the role.
+function roleChanged() {
+  if (isGuest()) forgetSeen(CH.ws);
+  dialogsDrewFrom = directoryDrawn();
+  D.directoryChanged();
+  if (CH.openId) view?.roomChanged(CH.rooms.get(CH.openId), { directory: true });
 }
 
 // A broken cache was made again and took unsent messages with it (contract 3.4, ChatState.lostUnsent): one toast says
@@ -902,6 +939,8 @@ async function loadView() {
   }
   if (gen !== CH.generation || CH.ws !== ws || !v) return;
   CH.view = { ws: v.ws, me: v.me, membersMore: Boolean(v.membersMore), channels: v.channels || [] };
+  // A guest sees no connection state (roleChanged); the lists below draw again with the role.
+  if (isGuest()) forgetSeen(ws);
   CH.rooms = new Map((v.rooms || []).map((r) => [r.id, r]));
   CH.members = new Map((v.members || []).map((m) => [m.id, m]));
   CH.blocks = new Set((v.blocks || []).map((b) => b.member));

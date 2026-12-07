@@ -172,6 +172,19 @@ pub fn passage_speaker(turns: &[Turn], start_ms: u64, end_ms: u64) -> Option<Str
     span_speaker(turns, start_ms as f64, end_ms as f64, MAJORITY_RULE)
 }
 
+/// The speaker whose turns overlap `[start_ms, end_ms)` the longest, for a passage that has to
+/// take one voice when none has a clear majority. A tie goes to the speaker whose turn came first
+/// in `turns`. None when no turn overlaps it.
+pub fn longest_speaker(turns: &[Turn], start_ms: u64, end_ms: u64) -> Option<String> {
+    let mut best: Option<(String, f64)> = None;
+    for (speaker, share) in overlapping(turns, start_ms as f64, end_ms as f64) {
+        if share > 0.0 && best.as_ref().is_none_or(|(_, most)| share > *most) {
+            best = Some((speaker, share));
+        }
+    }
+    best.map(|(speaker, _)| speaker)
+}
+
 /// Passages from the segments Mistral's realtime stream returned for one window: one passage per
 /// run of the same speaker, with segment times clamped to the window `[start_ms, end_ms]`.
 /// `speaker_of` gives a segment's speaker id, or `None`. Labelled segments are whole phrases and

@@ -238,6 +238,8 @@ pub struct Response {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub load_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub runtime_version: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first: Option<u64>,

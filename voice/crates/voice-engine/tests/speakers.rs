@@ -7,9 +7,11 @@
 mod support;
 
 use std::fs::{self, OpenOptions};
-use std::io::Write;
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpListener;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::mpsc;
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
@@ -21,6 +23,10 @@ use voice_bridge::{EventLog, MeetingControl, Stored};
 use voice_core::local::{LocalStatus, Located, ModelError, ModelRegistry, ModelSpec, Progress};
 use voice_core::providers::stream::{SpeechStream, StreamSession, StreamingSpeech};
 use voice_core::providers::{Activity, ProviderConfig};
+use voice_core::speakers::pyannote::{
+    BatchDiarizer, BatchStage, BeforeUpload, PyannoteBatch, PyannoteConfig, RawTurn,
+    STOPPED_MESSAGE,
+};
 use voice_core::speakers::{
     DiarError, DiarErrorKind, DiarStream, Diarizer, Probs, RuntimeInfo, RuntimeLocation,
     StreamGeometry, Unavailable,
@@ -240,6 +246,74 @@ impl DiarStream for LoudStream {
     }
 }
 
+/// pyannoteAI's post-meeting jobs without a network: what was asked of them, and a door each job
+/// waits at before it answers.
+struct Cloud {
+    /// The endpoint and model of each job the engine built, one per command that started a run.
+    setups: Mutex<Vec<(String, String)>>,
+    /// The WAV files uploaded.
+    uploads: AtomicUsize,
+    door: Arc<Door>,
+    /// Where a command waits once its job is built, before the job starts.
+    built: Arc<Door>,
+    /// When set, jobs are Voice's own pyannoteAI client, with the check the engine hands it, so a
+    /// test can run them against a fake API on this computer.
+    real: AtomicBool,
+}
+
+impl Default for Cloud {
+    fn default() -> Cloud {
+        let door = Arc::new(Door::default());
+        door.open();
+        let built = Arc::new(Door::default());
+        built.open();
+        Cloud {
+            setups: Mutex::new(Vec::new()),
+            uploads: AtomicUsize::new(0),
+            door,
+            built,
+            real: AtomicBool::new(false),
+        }
+    }
+}
+
+/// One of the [`Cloud`]'s jobs: two voices, the first until 1.4 s and the second from 1.6 s.
+struct CloudJob {
+    cloud: Arc<Cloud>,
+    model: String,
+}
+
+impl BatchDiarizer for CloudJob {
+    fn model(&self) -> String {
+        self.model.clone()
+    }
+
+    fn diarize_wav(
+        &self,
+        wav: &Path,
+        stop: &AtomicBool,
+        progress: &mut dyn FnMut(BatchStage),
+    ) -> Result<Vec<RawTurn>, ProviderError> {
+        progress(BatchStage::Uploading);
+        assert!(wav.is_file(), "the track is uploaded from a file");
+        self.cloud.uploads.fetch_add(1, Ordering::SeqCst);
+        self.cloud.door.wait();
+        progress(BatchStage::Running);
+        if stop.load(Ordering::SeqCst) {
+            return Err(ProviderError::provider(STOPPED_MESSAGE));
+        }
+        let turn = |speaker: &str, start_s: f64, end_s: f64| RawTurn {
+            speaker: speaker.into(),
+            start_s,
+            end_s,
+        };
+        Ok(vec![
+            turn("SPEAKER_00", 0.0, 1.4),
+            turn("SPEAKER_01", 1.6, 3.0),
+        ])
+    }
+}
+
 /// The harness's speech, plus Nemotron and Mistral's stream as each test sets them up.
 struct Labelling {
     base: SpeechHandle,
@@ -253,6 +327,7 @@ struct Labelling {
     connects: Arc<AtomicUsize>,
     /// When set, the diarizer handed out instead of the one whose streams never open.
     loud: Mutex<Option<LoudDiarizer>>,
+    cloud: Arc<Cloud>,
 }
 
 impl Labelling {
@@ -269,6 +344,7 @@ impl Labelling {
             streams: AtomicUsize::new(0),
             connects: Arc::new(AtomicUsize::new(0)),
             loud: Mutex::new(None),
+            cloud: Arc::new(Cloud::default()),
         }
     }
 
@@ -378,6 +454,28 @@ impl Speech for Labelling {
         Ok(Arc::new(FakeStream {
             connects: Arc::clone(&self.connects),
         }))
+    }
+
+    fn cloud_batch(
+        &self,
+        cfg: PyannoteConfig,
+        before_upload: BeforeUpload,
+    ) -> Arc<dyn BatchDiarizer> {
+        lock(&self.cloud.setups).push((cfg.endpoint.clone(), cfg.model.clone()));
+        self.cloud.built.wait();
+        if self.cloud.real.load(Ordering::SeqCst) {
+            return Arc::new(
+                PyannoteBatch::new(cfg)
+                    .with_before_upload(before_upload)
+                    .with_poll_interval(Duration::from_millis(5))
+                    .with_max_wait(Duration::from_secs(5)),
+            );
+        }
+        // The fake job asks nothing: `CheckedBatch` asked before handing it the track.
+        Arc::new(CloudJob {
+            cloud: Arc::clone(&self.cloud),
+            model: cfg.model,
+        })
     }
 }
 
@@ -701,12 +799,26 @@ fn settings_name_the_runtime_nemotron_runs_from() {
     let state = engine.settings_state();
     assert_eq!(state["speakers"]["engine"], "nemotron");
     assert_eq!(state["speakers"]["ready"], true);
+    assert_eq!(state["speakers"]["localSupported"], true);
     assert_eq!(state["speakers"]["reason"], Value::Null);
     assert_eq!(state["speakers"]["detail"], Value::Null);
     assert_eq!(
         state["speakers"]["runtime"],
-        json!({"location": "voice", "commit": "97a15af"})
+        json!({"location": "voice", "commit": "97a15af", "gpu": false})
     );
+    // An unsupported CPU still reports localSupported = false even when the live switch is off.
+    speech.unavailable(Unavailable::Cpu {
+        missing: vec!["bmi2".into()],
+    });
+    engine
+        .settings_set("meetings.liveSpeakers", json!(false))
+        .unwrap();
+    let off_cpu = h.sink.last_settings();
+    assert_eq!(off_cpu["speakers"]["reason"], "off");
+    assert_eq!(off_cpu["speakers"]["localSupported"], false);
+    engine
+        .settings_set("meetings.liveSpeakers", json!(true))
+        .unwrap();
     // A worker that failed since Voice started: Settings says so and has the error.
     speech.unavailable(Unavailable::RuntimeFailed {
         detail: "nemo_speech_asr_c.dll couldn't be loaded.".into(),
@@ -1223,5 +1335,472 @@ fn a_meeting_mistral_transcribes_splits_with_nemotron_once_it_is_done() {
         0,
         "nothing streamed"
     );
+    engine.shutdown();
+}
+
+// Diarizing a finished meeting with the diarizer Settings choose --------------------------------
+
+const PYANNOTE_KEY: &str = "pk-test-0123456789";
+
+/// pyannoteAI chosen in `config.json` with a key and an agreement to upload, live labels off.
+fn pyannote_config(patch: Value) -> Value {
+    let mut config = json!({
+        "meetings_live_speakers": false,
+        "meetings_diarization_provider": "pyannote",
+        "meetings_diarization_api_key": PYANNOTE_KEY,
+        "meetings_diarization_endpoint": "https://api.pyannote.ai/v1",
+        "meetings_diarization_model": "precision-2",
+        "meetings_diarization_consent": {"provider": "pyannote", "host": "api.pyannote.ai", "mode": "batch"},
+    });
+    for (key, value) in patch.as_object().unwrap() {
+        config[key] = value.clone();
+    }
+    config
+}
+
+/// The pyannoteAI form as Settings sends it, with an agreement.
+fn pyannote_form(key: Value) -> Value {
+    json!({
+        "target": "diarization", "provider": "pyannote", "endpoint": "",
+        "model": "precision-3", "apiKey": key, "consent": true
+    })
+}
+
+/// Sends `speakers.diarize` without `force` until the track is done; returns the answer.
+fn diarize_until_done(control: &dyn MeetingControl, id: &str, track: Track) -> Value {
+    let mut done = Value::Null;
+    wait_for("the diarization", || {
+        let result = control
+            .diarize_speakers(id, track, false)
+            .unwrap_or_else(|e| panic!("the diarization failed: {e}"));
+        match result["state"].as_str() {
+            Some("done") => {
+                done = result;
+                true
+            }
+            Some("running") => false,
+            other => panic!("a diarization is running or done, not {other:?}"),
+        }
+    });
+    done
+}
+
+/// `speakers.diarize`'s refusal reason for the call.
+fn refusal(control: &dyn MeetingControl, id: &str) -> String {
+    let error = control
+        .diarize_speakers(id, Track::Call, false)
+        .unwrap_err();
+    assert_eq!(
+        error.code,
+        voice_protocol::ErrorCode::NotAvailable,
+        "{error}"
+    );
+    error.reason.expect("a reason")
+}
+
+#[test]
+fn pyannote_diarizes_a_finished_call_and_both_commands_share_its_job() {
+    let h = Harness::new("diarize-pyannote");
+    h.config(pyannote_config(json!({})));
+    let file = own_nemotron(&h.data());
+    let speech = labelling(&h);
+    speech.ready();
+    let id = record_meeting(&h.data());
+    let engine = start(&h, &speech);
+    let _door = OpenOnDrop(Arc::clone(&speech.cloud.door));
+    wait_done(&h.data(), &id);
+    let control = control_of(&engine);
+
+    speech.cloud.door.close();
+    // pyannoteAI can't say how far it got: `running` names its stage, with `at` and `end` 0, and
+    // never looks nearly done while the track uploads or the job waits.
+    let uploading = json!({"state": "running", "at": 0, "end": 0, "stage": "uploading"});
+    let first = control.diarize_speakers(&id, Track::Call, false).unwrap();
+    assert_eq!(first, uploading);
+    wait_for("the upload", || {
+        speech.cloud.uploads.load(Ordering::SeqCst) == 1
+    });
+    // While it runs, every command about the call answers `running`, also with `force`.
+    for force in [false, true] {
+        assert_eq!(
+            control.diarize_speakers(&id, Track::Call, force).unwrap(),
+            uploading
+        );
+    }
+    assert_eq!(lock(&speech.cloud.setups).len(), 1, "one job");
+    // pyannoteAI uses no model here: Nemotron's can go meanwhile.
+    engine.settings_model("nemotron", "remove").unwrap();
+    assert!(!file.exists());
+
+    speech.cloud.door.open();
+    let done = diarize_until_done(control.as_ref(), &id, Track::Call);
+    assert_eq!(done["engine"], "pyannote");
+    assert_eq!(done["model"], "precision-2");
+    assert!(done["voices"].as_u64().unwrap() >= 1, "{done}");
+    assert_eq!(
+        lock(&speech.cloud.setups).clone(),
+        [(
+            "https://api.pyannote.ai/v1".to_string(),
+            "precision-2".to_string()
+        )]
+    );
+    // Nemotron never stood in.
+    assert_eq!(speech.opens.load(Ordering::SeqCst), 0);
+
+    // Asked again: the stored answer, without another upload. With `force`, a new run.
+    assert_eq!(
+        control.diarize_speakers(&id, Track::Call, false).unwrap(),
+        done
+    );
+    assert_eq!(speech.cloud.uploads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        control.diarize_speakers(&id, Track::Call, true).unwrap()["state"],
+        "running"
+    );
+    let again = diarize_until_done(control.as_ref(), &id, Track::Call);
+    assert_eq!(again["engine"], "pyannote");
+    assert_eq!(speech.cloud.uploads.load(Ordering::SeqCst), 2);
+    assert_eq!(lock(&speech.cloud.setups).len(), 2);
+    engine.shutdown();
+}
+
+#[test]
+fn pyannote_refuses_before_any_audio_goes_out() {
+    let h = Harness::new("diarize-refused");
+    // An endpoint edited by hand that Voice can't use: plain http to another computer.
+    h.config(pyannote_config(json!({
+        "meetings_diarization_endpoint": "http://api.pyannote.ai/v1",
+        "meetings_diarization_consent": null,
+    })));
+    let speech = labelling(&h);
+    speech.ready();
+    let id = record_meeting(&h.data());
+    let engine = start(&h, &speech);
+    wait_done(&h.data(), &id);
+    let control = control_of(&engine);
+    assert_eq!(refusal(control.as_ref(), &id), "config");
+    // `speakers.split` asks the same diarizer.
+    let split = control.split_speakers(&id, Track::Mic).unwrap_err();
+    assert_eq!(split.reason.as_deref(), Some("config"));
+
+    // A usable endpoint, the key kept for its host, but nothing agreed to.
+    engine
+        .settings_save_provider(json!({
+            "target": "diarization", "provider": "pyannote", "endpoint": "",
+            "model": "precision-2", "apiKey": null, "consent": false
+        }))
+        .unwrap();
+    assert_eq!(h.saved_config().meetings_diarization_api_key, PYANNOTE_KEY);
+    assert_eq!(refusal(control.as_ref(), &id), "consent");
+    // Agreed, then the key removed.
+    engine
+        .settings_save_provider(pyannote_form(Value::Null))
+        .unwrap();
+    engine.settings_remove_key("diarization").unwrap();
+    assert_eq!(refusal(control.as_ref(), &id), "key");
+    assert!(lock(&speech.cloud.setups).is_empty(), "no job was built");
+    assert_eq!(
+        speech.cloud.uploads.load(Ordering::SeqCst),
+        0,
+        "nothing went out"
+    );
+
+    // With a key and the agreement it runs.
+    engine
+        .settings_save_provider(pyannote_form(json!(PYANNOTE_KEY)))
+        .unwrap();
+    let done = diarize_until_done(control.as_ref(), &id, Track::Call);
+    assert_eq!(done["model"], "precision-3");
+    assert_eq!(speech.cloud.uploads.load(Ordering::SeqCst), 1);
+    engine.shutdown();
+}
+
+#[test]
+fn an_agreement_taken_back_before_the_upload_keeps_the_audio_here() {
+    let h = Harness::new("diarize-revoked");
+    h.config(pyannote_config(json!({})));
+    let speech = labelling(&h);
+    speech.ready();
+    let id = record_meeting(&h.data());
+    let engine = start(&h, &speech);
+    let _built = OpenOnDrop(Arc::clone(&speech.cloud.built));
+    wait_done(&h.data(), &id);
+    let control = control_of(&engine);
+
+    // The command passes every check and builds its job. Before the track goes out, the user
+    // takes the agreement back.
+    speech.cloud.built.close();
+    let asking = {
+        let control = Arc::clone(&control);
+        let id = id.clone();
+        thread::spawn(move || control.diarize_speakers(&id, Track::Call, false))
+    };
+    wait_for("the job to be built", || {
+        lock(&speech.cloud.setups).len() == 1
+    });
+    engine
+        .settings_save_provider(json!({
+            "target": "diarization", "provider": "pyannote", "endpoint": "",
+            "model": "precision-2", "apiKey": null, "consent": false
+        }))
+        .unwrap();
+    speech.cloud.built.open();
+    assert_eq!(asking.join().unwrap().unwrap()["state"], "running");
+
+    // The run ends before the upload, and answers what Settings say now: the agreement.
+    let mut refused = None;
+    wait_for("the run to end", || {
+        match control.diarize_speakers(&id, Track::Call, false) {
+            Ok(answer) => {
+                assert_eq!(answer["state"], "running", "{answer}");
+                false
+            }
+            Err(error) => {
+                refused = Some(error);
+                true
+            }
+        }
+    });
+    let refused = refused.unwrap();
+    assert_eq!(
+        (refused.code, refused.reason.as_deref()),
+        (voice_protocol::ErrorCode::NotAvailable, Some("consent")),
+        "{refused}"
+    );
+    assert_eq!(
+        speech.cloud.uploads.load(Ordering::SeqCst),
+        0,
+        "nothing went out"
+    );
+    let dir = Library::open(&h.data()).unwrap().dir(&id).unwrap();
+    assert!(
+        !dir.audio_dir().join("diarize-call.wav").exists(),
+        "the track's file is gone"
+    );
+    engine.shutdown();
+}
+
+/// pyannoteAI's API on this computer: `POST /v1/media/input` waits until the test lets it answer
+/// with an upload address on this fake, and every request's method and path is recorded.
+struct InFlightApi {
+    port: u16,
+    seen: Arc<Mutex<Vec<String>>>,
+    asked: mpsc::Receiver<()>,
+    release: mpsc::Sender<()>,
+}
+
+impl InFlightApi {
+    fn start() -> InFlightApi {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let (arrived, asked) = mpsc::channel();
+        let (release, go) = mpsc::channel::<()>();
+        let (arrived, go) = (Arc::new(Mutex::new(arrived)), Arc::new(Mutex::new(go)));
+        let recorded = Arc::clone(&seen);
+        thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(stream) = stream else { continue };
+                let (seen, arrived, go) =
+                    (Arc::clone(&recorded), Arc::clone(&arrived), Arc::clone(&go));
+                thread::spawn(move || {
+                    let mut reader = BufReader::new(stream.try_clone().unwrap());
+                    let mut line = String::new();
+                    if reader.read_line(&mut line).unwrap_or(0) == 0 {
+                        return;
+                    }
+                    let mut length = 0;
+                    loop {
+                        let mut header = String::new();
+                        reader.read_line(&mut header).unwrap();
+                        let header = header.trim_end().to_ascii_lowercase();
+                        if header.is_empty() {
+                            break;
+                        }
+                        if let Some(value) = header.strip_prefix("content-length:") {
+                            length = value.trim().parse().unwrap();
+                        }
+                    }
+                    let mut body = vec![0; length];
+                    let _ = reader.read_exact(&mut body);
+                    let mut words = line.split_whitespace();
+                    let method = words.next().unwrap_or_default();
+                    let path = words
+                        .next()
+                        .unwrap_or_default()
+                        .split('?')
+                        .next()
+                        .unwrap_or_default();
+                    lock(&seen).push(format!("{method} {path}"));
+                    let reply = match (method, path) {
+                        ("POST", "/v1/media/input") => {
+                            let _ = lock(&arrived).send(());
+                            let _ = lock(&go).recv_timeout(Duration::from_secs(30));
+                            json!({ "url": format!("http://127.0.0.1:{port}/storage/call.wav?X-Amz-Signature=sig-abcdef123456") })
+                        }
+                        ("POST", "/v1/diarize") => json!({ "jobId": "job-1" }),
+                        _ => json!({ "status": "failed" }),
+                    }
+                    .to_string();
+                    let mut stream = stream;
+                    let _ = write!(
+                        stream,
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{reply}",
+                        reply.len()
+                    );
+                });
+            }
+        });
+        InFlightApi {
+            port,
+            seen,
+            asked,
+            release,
+        }
+    }
+
+    fn endpoint(&self) -> String {
+        format!("http://127.0.0.1:{}/v1", self.port)
+    }
+
+    fn seen(&self) -> Vec<String> {
+        lock(&self.seen).clone()
+    }
+}
+
+/// The user chooses another provider while pyannoteAI hands out the upload address: Voice's own
+/// client asks the engine's check again before the upload, and the storage never hears from it.
+#[test]
+fn another_provider_chosen_while_the_upload_address_comes_keeps_the_audio_here() {
+    let h = Harness::new("diarize-switched-in-flight");
+    let api = InFlightApi::start();
+    // pyannoteAI on this computer needs no agreement: only the provider and its host count.
+    h.config(pyannote_config(json!({
+        "meetings_diarization_endpoint": api.endpoint(),
+        "meetings_diarization_consent": null,
+    })));
+    let speech = labelling(&h);
+    speech.ready();
+    speech.cloud.real.store(true, Ordering::SeqCst);
+    let id = record_meeting(&h.data());
+    let engine = start(&h, &speech);
+    wait_done(&h.data(), &id);
+    let control = control_of(&engine);
+
+    let first = control
+        .diarize_speakers(&id, Track::Call, false)
+        .expect("the run starts");
+    assert_eq!(
+        first,
+        json!({"state": "running", "at": 0, "end": 0, "stage": "uploading"})
+    );
+    api.asked
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the job asks for an upload address");
+    engine
+        .settings_save_provider(json!({
+            "target": "diarization", "provider": "nemotron", "apiKey": null, "consent": null
+        }))
+        .unwrap();
+    api.release.send(()).unwrap();
+
+    let mut refused = None;
+    wait_for("the run to end", || {
+        match control.diarize_speakers(&id, Track::Call, false) {
+            Ok(answer) => {
+                assert_eq!(answer["state"], "running", "{answer}");
+                assert_eq!((&answer["at"], &answer["end"]), (&json!(0), &json!(0)));
+                false
+            }
+            Err(error) => {
+                refused = Some(error);
+                true
+            }
+        }
+    });
+    let refused = refused.unwrap();
+    assert_eq!(
+        (refused.code, refused.reason.as_deref()),
+        (voice_protocol::ErrorCode::NotAvailable, Some("config")),
+        "{refused}"
+    );
+    assert!(
+        refused.message.contains("no longer uses pyannoteAI"),
+        "{refused}"
+    );
+    assert_eq!(api.seen(), ["POST /v1/media/input"], "no upload and no job");
+    let dir = Library::open(&h.data()).unwrap().dir(&id).unwrap();
+    assert!(!dir.audio_dir().join("diarize-call.wav").exists());
+    engine.shutdown();
+}
+
+#[test]
+fn the_diarizer_settings_choose_applies_from_the_next_command() {
+    let h = Harness::new("diarize-switch");
+    h.config(json!({}));
+    let speech = labelling(&h);
+    let loud = speech.loud();
+    let (pieces, dictation) = two_at_the_microphone();
+    let id = record_microphone(&h.data(), &pieces, &dictation);
+    let engine = start(&h, &speech);
+    wait_done(&h.data(), &id);
+    let control = control_of(&engine);
+
+    // Nemotron splits the microphone; `speakers.diarize` then answers what was stored, and
+    // names the engine, which `speakers.split` never does.
+    assert_eq!(split_until_done(control.as_ref(), &id), 2);
+    assert_eq!(
+        control.diarize_speakers(&id, Track::Mic, false).unwrap(),
+        json!({"state": "done", "voices": 2, "engine": "nemotron", "generation": 1})
+    );
+    // `speakers.status` reads the same stored result without running anything.
+    assert_eq!(
+        control.speakers_status(&id, Track::Mic).unwrap(),
+        json!({"state": "done", "voices": 2, "engine": "nemotron", "generation": 1})
+    );
+    assert_eq!(loud.0.opens.load(Ordering::SeqCst), 1);
+
+    // pyannoteAI chosen: the next forced run is its job.
+    engine
+        .settings_save_provider(pyannote_form(json!(PYANNOTE_KEY)))
+        .unwrap();
+    assert_eq!(
+        control.diarize_speakers(&id, Track::Mic, true).unwrap()["state"],
+        "running"
+    );
+    let done = diarize_until_done(control.as_ref(), &id, Track::Mic);
+    assert_eq!(done["engine"], "pyannote");
+    assert_eq!(done["model"], "precision-3");
+    assert_eq!(done["generation"], 2);
+    assert_eq!(speech.cloud.uploads.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        loud.0.opens.load(Ordering::SeqCst),
+        1,
+        "Nemotron stayed idle"
+    );
+    // `speakers.split` answers the stored result as it always did.
+    let split = control.split_speakers(&id, Track::Mic).unwrap();
+    assert_eq!(split.as_object().unwrap().len(), 2, "{split}");
+    assert_eq!(split["state"], "done");
+
+    // Back to Nemotron.
+    engine
+        .settings_save_provider(json!({
+            "target": "diarization", "provider": "nemotron", "endpoint": "", "model": "",
+            "apiKey": "", "consent": false
+        }))
+        .unwrap();
+    assert_eq!(
+        control.diarize_speakers(&id, Track::Mic, true).unwrap()["state"],
+        "running"
+    );
+    let done = diarize_until_done(control.as_ref(), &id, Track::Mic);
+    // The third stored diarization of the microphone: the split, pyannoteAI's, this one.
+    assert_eq!(
+        done,
+        json!({"state": "done", "voices": 2, "engine": "nemotron", "generation": 3})
+    );
+    assert_eq!(loud.0.opens.load(Ordering::SeqCst), 2);
+    assert_eq!(speech.cloud.uploads.load(Ordering::SeqCst), 1);
     engine.shutdown();
 }

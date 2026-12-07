@@ -100,7 +100,11 @@ test('browsing finds a channel, previews it with a Join bar, and joining opens i
   const dialog = dialogBox(win);
   await expect(dialog.locator('h2')).toHaveText('Channels in Acme');
   await expect(dialog.locator('[data-list] .ch-browse-name')).toHaveText(['design', 'general', 'ops']);
-  await expect(dialog.locator('.ch-browse-row', { hasText: 'general' }).locator('.ch-pill')).toHaveText('Joined');
+  // A channel Bart is in says so with a check and a word, not a button (RUK-312).
+  const general = dialog.locator('.ch-browse-row', { hasText: 'general' });
+  await expect(general.locator('.ch-joined')).toHaveText('Joined');
+  await expect(general.locator('.ch-joined .ch-joined-ic svg')).toHaveCount(1);
+  await expect(general.locator('button:not(.ch-browse-open)')).toHaveCount(0);
   await expectBodyFits(dialog, '[name="search"]');
   await dialog.locator('[name="search"]').fill('zzz');
   await expect(dialog.locator('.ch-browse-none')).toHaveText('No channels match.');
@@ -138,11 +142,18 @@ test('archiving a channel asks first and shows the archived bar', async () => {
   await ready(bart);
   await roomRow(win, 'launch').click();
   await expect(title()).toHaveText('launch');
+  const intro = pane().locator('.ch-main .ch-intro');
+  await expect(intro.locator('.ch-intro-title')).toHaveText('This is the start of #launch', { timeout: 15000 });
+  await expect(intro.locator('.ch-intro-line')).toContainText('Everyone in Acme can see and join it.');
   await roomMenu(win, 'Archive channel');
   const dialog = dialogBox(win);
   await expect(dialog.locator('h2')).toHaveText('Archive #launch?');
   await dialog.locator('.buttons button').last().click();
   await expect(bar().locator('.ch-bar-text')).toHaveText('#launch is archived. You can still read it.', { timeout: 15000 });
+  // The intro agrees with the bar and stops offering the channel to everyone (RUK-311).
+  await expect(intro.locator('.ch-intro-title')).toHaveText('#launch is archived', { timeout: 15000 });
+  await expect(intro.locator('.ch-intro-line')).toHaveText(/made it on .+\. Its members can still read it\.$/);
+  await expect(intro.locator('.ch-intro-ic svg')).toHaveCount(1);
   await expect(pane().locator('.ch-main .ch-box')).toBeHidden();
   await expect(pane().locator('.ch-main .ch-log li.ch-sys').last()).toContainText('archived');
   // An archived channel has nothing left to archive, rename or add people to.

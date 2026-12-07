@@ -1,11 +1,13 @@
 import { t, getLocale } from './i18n.js';
 import { icons } from './icons.js';
-import { api, esc, $, hhmm, hue, initials, readerDate, groupLabel, toast, showMenu, closeMenu, menuOpen, menuCount, segmented, setSegmented, confirmDialog } from './ui.js';
+import { api, esc, $, fileSize, hhmm, hue, initials, readerDate, groupLabel, toast, showMenu, closeMenu, menuOpen, menuCount, segmented, setSegmented, confirmDialog } from './ui.js';
 import { formatButtons, mountRichEditor } from './rich-editor.js';
 import { markdownToNotes, notesToMarkdown } from './notes-markdown.js';
 import { foldFrames } from './meeting-frames.js';
 import { editMenu } from './editmenu.js';
 import { promptDialog } from './settings.js';
+import { recheckVoice, stillText, checkForUpdates, voiceChanged } from './meeting-settings.js';
+import { voiceDownload, voiceOpenHint, voiceSteps } from './voice-links.js';
 
 // The meeting view: Rukoo Voice's meetings, a third mode next to Mail and Calendar (Ctrl+3). Voice records and
 // transcribes; main keeps what Rukoo owns of each meeting (src/main/voice) and sends 'meeting' events. This module
@@ -29,15 +31,34 @@ const SCREENS = ['off', 'frames', 'video'];
 const SCREEN_MODES = { off: 'meeting.screen.modeOff', frames: 'meeting.screen.modeFrames', video: 'meeting.screen.modeVideo' };
 // Frame images kept in memory for the meeting on screen; the least recently used goes first.
 const FRAME_CACHE = 60;
-// A frame's image starts loading when its row comes this close to the visible part of the transcript.
-const FRAME_MARGIN_PX = 300;
-const FRAME_MARGIN = `${FRAME_MARGIN_PX}px 0px`;
+// A frame's image starts loading when its row comes within one screen of the visible part of the transcript, so
+// scrolling finds it there, also when Voice fetches it back from the bucket.
+const FRAME_MARGIN = '100% 0px';
+// While Voice fetches a frame image back from the bucket (pending), Rukoo asks again: after 250 ms, then up to a second
+// apart, for about a minute.
+const FRAME_RETRY_MS = 250;
+const FRAME_RETRY_MAX_MS = 1000;
+const FRAME_TRIES = 70;
+// A visible frame whose image is in the bucket while Voice can't reach it is asked for again, 5 s later and then up to a
+// minute apart, while the meeting stays open.
+const BUCKET_RETRY_MS = 5000;
+const BUCKET_RETRY_MAX_MS = 60000;
+// While a kept meeting's media comes down, the header asks Voice how far it got this often.
+const KEEP_POLL_MS = 1000;
 
 const M = {
   open: false,
   // What main says about Rukoo Voice (voiceState in main.js). screenDefault: the screen a meeting records when
-  // Rukoo doesn't choose, from Voice's Settings, or null when Voice didn't say.
-  voice: { status: 'absent', reason: 'none', voiceVersion: null, older: null, recording: null, dictating: false, hidden: false, canHide: false, screenDefault: null },
+  // Rukoo doesn't choose, from Voice's Settings, or null when Voice didn't say. diarization: the speaker labelling
+  // Voice's Settings chose, {provider, model, ready}, or null from a Voice that doesn't say.
+  voice: { status: 'absent', reason: 'none', voiceVersion: null, older: null, recording: null, dictating: false, hidden: false, canHide: false, screenDefault: null, diarization: null },
+  // Whether main said how Voice is yet: until then the sidebar doesn't say why Record is off.
+  voiceKnown: false,
+  // While Check again waits for main, and while Check for updates asks GitHub.
+  checking: false,
+  updating: false,
+  // The empty state's button the keyboard was on when a redraw took it away (renderView).
+  emptyFocus: null,
   // Summaries, newest first (meetingList).
   list: [],
   listLoaded: false,
@@ -150,10 +171,35 @@ function notReadyText(v = M.voice) {
   return t('meeting.voice.absent');
 }
 
+// Why Record is off, short enough for the line under it in the sidebar; null where that line says nothing: before
+// main said how Voice is, while Rukoo connects, which passes by itself, and while a meeting records, which the list
+// shows.
+function recordWhy(v = M.voice) {
+  if (!M.voiceKnown) return null;
+  if (v.status === 'absent') return t('meeting.record.whyAbsent');
+  if (v.status === 'incompatible') return t(v.older === 'rukoo' ? 'meeting.record.whyUpdateRukoo' : 'meeting.record.whyUpdateVoice');
+  if (v.status === 'insecure') return t('meeting.record.whyInsecure');
+  return null;
+}
+
+// Voice's reason for a failed meeting, as the notice quotes it: Voice sends an error text (voice/PROTOCOL.md,
+// meeting.state), one line, ending in a full stop. A bare code from an older Voice, such as interrupted, says nothing
+// to the reader and gives none.
+const REASON_MAX = 240;
+function failReason(reason) {
+  if (typeof reason !== 'string') return '';
+  let text = reason.replace(/\s+/g, ' ').trim();
+  if (!text || /^[a-z_]+$/.test(text)) return '';
+  if (Array.from(text).length > REASON_MAX) text = `${Array.from(text).slice(0, REASON_MAX - 1).join('').trimEnd()}…`;
+  return /[.!?…]["'”’)]*$/.test(text) ? text : `${text}.`;
+}
+
 // ---------- the API app.js uses ----------
 
 export function init(context) {
   ctx = context;
+  // A press anywhere ends the empty state's wait to put the keyboard on Record (renderView).
+  document.addEventListener('pointerdown', () => (M.emptyFocus = null), true);
   document.addEventListener('contextmenu', (e) => {
     const row = e.target.closest('[data-mt-open]');
     if (!row) return;
@@ -168,7 +214,10 @@ export function init(context) {
     }
   });
   Promise.all([api('voiceState').catch(() => null), api('meetingList').catch(() => null)]).then(([state, list]) => {
-    if (state) M.voice = state;
+    if (state) {
+      M.voice = state;
+      M.voiceKnown = true;
+    }
     if (Array.isArray(list)) M.list = list;
     M.listLoaded = true;
     afterVoice();
@@ -182,12 +231,29 @@ export const voiceState = () => ({ ...M.voice });
 
 export function show() {
   M.open = true;
+  K.unsupported = null;
   bind();
   pickAndOpen();
+  pullMeetings();
+  // Back to the meeting the view still holds: that opens it again for its media too.
+  if (M.data && M.data.meeting.id === M.id) {
+    openedMedia(M.id);
+    for (const [frameId, entry] of F.cache) if (entry.inBucket) retryFromBucket(F.meeting, frameId);
+    for (const frameId of F.pending) loadFrame(frameId);
+  }
+}
+
+// Meetings from the user's other computers come through Voice's bucket. Main asks at most once a minute.
+function pullMeetings() {
+  if (M.voice.status === 'connected') api('meetingPull').catch(() => {});
 }
 
 export function hide() {
   M.open = false;
+  M.emptyFocus = null;
+  clearTimeout(K.timer);
+  K.timer = null;
+  stopBucketRetries();
   stopClip();
   flushNotes();
   closeEditor(false);
@@ -408,11 +474,14 @@ async function fetchMeeting(id) {
   if (data && data.meeting) upsertSummary(data.meeting);
   renderView({ fetched: true });
   ctx.agentSync?.();
+  if (data && data.meeting) openedMedia(id);
 }
 
 function setVoice(state) {
   const before = M.voice;
+  const known = M.voiceKnown;
   M.voice = { ...M.voice, ...state };
+  M.voiceKnown = true;
   const started = M.voice.recording && M.voice.recording !== before.recording;
   // Voice records everything this computer plays: a clip stops the moment a meeting records.
   if (started && (P.playing || P.loading)) stopClip();
@@ -420,7 +489,9 @@ function setVoice(state) {
   // A recording that starts while the view is open shows at once, unless the user is writing in this one.
   if (started && M.open && M.voice.recording !== M.id && !busyHere()) open(M.voice.recording);
   afterVoice();
-  if (before.status !== M.voice.status || before.recording !== M.voice.recording) redrawSide();
+  if (M.open && before.status !== M.voice.status) pullMeetings();
+  // The sidebar's line under Record and its link follow the status and which side is older.
+  if (!known || before.status !== M.voice.status || before.recording !== M.voice.recording || before.older !== M.voice.older) redrawSide();
   if (M.open) {
     if (M.data) {
       renderHead();
@@ -428,8 +499,10 @@ function setVoice(state) {
       renderLive();
       // Frame images come from Voice: rows that waited for it load now, and the others say why they can't.
       if (before.status !== M.voice.status) redrawFrames();
-      // Clips and the split come from Voice too, and no clip plays while a meeting records.
-      if (before.status !== M.voice.status || before.recording !== M.voice.recording) renderPeople();
+      if (before.status !== M.voice.status) openedMedia(M.id);
+      // Clips and the split come from Voice too, and no clip plays while a meeting records. The call's row names the
+      // model Voice's Settings chose, so a change there shows here at once.
+      if (before.status !== M.voice.status || before.recording !== M.voice.recording || diarizerKey(before) !== diarizerKey(M.voice)) renderPeople();
     } else renderView();
   }
 }
@@ -480,7 +553,7 @@ function applyDelta(p) {
     }
   }
   if (Array.isArray(p.frames)) {
-    d.frames = d.frames || [];
+    d.frames = (d.frames || []).slice();
     for (const f of p.frames) {
       const i = d.frames.findIndex((y) => y.id === f.id);
       if (i >= 0) d.frames[i] = f;
@@ -491,7 +564,8 @@ function applyDelta(p) {
   }
   if (Array.isArray(p.speakers)) d.speakers = p.speakers;
   if (p.mic) d.mic = p.mic;
-  if (p.notes) notesArrived(p.notes);
+  if (p.call) d.call = p.call;
+  if (p.notes) notesArrived(p.notes, p.notesOther);
   if (!M.open) {
     M.behind = true;
     return;
@@ -502,10 +576,10 @@ function applyDelta(p) {
     renderPeople();
     renderTranscript(true);
   } else {
-    updateRows(changed, removed.map((id) => `p:${id}`));
-    // A split's progress shows under the user's row; new passages can give a voice its first clip, or the open
-    // player another one.
-    if (p.mic || P.open || stateChanged || ((Array.isArray(p.pieces) || changed.some((k) => k.startsWith('p:'))) && hearableSig() !== P.sig)) renderPeople();
+    updateRows(changed);
+    // A split's progress shows under the user's row, a labelling's under the call's voices; new passages can give a
+    // voice its first clip, or the open player another one.
+    if (p.mic || p.call || P.open || stateChanged || ((Array.isArray(p.pieces) || changed.some((k) => k.startsWith('p:'))) && hearableSig() !== P.sig)) renderPeople();
   }
   renderLive();
   if (listChanged) ctx.agentSync?.();
@@ -543,9 +617,19 @@ function renderView({ fetched = false } = {}) {
     delete el.dataset.id;
     // A recording whose first events haven't arrived yet loads until they do.
     const waiting = M.id && (M.fetched !== M.id || M.id === M.voice.recording);
+    // Voice's state events draw it again: the keyboard stays on the button it was on, such as Check again. When that
+    // button goes, as Voice connects, the keyboard waits (emptyFocus) and lands on Record once it is there. A click
+    // elsewhere meanwhile ends the wait.
+    const active = document.activeElement;
+    const idle = !active || active === document.body;
+    const focused = el.contains(active) ? active.dataset.mt || null : idle ? M.emptyFocus : null;
     el.innerHTML = !M.listLoaded || waiting ? loadingHtml() : emptyHtml();
+    const target = focused && (el.querySelector(`[data-mt="${CSS.escape(focused)}"]`) || (focused.startsWith('voice-') ? el.querySelector('[data-mt="record"]') : null));
+    target?.focus();
+    M.emptyFocus = target ? null : focused;
     return;
   }
+  M.emptyFocus = null;
   if (el.dataset.id !== d.meeting.id) {
     el.dataset.id = d.meeting.id;
     notesEditor?.dispose();
@@ -558,7 +642,7 @@ function renderView({ fetched = false } = {}) {
     renderTranscript(true, { bottom: true });
   } else if (fetched || M.behind) {
     renderTranscript(true);
-    if (d.notes) notesArrived(d.notes);
+    if (d.notes) notesArrived(d.notes, d.notesOther ?? null);
   }
   el.dataset.tab = M.tab;
   renderHead();
@@ -572,24 +656,113 @@ function loadingHtml() {
   return `<div class="mt-empty" aria-busy="true"><span class="spinner"></span></div>`;
 }
 
-// Nothing to show: the way to record a meeting, or why Rukoo can't.
+// Nothing to show: the way to record a meeting, or why Rukoo can't and what to do about it (voiceSteps).
 function emptyHtml() {
   const v = M.voice;
-  let title = t('meeting.empty.startVoice');
-  let body = t('meeting.empty.body');
-  let after = `<div class="mt-empty-hint">${esc(t('meeting.empty.voiceHint'))}</div>`;
+  let icon = icons.mic;
+  let title = t('meeting.empty.absent');
+  let body = `${t('meeting.empty.body')} ${t(voiceOpenHint(window.mail.platform))}`;
+  let after = stepsHtml();
   if (v.status === 'connected') {
     title = t('meeting.empty.title');
+    body = t('meeting.empty.body');
     after = `<div class="mt-record-split"><button class="btn primary" data-mt="record">${icons.record}<span>${esc(t('meeting.actions.record'))}</span></button>${recordMoreHtml('btn primary', 'data-mt="record-menu"')}</div><div class="mt-empty-hint">${esc(t('meeting.empty.calendarHint'))}</div>`;
   } else if (v.status === 'connecting') {
     title = t('meeting.voice.connecting');
+    body = t('meeting.empty.body');
     after = '';
+  } else if (v.status === 'incompatible') {
+    icon = icons.sync;
+    title = t(v.older === 'rukoo' ? 'meeting.empty.updateRukoo' : 'meeting.empty.updateVoice');
+    body = notReadyText(v);
   } else if (v.status !== 'absent') {
     title = t('meeting.empty.cantConnect');
     body = notReadyText(v);
-    after = '';
   }
-  return `<div class="mt-empty">${icons.mic}<div class="t">${esc(title)}</div><div class="mt-empty-body">${esc(body)}</div>${after}</div>`;
+  return `<div class="mt-empty">${icon}<div class="t">${esc(title)}</div><div class="mt-empty-body">${esc(body)}</div>${after}</div>`;
+}
+
+// The buttons of a state that needs the user (voiceSteps in voice-links.js): get or update Voice for this
+// system, check again, or check for a newer Rukoo. A step that runs shows that it does, and keeps the keyboard: it
+// says it is busy instead of turning disabled, and a second click waits for the first.
+function stepsHtml() {
+  const steps = voiceSteps(M.voice, window.mail.platform);
+  if (!steps.length) return '';
+  const button = (s) => {
+    const busy = (s.action === 'check' && M.checking) || (s.action === 'updates' && M.updating);
+    const cls = s.primary ? 'btn primary' : s.action === 'check' ? 'btn ghost' : 'btn secondary';
+    const icon = busy ? '<span class="spinner" aria-hidden="true"></span>' : icons[s.icon];
+    const label = busy && s.action === 'check' ? t('meeting.voice.checking') : t(s.key);
+    return `<button class="${cls}" data-mt="voice-${s.action}" ${busy ? 'aria-busy="true" aria-disabled="true"' : ''}>${icon}<span>${esc(label)}</span></button>`;
+  };
+  return `<div class="mt-steps">${steps.map(button).join('')}</div>`;
+}
+
+// Draws the empty state again while it is on screen, after a step started or finished.
+function redrawEmpty() {
+  const el = $('.meeting');
+  if (M.open && el && !M.data && el.querySelector('.mt-empty')) renderView();
+}
+
+// Get Rukoo Voice, or Update Rukoo Voice: the download for this system, in the browser.
+function getVoice() {
+  const href = voiceDownload(window.mail.platform);
+  if (href) api('openExternal', href).catch(() => {});
+}
+
+// Check again: waits for main to look for Voice once more (recheckVoice), and says so when nothing changed.
+async function checkAgain() {
+  if (M.checking) return;
+  M.checking = true;
+  redrawEmpty();
+  const from = { ...M.voice };
+  try {
+    const state = await recheckVoice(from);
+    if (state) setVoice(state);
+  } finally {
+    M.checking = false;
+  }
+  redrawEmpty();
+  // Seconds after the click: it waits behind a toast with an action, such as Undo after Send.
+  if (!voiceChanged(M.voice, from)) toast(stillText(M.voice), { ms: 6000, wait: true });
+}
+
+// Check for updates, for a Voice that needs a newer Rukoo. Its button in the view and its link in the sidebar show that
+// it runs.
+async function updatesCheck() {
+  if (M.updating) return;
+  M.updating = true;
+  // An update the check finds draws the sidebar again (app.js), which takes the link the keyboard was on.
+  const fromSide = Boolean(document.activeElement && document.activeElement.closest && document.activeElement.closest('.sidebar [data-mt-side="voice-updates"]'));
+  redrawEmpty();
+  sideUpdatesBusy();
+  try {
+    await checkForUpdates();
+  } finally {
+    M.updating = false;
+    redrawEmpty();
+    sideUpdatesBusy();
+    const active = document.activeElement;
+    if (fromSide && (!active || active === document.body)) document.querySelector('.sidebar [data-mt-side="voice-updates"]')?.focus();
+  }
+}
+
+// The sidebar's Check for updates link, changed in place so the keyboard stays on it.
+function sideUpdatesBusy() {
+  const link = document.querySelector('.sidebar [data-mt-side="voice-updates"]');
+  if (!link) return;
+  for (const name of ['aria-busy', 'aria-disabled']) {
+    if (M.updating) link.setAttribute(name, 'true');
+    else link.removeAttribute(name);
+  }
+  const icon = link.firstElementChild;
+  if (icon) icon.outerHTML = M.updating ? '<span class="spinner" aria-hidden="true"></span>' : icons.sync;
+}
+
+// Frames in the transcript, on or off: a labelled switch, with the image icon, so it doesn't read as the header's
+// Screen recording menu. Remembered on this device.
+function framesSwitchHtml() {
+  return `<button class="tbtn mt-frames-switch" data-mt="show-frames" role="switch" aria-checked="${M.showFrames}">${icons.image}<span>${esc(t('meeting.frame.visibility'))}</span><span class="switch${M.showFrames ? ' on' : ''}" aria-hidden="true"></span></button>`;
 }
 
 // The arrow half of a Record button, which opens the screen choice (screenMenu).
@@ -614,7 +787,7 @@ function shellHtml() {
     <div class="mt-tabs">${tabs}</div>
     <div class="mt-body">
       <section class="mt-transcript-pane" aria-label="${esc(t('meeting.tabs.transcript'))}">
-        <div class="mt-transcript-head"><span>${esc(t('meeting.tabs.transcript'))}</span><button class="tbtn" data-mt="show-frames" aria-pressed="${M.showFrames}">${icons.monitor}<span>${esc(t('meeting.frame.visibility'))}</span></button></div>
+        <div class="mt-transcript-head"><span>${esc(t('meeting.tabs.transcript'))}</span>${framesSwitchHtml()}</div>
         <div class="mt-scroll" tabindex="-1">
           <ol class="mt-transcript" tabindex="0" aria-label="${esc(t('meeting.transcript.label'))}"></ol>
           <div class="mt-live" aria-live="polite"></div>
@@ -632,6 +805,7 @@ function shellHtml() {
         </section>
         <section class="mt-card mt-notes-card" data-pane="notes">
           <div class="mt-card-head"><h2 class="mt-card-title" id="mt-notes-title">${esc(t('meeting.notes.title'))}</h2><span class="mt-notes-status" aria-live="polite"></span></div>
+          <div class="mt-notes-other" role="status" hidden></div>
           <div class="mt-notes-toolbar" role="toolbar" aria-label="${esc(t('composer.format.label'))}">${formatButtons()}<span class="sep"></span><button class="icon-btn sm" data-cmd="formatBlock" data-value="h2" title="${esc(t('meeting.notes.heading'))}" aria-label="${esc(t('meeting.notes.heading'))}">H2</button></div>
           <div class="mt-notes-input editor sel" contenteditable="true" role="textbox" aria-multiline="true" spellcheck="true" aria-labelledby="mt-notes-title" data-placeholder="${esc(t('meeting.notes.placeholder'))}"></div>
         </section>
@@ -667,6 +841,7 @@ function renderHead() {
     ms !== null ? `<span class="mt-elapsed" title="${esc(t('meeting.head.length'))}">${esc(live(s) ? clock(ms) : length(ms))}</span>` : '',
     when ? `<span class="mt-when">${esc(when)}</span>` : '',
     screen ? `<span class="mt-screen">${icons.monitor}<span>${esc(t('meeting.head.screen', { mode: screenMode(screen) }))}</span></span>` : '',
+    keepHtml(s),
     live(s) && M.voice.hidden ? `<span class="mt-hidden" title="${esc(t('meeting.head.hiddenHelp'))}">${icons.eyeOff}<span>${esc(t('meeting.head.hidden'))}</span></span>` : '',
     visible ? `<span class="mt-visible" title="${esc(t('meeting.head.visibleHelp'))}">${icons.eye}<span>${esc(t('meeting.head.visible'))}</span></span>` : ''
   ]
@@ -677,7 +852,7 @@ function renderHead() {
   const canSwitch = M.voice.protocol >= 2 && M.noScreenSwitch !== voiceKey();
   const screenLabel = esc(t('meeting.actions.screen'));
   const actions = live(s)
-    ? `${canSwitch ? `<button class="tbtn" data-mt="screen" aria-haspopup="menu" title="${screenLabel}" ${disabled}>${icons.monitor}<span>${screenLabel}</span></button>` : ''}
+    ? `${canSwitch ? `<button class="tbtn mt-screen-btn" data-mt="screen" aria-haspopup="menu" title="${screenLabel}" ${disabled}>${icons.monitor}<span>${screenLabel}</span>${icons.chevronDown}</button>` : ''}
        <button class="tbtn" data-mt="mark" ${disabled}>${icons.flag}<span>${esc(t('meeting.actions.mark'))}</span></button>
        <button class="tbtn" data-mt="${s.state === 'paused' ? 'resume' : 'pause'}" ${disabled}>${s.state === 'paused' ? icons.play : icons.pause}<span>${esc(t(s.state === 'paused' ? 'meeting.actions.resume' : 'meeting.actions.pause'))}</span></button>
        <button class="tbtn primary ${confirming ? 'is-confirm' : ''}" data-mt="stop" ${disabled}>${icons.stop}<span>${esc(t(confirming ? 'meeting.actions.stopConfirm' : 'meeting.actions.stop'))}</span></button>`
@@ -699,8 +874,10 @@ function canDelete(s) {
 function meetingMenu(anchor, id, opts = {}) {
   const s = summaryOf(id);
   if (!s) return;
+  const kept = Boolean(s.media && s.media.keep);
   showMenu(anchor, [
     !s.removed ? { label: t('meeting.actions.rename'), icon: 'edit', action: async () => { await open(id); beginRename(id); } } : null,
+    canKeep(s) ? { label: t('meeting.actions.keep'), sub: t('meeting.actions.keepSub'), checked: kept, action: () => keepMeeting(id, !kept) } : null,
     canDelete(s) ? { label: t('meeting.actions.delete'), icon: 'trash', danger: true, disabled: M.deleting.has(id), action: () => deleteMeeting(id) } : null
   ], opts);
 }
@@ -768,6 +945,77 @@ async function deleteMeeting(id) {
   }
 }
 
+// ---------- keeping a meeting on this computer ----------
+
+// timer: the next question while a kept meeting's media comes down. unsupported: the Voice (voiceKey) that can't keep
+// media, an older one or one without bucket sync; its meetings don't offer it.
+const K = { timer: null, unsupported: null };
+
+// Sizes up to a gigabyte as the attachments show them; above, in GB.
+function mediaSize(bytes) {
+  if (bytes < 1024 ** 3) return fileSize(bytes);
+  return `${new Intl.NumberFormat(getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(bytes / 1024 ** 3)} GB`;
+}
+
+// Keep on this computer: for a finished meeting, while Voice can say how its media stands.
+function canKeep(s) {
+  return !s.removed && ['done', 'failed'].includes(s.state) && M.voice.status === 'connected' && K.unsupported !== voiceKey();
+}
+
+// Asks Voice how the meeting's media stands, or keeps it (keep true) or lets the cache limit apply again (false).
+// Main keeps the answer in the meeting's summary. While a kept meeting's media comes down, it asks again every second.
+async function refreshMedia(id, keep) {
+  clearTimeout(K.timer);
+  K.timer = null;
+  if (!id || M.voice.status !== 'connected' || K.unsupported === voiceKey()) return;
+  let r;
+  try {
+    r = await api('meetingKeep', id, keep);
+  } catch (err) {
+    if (keep !== undefined) toast(voiceError(err), { ms: 5000 });
+    return;
+  }
+  if (r === null) {
+    K.unsupported = voiceKey();
+    if (keep !== undefined) toast(t('meeting.keep.unavailable'), { ms: 6000 });
+    return;
+  }
+  const s = summaryOf(id);
+  if (s) s.media = r;
+  if (M.data && M.data.meeting.id === id) {
+    M.data.meeting.media = r;
+    renderHead();
+    renderNotice();
+  }
+  if (M.open && M.id === id && r.keep && r.have < r.total) K.timer = setTimeout(() => refreshMedia(id), KEEP_POLL_MS);
+}
+
+function keepMeeting(id, keep) {
+  return refreshMedia(id, keep);
+}
+
+// A finished meeting whose media is partly in the bucket asks Voice to fetch its frame images ahead (media.prefetch)
+// each time it opens or Voice comes back. Voice finds what is missing itself, so a later open goes on with work a
+// disconnect or the bucket cut short.
+async function openedMedia(id) {
+  await refreshMedia(id);
+  const d = M.data;
+  if (!M.open || !d || d.meeting.id !== id || M.voice.status !== 'connected') return;
+  if (!['done', 'failed'].includes(d.meeting.state) || !inBucket(d.meeting) || !(d.frames || []).length) return;
+  api('meetingPrefetch', id).catch(() => {});
+}
+
+// In the header while a kept meeting's media comes down: how much is here, or that it waits for the bucket.
+function keepHtml(s) {
+  const m = s.media;
+  if (!m || !m.keep || m.have >= m.total || s.removed) return '';
+  const waiting = m.stalled || M.voice.status !== 'connected';
+  const pct = m.total > 0 ? Math.floor((m.have / m.total) * 100) : 0;
+  const text = waiting ? t('meeting.keep.waiting') : t('meeting.keep.progress', { have: mediaSize(m.have), total: mediaSize(m.total) });
+  const bar = `<span class="mt-keep-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="${esc(t('meeting.keep.label'))}"><i style="width:${pct}%"></i></span>`;
+  return `<span class="mt-keep${waiting ? ' is-waiting' : ''}">${waiting ? icons.download : '<span class="spinner" aria-hidden="true"></span>'}<span>${esc(text)}</span>${bar}</span>`;
+}
+
 // A line under the header when something about the meeting needs saying.
 function renderNotice() {
   const el = $('.meeting .mt-notice');
@@ -775,11 +1023,17 @@ function renderNotice() {
   if (!el || !d) return;
   const s = d.meeting;
   let text = '';
+  // A failed transcript says why, in Voice's words, beside the assurance that the audio stays.
+  const failed = !s.removed && s.state === 'failed';
   if (s.removed) text = t('meeting.notice.removed');
   else if (M.voice.status !== 'connected' && (live(s) || s.state === 'processing')) text = t('meeting.notice.offline');
-  else if (s.state === 'failed') text = t('meeting.notice.failed');
+  else if (failed) {
+    const reason = failReason(s.reason);
+    text = reason ? t('meeting.notice.failedReason', { reason }) : t('meeting.notice.failed');
+  }
   el.hidden = !text;
-  el.innerHTML = text ? `${icons.info}<span>${esc(text)}</span>` : '';
+  el.classList.toggle('is-failed', Boolean(text) && failed);
+  el.innerHTML = text ? `${failed ? icons.warning : icons.info}<span>${esc(text)}</span>` : '';
 }
 
 // ---------- the monitor Voice records ----------
@@ -1011,6 +1265,10 @@ function passageHtml(p) {
   </li>`;
 }
 
+function groupButton(f, count) {
+  return `<button class="mt-frame-count" data-mt="frame-group" aria-expanded="${M.groupOpen.has(f.id)}" aria-label="${esc(t('meeting.frame.group', { count }))}">+${count}</button>`;
+}
+
 // A moment the screen changed: a thumbnail, filled in from Voice once the row comes into view (fillFrames), and the
 // first line of the text Voice read on the screen. A click on the thumbnail or the toggle, or Enter on the row,
 // opens it: the image at the row's width and all of its text. The text is whatever was on the screen: esc() only.
@@ -1019,7 +1277,8 @@ function frameHtml(f, group = [f]) {
   const text = frameText(f, entry);
   const lines = text === null ? [] : text.split('\n').map((line) => line.trim()).filter(Boolean);
   const open = M.frameOpen.has(f.id);
-  const note = frameNote(entry);
+  const note = frameNote(f.id, entry);
+  const fetching = F.pending.has(f.id);
   const ratio = Number.isInteger(f.width) && Number.isInteger(f.height) && f.width > 0 && f.height > 0 ? `${f.width} / ${f.height}` : '16 / 9';
   const label = esc(t('meeting.frame.alt', { time: clock(f.at) }));
   const first = lines.length
@@ -1032,14 +1291,21 @@ function frameHtml(f, group = [f]) {
       ? `<button class="mt-frame-toggle" data-mt="frame" aria-expanded="${open}">${icons.chevronDown}<span>${esc(t('meeting.frame.showText'))}</span></button>
         <div class="mt-frame-rest"><div class="mt-frame-full sel">${esc(lines.slice(1).join('\n'))}</div></div>`
       : '';
-  return `<li class="mt-row mt-frame${open ? ' is-open' : ''}" data-key="f:${esc(f.id)}" data-id="${esc(f.id)}" data-at="${f.at}" tabindex="-1">
+  return `<li class="mt-row mt-frame${open ? ' is-open' : ''}${fetching ? ' is-loading' : ''}" data-key="f:${esc(f.id)}" data-id="${esc(f.id)}" data-at="${f.at}" tabindex="-1">
     <time class="mt-at">${esc(clock(f.at))}</time>
     <div class="mt-main">
-      <button class="mt-shot" data-mt="frame" aria-expanded="${open}" aria-label="${label}" style="--ar: ${ratio}">${icons.monitor}<img alt="${label}" loading="lazy" decoding="async" hidden></button>
-      <div class="mt-frame-body">${first}${note ? `<div class="mt-frame-note">${esc(note)}</div>` : ''}${rest}${group.length > 1 ? `<button class="mt-frame-count" data-mt="frame-group" aria-expanded="${M.groupOpen.has(f.id)}" aria-label="${esc(t('meeting.frame.group', { count: group.length - 1 }))}">+${group.length - 1}</button>` : ''}</div>
+      <button class="mt-shot" data-mt="frame" aria-expanded="${open}" aria-label="${label}" style="--ar: ${ratio}"${fetching ? ' aria-busy="true"' : ''}>${fetching ? '<span class="spinner" aria-hidden="true"></span>' : icons.monitor}<img alt="${label}" loading="lazy" decoding="async" hidden></button>
+      <div class="mt-frame-body">${first}${note ? `<div class="mt-frame-note">${esc(note)}</div>` : ''}${rest}${group.length > 1 ? groupButton(f, group.length - 1) : ''}</div>
       ${group.length > 1 ? `<ol class="mt-frame-strip" ${M.groupOpen.has(f.id) ? '' : 'hidden'}>${group.slice(1).map((x) => frameHtml(x)).join('')}</ol>` : ''}
     </div>
   </li>`;
+}
+
+// Deltas replace the frame array only when frames change. Passage and image updates reuse its groups.
+const groupCache = new WeakMap();
+function frameGroups(frames) {
+  if (!groupCache.has(frames)) groupCache.set(frames, foldFrames(frames));
+  return groupCache.get(frames);
 }
 
 // Marks before a passage that starts at the same moment. A dictation stretch whose words are in the transcript
@@ -1049,18 +1315,69 @@ function items(d) {
   const dictated = (k) => d.passages.some((p) => p.dictation && p.start < (Number.isFinite(k.until) ? k.until : Infinity) && p.end > k.at);
   for (const k of d.marks) if (!(k.kind === 'dictation' && dictated(k))) out.push({ key: `k:${k.id}`, at: k.at, order: 0, html: () => markHtml(k) });
   // A frame sits at the moment the screen changed, after a mark and before a passage that start then.
-  if (M.showFrames) for (const group of foldFrames(d.frames || [])) {
+  if (M.showFrames) for (const group of frameGroups(d.frames)) {
     const f = group[0];
-    out.push({ key: `f:${f.id}`, at: f.at, order: 0.5, html: () => frameHtml(f, group) });
+    out.push({ key: `f:${f.id}`, at: f.at, order: 0.5, group, html: () => frameHtml(f, group) });
   }
   for (const p of d.passages) out.push({ key: `p:${p.id}`, at: p.start, order: 1, html: () => passageHtml(p) });
   return out.sort((a, b) => a.at - b.at || a.order - b.order || (a.key < b.key ? -1 : 1));
 }
-const rowKey = (el) => [Number(el.dataset.at), el.classList.contains('mt-mark') ? 0 : el.classList.contains('mt-frame') ? 0.5 : 1, el.dataset.key];
-const before = (a, b) => a[0] - b[0] || a[1] - b[1] || (a[2] < b[2] ? -1 : a[2] > b[2] ? 1 : 0);
-
 const scroller = () => $('.meeting .mt-scroll');
 const atBottom = (el) => !el || el.scrollHeight - el.scrollTop - el.clientHeight < 48;
+
+function captureFocus(list) {
+  const active = list.contains(document.activeElement) ? document.activeElement : null;
+  if (!active) return null;
+  let control = null;
+  if (active.classList.contains('mt-frame-toggle')) control = ':scope > .mt-main > .mt-frame-body > .mt-frame-toggle';
+  else if (active.classList.contains('mt-shot')) control = ':scope > .mt-main > .mt-shot';
+  else if (active.classList.contains('mt-edit')) control = '.mt-edit';
+  else if (active.dataset.mt === 'frame-group') control = ':scope > .mt-main > .mt-frame-body > [data-mt="frame-group"]';
+  else if (active.dataset.mt) control = '[data-mt="' + CSS.escape(active.dataset.mt) + '"]';
+  return {
+    active,
+    focusKey: active.closest('[data-key]')?.dataset.key || null,
+    focusFrame: active.closest('.mt-frame')?.dataset.id || null,
+    control,
+    selectionStart: control === '.mt-edit' ? active.selectionStart : null,
+    selectionEnd: control === '.mt-edit' ? active.selectionEnd : null
+  };
+}
+
+function visibleFocusTarget(el) {
+  if (!el || !el.isConnected) return null;
+  const hiddenStrip = el.closest('.mt-frame-strip[hidden]');
+  if (hiddenStrip) {
+    const owner = hiddenStrip.closest('.mt-frame');
+    return owner?.querySelector(':scope > .mt-main > .mt-frame-body > [data-mt="frame-group"]')
+      || owner?.querySelector(':scope > .mt-main > .mt-shot')
+      || owner;
+  }
+  return el.closest('[hidden]') ? null : el;
+}
+
+function restoreFocus(list, saved) {
+  if (!saved) return;
+  if (document.activeElement === saved.active && !saved.active.closest('[hidden]')) return;
+  if (saved.active.isConnected) {
+    visibleFocusTarget(saved.active)?.focus({ preventScroll: true });
+    return;
+  }
+  const { focusFrame, focusKey, control } = saved;
+  if (!focusFrame && !focusKey) return;
+  const target = (focusFrame && list.querySelector('[data-id="' + CSS.escape(focusFrame) + '"]'))
+    || (focusKey && list.querySelector('[data-key="' + CSS.escape(focusKey) + '"]'));
+  if (!target) return;
+  const candidate = control
+    ? (target.querySelector(control) || (control.includes('mt-frame-toggle') ? target.querySelector(':scope > .mt-main > .mt-shot') : null))
+    : target;
+  const next = visibleFocusTarget(candidate || target);
+  if (!next) return;
+  next.focus({ preventScroll: true });
+  if (control === '.mt-edit' && next.classList.contains('mt-edit') && Number.isInteger(saved.selectionStart) && Number.isInteger(saved.selectionEnd)) {
+    next.setSelectionRange(saved.selectionStart, saved.selectionEnd);
+  }
+}
 
 // The whole transcript, drawn again: when the meeting opens and when names change.
 function renderTranscript(full, { bottom = false } = {}) {
@@ -1072,10 +1389,12 @@ function renderTranscript(full, { bottom = false } = {}) {
   const sc = scroller();
   const stick = bottom || atBottom(sc);
   const top = sc ? sc.scrollTop : 0;
-  const focusKey = list.contains(document.activeElement) ? document.activeElement.dataset.key : null;
+  const savedFocus = captureFocus(list);
   const draft = list.querySelector('.mt-edit');
   const draftText = draft ? draft.value : null;
-  list.innerHTML = items(d)
+  const entries = items(d);
+  groupsByList.set(list, new Map(entries.filter((item) => item.group).map((item) => [item.key, item.group])));
+  list.innerHTML = entries
     .map((x) => x.html())
     .join('');
   continuations();
@@ -1093,7 +1412,7 @@ function renderTranscript(full, { bottom = false } = {}) {
       }
     } else M.editing = null;
   }
-  if (focusKey) list.querySelector(`[data-key="${CSS.escape(focusKey)}"]`)?.focus({ preventScroll: true });
+  restoreFocus(list, savedFocus);
   if (sc) {
     if (stick) sc.scrollTop = sc.scrollHeight;
     else sc.scrollTop = top;
@@ -1102,51 +1421,122 @@ function renderTranscript(full, { bottom = false } = {}) {
   markClip();
 }
 
-// Rows that changed or arrived go in their place by time; the rest stay, so focus and selection survive.
-function updateRows(keys, removedKeys) {
+const groupsByList = new WeakMap();
+
+// Release only detached rows. Other thumbnails keep their image and observer registration.
+function removeRow(row) {
+  if (row.matches('.mt-frame')) {
+    F.io?.unobserve(row);
+    for (const member of row.querySelectorAll('.mt-frame')) F.io?.unobserve(member);
+  }
+  row.remove();
+}
+
+function makeRow(html) {
+  const tmp = document.createElement('template');
+  tmp.innerHTML = html.trim();
+  return tmp.content.firstElementChild;
+}
+
+// Only the frame count and strip change when another capture matches the slide on screen.
+function updateGroup(row, group, changed, fresh) {
+  const body = row.querySelector('.mt-frame-body');
+  let button = body.querySelector('.mt-frame-count');
+  let strip = row.querySelector('.mt-frame-strip');
+  if (group.length === 1) {
+    button?.remove();
+    if (strip) {
+      for (const member of [...strip.children]) removeRow(member);
+      strip.remove();
+    }
+    return;
+  }
+  if (!button) {
+    body.insertAdjacentHTML('beforeend', groupButton(group[0], group.length - 1));
+    strip = document.createElement('ol');
+    strip.className = 'mt-frame-strip';
+    strip.hidden = !M.groupOpen.has(group[0].id);
+    body.after(strip);
+  } else {
+    const count = group.length - 1;
+    button.textContent = '+' + count;
+    button.setAttribute('aria-label', t('meeting.frame.group', { count }));
+  }
+  const old = new Map([...strip.children].map((el) => [el.dataset.id, el]));
+  const wantedIds = new Set(group.slice(1).map((f) => f.id));
+  // Drop obsolete members first so retained siblings stay in place and keep keyboard focus.
+  for (const [id, member] of old) {
+    if (!wantedIds.has(id)) {
+      removeRow(member);
+      old.delete(id);
+    }
+  }
+  let next = null;
+  for (let i = group.length - 1; i > 0; i--) {
+    const f = group[i];
+    let member = old.get(f.id);
+    old.delete(f.id);
+    if (!member || changed.has('f:' + f.id)) {
+      if (member) removeRow(member);
+      member = makeRow(frameHtml(f));
+      fresh.push(member);
+    }
+    if (member.parentNode !== strip || member.nextElementSibling !== next) strip.insertBefore(member, next);
+    next = member;
+  }
+}
+
+// Walk the sorted timeline backwards once. The next row is already in place, even for an out-of-order delta.
+function updateRows(keys) {
   const list = $('.meeting .mt-transcript');
   const d = M.data;
   if (!list || !d) return;
   forgetFrames(d.meeting.id);
   const sc = scroller();
   const stick = atBottom(sc);
-  for (const key of removedKeys) list.querySelector(`[data-key="${CSS.escape(key)}"]`)?.remove();
-  const byKey = new Map(items(d).map((x) => [x.key, x]));
-  // A new frame can change an earlier group's count or split it after OCR arrives.
-  if (keys.some((key) => key.startsWith('f:'))) keys = [...keys, ...[...byKey.keys()].filter((key) => key.startsWith('f:'))];
-  // A row whose item is gone, such as a dictation mark once its words arrived.
-  for (const row of [...list.children]) if (!byKey.has(row.dataset.key)) row.remove();
-  let added = false;
-  for (const key of new Set(keys)) {
-    const item = byKey.get(key);
-    if (!item) continue;
-    if (key === `p:${M.editing}`) continue;
-    const tmp = document.createElement('template');
-    tmp.innerHTML = item.html().trim();
-    const row = tmp.content.firstElementChild;
-    const old = list.querySelector(`[data-key="${CSS.escape(key)}"]`);
-    const hadFocus = old && old === document.activeElement;
-    const active = old?.contains(document.activeElement) ? document.activeElement : null;
-    const activeFrame = active?.closest('.mt-frame')?.dataset.id;
-    const activeAction = active?.dataset.mt;
-    if (old) old.remove();
-    else added = true;
-    const k = rowKey(row);
-    // Passages mostly arrive in order: look from the end.
-    let next = null;
-    for (let el = list.lastElementChild; el; el = el.previousElementSibling) {
-      if (before(rowKey(el), k) <= 0) break;
-      next = el;
-    }
-    list.insertBefore(row, next);
-    if (hadFocus) row.focus({ preventScroll: true });
-    else if (activeFrame && activeAction) {
-      const frame = row.dataset.id === activeFrame ? row : row.querySelector(`[data-id="${CSS.escape(activeFrame)}"]`);
-      frame?.querySelector(`[data-mt="${CSS.escape(activeAction)}"]`)?.focus({ preventScroll: true });
+  const changed = new Set(keys);
+  const frameChanged = keys.some((key) => key.startsWith('f:'));
+  const displayedGroups = groupsByList.get(list) || new Map();
+  groupsByList.set(list, displayedGroups);
+  const entries = items(d);
+  const old = new Map([...list.children].map((row) => [row.dataset.key, row]));
+  const wanted = new Set(entries.map((x) => x.key));
+  const savedFocus = captureFocus(list);
+  for (const [key, row] of old) {
+    if (!wanted.has(key)) {
+      removeRow(row);
+      old.delete(key);
+      displayedGroups.delete(key);
+    } else if (changed.has(key) && key !== 'p:' + M.editing) {
+      // Detach a retimed row before placing its neighbours so their selection and focus survive.
+      removeRow(row);
     }
   }
+  const fresh = [];
+  let added = false;
+  let next = null;
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const item = entries[i];
+    const { key, group } = item;
+    let row = old.get(key);
+    if (!row?.parentNode) {
+      if (!row) added = true;
+      row = makeRow(item.html());
+      if (group) fresh.push(row, ...row.querySelectorAll('.mt-frame'));
+    } else if (group && frameChanged) {
+      const previous = displayedGroups.get(key);
+      if (previous !== group || group.length > 1) {
+        const resized = previous?.length !== group.length;
+        if (resized || group.some((f, j) => previous[j] !== f || changed.has('f:' + f.id))) updateGroup(row, group, changed, fresh);
+      }
+    }
+    if (group) displayedGroups.set(key, group);
+    if (row.parentNode !== list || row.nextElementSibling !== next) list.insertBefore(row, next);
+    next = row;
+  }
+  restoreFocus(list, savedFocus);
   continuations();
-  fillFrames();
+  if (fresh.length) fillFrames(fresh);
   if (sc && stick) sc.scrollTop = sc.scrollHeight;
   else if (added) $('.meeting .mt-jump')?.removeAttribute('hidden');
   markClip();
@@ -1168,13 +1558,52 @@ function continuations() {
 // The images of the meeting on screen, by frame id, at most FRAME_CACHE of them; an entry is {url, text} once Voice
 // answered, {gone} when Voice no longer has the image and {offline} when it couldn't be asked. loading: frames asked
 // for now. io: watches the rows whose image isn't there yet.
-const F = { meeting: null, cache: new Map(), loading: new Set(), io: null, root: null };
+// pending: frames whose image Voice fetches back from the bucket now; their rows show that they load.
+// retries: the next question for a row whose image is in the bucket out of Voice's reach, and waits: how long it
+// waited last, by frame id.
+const F = { meeting: null, cache: new Map(), loading: new Set(), pending: new Set(), io: null, root: null, retries: new Map(), waits: new Map(), polls: new Map() };
 
 function forgetFrames(id) {
   if (F.meeting === id) return;
+  stopBucketRetries();
   F.meeting = id;
   F.cache = new Map();
   F.loading = new Set();
+  F.pending = new Set();
+}
+
+// Leaving the view or the meeting: no more questions, and a later visit starts again at the shortest wait. An image
+// Voice was still fetching stays pending, and show() asks for it again.
+function stopBucketRetries() {
+  for (const timer of F.retries.values()) clearTimeout(timer);
+  F.retries.clear();
+  F.waits.clear();
+  for (const [frameId, timer] of F.polls) {
+    clearTimeout(timer);
+    F.loading.delete(frameId);
+  }
+  F.polls.clear();
+}
+
+// The image is in the bucket, but Voice couldn't reach it: Rukoo asks again later, waiting longer each time, as long
+// as the meeting stays open. A row that scrolled away waits for the observer like any row without an image.
+function retryFromBucket(meetingId, frameId) {
+  if (F.retries.has(frameId) || F.meeting !== meetingId || !M.open) return;
+  const wait = F.waits.has(frameId) ? Math.min(BUCKET_RETRY_MAX_MS, F.waits.get(frameId) * 2) : BUCKET_RETRY_MS;
+  F.waits.set(frameId, wait);
+  F.retries.set(
+    frameId,
+    setTimeout(() => {
+      F.retries.delete(frameId);
+      const entry = F.cache.get(frameId);
+      if (!M.open || F.meeting !== meetingId || !M.data || M.data.meeting.id !== meetingId || !entry || !entry.inBucket) return;
+      const row = $('.meeting .mt-transcript')?.querySelector(`[data-key="f:${CSS.escape(frameId)}"]`);
+      if (!row) return;
+      F.cache.delete(frameId);
+      if (nearView(row)) loadFrame(frameId);
+      else if (F.io && M.voice.status === 'connected') F.io.observe(row);
+    }, wait)
+  );
 }
 
 function remember(meetingId, frameId, entry) {
@@ -1203,13 +1632,20 @@ function releaseImage(frameId) {
   if (F.io && M.voice.status === 'connected') F.io.observe(row);
 }
 
-// Within FRAME_MARGIN_PX of the transcript's visible part, as the observer that loads images counts it.
+// Within one screen of the transcript's visible part, as the observer that loads images counts it (FRAME_MARGIN).
 function nearView(row) {
   const sc = scroller();
   if (!sc) return false;
   const view = sc.getBoundingClientRect();
   const box = row.getBoundingClientRect();
-  return box.bottom > view.top - FRAME_MARGIN_PX && box.top < view.bottom + FRAME_MARGIN_PX;
+  return box.bottom > view.top - view.height && box.top < view.bottom + view.height;
+}
+
+// Whether some of the meeting's media is only in the user's bucket, as Voice last said (media.keep): a meeting from
+// another computer, or one whose media the cache limit removed here.
+function inBucket(s = M.data && M.data.meeting) {
+  const m = s && s.media;
+  return Boolean(m && m.total > m.have);
 }
 
 // A frame's text: its own, or, when the snapshot left it out to stay small, what meetingFrame brought. null while
@@ -1220,23 +1656,29 @@ function frameText(f, entry) {
 }
 
 // Why a frame shows no image, or ''.
-function frameNote(entry) {
+function frameNote(id, entry) {
   if (entry && entry.url) return '';
+  if (F.pending.has(id)) return t('meeting.frame.loading');
   if (entry && entry.gone) return t('meeting.frame.gone');
-  if (M.voice.status !== 'connected' || (entry && entry.offline)) return t('meeting.frame.offline');
+  if (entry && entry.inBucket) return t('meeting.frame.inBucket');
+  if (M.voice.status !== 'connected' || (entry && entry.offline)) return t(inBucket() ? 'meeting.frame.inBucket' : 'meeting.frame.offline');
   return '';
 }
 
 const plainImage = (url) => (typeof url === 'string' && /^data:image\/(?:jpeg|png|webp);base64,[A-Za-z0-9+/]+=*$/.test(url) ? url : null);
 
-// meetingFrame answers with the image as a data: URL, or with {url, text} when it brings text Rukoo left out of its
-// copy. null means Voice sent something that isn't a plain image.
+// meetingFrame answers with {url, text, pending, inBucket}: the image as a data: URL, or why there is none. pending:
+// Voice fetches it back from the bucket; inBucket: the bucket has it but Voice can't reach it now. A url that isn't a
+// plain image counts as gone.
 function frameResult(res) {
   if (typeof res === 'string') return plainImage(res) ? { url: res, text: null } : { url: null, text: null, gone: true };
   if (res && typeof res === 'object') {
     const text = typeof res.text === 'string' ? res.text : res.frame && typeof res.frame.text === 'string' ? res.frame.text : null;
     const url = plainImage(res.url);
-    return url ? { url, text } : { url: null, text, gone: true };
+    if (url) return { url, text };
+    if (res.pending === true) return { url: null, text, pending: true };
+    if (res.inBucket === true) return { url: null, text, inBucket: true };
+    return { url: null, text, gone: true };
   }
   return { url: null, text: null, gone: true };
 }
@@ -1250,34 +1692,37 @@ function showImage(row, url) {
 }
 
 // After the transcript drew: rows whose image Rukoo has get it, the others are watched until they come into view.
-function fillFrames() {
+function fillFrames(rows = null) {
   const list = $('.meeting .mt-transcript');
   if (!list || !M.data) return;
   const sc = scroller();
-  if (F.io) F.io.disconnect();
+  if (!rows || F.root !== sc) F.io?.disconnect();
   if (F.root !== sc) F.io = null;
   if (!F.io && sc && typeof IntersectionObserver === 'function') {
     F.root = sc;
     F.io = new IntersectionObserver(framesSeen, { root: sc, rootMargin: FRAME_MARGIN });
   }
-  for (const row of list.querySelectorAll('.mt-frame:not(.has-image)')) {
+  for (const row of rows || list.querySelectorAll('.mt-frame:not(.has-image)')) {
     const entry = F.cache.get(row.dataset.id);
     if (entry && entry.url) {
       remember(F.meeting, row.dataset.id, entry);
       showImage(row, entry.url);
     } else if (!entry && M.voice.status === 'connected' && F.io) F.io.observe(row);
+    else if (entry && entry.inBucket) retryFromBucket(F.meeting, row.dataset.id);
   }
 }
 
 function framesSeen(seen) {
   for (const e of seen) {
-    if (!e.isIntersecting) continue;
-    F.io.unobserve(e.target);
+    if (!e.isIntersecting || !e.target.isConnected) continue;
+    F.io?.unobserve(e.target);
     loadFrame(e.target.dataset.id);
   }
 }
 
-async function loadFrame(frameId) {
+// tries: how often Voice answered pending for this image already. While it fetches the image back from the bucket the
+// row shows that it loads, and Rukoo asks again, waiting longer each time.
+async function loadFrame(frameId, tries = 0) {
   const d = M.data;
   const f = d && (d.frames || []).find((x) => x.id === frameId);
   if (!f || F.loading.has(frameId) || F.cache.has(frameId) || F.meeting !== d.meeting.id) return;
@@ -1289,22 +1734,48 @@ async function loadFrame(frameId) {
   } catch (err) {
     const code = err && err.voice;
     entry = code === 'not_available' || code === 'not_found' ? { url: null, text: null, gone: true } : { url: null, text: null, offline: true };
-  } finally {
-    F.loading.delete(frameId);
   }
   if (F.meeting !== meetingId) return;
+  const row = () => $('.meeting .mt-transcript')?.querySelector(`[data-key="f:${CSS.escape(frameId)}"]`);
+  if (entry.pending && tries < FRAME_TRIES) {
+    // Stays in F.loading meanwhile, so the observer doesn't ask a second time.
+    const first = !F.pending.has(frameId);
+    F.pending.add(frameId);
+    if (first && row()) updateRows([`f:${frameId}`]);
+    // Away from the meetings nothing is asked: the image stays pending, and show() asks again.
+    if (!M.open) {
+      F.loading.delete(frameId);
+      return;
+    }
+    F.polls.set(
+      frameId,
+      setTimeout(() => {
+        F.polls.delete(frameId);
+        if (F.meeting !== meetingId) return;
+        F.loading.delete(frameId);
+        loadFrame(frameId, tries + 1);
+      }, Math.min(FRAME_RETRY_MAX_MS, FRAME_RETRY_MS * 2 ** tries))
+    );
+    return;
+  }
+  F.loading.delete(frameId);
+  const was = F.pending.delete(frameId);
+  // Still coming after a minute: the bucket is slow or out of reach.
+  if (entry.pending) entry = { url: null, text: entry.text, inBucket: true };
   remember(meetingId, frameId, entry);
-  const row = $('.meeting .mt-transcript')?.querySelector(`[data-key="f:${CSS.escape(frameId)}"]`);
-  if (!row || !M.data || M.data.meeting.id !== meetingId) return;
-  // The image goes in place; a note or text that just arrived draws the row again.
-  if (entry.url && frameText(f, null) !== null) showImage(row, entry.url);
-  else updateRows([`f:${frameId}`], []);
+  if (entry.url) F.waits.delete(frameId);
+  if (entry.inBucket) retryFromBucket(meetingId, frameId);
+  const el = row();
+  if (!el || !M.data || M.data.meeting.id !== meetingId) return;
+  // The image goes in place; a note or text that just arrived, or the end of a fetch, draws the row again.
+  if (entry.url && frameText(f, null) !== null && !was && !el.querySelector('.mt-frame-note')) showImage(el, entry.url);
+  else updateRows([`f:${frameId}`]);
 }
 
 // Voice came or went: rows that couldn't ask it try again, and the notes follow.
 function redrawFrames() {
   if (!M.data || !(M.data.frames || []).length) return;
-  for (const [id, entry] of [...F.cache]) if (entry.offline) F.cache.delete(id);
+  for (const [id, entry] of [...F.cache]) if (entry.offline || entry.inBucket) F.cache.delete(id);
   renderTranscript(true);
 }
 
@@ -1385,7 +1856,7 @@ async function closeEditor(save) {
 }
 
 function redrawRow(id) {
-  updateRows([`p:${id}`], []);
+  updateRows([`p:${id}`]);
   $('.meeting .mt-transcript')?.querySelector(`[data-key="p:${CSS.escape(id)}"]`)?.focus({ preventScroll: true });
 }
 
@@ -1427,9 +1898,11 @@ function onContextMenu(e) {
 const CLIP_MIN_MS = 1500;
 const CLIP_MAX_MS = 12000;
 const CLIP_CACHE = 24;
-// open: the voice whose player is open; clip: which of its clips; key: the clip in the audio element; urls: clips
-// fetched before, by meeting and stretch; token: makes an answer that comes after the user moved on harmless.
-const P = { open: null, clip: 0, playing: false, loading: false, error: null, key: null, token: 0, urls: new Map(), audio: null, raf: 0, shown: null, sig: '' };
+// open: the voice whose player is open; clip: which of its clips; key: the clip in the audio element and piece: the
+// stretch of it the element holds, {start, end, more} in meeting ms; urls: stretches fetched before, by meeting, start
+// and end, as {url, end, more}, where more says a piece ended early and the rest of the stretch follows from end;
+// token: makes an answer that comes after the user moved on harmless.
+const P = { open: null, clip: 0, playing: false, loading: false, error: null, key: null, piece: null, token: 0, urls: new Map(), audio: null, raf: 0, shown: null, sig: '' };
 
 const nameable = (s) => Boolean(s) && !s.you;
 // Which voices have something to hear: the People card is drawn again when that changes.
@@ -1514,20 +1987,25 @@ function renderPeople() {
     P.open = null;
   }
   if (head) head.innerHTML = hearEachHtml();
-  if (!speakers.length) {
+  const active = box.contains(document.activeElement) ? document.activeElement : null;
+  // The call's row itself holds the keyboard while a labelling runs: its button takes it back once it is done.
+  const focus = active ? (active.classList.contains('mt-callrow') ? ['diarize-call', null] : ['data-mt', 'data-speaker'].map((a) => active.getAttribute(a))) : null;
+  // A finished call that Voice didn't label while it recorded can still have its voices told apart.
+  const labelRow = diarizeCallHtml();
+  if (!speakers.length && !labelRow) {
     box.innerHTML = d.meeting.removed ? '' : `<p class="mt-quiet">${esc(t('meeting.speakers.none'))}</p>`;
     return;
   }
-  const active = box.contains(document.activeElement) ? document.activeElement : null;
-  const focus = active ? ['data-mt', 'data-speaker'].map((a) => active.getAttribute(a)) : null;
   P.sig = hearableSig();
   const mic = speakers.filter((s) => s.track === 'mic');
   const call = speakers.filter((s) => s.track !== 'mic');
   const group = (key) => `<div class="mt-group">${esc(t(key))}</div>`;
-  box.innerHTML = [mic.length ? group('meeting.speakers.atMic') : '', ...mic.map(personHtml), splitHtml(), call.length ? group('meeting.speakers.onCall') : '', ...call.map(personHtml)].join('');
+  box.innerHTML = [mic.length ? group('meeting.speakers.atMic') : '', ...mic.map(personHtml), splitHtml(), call.length || labelRow ? group('meeting.speakers.onCall') : '', ...call.map(personHtml), labelRow].join('');
   if (focus && focus[0]) {
     const sel = `[data-mt="${CSS.escape(focus[0])}"]${focus[1] ? `[data-speaker="${CSS.escape(focus[1])}"]` : ''}`;
-    (box.querySelector(sel) || (focus[1] && box.querySelector(`[data-speaker="${CSS.escape(focus[1])}"]`)))?.focus({ preventScroll: true });
+    // Identify speakers gives way to its progress: the keyboard stays on that row.
+    const row = focus[0] === 'diarize-call' ? box.querySelector('.mt-callrow') : null;
+    (box.querySelector(sel) || (focus[1] && box.querySelector(`[data-speaker="${CSS.escape(focus[1])}"]`)) || row)?.focus({ preventScroll: true });
   }
   clipProgress();
   markClip();
@@ -1585,7 +2063,7 @@ function playerHtml(s, clips) {
   const busy = P.loading ? ' aria-busy="true"' : '';
   const toggle = P.playing || P.loading ? t('meeting.clip.pause') : t('meeting.clip.play');
   let status;
-  if (why) status = `<p class="mt-pnote">${icons.info}<span>${esc(t(BLOCK_NOTES[why]))}</span></p>`;
+  if (why) status = `<p class="mt-pnote">${icons.info}<span>${esc(t(why === 'offline' && inBucket() ? 'meeting.clip.inBucket' : BLOCK_NOTES[why]))}</span></p>`;
   else if (P.error) status = `<p class="mt-pnote is-error" role="alert">${icons.warning}<span>${esc(P.error)}</span></p>`;
   else status = `<div class="mt-prog"><span class="mt-track"><span class="mt-fill"></span></span><span class="mt-ptime">${esc(clock(0))} / ${esc(clock(span))}</span></div>`;
   const assign = nameable(s) ? `<button class="btn sm secondary mt-assign" data-mt="assign" data-speaker="${esc(s.id)}" aria-haspopup="menu">${esc(t('meeting.clip.assign'))}${icons.chevronDown}</button>` : '';
@@ -1609,29 +2087,161 @@ function splitHtml() {
   if (d.meeting.removed || !d.speakers.some((s) => s.track === 'mic')) return '';
   const row = (ic, label, hint = '', extra = '', cls = '') =>
     `<div class="mt-split ${cls}"><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${label}</span>${hint ? `<span class="mt-split-hint">${hint}</span>` : ''}</span>${extra}</div>`;
-  if (m.state === 'running') {
-    const pct = m.end > 0 ? Math.min(99, Math.floor((m.at / m.end) * 100)) : null;
-    return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(pct === null ? t('meeting.split.starting') : t('meeting.split.running', { percent: pct }))}</span>`, '', '', 'is-busy');
-  }
+  // A cloud service gets the microphone's audio when the user splits it: each action that sends it says so.
+  const model = diarizerName();
+  const sends = isCloudDiarizer() && model ? t('meeting.split.sends', { model }) : '';
+  if (m.state === 'running') return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(progressText('split', m))}</span>`, '', '', 'is-busy');
   if (m.state === 'error') {
+    // The recording is gone: asking again gives the same answer, so the row says how to get it back instead.
+    if (m.code === 'not_available' && m.reason === 'audio') return row(icons.warning, esc(t('meeting.split.noAudio')), esc(t('meeting.speakers.noAudioHelp')), '', 'is-error');
     // After an update of Voice, a fixed connection or a failed worker, the user can ask again.
     const again = m.code !== 'busy' ? `<button class="link-btn" data-mt="split">${esc(t('meeting.split.again'))}</button>` : '';
-    return row(icons.warning, esc(splitError(m)), '', again, 'is-error');
+    return row(icons.warning, esc(splitError(m)), again ? esc(sends) : '', again, 'is-error');
   }
   if (m.split && m.joined) return `<div class="mt-split"><button class="mt-split-btn" data-mt="unjoin"><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.unjoin'))}</span></span></button></div>`;
   if (m.split) return '';
   if (m.voices === 1) return row(icons.mic, esc(t('meeting.split.one')), '', '', 'is-quiet');
   if (!['done', 'failed'].includes(d.meeting.state)) return row(icons.people, esc(t('meeting.split.action')), esc(t('meeting.split.later')), '', 'is-off');
   const off = M.voice.status !== 'connected' ? `disabled title="${esc(notReadyText() || '')}"` : '';
-  return `<div class="mt-split"><button class="mt-split-btn" data-mt="split" ${off}><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.action'))}</span><span class="mt-split-hint">${esc(t('meeting.split.hint'))}</span></span></button></div>`;
+  const hint = sends ? t('meeting.split.hintSends', { model }) : t('meeting.split.hint');
+  return `<div class="mt-split"><button class="mt-split-btn" data-mt="split" ${off}><span class="mt-split-ic" aria-hidden="true">${icons.people}</span><span class="mt-split-text"><span class="mt-split-label">${esc(t('meeting.split.action'))}</span><span class="mt-split-hint">${esc(hint)}</span></span></button></div>`;
 }
+
+// The People card's progress words, by kind (diarize: the call, split: the microphone). stage: where a cloud labelling
+// stands (the running answer's stage), with the service's name or without it when Voice didn't say which.
+const PROGRESS = {
+  diarize: {
+    starting: () => t('meeting.diarize.starting'),
+    percent: (percent) => t('meeting.diarize.running', { percent }),
+    uploading: (provider) => (provider ? t('meeting.diarize.stage.uploading', { provider }) : t('meeting.diarize.stage.uploadingPlain')),
+    queued: (provider) => (provider ? t('meeting.diarize.stage.queued', { provider }) : t('meeting.diarize.stage.queuedPlain')),
+    running: (provider) => (provider ? t('meeting.diarize.stage.running', { provider }) : t('meeting.diarize.stage.runningPlain'))
+  },
+  split: {
+    starting: () => t('meeting.split.starting'),
+    percent: (percent) => t('meeting.split.running', { percent }),
+    uploading: (provider) => (provider ? t('meeting.split.stage.uploading', { provider }) : t('meeting.split.stage.uploadingPlain')),
+    queued: (provider) => (provider ? t('meeting.split.stage.queued', { provider }) : t('meeting.split.stage.queuedPlain')),
+    running: (provider) => (provider ? t('meeting.split.stage.running', { provider }) : t('meeting.split.stage.runningPlain'))
+  }
+};
+const STAGES = ['uploading', 'queued', 'running'];
+
+// A labelling's or split's progress (kind: diarize or split): a cloud service's stage without a percentage, which it
+// can't measure, or Nemotron's measured percentage. An older Voice with a cloud service names no stage, and its at and
+// end measure nothing: at 0 of a known end while it uploads the track (which would read as 0%), the end of the track
+// as soon as its job waits in the queue (99%). A cloud service never shows a percentage: at 0 reads as uploading, the
+// rest as the service working. At 0 of no end is Rukoo's own wait for Voice's first answer, as for Nemotron.
+function progressText(kind, job) {
+  const words = PROGRESS[kind];
+  const cloud = isCloudDiarizer();
+  let stage = STAGES.includes(job.stage) ? job.stage : null;
+  if (!stage && cloud && job.end > 0) stage = job.at > 0 ? 'running' : 'uploading';
+  else if (!stage && cloud && job.at > 0) stage = 'running';
+  if (stage) return words[stage](cloud ? diarizerBrand() : null);
+  if (cloud) return words.starting();
+  return job.end > 0 ? words.percent(Math.min(99, Math.floor((job.at / job.end) * 100))) : words.starting();
+}
+
+// The service Voice's Settings chose for speaker labels can lack an API key, the user's consent to send it audio, or
+// settings that work: Voice says which (not_available's reason), and the fix is in Voice's Settings.
+const SETUP_REASONS = { key: 'meeting.diarize.needsKey', consent: 'meeting.diarize.needsConsent', config: 'meeting.diarize.needsConfig' };
 
 function splitError(m) {
   if (m.code === 'unknown_command') return t('meeting.split.update');
   if (m.code === 'busy') return t('meeting.split.later');
+  if (m.code === 'not_available' && SETUP_REASONS[m.reason]) return t(SETUP_REASONS[m.reason]);
   if (m.code === 'not_available') return m.reason === 'audio' ? t('meeting.split.noAudio') : t('meeting.split.cantRun');
   if (m.code === 'offline' || m.code === 'timeout') return t('meeting.split.offline');
   return t('meeting.split.failed');
+}
+
+// Brand names of the speaker labelling services Voice offers, as their makers write them. Voice names pyannoteAI's
+// cloud service pyannote (voice/PROTOCOL.md, status.diarization).
+const DIARIZERS = { pyannoteai: 'pyannoteAI', pyannote: 'pyannoteAI', nemotron: 'Nemotron', sortformer: 'Sortformer' };
+// The services that label on this computer. Any other gets the meeting's audio, so a service Rukoo doesn't know yet
+// counts as one that does, and the People card says what it sends.
+const LOCAL_DIARIZERS = new Set(['nemotron', 'sortformer']);
+
+const diarizerProvider = (dz) => (dz && typeof dz.provider === 'string' && dz.provider.trim() ? dz.provider.trim() : null);
+
+// The service's name alone, for the progress: "pyannoteAI". null when Voice didn't say.
+function diarizerBrand(dz = M.voice.diarization) {
+  const provider = diarizerProvider(dz);
+  return provider ? DIARIZERS[provider.toLowerCase()] || provider : null;
+}
+
+// Whether the speaker labelling Voice's Settings chose sends the audio to a service outside this computer.
+function isCloudDiarizer(dz = M.voice.diarization) {
+  const provider = diarizerProvider(dz);
+  return Boolean(provider && !LOCAL_DIARIZERS.has(provider.toLowerCase()));
+}
+
+// The speaker labelling Voice's Settings chose, in a few words for the People card: "pyannoteAI · precision-3", or
+// only the service when its model name just repeats it ("Nemotron" for nemotron-3-diarization). null when Voice
+// didn't say.
+function diarizerName(dz = M.voice.diarization) {
+  const provider = diarizerProvider(dz);
+  if (!provider) return null;
+  const brand = diarizerBrand(dz);
+  const model = typeof dz.model === 'string' ? dz.model.trim() : '';
+  if (!model || model.toLowerCase().startsWith(provider.toLowerCase())) return brand;
+  return `${brand} · ${model}`;
+}
+const diarizerKey = (v) => (v && v.diarization ? `${v.diarization.provider}|${v.diarization.model}|${v.diarization.ready}` : '');
+
+// Under the call's voices once the meeting ended: Identify speakers, or Re-identify speakers with the model Voice's
+// Settings chose now, how a labelling goes, or why it can't. Absent for a meeting that recorded no call.
+function diarizeCallHtml() {
+  const d = M.data;
+  if (!d || d.meeting.removed || !(d.meeting.tracks || []).includes('call')) return '';
+  const c = d.call || { state: 'none', voices: null };
+  // Without Voice nothing can run: the buttons wait for it and say why.
+  const off = M.voice.status !== 'connected' ? ` disabled title="${esc(notReadyText() || '')}"` : '';
+  const row = (ic, label, hint = '', extra = '', cls = '') =>
+    `<div class="mt-callrow ${cls}" tabindex="-1"><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${label}</span>${hint ? `<span class="mt-split-hint">${hint}</span>` : ''}</span>${extra}</div>`;
+  const button = (ic, label, hint) =>
+    `<div class="mt-callrow" tabindex="-1"><button class="mt-split-btn" data-mt="diarize-call"${off}><span class="mt-split-ic" aria-hidden="true">${ic}</span><span class="mt-split-text"><span class="mt-split-label">${esc(label)}</span><span class="mt-split-hint">${esc(hint)}</span></span></button></div>`;
+  const finished = ['done', 'failed'].includes(d.meeting.state);
+  if (c.state === 'running') return row('<span class="spinner"></span>', `<span aria-live="polite">${esc(progressText('diarize', c))}</span>`, '', '', 'is-busy');
+  // An older Voice has no speakers.diarize and its status names no labelling: nothing here can run until an update.
+  if (M.voice.status === 'connected' && !M.voice.diarization && finished) return row(icons.info, esc(t('meeting.diarize.update')), '', '', 'is-quiet');
+  const model = diarizerName();
+  const cloud = isCloudDiarizer() && Boolean(model);
+  // A cloud service gets the call's audio: every action that starts it says so, retries included.
+  const sends = cloud ? t('meeting.diarize.sends', { model }) : '';
+  if (c.state === 'error') {
+    // The recording is gone: asking again gives the same answer, so the row says how to get it back instead.
+    if (c.code === 'not_available' && c.reason === 'audio') return row(icons.warning, esc(t('meeting.diarize.noAudio')), esc(t('meeting.speakers.noAudioHelp')), '', 'is-error');
+    // After an update of Voice, a change in its Settings, a fixed connection or a failed worker, the user can ask again.
+    const again = c.code !== 'busy' ? `<button class="link-btn" data-mt="diarize-call"${off}>${esc(t('meeting.diarize.again'))}</button>` : '';
+    return row(icons.warning, esc(diarizeError(c)), again ? esc(sends) : '', again, 'is-error');
+  }
+  if (!finished) return row(icons.people, esc(t('meeting.diarize.action')), esc(t('meeting.diarize.later')), '', 'is-off');
+  const call = d.speakers.filter((s) => s.track !== 'mic');
+  const setUp = model && M.voice.diarization.ready === false;
+  const setUpHint = () => (cloud ? t('meeting.diarize.setUpSends', { model }) : t('meeting.diarize.setUp', { model }));
+  if (call.length > 1 || (c.voices || 0) > 1) {
+    // A new run numbers the voices anew: say what changes and what stays.
+    const hint = setUp ? setUpHint() : cloud ? t('meeting.diarize.reidentifySends', { model }) : model ? t('meeting.diarize.reidentifyUses', { model }) : t('meeting.diarize.reidentifyHint');
+    return button(icons.sync, t('meeting.diarize.reidentify'), hint);
+  }
+  if (c.voices === 1) {
+    const title = model ? ` title="${esc(t('meeting.diarize.againWith', { model }))}"` : '';
+    return row(icons.people, esc(t('meeting.diarize.one')), esc(sends), `<button class="link-btn" data-mt="diarize-call"${off || title}>${esc(t('meeting.diarize.runAgain'))}</button>`, 'is-quiet');
+  }
+  const hint = setUp ? setUpHint() : cloud ? sends : model ? t('meeting.diarize.uses', { model }) : t('meeting.diarize.hint');
+  return button(icons.people, t('meeting.diarize.action'), hint);
+}
+
+function diarizeError(c) {
+  if (c.code === 'unknown_command') return t('meeting.diarize.update');
+  if (c.code === 'busy') return t('meeting.diarize.busy');
+  if (c.code === 'not_found') return t('meeting.diarize.notFound');
+  if (c.code === 'not_available' && SETUP_REASONS[c.reason]) return t(SETUP_REASONS[c.reason]);
+  if (c.code === 'not_available') return c.reason === 'audio' ? t('meeting.diarize.noAudio') : t('meeting.diarize.cantRun');
+  if (c.code === 'offline' || c.code === 'timeout') return t('meeting.diarize.offline');
+  return t('meeting.diarize.failed');
 }
 
 // ---------- the player ----------
@@ -1669,8 +2279,11 @@ function clipProgress() {
   if (!el || !c) return;
   const span = (c.end - c.start) / 1000;
   const a = P.audio;
-  const here = a && P.key === clipKey(c);
-  const pos = here ? (a.ended ? span : Math.min(span, a.currentTime || 0)) : 0;
+  const here = a && P.key === clipKey(c) && P.piece;
+  // A clip that plays in pieces counts from its own start.
+  const before = here ? (P.piece.start - c.start) / 1000 : 0;
+  const last = here && !P.piece.more;
+  const pos = here ? (a.ended && last ? span : Math.min(span, before + (a.ended ? (P.piece.end - P.piece.start) / 1000 : a.currentTime || 0))) : 0;
   const fill = el.querySelector('.mt-fill');
   const time = el.querySelector('.mt-ptime');
   if (fill) fill.style.width = `${span ? (pos / span) * 100 : 0}%`;
@@ -1695,6 +2308,13 @@ function audioElement() {
   a.className = 'mt-clip-audio';
   document.body.append(a);
   a.addEventListener('ended', () => {
+    // The clip plays on with its next piece, fetched while this one played or loading now.
+    const s = P.open && speakerOf(P.open);
+    const c = s ? clipsOf(s)[P.clip] : null;
+    if (M.data && c && P.piece && P.key === clipKey(c) && P.piece.more && P.playing) {
+      playPiece(M.data, s, c, P.piece.end, P.token);
+      return;
+    }
     P.playing = false;
     cancelAnimationFrame(P.raf);
     renderPeople();
@@ -1758,41 +2378,53 @@ async function playClip() {
   if (!d || !s || playBlock()) return;
   const c = clipsOf(s)[P.clip];
   if (!c) return;
-  const key = clipKey(c);
   const token = (P.token += 1);
   P.error = null;
   const a = audioElement();
-  let url = P.urls.get(key);
-  if (!url) {
-    P.loading = true;
-    renderPeople();
-    try {
-      const r = await api('meetingClip', d.meeting.id, c.start, c.end);
-      url = r && typeof r.url === 'string' && r.url.startsWith('data:audio/wav;base64,') ? r.url : null;
-    } catch (err) {
+  const here = P.key === clipKey(c) && P.piece;
+  if (here && !a.ended) return playPiece(d, s, c, null, token);
+  // Paused between two pieces it goes on with the next one; once it played to the end, from the start.
+  return playPiece(d, s, c, here && P.piece.more ? P.piece.end : c.start, token);
+}
+
+// Plays clip c of voice s from `from` (meeting ms) to its end, or, with from null, goes on with the piece the audio
+// element holds. Audio that comes back from the bucket comes in pieces that end where a recorded segment ends: the
+// first plays once its segment is here, and the next is fetched while it plays.
+async function playPiece(d, s, c, from, token) {
+  const a = audioElement();
+  if (from !== null) {
+    let got = P.urls.get(`${d.meeting.id}|${from}|${c.end}`);
+    if (!got) {
+      P.loading = true;
+      renderPeople();
+      try {
+        got = await clipPiece(d, from, c.end, true);
+      } catch (err) {
+        if (token !== P.token) return;
+        P.loading = false;
+        P.playing = false;
+        // Audio that only the bucket has can't come while Voice can't reach it.
+        P.error = inBucket() && ['not_available', 'failed', 'timeout'].includes(err && err.voice) ? t('meeting.clip.inBucket') : voiceError(err);
+        return renderPeople();
+      }
       if (token !== P.token) return;
+      if (!got) {
+        P.loading = false;
+        P.playing = false;
+        P.error = t('meeting.clip.failed');
+        return renderPeople();
+      }
+    }
+    // A recording can have started while the clip loaded.
+    if (playBlock()) {
       P.loading = false;
-      P.error = voiceError(err);
+      P.playing = false;
       return renderPeople();
     }
-    if (token !== P.token) return;
-    if (!url) {
-      P.loading = false;
-      P.error = t('meeting.clip.failed');
-      return renderPeople();
-    }
-    P.urls.set(key, url);
-    while (P.urls.size > CLIP_CACHE) P.urls.delete(P.urls.keys().next().value);
+    a.src = got.url;
+    P.key = clipKey(c);
+    P.piece = { start: from, end: got.end, more: got.more };
   }
-  // A recording can have started while the clip loaded.
-  if (playBlock()) {
-    P.loading = false;
-    return renderPeople();
-  }
-  if (P.key !== key) {
-    a.src = url;
-    P.key = key;
-  } else if (a.ended) a.currentTime = 0;
   // Loading until play() settles, also from memory: a recording that starts meanwhile stops it (setVoice).
   P.loading = true;
   try {
@@ -1800,6 +2432,7 @@ async function playClip() {
   } catch (_) {
     if (token !== P.token) return;
     P.loading = false;
+    P.playing = false;
     P.error = t('meeting.clip.failed');
     return renderPeople();
   }
@@ -1807,6 +2440,7 @@ async function playClip() {
     a.pause();
     if (token === P.token) {
       P.loading = false;
+      P.playing = false;
       renderPeople();
     }
     return;
@@ -1815,6 +2449,60 @@ async function playClip() {
   P.playing = true;
   renderPeople();
   followClip();
+  // The rest of the clip comes first, then the clips that may come next.
+  const rest = P.piece.more ? clipPiece(d, P.piece.end, c.end, true).catch(() => null) : Promise.resolve();
+  rest.then(() => fetchAhead(s));
+}
+
+// Stretches on their way from Voice, by key and piece, so the piece fetched ahead and the same piece asked for when it
+// is due are one request.
+const coming = new Map();
+
+// A stretch of the meeting's audio from start to end as {url, end, more}, from memory or from Voice: with piece, Voice
+// may end it at a segment boundary while the rest still comes from the bucket, end says where and more that the rest
+// follows. null when Voice sent something that isn't a WAV.
+function clipPiece(d, start, end, piece) {
+  const key = `${d.meeting.id}|${start}|${end}`;
+  if (P.urls.has(key)) return Promise.resolve(P.urls.get(key));
+  const asking = `${key}|${piece}`;
+  if (coming.has(asking)) return coming.get(asking);
+  const p = api('meetingClip', d.meeting.id, start, end, piece)
+    .then((r) => {
+      const url = r && typeof r.url === 'string' && r.url.startsWith('data:audio/wav;base64,') ? r.url : null;
+      if (!url) return null;
+      // more: Voice ended the piece where a segment ends and audio follows. Without it the stretch ends here, also
+      // when the recording ends before end.
+      const ended = Number.isInteger(r.end) && r.end > start && r.end <= end ? r.end : end;
+      const got = { url, end: ended, more: r.more === true && ended < end };
+      if (M.data && M.data.meeting.id === d.meeting.id) {
+        P.urls.set(key, got);
+        while (P.urls.size > CLIP_CACHE) P.urls.delete(P.urls.keys().next().value);
+      }
+      return got;
+    })
+    .finally(() => coming.delete(asking));
+  coming.set(asking, p);
+  return p;
+}
+
+// While a clip plays, the ones that may come next are fetched whole: the voice's next passage and the first passage of
+// the next voice without a name, where Assign and Hear each voice go. Voice fetches audio that only the bucket has on
+// the way, so the next clip starts at once. One at a time, behind what the user asked for.
+async function fetchAhead(s) {
+  const d = M.data;
+  if (!d || !s || playBlock()) return;
+  const next = clipsOf(s)[P.clip + 1];
+  const other = nextUnnamed(s.id);
+  const wanted = [next, other ? clipsOf(other)[0] : null].filter(Boolean);
+  for (const c of wanted) {
+    if (P.urls.has(clipKey(c))) continue;
+    try {
+      await clipPiece(d, c.start, c.end, false);
+    } catch (_) {
+      // The clip loads when it is played.
+    }
+    if (M.data !== d || playBlock()) return;
+  }
 }
 
 // After Assign: the player moves to the next voice without a name that has something to hear.
@@ -1905,6 +2593,23 @@ async function splitMic() {
     const mic = await api('meetingSplitMic', id);
     if (mic && M.data && M.data.meeting.id === id) {
       M.data.mic = mic;
+      renderPeople();
+    }
+  } catch (err) {
+    toast(voiceError(err), 6000);
+  }
+}
+
+// Identify speakers, Re-identify speakers and Run again: Voice labels the call's voices with the model its Settings
+// chose now, also over labels the call already has (force). Main answers with the call's state at once; the voices and
+// passages Voice changes come as deltas.
+async function diarizeCall() {
+  if (!M.data) return;
+  const id = M.data.meeting.id;
+  try {
+    const call = await api('meetingDiarize', id, 'call', true);
+    if (call && M.data && M.data.meeting.id === id) {
+      M.data.call = call;
       renderPeople();
     }
   } catch (err) {
@@ -2006,6 +2711,56 @@ function fillNotes(d) {
   area.innerHTML = markdownToNotes(blocked ?? (d.notes ? d.notes.text : ''));
   area.contentEditable = "true";
   notesStatus(blocked !== undefined ? t('meeting.notes.tooLong') : d.notes && d.notes.updatedAt ? t('meeting.notes.saved') : '', blocked !== undefined);
+  renderNotesOther();
+}
+
+// Notes another computer changed at the same time as these: the newer text is the notes, and the other waits here until
+// the user uses it or lets it go.
+function renderNotesOther() {
+  const box = $('.meeting .mt-notes-other');
+  if (!box) return;
+  const o = M.data && M.data.notesOther;
+  box.hidden = !o;
+  if (!o) {
+    box.innerHTML = '';
+    return;
+  }
+  const time = o.at ? new Intl.DateTimeFormat(getLocale(), { dateStyle: 'medium', timeStyle: 'short' }).format(new Date(o.at)) : '';
+  const text = o.replaced
+    ? t('meeting.notes.otherReplaced', { time })
+    : o.mine
+      ? t('meeting.notes.otherMine', { time })
+      : t('meeting.notes.otherTheirs', { device: o.device || t('meeting.notes.otherDevice'), time });
+  const open = box.dataset.open === '1';
+  // Drawn again, the bar keeps the keyboard on the button it was on.
+  const focused = box.contains(document.activeElement) ? document.activeElement.dataset.mt : null;
+  box.innerHTML = `<p class="mt-notes-other-text">${esc(text)}</p>
+    <div class="mt-notes-other-actions">
+      <button class="btn sm" data-mt="notes-other-show" aria-expanded="${open}">${esc(t(open ? 'meeting.notes.otherHide' : 'meeting.notes.otherShow'))}</button>
+      <button class="btn sm" data-mt="notes-other-use">${esc(t('meeting.notes.otherUse'))}</button>
+      <button class="btn sm ghost" data-mt="notes-other-dismiss">${esc(t('meeting.notes.otherDismiss'))}</button>
+    </div>
+    ${open ? `<div class="mt-notes-other-preview editor">${markdownToNotes(o.text)}</div>` : ''}`;
+  if (focused) box.querySelector(`[data-mt="${focused}"]`)?.focus();
+}
+
+async function notesOther(action) {
+  const id = M.data && M.data.meeting.id;
+  if (!id) return;
+  const box = $('.meeting .mt-notes-other');
+  if (action === 'show') {
+    if (box) box.dataset.open = box.dataset.open === '1' ? '' : '1';
+    renderNotesOther();
+    return;
+  }
+  // Writing here goes out first, so the choice is made about the notes as they are.
+  await saveNotes();
+  try {
+    await api('meetingNotesOther', id, action);
+    if (box) box.dataset.open = '';
+  } catch (_) {
+    notesStatus(t('meeting.notes.failed'), true);
+  }
 }
 
 function notesStatus(text, error = false) {
@@ -2023,10 +2778,15 @@ function notesTyped() {
   N.timer = setTimeout(saveNotes, NOTES_WAIT);
 }
 
-// Notes from main: another save, or what main kept when the view opened. Text being written stays.
-function notesArrived(notes) {
+// Notes from main: another save, notes from another computer, or what main kept when the view opened. Text being
+// written stays.
+function notesArrived(notes, other) {
   if (!M.data) return;
   M.data.notes = notes;
+  if (other !== undefined) {
+    M.data.notesOther = other;
+    renderNotesOther();
+  }
   const area = $('.meeting .mt-notes-input');
   if (!area || N.id !== M.data.meeting.id || N.dirty || N.saving || N.blocked.has(N.id) || document.activeElement === area) return;
   if (notes.rev !== N.rev) {
@@ -2114,6 +2874,12 @@ async function onClick(e) {
   const d = M.data;
   const id = d && d.meeting.id;
   switch (b.dataset.mt) {
+    case 'notes-other-show':
+      return notesOther('show');
+    case 'notes-other-use':
+      return notesOther('use');
+    case 'notes-other-dismiss':
+      return notesOther('dismiss');
     case 'rename':
       return beginRename(id);
     case 'more':
@@ -2122,12 +2888,19 @@ async function onClick(e) {
       return record();
     case 'record-menu':
       return recordMenu(b);
+    case 'voice-get':
+      return getVoice();
+    case 'voice-check':
+      return checkAgain();
+    case 'voice-updates':
+      return updatesCheck();
     case 'screen':
       return monitorMenu(b);
     case 'show-frames':
       M.showFrames = !M.showFrames;
       localStorage.setItem('rukoo.meeting.showFrames', M.showFrames ? '1' : '0');
-      b.setAttribute('aria-pressed', String(M.showFrames));
+      b.setAttribute('aria-checked', String(M.showFrames));
+      b.querySelector('.switch')?.classList.toggle('on', M.showFrames);
       return renderTranscript(true);
     case 'frame-group': {
       const row = b.closest('.mt-frame');
@@ -2136,7 +2909,6 @@ async function onClick(e) {
       else M.groupOpen.add(id);
       row.querySelector('.mt-frame-strip').hidden = !M.groupOpen.has(id);
       b.setAttribute('aria-expanded', String(M.groupOpen.has(id)));
-      fillFrames();
       return;
     }
     case 'frame':
@@ -2165,6 +2937,8 @@ async function onClick(e) {
       return speakerMenu(b, { advance: true });
     case 'split':
       return splitMic();
+    case 'diarize-call':
+      return diarizeCall();
     case 'unjoin':
       return joinMic(false);
     case 'event':
@@ -2242,6 +3016,8 @@ function onViewKey(e) {
     }
   }
   if (e.target.closest('button')) return;
+  // An opened frame's text scrolls by itself once a screen full of it overflows: its keys stay with it.
+  if (e.target.closest('.mt-frame-full')) return;
   if (e.target.matches && e.target.matches('.mt-edit')) {
     if (e.key === 'Escape') {
       e.preventDefault();
@@ -2290,13 +3066,19 @@ function renderSideSoon() {
   sideTimer = setTimeout(redrawSide, 0);
 }
 
-// "Record a meeting", then the meetings by day. In the rail a meeting shows as its day of the month.
+// "Record a meeting", then the meetings by day. In the rail a meeting shows as its day of the month. While Rukoo
+// can't record, Record is disabled; under it a line says why and, where there is one, offers the next step
+// (voiceSteps): get or update Voice, or check for a newer Rukoo.
 export function sidebarHtml() {
   const why = notReadyText();
+  const short = recordWhy();
   const off = why ? 'is-off' : '';
-  const busy = M.starting ? 'disabled' : '';
+  const busy = why || M.starting ? 'disabled' : '';
   // The main part records with Voice's default; the arrow chooses what to record of the screen first.
-  const record = `<div class="mt-record-split is-side"><button class="btn compose-btn mt-record-btn ${off}" data-mt-side="record" title="${esc(why || t('meeting.actions.record'))}" ${busy}>${icons.record}<span>${esc(t('meeting.actions.record'))}</span></button>${recordMoreHtml(`btn compose-btn ${off}`, 'data-mt-side="record-menu"', busy)}</div>`;
+  const record = `<div class="mt-record-split is-side"><button class="btn compose-btn mt-record-btn ${off}" data-mt-side="record" title="${esc(short || why || t('meeting.actions.record'))}" ${busy}>${icons.record}<span>${esc(t('meeting.actions.record'))}</span></button>${recordMoreHtml(`btn compose-btn ${off}`, 'data-mt-side="record-menu"', busy)}</div>`;
+  const step = short ? voiceSteps(M.voice, window.mail.platform).find((s) => s.action !== 'check') : null;
+  const stepBusy = step && step.action === 'updates' && M.updating;
+  const next = step ? `<button class="link-btn" data-mt-side="voice-${step.action}" ${stepBusy ? 'aria-busy="true" aria-disabled="true"' : ''}>${stepBusy ? '<span class="spinner" aria-hidden="true"></span>' : icons[step.icon]}<span>${esc(t(step.key))}</span></button>` : '';  const note = short ? `<div class="mt-record-why"><span>${esc(short)}</span>${next}</div>` : '';
   let lastGroup = null;
   const rows = M.list
     .map((m) => {
@@ -2313,13 +3095,21 @@ export function sidebarHtml() {
     })
     .join('');
   const list = rows || `<p class="mt-side-empty">${esc(t('meeting.sidebar.empty'))}</p>`;
-  return `${record}<nav class="nav mt-list" aria-label="${esc(t('meeting.sidebar.label'))}">${list}</nav>`;
+  return `${record}${note}<nav class="nav mt-list" aria-label="${esc(t('meeting.sidebar.label'))}">${list}</nav>`;
 }
 
 // Handles a click in the sidebar; false when it isn't the meeting list's.
 export function sidebarClick(btn) {
   if (btn.dataset.mtSide === 'record') {
     record();
+    return true;
+  }
+  if (btn.dataset.mtSide === 'voice-get') {
+    getVoice();
+    return true;
+  }
+  if (btn.dataset.mtSide === 'voice-updates') {
+    updatesCheck();
     return true;
   }
   if (btn.dataset.mtSide === 'record-menu') {
@@ -2340,6 +3130,9 @@ export function footStatus() {
     return { cls: v.recording ? 'rec' : 'ok', text: v.recording ? t('meeting.voice.recording') : t('meeting.voice.connected'), title: v.voiceVersion ? t('meeting.voice.version', { version: v.voiceVersion }) : '' };
   }
   if (v.status === 'connecting') return { cls: 'busy', text: t('meeting.voice.connectingShort'), title: '' };
+  // The same state the view shows (notReadyText): an update, or a connection Rukoo refused, isn't "not running".
+  if (v.status === 'incompatible') return { cls: 'warn', text: t('meeting.voice.updateShort'), title: notReadyText(v) || '' };
+  if (v.status === 'insecure') return { cls: 'error', text: t('meeting.voice.notConnectedShort'), title: notReadyText(v) || '' };
   return { cls: '', text: t('meeting.voice.offShort'), title: notReadyText(v) || '' };
 }
 

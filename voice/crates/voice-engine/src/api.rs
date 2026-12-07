@@ -267,6 +267,14 @@ pub trait EngineApi: Send + Sync + 'static {
     fn settings_save_provider(&self, save: Value) -> Result<(), ApiError>;
     fn settings_remove_key(&self, target: &str) -> Result<(), ApiError>;
     fn settings_list_models(&self, request: Value) -> Result<Vec<String>, ApiError>;
+    /// Test connection for pyannoteAI: checks the key at `endpoint` (`""` for pyannoteAI's own)
+    /// without saving anything. `api_key: None` uses the saved key, but only for the saved
+    /// provider and host. `{ ok: true }`, or the codes `settings_list_models` rejects with.
+    fn settings_test_diarization(
+        &self,
+        endpoint: &str,
+        api_key: Option<String>,
+    ) -> Result<Value, ApiError>;
     fn settings_model(&self, model: &str, action: &str) -> Result<(), ApiError>;
     /// After the app's folder picker: `models` or `recordings`.
     fn settings_set_folder(&self, purpose: &str, path: PathBuf) -> Result<(), ApiError>;

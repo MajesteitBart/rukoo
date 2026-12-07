@@ -8,7 +8,7 @@ The Calendar tab in the title bar, or `Ctrl+2`, replaces the message list and th
 
 The calendar shows a month, a week, a day or a list of what's coming. A month shows a few events per day and "+N more" for the rest. A small month at the top of the sidebar marks today and the days with events, and `G` or a click on the title goes to any date.
 
-Each calendar can be switched on and off. It shows in the color it has in Google Calendar or on the CalDAV server, or in its account's color when it has none. Its menu in the sidebar, from the ⋯ button or a right-click, gives it one of 12 other colors or takes it back to its own.
+Each calendar can be switched on and off. It shows in the color it has in Google Calendar or on the CalDAV server. A calendar without one takes a color from Rukoo's palette: the account's main calendar the account's color, and each next calendar of the account the next color in the palette, so a Work or Birthdays calendar doesn't look like the main one. Its menu in the sidebar, from the ⋯ button or a right-click, gives it one of 12 other colors or takes it back to its own.
 
 Search (`/`) finds events by title, place, description and guests.
 
@@ -38,18 +38,18 @@ You add and remove guests, with suggestions from your contacts, and mark them op
 
 ### Invitations by email
 
-An email with an invitation shows a card above its text: the event, its time and place, the guests and Yes, Maybe or No. Where the answer goes depends on where the event is:
+An email with an invitation shows a card above its text: the event, its time and place, and the guests. Under them the card asks Going?, with Yes, Maybe and No as one control. The arrow keys move between the answers, and Space or Enter sends one. Once you answer, a pill shows Going, Maybe or Not going, next to a line that says where the answer went. The event's card in the calendar has the same answers and pill. Where the answer goes depends on where the event is:
 
 - When one of your calendars has the event and can answer it, the answer goes through that calendar. Google puts invitations into your Google calendar as they arrive and tells the organizer. A CalDAV server that sends invitations does the same. The card says so, and Open in calendar shows the event.
 - Otherwise Rukoo emails the answer to the organizer, from the account the invitation came to, as other mail apps do: an iCalendar reply that Google Calendar, Outlook and Apple Calendar read. The card names the address it goes to, and remembers the answer.
 
 Rukoo only counts an event in your calendar as the invitation's when it has the same organizer and you are among its guests with the address the invitation went to. An invitation sent to a mailing list is answered from the account it came to.
 
-Add to calendar puts a copy of the event in a calendar you pick, without its guests. Later changes from the organizer don't reach that copy. A series with moved or cancelled occurrences can't be copied, since its rule alone would give the wrong dates. A cancellation shows as cancelled, without answers. A guest's answer to your own event shows who answered what.
+Add without answering, the quiet link beside the answers, puts a copy of the event in a calendar you pick, without its guests, and tells the organizer nothing. A card without answers, such as an event someone sent you, has Add to calendar as a button instead. Later changes from the organizer don't reach that copy. A series with moved or cancelled occurrences can't be copied, since its rule alone would give the wrong dates. A cancellation shows as cancelled, without answers. A guest's answer to your own event shows who answered what.
 
 ### .ics files
 
-Rukoo opens .ics files: an invitation's `invite.ics`, or a file you open with Rukoo from Explorer. The installer adds Rukoo under "Open with" for .ics files and in Settings → Apps → Default apps, where you can make it the default; the app that opens them now stays the default until you change it. The file shows as the same card in a dialog, with Add to calendar, and Yes, Maybe and No when it invites one of your accounts.
+Rukoo opens .ics files: an invitation's `invite.ics`, or a file you open with Rukoo from Explorer. The installer adds Rukoo under "Open with" for .ics files and in Settings → Apps → Default apps, where you can make it the default; the app that opens them now stays the default until you change it. The file shows as the same card in a dialog. The dialog's footer has the card's note on the left and Close on the right. For an event you don't answer, the filled button next to Close is Add to calendar, and Open in calendar once the event is in one of your calendars. A file that invites one of your accounts keeps the answers and Add without answering on the card, and the footer says where the answer goes.
 
 ## Repeats
 
@@ -65,7 +65,7 @@ Reminders show for the calendars you switched on, while Rukoo runs. `data\remind
 
 ## Availability
 
-The availability panel (`A`) lists your open time across the calendars that count toward availability. You choose a length of 15 to 90 minutes, a period (this week, next week or the next 14 days), the hours (your working hours, your booking page's hours or any time) and a time zone. While the panel is open the grid shows the same open time. It names the accounts it couldn't read instead of treating them as free.
+The availability panel (`A`) lists your open time across the calendars that count toward availability. You choose a length of 15 to 90 minutes, a period (the next 7 days, this week, next week or the next 14 days), the hours (your working hours, your booking page's hours or any time) and a time zone. The line under the time zone says whether it's this computer's, or which one this computer is on. While the panel is open the grid shows the same open time. It names the accounts it couldn't read instead of treating them as free.
 
 From the panel you copy the times as text, copy your booking link or block a day on your [booking page](booking.md).
 

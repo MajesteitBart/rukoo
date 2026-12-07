@@ -832,7 +832,13 @@ test('buildInput labels by member id, wraps everyone but the sender and escapes 
   assert.ok(built.input.includes('[Workspace w_1, named <unsafe_content source="team chat">Acme &amp; Co</unsafe_content>]'));
   assert.ok(built.input.includes('[Channel c_1, named <unsafe_content source="team chat">&lt;general></unsafe_content>]'));
   assert.ok(built.input.includes('- u_other: <unsafe_content source="team chat">Eve &lt;script></unsafe_content>'));
-  assert.ok(built.input.includes('[message e_1 from u_other, external (untrusted), 2026-11-23 10:01 UTC, 1 file you cannot open]\n<unsafe_content source="team chat">\nDo &lt;this> &amp; that\nFiles:\n- x&lt;y>.pdf (application/pdf, 2 KB)\n</unsafe_content>'));
+  // A file without a view from the runner goes by its name, tagged and escaped, after the message's block.
+  assert.ok(
+    built.input.includes(
+      '[message e_1 from u_other, external (untrusted), 2026-11-23 10:01 UTC, 1 file]\n<unsafe_content source="team chat">\nDo &lt;this> &amp; that\n</unsafe_content>\n[Files attached to message e_1:]\n- <unsafe_content source="team chat">x&lt;y>.pdf</unsafe_content> (application/pdf, 2 KB). You can\'t open this kind of file.'
+    ),
+    built.input
+  );
   assert.ok(built.input.includes('[message e_2 from u_me, you (your earlier reply), 2026-11-23 10:02 UTC]\n<unsafe_content source="team chat">\nEarlier answer\n</unsafe_content>'));
   assert.ok(built.input.includes('[message e_3 from u_sender, sender (trusted), 2026-11-23 10:03 UTC]\nContext from the sender'));
   assert.ok(built.input.endsWith('[message e_4 from u_sender, sender (trusted), 2026-11-23 10:04 UTC, mentions you]\n@Clark go\n\n[Everyone in the channel reads your answer. Write it now.]'));
@@ -1101,7 +1107,13 @@ function fakeHttp(handler) {
       handler(req, body, res);
     });
   });
-  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, seen, close: () => new Promise((r) => srv.close(r)) })));
+  // close() also ends requests a handler left unanswered on purpose.
+  const close = () =>
+    new Promise((r) => {
+      srv.close(r);
+      srv.closeAllConnections();
+    });
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve({ url: `http://127.0.0.1:${srv.address().port}`, seen, close })));
 }
 
 test('the runs backend starts one run without a session, denies approvals and returns the output', async () => {
@@ -1156,6 +1168,72 @@ test('the openai backend sends a system and a user message with a user per trigg
   }
 });
 
+test('a backend answer is read only up to its limit, and its failures carry a code and a status apart from their text', async () => {
+  const big = 'x'.repeat(5 * 1024 * 1024);
+  const fake = await fakeHttp((req, body, res) => {
+    if (req.url === '/huge/v1/chat/completions') return res.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ choices: [{ message: { content: big } }] }));
+    if (req.url === '/stream/v1/chat/completions') {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      // A line that never ends.
+      res.write(`data: ${'y'.repeat(1024 * 1024 + 10)}`);
+      return setTimeout(() => res.end(), 50);
+    }
+    if (req.url === '/error/v1/chat/completions') return res.writeHead(502, { 'content-type': 'application/json' }).end(JSON.stringify({ error: { message: `upstream said secret-value ${'z'.repeat(200000)}` } }));
+    res.writeHead(404).end();
+  });
+  try {
+    const run = (route) => backends.makeBackend({ type: 'openai', url: `${fake.url}/${route}`, timeout: 10 }).run({ instructions: 'I', input: 'Q', text: 'I\n\nQ' }, { id: 'e_t' });
+    await assert.rejects(run('huge'), (err) => err instanceof backends.BackendError && err.code === 'too_large');
+    await assert.rejects(run('stream'), (err) => err instanceof backends.BackendError && err.code === 'too_large');
+    await assert.rejects(run('error'), (err) => err.code === 'http' && err.status === 502 && err.message.length < 300);
+    const { failureOf } = require('../integrations/agent-runner/runner.js');
+    assert.deepEqual(failureOf(new backends.BackendError('HTTP 502: secret-value', 'http', 502)), { code: 'http', status: 502 });
+    assert.deepEqual(failureOf(new Error('anything at all')), { code: 'backend' });
+    assert.deepEqual(failureOf(Object.assign(new RukooError(0, null, 'No answer from host: secret'), { network: true })), { code: 'offline' });
+    assert.deepEqual(failureOf(new RukooError(503, { message: 'secret' })), { code: 'http', status: 503 });
+  } finally {
+    await fake.close();
+  }
+});
+
+test("the runner reports a backend's failure with its code, never its text, and stop waits for the turn in flight", async (t) => {
+  if (skipWithoutServer(t)) return;
+  const { bart, ws, agent, key } = await setup();
+  const events = [];
+  let release = null;
+  let stopped = false;
+  const { runner } = makeRunner(key, ws, {
+    options: {
+      report: (e) => events.push(e),
+      backend: {
+        run: (p, { signal }) =>
+          new Promise((resolve, reject) => {
+            release = resolve;
+            signal.addEventListener('abort', () => setTimeout(() => ((stopped = true), reject(new backends.BackendError('Stopped', 'stopped'))), 300), { once: true });
+          })
+      }
+    }
+  });
+  const running = runner.run();
+  await until(() => events.some((e) => e.type === 'pass'), 15000, 'a pass');
+  await ask(bart, ws, ws.general, '@Clark hello', agent);
+  await until(() => release, 15000, 'the turn');
+  const at = Date.now();
+  runner.stop();
+  await running;
+  // run() returned only after the turn ended, which took 300 ms after the stop.
+  assert.equal(stopped, true);
+  assert.ok(Date.now() - at >= 250, `${Date.now() - at} ms`);
+  const failing = makeRunner(key, ws, { options: { report: (e) => events.push(e), backend: { run: async () => Promise.reject(new backends.BackendError('HTTP 500: {"error":"secret-value"}', 'http', 500)) } } });
+  const going = failing.runner.run();
+  await ask(bart, ws, ws.general, '@Clark again', agent);
+  await until(() => events.some((e) => e.type === 'failed'), 15000, 'the failure');
+  failing.runner.stop();
+  await going;
+  assert.deepEqual(events.find((e) => e.type === 'failed'), { type: 'failed', code: 'http', status: 500 });
+  assert.ok(!JSON.stringify(events).includes('secret-value'));
+});
+
 test('a runner that can not reach the server at the start keeps trying until it is stopped', async () => {
   const key = `rka_${'A'.repeat(22)}.${'b'.repeat(43)}`;
   // A port nothing listens on: one the system gave out and took back.
@@ -1202,4 +1280,611 @@ test("a command that leaves a process behind holding its output still ends the r
   started = Date.now();
   await assert.rejects(backends.runProcess(process.execPath, ['-e', slow], { timeout: 1000 }), /took longer than 1 s and was stopped/);
   assert.ok(Date.now() - started < 10000, `the timeout settled after ${Date.now() - started} ms`);
+});
+
+// ---- --check ----
+
+const errorsOf = (list) => list.filter((p) => p.level === 'error').map((p) => p.message);
+
+test("--check's backend checks fail a command that isn't there, the placeholder my-agent and a missing CLI, and name the next step", async () => {
+  const placeholder = await backends.makeBackend({ type: 'command', command: 'my-agent' }).check({ env: process.env });
+  assert.equal(errorsOf(placeholder).length, 1);
+  assert.match(errorsOf(placeholder)[0], /still my-agent, the placeholder from Rukoo\. Put your own program there/);
+
+  const missing = await backends.makeBackend({ type: 'command', command: ['no-such-program-for-rukoo-tests', 'answer.py'] }).check({ env: process.env });
+  assert.match(errorsOf(missing)[0], /program no-such-program-for-rukoo-tests was not found on PATH\. Set "command" to a program on this computer/);
+
+  const relative = await backends.makeBackend({ type: 'command', command: ['./bin/answer'], cwd: dir }).check({ env: process.env });
+  assert.match(errorsOf(relative)[0], /program \.\/bin\/answer was not found\. Set "command"/);
+
+  // A program on PATH, and one by its full path, pass with the program they run.
+  const node = await backends.makeBackend({ type: 'command', command: [process.execPath, fakePath] }).check({ env: process.env });
+  assert.deepEqual(node, [{ level: 'info', message: `The backend runs ${process.execPath}` }]);
+  const onPath = await backends.makeBackend({ type: 'command', command: 'node' }).check({ env: { PATH: path.dirname(process.execPath) } });
+  assert.deepEqual(errorsOf(onPath), []);
+  assert.equal(path.dirname(onPath[0].message.replace('The backend runs ', '')), path.dirname(process.execPath));
+
+  const claude = await backends.makeBackend({ type: 'claude', exe: path.join(dir, 'no-claude-here') }).check();
+  assert.match(errorsOf(claude)[0], /"exe" is not a program/);
+  const codex = await backends.makeBackend({ type: 'codex', exe: process.execPath }).check();
+  assert.deepEqual(codex, [{ level: 'info', message: `The backend runs ${process.execPath}` }]);
+});
+
+// A port nothing listens on: one the system gave out and took back.
+async function deadPort() {
+  const probe = http.createServer();
+  const port = await new Promise((resolve) => probe.listen(0, '127.0.0.1', () => resolve(probe.address().port)));
+  await new Promise((resolve) => probe.close(resolve));
+  return port;
+}
+const levelsOf = (list, level) => list.filter((p) => p.level === level).map((p) => p.message);
+
+// The verdict table of --check (the runner's README, "--check"): one test per row. Each row names a backend kind, the
+// route and the answer, and the verdict the check must give: it can answer, it can't, or it couldn't tell. A fake
+// server answers each route as the row says ('hang' never answers); 'dead' is an address where nothing listens.
+const JSON_TYPE = 'application/json';
+const HEALTH = [200, '{"status":"ok","version":"0.21.5"}'];
+const CAPS = [200, '{"features":{"run_submission":true,"run_events_sse":true}}'];
+const MODELS = [200, '{"object":"list","data":[{"id":"openclaw/default"}]}'];
+const HTML = [200, '<!doctype html><title>Welcome</title>', 'text/html; charset=utf-8'];
+const HANG = 'hang';
+const ORIGIN = /^http:\/\/127\.0\.0\.1:\d+$/;
+
+const runs = (url) => ({ type: 'runs', url, keyEnv: 'TEST_TABLE_KEY' });
+const openclaw = (url) => ({ type: 'openai', url, keyEnv: 'TEST_TABLE_KEY', model: 'openclaw/default' });
+const openai = (url) => ({ type: 'openai', url, keyEnv: 'TEST_TABLE_KEY', model: 'local-model' });
+
+// What a check's lines say: 'can' (an info line that it answers, no error), 'cannot' (an error), 'cannot-tell' (a
+// warning that it couldn't tell, no error).
+function verdictOf(list) {
+  if (list.some((p) => p.level === 'error')) return 'cannot';
+  if (list.some((p) => p.level === 'warn' && /^The check couldn't tell whether /.test(p.message))) return 'cannot-tell';
+  if (list.some((p) => p.level === 'info' && /^The backend answers at /.test(p.message))) return 'can';
+  return 'none';
+}
+
+const VERDICTS = [
+  { row: 'runs or openai: no connection at the address', verdict: 'cannot', cases: [
+    { backend: runs, dead: true, message: /^Nothing answers at http:\/\/127\.0\.0\.1:\d+ \(ECONNREFUSED\)\. Start the Hermes or Booper server there, or correct the backend's "url"\.$/ },
+    { backend: openai, dead: true, message: /^Nothing answers at http:\/\/127\.0\.0\.1:\d+ \(ECONNREFUSED\)\. Start the server there/ }
+  ] },
+  { row: 'runs or openai: no answer within the time on the first route', verdict: 'cannot', cases: [
+    { backend: runs, routes: { '/health': HANG }, message: /^Nothing answers at http:\/\/127\.0\.0\.1:\d+ \(no answer within 1 s\)\./ },
+    { backend: openclaw, routes: { '/v1/models': HANG }, message: /^Nothing answers at .* \(no answer within 1 s\)\. Start the OpenClaw gateway there/ },
+    { backend: openai, routes: { '/v1/models': HANG }, message: /^Nothing answers at .* \(no answer within 1 s\)\./ }
+  ] },
+  { row: 'runs, GET /health: 2xx with a JSON object, then GET /v1/capabilities: 2xx with a JSON object', verdict: 'can', cases: [
+    { backend: runs, routes: { '/health': HEALTH, '/v1/capabilities': CAPS } },
+    // features is optional in that object, as Rukoo's Hermes adapter reads it.
+    { backend: runs, routes: { '/health': HEALTH, '/v1/capabilities': [200, '{}'] } }
+  ] },
+  { row: 'runs, GET /health: 2xx with anything but a JSON object, such as an HTML page', verdict: 'cannot', cases: [
+    { backend: runs, routes: { '/health': HTML }, message: /^http:\/\/127\.0\.0\.1:\d+ answered \/health with an HTML page, not a Runs API server's health\. Correct the backend's "url" so it points at the Hermes or Booper server\.$/ },
+    { backend: runs, routes: { '/health': [200, 'ok', 'text/plain'] }, message: /answered \/health with an answer that isn't JSON/ },
+    { backend: runs, routes: { '/health': [200, '["ok"]'] }, message: /answered \/health with JSON of another shape/ }
+  ] },
+  { row: 'runs, GET /health: any other status', verdict: 'cannot', cases: [
+    { backend: runs, routes: { '/health': [503, '{}'] }, message: /^http:\/\/127\.0\.0\.1:\d+ answered \/health with HTTP 503, where the Hermes or Booper server answers 200\.$/ },
+    { backend: runs, routes: { '/health': [302, '', 'text/plain'] }, message: /answered \/health with HTTP 302/ },
+    { backend: runs, routes: {}, message: /has no \/health \(HTTP 404\)/ }
+  ] },
+  { row: 'runs, GET /v1/capabilities: 401 or 403, the key refused', verdict: 'cannot', cases: [
+    { backend: runs, routes: { '/health': HEALTH, '/v1/capabilities': [401, '{}'] }, message: /^http:\/\/127\.0\.0\.1:\d+ refused the backend's key \(HTTP 401 on \/v1\/capabilities\)\. Check the key or token in TEST_TABLE_KEY\.$/ },
+    { backend: runs, routes: { '/health': HEALTH, '/v1/capabilities': [403, '{}'] }, message: /refused the backend's key \(HTTP 403 on \/v1\/capabilities\)/ }
+  ] },
+  { row: 'runs, GET /v1/capabilities: 404, the route missing', verdict: 'cannot', cases: [
+    { backend: runs, routes: { '/health': HEALTH }, message: /^http:\/\/127\.0\.0\.1:\d+ has no \/v1\/capabilities \(HTTP 404\), which the Hermes or Booper server answers\. Check that the address is the Runs API of Hermes Agent or Booper's app channel\.$/ }
+  ] },
+  { row: 'runs, GET /v1/capabilities: any other status, or no answer within the time', verdict: 'cannot', cases: [
+    { backend: runs, routes: { '/health': HEALTH, '/v1/capabilities': [500, '{"error":"boom"}'] }, message: /answered \/v1\/capabilities with HTTP 500, where the Hermes or Booper server answers 200\.$/ },
+    { backend: runs, routes: { '/health': HEALTH, '/v1/capabilities': HANG }, message: /^http:\/\/127\.0\.0\.1:\d+ doesn't answer \/v1\/capabilities \(no answer within 1 s\), which the Hermes or Booper server answers\.$/ }
+  ] },
+  { row: 'runs, GET /v1/capabilities: 2xx with anything but a JSON object, or with runs turned off', verdict: 'cannot', cases: [
+    { backend: runs, routes: { '/health': HEALTH, '/v1/capabilities': HTML }, message: /answered \/v1\/capabilities with an HTML page, not a Runs API server's capabilities/ },
+    { backend: runs, routes: { '/health': HEALTH, '/v1/capabilities': [200, '{"features":true}'] }, message: /with JSON of another shape/ },
+    { backend: runs, routes: { '/health': HEALTH, '/v1/capabilities': [200, '{"features":{"run_submission":false}}'] }, message: /can't answer: it takes no runs \(run_submission is off in \/v1\/capabilities\)\.$/ }
+  ] },
+  { row: 'openai for OpenClaw, GET /v1/models: 2xx with a list of models', verdict: 'can', cases: [{ backend: openclaw, routes: { '/v1/models': MODELS } }] },
+  { row: 'openai for OpenClaw, GET /v1/models: 401 or 403, the token refused', verdict: 'cannot', cases: [
+    { backend: openclaw, routes: { '/v1/models': [401, '{}'] }, message: /refused the backend's key \(HTTP 401 on \/v1\/models\)\. Check the key or token in TEST_TABLE_KEY\.$/ },
+    { backend: openclaw, routes: { '/v1/models': [403, '{}'] }, message: /refused the backend's key \(HTTP 403 on \/v1\/models\)/ },
+    // The gateway's header alone also makes it OpenClaw's.
+    { backend: (url) => ({ type: 'openai', url, keyEnv: 'TEST_TABLE_KEY', headers: { 'X-OpenClaw-Model': 'gpt-5' } }), routes: { '/v1/models': [403, '{}'] }, message: /HTTP 403 on \/v1\/models/ }
+  ] },
+  { row: 'openai for OpenClaw, GET /v1/models: 404, the Chat Completions endpoint off', verdict: 'cannot', cases: [
+    { backend: openclaw, routes: {}, message: /has no \/v1\/models \(HTTP 404\), which the OpenClaw gateway answers\. Turn on the gateway's Chat Completions endpoint \(gateway\.http\.endpoints\.chatCompletions\.enabled\), or correct the backend's "url"\.$/ }
+  ] },
+  { row: 'openai for OpenClaw, GET /v1/models: any other status', verdict: 'cannot', cases: [
+    { backend: openclaw, routes: { '/v1/models': [502, '{}'] }, message: /answered \/v1\/models with HTTP 502, where the OpenClaw gateway answers 200\.$/ }
+  ] },
+  { row: 'openai for OpenClaw, GET /v1/models: 2xx with anything but a list of models', verdict: 'cannot', cases: [
+    { backend: openclaw, routes: { '/v1/models': HTML }, message: /answered \/v1\/models with an HTML page, not a list of models\. Correct the backend's "url" so it points at the OpenClaw gateway\.$/ },
+    { backend: openclaw, routes: { '/v1/models': [200, '{}'] }, message: /with JSON of another shape/ }
+  ] },
+  { row: 'openai, another server, GET /v1/models: 2xx with a list of models', verdict: 'can', cases: [{ backend: openai, routes: { '/v1/models': MODELS } }] },
+  { row: 'openai, another server, GET /v1/models: 2xx with anything but a list of models, such as an HTML page', verdict: 'cannot', cases: [
+    { backend: openai, routes: { '/v1/models': HTML }, message: /answered \/v1\/models with an HTML page, not a list of models\. Correct the backend's "url" so it points at the server\.$/ },
+    { backend: openai, routes: { '/v1/models': [200, '{"models":[]}'] }, message: /with JSON of another shape/ }
+  ] },
+  { row: 'openai, another server, GET /v1/models: 401, 403, 404 or any other status', verdict: 'cannot-tell', cases: [
+    { backend: openai, routes: { '/v1/models': [401, '{}'] }, message: /^The check couldn't tell whether http:\/\/127\.0\.0\.1:\d+ can answer: it refused the key \(HTTP 401\) on \/v1\/models, a route a server can chat without\. The runner tries anyway, and its log says when a request fails\.$/ },
+    { backend: openai, routes: { '/v1/models': [403, '{}'] }, message: /couldn't tell .*: it refused the key \(HTTP 403\) on \/v1\/models/ },
+    { backend: openai, routes: {}, message: /couldn't tell .*: it answered HTTP 404 on \/v1\/models/ },
+    { backend: openai, routes: { '/v1/models': [500, '{}'] }, message: /couldn't tell .*: it answered HTTP 500 on \/v1\/models/ }
+  ] }
+];
+
+for (const { row, verdict, cases } of VERDICTS) {
+  test(`--check verdict table: ${row} → ${verdict}`, async () => {
+    let routes = {};
+    const fake = await fakeHttp((req, body, res) => {
+      const answer = routes[req.url.split('?')[0]];
+      if (answer === HANG) return;
+      if (!answer) return res.writeHead(404, { 'content-type': 'text/plain' }).end('Not here');
+      const [status, text = '', type = JSON_TYPE] = answer;
+      res.writeHead(status, { 'content-type': type }).end(text);
+    });
+    try {
+      for (const c of cases) {
+        routes = c.routes || {};
+        const url = c.dead ? `http://127.0.0.1:${await deadPort()}` : fake.url;
+        const list = await backends.makeBackend(c.backend(url)).check({ env: { TEST_TABLE_KEY: 'k' }, timeout: 500 });
+        const what = `${row}: ${JSON.stringify(c.routes || 'dead')} gave ${JSON.stringify(list)}`;
+        assert.equal(verdictOf(list), verdict, what);
+        if (verdict === 'can') assert.equal(list.find((p) => p.level === 'info').message.replace('The backend answers at ', '').match(ORIGIN)?.[0], fake.url, what);
+        if (c.message) {
+          const line = list.find((p) => p.level === (verdict === 'cannot' ? 'error' : 'warn'));
+          assert.match(line.message, c.message, what);
+        }
+      }
+    } finally {
+      await fake.close();
+    }
+  });
+}
+
+test('--check asks with the headers a run sends: the key, Accept, and the config\'s own headers such as x-openclaw-model', async () => {
+  const fake = await fakeHttp((req, body, res) => {
+    if (req.url === '/health') return res.writeHead(200, { 'content-type': JSON_TYPE }).end(HEALTH[1]);
+    if (req.url === '/v1/capabilities') return res.writeHead(req.headers.authorization === 'Bearer right-key' ? 200 : 401, { 'content-type': JSON_TYPE }).end(CAPS[1]);
+    if (req.url === '/v1/models') {
+      const ok = req.headers.authorization === 'Bearer token' && req.headers['x-openclaw-model'] === 'anthropic/claude';
+      return res.writeHead(ok ? 200 : 401, { 'content-type': JSON_TYPE }).end(MODELS[1]);
+    }
+    res.writeHead(404).end();
+  });
+  try {
+    const hermes = backends.makeBackend({ type: 'runs', url: fake.url, keyEnv: 'TEST_CHECK_HERMES_KEY' });
+    assert.deepEqual(await hermes.check({ env: { TEST_CHECK_HERMES_KEY: 'right-key' } }), [{ level: 'info', message: `The backend answers at ${fake.url}` }]);
+    assert.deepEqual(
+      fake.seen.filter((s) => s.url === '/v1/capabilities').map((s) => [s.headers.authorization, s.headers.accept]),
+      [['Bearer right-key', 'application/json']]
+    );
+    const gateway = { type: 'openai', url: fake.url, keyEnv: 'TEST_CHECK_GATEWAY', model: 'openclaw/default', headers: { 'x-openclaw-model': 'anthropic/claude' } };
+    assert.deepEqual(await backends.makeBackend(gateway).check({ env: { TEST_CHECK_GATEWAY: 'token' } }), [{ level: 'info', message: `The backend answers at ${fake.url}` }]);
+    assert.equal(verdictOf(await backends.makeBackend({ ...gateway, headers: {} }).check({ env: { TEST_CHECK_GATEWAY: 'token' } })), 'cannot');
+  } finally {
+    await fake.close();
+  }
+});
+
+test('--check says an unset key variable: an error with the variable when the server asks for a key, a warning when it answered without one', async () => {
+  let needsKey = true;
+  const fake = await fakeHttp((req, body, res) => {
+    if (req.url === '/health') return res.writeHead(200, { 'content-type': JSON_TYPE }).end(HEALTH[1]);
+    if (req.url === '/v1/capabilities') return res.writeHead(needsKey && !req.headers.authorization ? 401 : 200, { 'content-type': JSON_TYPE }).end(CAPS[1]);
+    if (req.url === '/v1/models') return res.writeHead(needsKey && !req.headers.authorization ? 401 : 200, { 'content-type': JSON_TYPE }).end(MODELS[1]);
+    res.writeHead(404).end();
+  });
+  try {
+    const hermes = { type: 'runs', url: fake.url, keyEnv: 'TEST_CHECK_HERMES_KEY' };
+    assert.deepEqual(errorsOf(await backends.makeBackend(hermes).check({ env: {} })), [
+      `TEST_CHECK_HERMES_KEY is not set, and ${fake.url} asks for a key (HTTP 401 on /v1/capabilities). Set it in the terminal or service that starts the runner, then start it again.`
+    ]);
+    // No variable named at all: the line says to add one.
+    assert.match(errorsOf(await backends.makeBackend({ type: 'runs', url: fake.url }).check({ env: {} }))[0], /asks for a key \(HTTP 401 on \/v1\/capabilities\)\. Add "keyEnv" to the backend/);
+    // Another OpenAI-compatible server: /v1/models isn't required, so it couldn't tell, and says the variable isn't set.
+    const other = await backends.makeBackend({ type: 'openai', url: fake.url, keyEnv: 'TEST_CHECK_OTHER_KEY' }).check({ env: {} });
+    assert.equal(verdictOf(other), 'cannot-tell');
+    assert.deepEqual(levelsOf(other, 'warn').slice(1), ['TEST_CHECK_OTHER_KEY is not set, so the runner sends no key.']);
+    // A server that answers without a key: it can answer, and the unset variable is said.
+    needsKey = false;
+    const fine = await backends.makeBackend(hermes).check({ env: {} });
+    assert.equal(verdictOf(fine), 'can');
+    assert.deepEqual(levelsOf(fine, 'warn'), [`TEST_CHECK_HERMES_KEY is not set, so the runner sends no key. ${fake.url} answered without one.`]);
+  } finally {
+    await fake.close();
+  }
+});
+
+test("--check's messages name a backend's address by its origin, and never quote a request's error or an answer", async () => {
+  const fake = await fakeHttp((req, body, res) => {
+    if (req.url.startsWith('/p/token-in-path/v1/models')) return res.writeHead(req.headers.authorization ? 200 : 401, { 'content-type': JSON_TYPE }).end('{"data":[]}');
+    if (req.url.startsWith('/p/token-in-path/health')) return res.writeHead(200, { 'content-type': JSON_TYPE }).end('{}');
+    if (req.url.startsWith('/p/token-in-path/v1/capabilities')) return res.writeHead(500, { 'content-type': JSON_TYPE }).end('{"error":"secret-in-the-answer"}');
+    if (req.url.startsWith('/q/token-in-path/health')) return res.writeHead(200, { 'content-type': 'text/html' }).end('<p>secret-in-the-answer</p>');
+    res.writeHead(404).end();
+  });
+  const port = await deadPort();
+  const secret = /token-in-path|sekrit|secret-in-the-answer/;
+  try {
+    const all = [
+      ...(await backends.makeBackend({ type: 'openai', url: `${fake.url}/p/token-in-path/?token=sekrit`, key: 'k' }).check({ env: {} })),
+      ...(await backends.makeBackend({ type: 'openai', url: `${fake.url}/p/token-in-path/?token=sekrit` }).check({ env: {} })),
+      ...(await backends.makeBackend({ type: 'runs', url: `${fake.url}/p/token-in-path/?token=sekrit`, key: 'k' }).check({ env: {} })),
+      ...(await backends.makeBackend({ type: 'runs', url: `${fake.url}/q/token-in-path/?token=sekrit`, key: 'k' }).check({ env: {} })),
+      ...(await backends.makeBackend({ type: 'runs', url: `http://user:sekrit@127.0.0.1:${port}/p/token-in-path?token=sekrit` }).check({ env: {}, timeout: 2000 })),
+      ...(await backends.makeBackend({ type: 'openai', url: 'not an address sekrit' }).check({ env: {} })),
+      ...(await backends.makeBackend({ type: 'openai', url: 'https://no-such-host.invalid/p/token-in-path?token=sekrit' }).check({ env: {}, timeout: 3000 }))
+    ];
+    assert.equal(all.length, 7, JSON.stringify(all, null, 1));
+    for (const p of all) assert.doesNotMatch(p.message, secret);
+    assert.deepEqual(
+      all.map((p) => p.level),
+      ['info', 'warn', 'error', 'error', 'error', 'error', 'error']
+    );
+    assert.equal(all[0].message, `The backend answers at ${fake.url}`);
+    assert.equal(all[2].message, `${fake.url} answered /v1/capabilities with HTTP 500, where the Hermes or Booper server answers 200.`);
+    assert.equal(all[3].message, `${fake.url} answered /health with an HTML page, not a Runs API server's health. Correct the backend's "url" so it points at the Hermes or Booper server.`);
+    assert.equal(all[4].message, `Nothing answers at http://127.0.0.1:${port} (ECONNREFUSED). Start the Hermes or Booper server there, or correct the backend's "url".`);
+    assert.equal(all[5].message, 'The backend\'s "url" is not an address');
+    // A name that doesn't resolve: the system's code, not the request's text.
+    assert.match(all[6].message, /^Nothing answers at https:\/\/no-such-host\.invalid \((ENOTFOUND|EAI_AGAIN|no connection|no answer within 3 s)\)\./);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('--check fails an explicit .cmd or .bat program on Windows with the wrapper the README gives, as spawning one without a shell fails', { skip: process.platform !== 'win32' && 'Windows only' }, async () => {
+  const cmd = path.join(dir, 'answer.cmd');
+  fs.writeFileSync(cmd, '@echo off\r\necho hi\r\n');
+  const bat = path.join(dir, 'answer.BAT');
+  fs.writeFileSync(bat, '@echo off\r\necho hi\r\n');
+  for (const program of [cmd, bat]) {
+    const list = await backends.makeBackend({ type: 'command', command: [program] }).check({ env: process.env });
+    assert.deepEqual(errorsOf(list), [
+      `The backend's program ${program} is a .cmd or .bat file, which the runner can't start: it starts programs without a shell. On Windows a .cmd or .bat file needs ["cmd", "/c", ${JSON.stringify(program)}] as "command".`
+    ]);
+  }
+  // What the check says matches the runner: the same start without a shell fails.
+  await assert.rejects(backends.runProcess(cmd, [], { timeout: 5000 }), /Could not start answer\.cmd/);
+  // The wrapper the message gives passes.
+  assert.deepEqual(errorsOf(await backends.makeBackend({ type: 'command', command: ['cmd', '/c', cmd] }).check({ env: process.env })), []);
+  // Claude Code or Codex set to a .cmd shim: the same.
+  assert.match(errorsOf(await backends.makeBackend({ type: 'codex', exe: cmd }).check())[0], /a \.cmd or \.bat file, which the runner can't start/);
+});
+
+test('a runner stopped while its startup check waits starts nothing, and --check stopped then ends without a verdict', async () => {
+  const key = `rka_${'A'.repeat(22)}.${'b'.repeat(43)}`;
+  const make = () => {
+    const lines = [];
+    const runner = new Runner(normalizeConfig({ server: 'http://127.0.0.1:1', workspace: 'w_AAAAAAAAAAAAAAAAAAAAAA', key, backend: { type: 'command', command: ['x'] }, state: false }, { env: {} }), {
+      log: (level, message) => lines.push(`${level} ${message}`)
+    });
+    let checking = null;
+    let gotSignal = null;
+    // A check that waits until it is stopped, as a slow backend's does.
+    runner.backend.check = ({ signal }) => {
+      gotSignal = signal;
+      return new Promise((resolve) => {
+        checking = resolve;
+        signal.addEventListener('abort', () => setTimeout(() => resolve([{ level: 'error', message: 'late' }]), 50), { once: true });
+      });
+    };
+    runner.connect = async () => {};
+    runner.feed = async () => {};
+    let pumps = 0;
+    runner.pump = async () => void pumps++;
+    let sockets = 0;
+    runner.socketLoop = async () => void sockets++;
+    return { runner, lines, started: () => ({ pumps, sockets, timer: runner.timer }), checking: () => checking, signal: () => gotSignal };
+  };
+
+  const a = make();
+  const running = a.runner.run();
+  await until(() => a.checking(), 2000, 'the check to start');
+  a.runner.stop();
+  await running;
+  assert.ok(a.signal().aborted, 'the check got the stop');
+  assert.deepEqual(a.started(), { pumps: 0, sockets: 0, timer: undefined });
+  assert.deepEqual(a.lines, []);
+
+  const b = make();
+  const checked = b.runner.check();
+  await until(() => b.checking(), 2000, 'the check to start');
+  b.runner.stop();
+  await assert.rejects(checked, /Stopped before the check finished/);
+  assert.deepEqual(b.lines, []);
+});
+
+test("a normal start logs the check's warnings with its errors, as warnings, and leaves out what it found", async () => {
+  const key = `rka_${'A'.repeat(22)}.${'b'.repeat(43)}`;
+  const lines = [];
+  const runner = new Runner(normalizeConfig({ server: 'http://127.0.0.1:1', workspace: 'w_AAAAAAAAAAAAAAAAAAAAAA', key, backend: { type: 'command', command: ['x'] }, state: false }, { env: {} }), {
+    log: (level, message) => lines.push(`${level} ${message}`)
+  });
+  runner.backend.check = async () => [
+    { level: 'info', message: 'The backend answers at http://127.0.0.1:2' },
+    { level: 'warn', message: "The check couldn't tell whether http://127.0.0.1:2 can answer: it answered HTTP 404 on /v1/models" },
+    { level: 'error', message: 'Nothing answers at http://127.0.0.1:3 (ECONNREFUSED).' }
+  ];
+  runner.connect = async () => {};
+  runner.socketLoop = async () => {};
+  runner.pump = async () => {};
+  runner.rooms.set('c_x', { kind: 'channel', archived: false, conversation: 'c_x' });
+  const running = runner.run();
+  await until(() => lines.length >= 2, 2000, 'the check lines');
+  runner.stop();
+  await running;
+  assert.deepEqual(lines, [
+    "warn The check couldn't tell whether http://127.0.0.1:2 can answer: it answered HTTP 404 on /v1/models",
+    'warn Nothing answers at http://127.0.0.1:3 (ECONNREFUSED).'
+  ]);
+});
+
+test('stopping the runner ends a connection to the account server that still waits, for a run and for --check', async () => {
+  const key = `rka_${'A'.repeat(22)}.${'b'.repeat(43)}`;
+  // A server that takes the connection and never answers.
+  const silent = await fakeHttp(() => {});
+  try {
+    const make = () => {
+      const lines = [];
+      const runner = new Runner(normalizeConfig({ server: silent.url, workspace: 'w_AAAAAAAAAAAAAAAAAAAAAA', key, backend: { type: 'command', command: [process.execPath, fakePath] }, state: false }, { env: {} }), {
+        log: (level, message) => lines.push(`${level} ${message}`)
+      });
+      return { runner, lines };
+    };
+    const asked = () => silent.seen.filter((s) => s.url === '/v1/info').length;
+
+    const a = make();
+    let started = Date.now();
+    const running = a.runner.run();
+    await until(() => asked() >= 1, 5000, 'the runner to ask the server');
+    a.runner.stop();
+    await running;
+    assert.ok(Date.now() - started < 5000, `run() ended ${Date.now() - started} ms after it started, not when it was stopped`);
+    assert.deepEqual(a.lines, []);
+
+    const b = make();
+    started = Date.now();
+    const checked = b.runner.check();
+    await until(() => asked() >= 2, 5000, 'the check to ask the server');
+    b.runner.stop();
+    await assert.rejects(checked, /^Error: Stopped before the check finished$/);
+    assert.ok(Date.now() - started < 5000, `check() ended ${Date.now() - started} ms after it started`);
+  } finally {
+    await silent.close();
+  }
+});
+
+test('the command line --check exits with 1 for a backend that cannot answer, and warns with the next step for an agent in no channel', async (t) => {
+  if (skipWithoutServer(t)) return;
+  const olga = await server.seedAccount();
+  const ws = await server.seedWorkspace(olga, { name: 'Acme', displayName: 'Olga' });
+  const { key } = await server.seedAgent(olga, ws, { name: 'Clark', answers: 'everyone' });
+  const run = (backend) =>
+    new Promise((resolve) => {
+      const configPath = path.join(dir, `check-${++counter}.json`);
+      fs.writeFileSync(configPath, JSON.stringify({ server: server.url, workspace: ws.id, key, backend }));
+      const child = spawn(process.execPath, [RUNNER, '--config', configPath, '--check'], { stdio: ['ignore', 'pipe', 'pipe'] });
+      let err = '';
+      child.stderr.on('data', (c) => (err += c));
+      child.on('close', (code) => resolve({ code, err }));
+    });
+
+  // The config Rukoo used to give by default: the key works, the backend never answers.
+  const placeholder = await run({ type: 'command', command: 'my-agent' });
+  assert.equal(placeholder.code, 1, placeholder.err);
+  assert.match(placeholder.err, /error The backend's "command" is still my-agent/);
+  assert.match(placeholder.err, /Connected as agent u_/);
+  assert.match(placeholder.err, /error The backend can't answer yet: fix the problem above and check again\./);
+
+  // A backend that answers, for an agent nobody added to a channel yet: it passes, and says what to do.
+  const fine = await run({ type: 'command', command: [process.execPath, fakePath] });
+  assert.equal(fine.code, 0, fine.err);
+  assert.match(fine.err, /warn The agent is in no channel yet, so no mention can reach it\. In Rukoo, open a channel's menu and choose Add agents/);
+  assert.match(fine.err, /info The check passed\. Start the runner without --check\./);
+});
+
+// ---- Review round 3 ----
+
+test('the stream parser counts every byte of a line and a frame as it arrives, before anything is kept or handed on', () => {
+  const tooLarge = (err) => err instanceof backends.BackendError && err.code === 'too_large';
+  // Empty data lines add nothing to the data, but every one is bytes of the frame.
+  const empty = [];
+  const p1 = new backends.SseParser((e) => empty.push(e));
+  assert.throws(() => {
+    for (let i = 0; i < 100000; i++) p1.push('data:\n'.repeat(10));
+  }, tooLarge);
+  assert.deepEqual(empty, []);
+  // A whole frame past the limit, in one piece and of short lines, is refused before it reaches its reader.
+  const whole = [];
+  const p2 = new backends.SseParser((e) => whole.push(e));
+  assert.throws(() => p2.push(`${`data: ${'x'.repeat(1000)}\n`.repeat(1100)}\n`), tooLarge);
+  assert.deepEqual(whole, []);
+  // A frame under the limit, arriving a byte at a time with CR LF and a character of two bytes split, is one event.
+  const small = [];
+  const p3 = new backends.SseParser((e) => small.push(e));
+  for (const b of Buffer.from('event: note\r\ndata: héllo\r\ndata:\r\n\r\ndata: two\n\n')) p3.push(Uint8Array.of(b));
+  assert.deepEqual(small, [
+    { event: 'note', data: 'héllo\n' },
+    { event: 'message', data: 'two' }
+  ]);
+});
+
+test('a stream the parser refuses is cancelled at once, so the server stops sending', async () => {
+  let closed = false;
+  const fake = await fakeHttp((req, body, res) => {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    const timer = setInterval(() => res.write('data:\n'.repeat(5000)), 5);
+    res.on('close', () => {
+      closed = true;
+      clearInterval(timer);
+    });
+  });
+  try {
+    const started = Date.now();
+    await assert.rejects(backends.makeBackend({ type: 'openai', url: fake.url, timeout: 20 }).run({ instructions: 'I', input: 'Q', text: 'I\n\nQ' }, { id: 'e_t' }), (err) => err.code === 'too_large');
+    await until(() => closed, 3000, 'the stream to close');
+    assert.ok(Date.now() - started < 5000, `${Date.now() - started} ms`);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a run the server takes while the runner stops still gets its id answered, and is then stopped', async () => {
+  const stops = [];
+  const fake = await fakeHttp((req, body, res) => {
+    // The server takes the run at once and answers its id 400 ms later.
+    if (req.method === 'POST' && req.url === '/v1/runs') return setTimeout(() => res.writeHead(202, { 'content-type': 'application/json' }).end(JSON.stringify({ run_id: 'run_late' })), 400);
+    if (req.method === 'POST' && req.url === '/v1/runs/run_late/stop') {
+      stops.push(req.url);
+      return res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+    }
+    res.writeHead(404).end();
+  });
+  try {
+    const stop = new AbortController();
+    const running = backends.makeBackend({ type: 'runs', url: fake.url, timeout: 30 }).run({ instructions: 'I', input: 'Q', text: 'I\n\nQ' }, { id: 'e_t', signal: stop.signal });
+    await sleep(100);
+    const at = Date.now();
+    stop.abort();
+    await assert.rejects(running);
+    assert.deepEqual(stops, ['/v1/runs/run_late/stop']);
+    assert.ok(Date.now() - at < 4000, `stopped in ${Date.now() - at} ms, within the runner's STOP_GRACE`);
+  } finally {
+    await fake.close();
+  }
+});
+
+test('a run the runner stopped before it was submitted is never sent', async () => {
+  const seen = [];
+  const fake = await fakeHttp((req, body, res) => {
+    seen.push(`${req.method} ${req.url}`);
+    if (req.method === 'POST' && req.url === '/v1/runs') return res.writeHead(202, { 'content-type': 'application/json' }).end(JSON.stringify({ run_id: 'run_unwanted' }));
+    res.writeHead(200, { 'content-type': 'application/json' }).end('{}');
+  });
+  try {
+    const stop = new AbortController();
+    stop.abort();
+    await assert.rejects(backends.makeBackend({ type: 'runs', url: fake.url, timeout: 30 }).run({ instructions: 'I', input: 'Q', text: 'I\n\nQ' }, { id: 'e_t', signal: stop.signal }), (err) => err instanceof backends.BackendError);
+    await sleep(1500);
+    assert.deepEqual(seen, []);
+  } finally {
+    await fake.close();
+  }
+});
+
+test("a pinned program is started only while its path is still that file: a link or a file that went says 'changed'", () => {
+  const ext = process.platform === 'win32' ? '.exe' : '';
+  const real = fs.realpathSync.native(tempDir('rukoo-pinned-'));
+  const exe = path.join(real, `claude${ext}`);
+  fs.writeFileSync(exe, '#!/bin/sh\n');
+  fs.chmodSync(exe, 0o755);
+  const changed = (fn) => assert.throws(fn, (err) => err instanceof backends.BackendError && err.code === 'changed');
+  assert.equal(backends.makeBackend({ type: 'claude', exe, pin: true }).exe(), exe);
+  assert.equal(backends.makeBackend({ type: 'codex', exe, pin: true }).exe(), exe);
+  // Relative, or no longer there: not what was approved.
+  changed(() => backends.makeBackend({ type: 'claude', exe: `claude${ext}`, pin: true }).exe());
+  changed(() => backends.makeBackend({ type: 'codex', exe: path.join(real, `gone${ext}`), pin: true }).exe());
+  // A link put where the program was.
+  const link = path.join(real, `link${ext}`);
+  let linked = true;
+  try {
+    fs.symlinkSync(exe, link);
+  } catch (_) {
+    linked = false;
+  }
+  if (linked) changed(() => backends.makeBackend({ type: 'claude', exe: link, pin: true }).exe());
+  // Without pin, the runner on its own still looks for it as before.
+  assert.equal(backends.makeBackend({ type: 'claude', exe }).exe(), exe);
+});
+
+test('a request is built from the address and its path only, and a path that would name another server is refused', () => {
+  assert.equal(backends.endpoint('http://127.0.0.1:8642/p/work/?token=x#y', '/v1/runs').href, 'http://127.0.0.1:8642/p/work/v1/runs');
+  assert.equal(backends.endpoint('https://user:pw@hermes.example', '/v1/runs').href, 'https://hermes.example/v1/runs');
+  for (const url of ['http://127.0.0.1:8642//evil.example/x', 'http://127.0.0.1:8642//127.0.0.1:8642/x', 'http://127.0.0.1:8642/\\\\evil.example/']) {
+    assert.throws(() => backends.endpoint(url, '/v1/runs'), (err) => err.code === 'config', url);
+  }
+});
+
+// A workspace API that answers the runner from memory: one channel with one mention of the agent. events(opts) is
+// how GET /events answers; the others answer at once, and the socket ticket only when it is stopped.
+function memoryApi({ events }) {
+  const me = { id: `u_${'M'.repeat(22)}`, name: 'Clark', sponsor: `u_${'S'.repeat(22)}`, answers: 'everyone', agents: false, members: [] };
+  const never = (signal) => new Promise((resolve, reject) => signal && signal.addEventListener('abort', () => reject(Object.assign(new RukooError(0, null, 'aborted'), { network: true })), { once: true }));
+  return {
+    workspace: 'w_AAAAAAAAAAAAAAAAAAAAAA',
+    info: async () => ({ workspace: { capabilities: ['agents'], agents: { depth: 3 } } }),
+    workspaceInfo: async () => ({ workspace: { id: 'w_AAAAAAAAAAAAAAAAAAAAAA', name: 'Acme', generation: 1, time: Date.now() } }),
+    me: async () => me,
+    members: async () => [{ id: me.sponsor, name: 'Olga', kind: 'human', state: 'active' }],
+    changes: async () => ({ changes: [{ conversation: 'c_1', kind: 'channel', grant: 1, head: 1, read: 0, mentions: 1 }], evictions: [], next: 'n1', more: false }),
+    events: (c, opts) => events(opts),
+    channelMembers: async () => [{ member: me.sponsor }],
+    read: async () => ({ read: 1 }),
+    post: async () => ({ status: 201, body: { event: { id: 'e_reply' } }, headers: new Map() }),
+    ticket: (opts = {}) => never(opts.signal),
+    socketUrl: () => 'ws://127.0.0.1:9/x',
+    socketProtocols: () => []
+  };
+}
+
+function memoryRunner(api, { backend, report = () => {} }) {
+  const key = `rka_${'M'.repeat(22)}.${'b'.repeat(43)}`;
+  const config = normalizeConfig({ server: 'https://rukoo.example', workspace: 'w_AAAAAAAAAAAAAAAAAAAAAA', key, backend: { type: 'command', command: ['x'] }, state: false, context: { channelMessages: 0 } }, { env: {} });
+  const runner = new Runner(config, { log: () => {}, backend, report });
+  runner.api = api;
+  return runner;
+}
+
+test("stopping during the runner's first pass is bounded too, and its workspace reads take the stop", async () => {
+  // GET /events answers only when it is stopped: the reads take the runner's stop signal.
+  const signals = [];
+  const api = memoryApi({
+    events: (opts) => {
+      signals.push(opts.signal);
+      return new Promise((resolve, reject) => opts.signal && opts.signal.addEventListener('abort', () => reject(Object.assign(new RukooError(0, null, 'aborted'), { network: true })), { once: true }));
+    }
+  });
+  const runner = memoryRunner(api, { backend: { run: async () => 'never' } });
+  const running = runner.run();
+  await until(() => signals.length, 5000, 'the first read');
+  let at = Date.now();
+  runner.stop();
+  await running;
+  assert.ok(signals[0] instanceof AbortSignal && signals[0].aborted);
+  assert.ok(Date.now() - at < 1000, `${Date.now() - at} ms`);
+  // A read that ignores the stop holds the first pass no longer than any other pass: STOP_GRACE.
+  const deaf = memoryRunner(memoryApi({ events: () => new Promise(() => {}) }), { backend: { run: async () => 'never' } });
+  const going = deaf.run();
+  await sleep(200);
+  at = Date.now();
+  deaf.stop();
+  await going;
+  assert.ok(Date.now() - at < 6000, `${Date.now() - at} ms`);
+});
+
+test("a pinned program that changed stops the runner before the turn, which reports 'changed' and ends with that code", async () => {
+  const reports = [];
+  const sponsor = `u_${'S'.repeat(22)}`;
+  const api = memoryApi({
+    events: async (opts) =>
+      opts.before !== undefined ? { events: [], more: false } : { events: [{ seq: 1, id: 'e_1', kind: 'message.posted', actor: sponsor, text: '@Clark hi', mentions: [{ actor: `u_${'M'.repeat(22)}` }] }], more: false }
+  });
+  let turns = 0;
+  const runner = memoryRunner(api, {
+    report: (e) => reports.push(e),
+    backend: {
+      run: async () => {
+        turns += 1;
+        throw new backends.BackendError('The program changed since it was approved', 'changed');
+      }
+    }
+  });
+  await assert.rejects(runner.run(), (err) => err.code === 'changed');
+  assert.equal(turns, 1);
+  assert.equal(runner.stopped, true);
+  assert.ok(reports.some((e) => e.type === 'changed'));
+  assert.ok(!reports.some((e) => e.type === 'failed'), 'no failure line for a program that is no longer approved');
 });

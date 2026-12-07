@@ -18,11 +18,13 @@ pub mod events {
     pub const MEETING_STARTING: &str = "meeting.starting";
     pub const MEETING_STATE: &str = "meeting.state";
     pub const SPEAKER: &str = "speaker";
+    pub const SPEAKER_REMOVED: &str = "speaker.removed";
     pub const PASSAGE: &str = "passage";
     pub const PASSAGE_REMOVED: &str = "passage.removed";
     pub const MARK: &str = "mark";
     pub const FRAME: &str = "frame";
     pub const MEETING_REMOVED: &str = "meeting.removed";
+    pub const MEETING_DATA: &str = "meeting.data";
 
     /// True for the known events that belong to a meeting and so need `meeting`.
     pub fn is_meeting_event(name: &str) -> bool {
@@ -32,11 +34,13 @@ pub mod events {
                 | MEETING_STARTING
                 | MEETING_STATE
                 | SPEAKER
+                | SPEAKER_REMOVED
                 | PASSAGE
                 | PASSAGE_REMOVED
                 | MARK
                 | FRAME
                 | MEETING_REMOVED
+                | MEETING_DATA
         )
     }
 }
@@ -61,7 +65,18 @@ pub mod commands {
     pub const MEDIA_OPEN: &str = "media.open";
     pub const MEDIA_READ: &str = "media.read";
     pub const SPEAKERS_SPLIT: &str = "speakers.split";
+    pub const SPEAKERS_DIARIZE: &str = "speakers.diarize";
+    pub const SPEAKERS_STATUS: &str = "speakers.status";
+    pub const SYNC_PULL: &str = "sync.pull";
+    pub const SYNC_SETTINGS_GET: &str = "sync.settings.get";
+    pub const SYNC_SETTINGS_SET: &str = "sync.settings.set";
+    pub const MEETING_DATA_SET: &str = "meeting.data.set";
+    pub const MEDIA_PREFETCH: &str = "media.prefetch";
+    pub const MEDIA_KEEP: &str = "media.keep";
 }
+
+/// What `media.prefetch` fetches: the only `kind` it takes.
+pub const PREFETCH_FRAMES: &str = "frames";
 
 /// Generates `as_str`, `parse`, `Display` and string serde for an enum of fixed names.
 macro_rules! named {
@@ -419,6 +434,25 @@ pub struct Status {
         skip_serializing_if = "Option::is_none"
     )]
     pub screen_default: Option<ScreenMode>,
+    /// The diarizer `speakers.diarize` would use now. An older Voice leaves it out, and Rukoo then
+    /// takes it that `speakers.diarize` isn't there and uses `speakers.split`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub diarization: Option<StatusDiarization>,
+}
+
+/// `diarization` in a status: the diarizer that Rukoo's buttons to identify the speakers of a
+/// stopped meeting, or to identify them again, would use right now.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StatusDiarization {
+    /// `nemotron`, on this computer, or `pyannote`, pyannoteAI's cloud: 1 to
+    /// [`MAX_ID_CHARS`](crate::MAX_ID_CHARS) characters.
+    pub provider: String,
+    /// The model the provider runs, such as `precision-3`, or `""` for Nemotron: at most
+    /// [`MAX_DIARIZATION_MODEL_CHARS`](crate::MAX_DIARIZATION_MODEL_CHARS) characters.
+    pub model: String,
+    /// It can run now: Nemotron runs on this computer, or pyannoteAI has an API key, settings
+    /// Voice can use and the user's agreement to upload a meeting's audio.
+    pub ready: bool,
 }
 
 /// The message Voice sends before it closes a connection it refuses.
@@ -461,6 +495,7 @@ pub enum EventBody {
     MeetingStarting(MeetingStarting),
     MeetingState(MeetingStateChange),
     Speaker(Speaker),
+    SpeakerRemoved(SpeakerRemoved),
     Passage(Passage),
     PassageRemoved(PassageRemoved),
     Mark(Mark),
@@ -468,6 +503,12 @@ pub enum EventBody {
     /// Voice deleted the meeting and its events.
     MeetingRemoved {
         reason: Option<String>,
+    },
+    /// What Rukoo owns of the meeting, as one computer's Rukoo last gave it.
+    MeetingData {
+        /// Whose copy: `local` for this computer's, else another data folder's index name.
+        writer: String,
+        data: Object,
     },
     /// An event type this version doesn't know. Rukoo ignores it.
     Unknown {
@@ -485,11 +526,13 @@ impl EventBody {
             EventBody::MeetingStarting(_) => events::MEETING_STARTING,
             EventBody::MeetingState(_) => events::MEETING_STATE,
             EventBody::Speaker(_) => events::SPEAKER,
+            EventBody::SpeakerRemoved(_) => events::SPEAKER_REMOVED,
             EventBody::Passage(_) => events::PASSAGE,
             EventBody::PassageRemoved(_) => events::PASSAGE_REMOVED,
             EventBody::Mark(_) => events::MARK,
             EventBody::Frame(_) => events::FRAME,
             EventBody::MeetingRemoved { .. } => events::MEETING_REMOVED,
+            EventBody::MeetingData { .. } => events::MEETING_DATA,
             EventBody::Unknown { event, .. } => event,
         }
     }
@@ -502,6 +545,7 @@ impl EventBody {
             EventBody::MeetingStarting(starting) => serde_json::to_value(starting),
             EventBody::MeetingState(state) => serde_json::to_value(state),
             EventBody::Speaker(speaker) => serde_json::to_value(speaker),
+            EventBody::SpeakerRemoved(removed) => serde_json::to_value(removed),
             EventBody::Passage(passage) => serde_json::to_value(passage),
             EventBody::PassageRemoved(removed) => serde_json::to_value(removed),
             EventBody::Mark(mark) => serde_json::to_value(mark),
@@ -510,6 +554,7 @@ impl EventBody {
                 Some(reason) => json!({"reason": reason}),
                 None => json!({}),
             }),
+            EventBody::MeetingData { writer, data } => Ok(json!({"writer": writer, "data": data})),
             EventBody::Unknown { data, .. } => Ok(Value::Object(data.clone())),
         };
         data.expect("event data serializes to JSON")
@@ -571,6 +616,13 @@ pub struct Speaker {
     pub id: String,
     pub track: Track,
     pub label: String,
+}
+
+/// `speaker.removed`: diarizing a track again left this speaker without passages, so it is gone
+/// from the meeting. A later `speaker` may give the id to another voice.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SpeakerRemoved {
+    pub id: String,
 }
 
 /// `passage`: a stretch of transcript.
@@ -668,6 +720,14 @@ pub enum CommandBody {
         at: u64,
     },
     StatusGet,
+    /// Look in the bucket for meetings from the user's other computers now.
+    SyncPull,
+    /// The bucket's settings, its secret and the recovery code, to use on another computer.
+    SyncSettingsGet,
+    /// Uses the bucket of another computer: its settings, secret and recovery code.
+    SyncSettingsSet {
+        settings: SyncSettings,
+    },
     /// Cuts the meeting's video between `start` and `end` (meeting ms, `end >= start`).
     ClipGet {
         meeting: MeetingId,
@@ -705,6 +765,36 @@ pub enum CommandBody {
         meeting: MeetingId,
         track: Track,
     },
+    /// Tells apart the voices on either track of a stopped meeting with the diarizer Settings
+    /// chose. `force` diarizes a track again that was diarized before; `args` holds it only when
+    /// it is `true`.
+    SpeakersDiarize {
+        meeting: MeetingId,
+        track: Track,
+        force: bool,
+    },
+    /// How a track's diarization stands, read only: a run that goes on, the stored result, or
+    /// none. It never starts a run.
+    SpeakersStatus {
+        meeting: MeetingId,
+        track: Track,
+    },
+    /// What Rukoo owns of the meeting, for Voice to keep and upload to the user's bucket.
+    MeetingDataSet {
+        meeting: MeetingId,
+        data: Object,
+    },
+    /// Fetch the meeting's frame images back from the bucket in the background. The checks allow
+    /// only `kind` [`PREFETCH_FRAMES`].
+    MediaPrefetch {
+        meeting: MeetingId,
+    },
+    /// Keep all of the meeting's media on this computer (`Some(true)`), let the cache limit apply
+    /// again (`Some(false)`), or only say how it stands (`None`).
+    MediaKeep {
+        meeting: MeetingId,
+        keep: Option<bool>,
+    },
     /// A command this version doesn't know. Voice answers `unknown_command`.
     Unknown {
         command: String,
@@ -726,6 +816,9 @@ impl CommandBody {
             CommandBody::MeetingGet { .. } => commands::MEETING_GET,
             CommandBody::FrameGet { .. } => commands::FRAME_GET,
             CommandBody::StatusGet => commands::STATUS_GET,
+            CommandBody::SyncPull => commands::SYNC_PULL,
+            CommandBody::SyncSettingsGet => commands::SYNC_SETTINGS_GET,
+            CommandBody::SyncSettingsSet { .. } => commands::SYNC_SETTINGS_SET,
             CommandBody::ClipGet { .. } => commands::CLIP_GET,
             CommandBody::MeetingProtected { .. } => commands::MEETING_PROTECTED,
             CommandBody::ScreenGet { .. } => commands::SCREEN_GET,
@@ -734,6 +827,11 @@ impl CommandBody {
             CommandBody::MediaOpen(_) => commands::MEDIA_OPEN,
             CommandBody::MediaRead { .. } => commands::MEDIA_READ,
             CommandBody::SpeakersSplit { .. } => commands::SPEAKERS_SPLIT,
+            CommandBody::SpeakersDiarize { .. } => commands::SPEAKERS_DIARIZE,
+            CommandBody::SpeakersStatus { .. } => commands::SPEAKERS_STATUS,
+            CommandBody::MeetingDataSet { .. } => commands::MEETING_DATA_SET,
+            CommandBody::MediaPrefetch { .. } => commands::MEDIA_PREFETCH,
+            CommandBody::MediaKeep { .. } => commands::MEDIA_KEEP,
             CommandBody::Unknown { command, .. } => command,
         }
     }
@@ -783,7 +881,10 @@ impl CommandBody {
                 args.insert("meeting".into(), meeting.as_str().into());
                 args.insert("at".into(), (*at).into());
             }
-            CommandBody::StatusGet => {}
+            CommandBody::StatusGet | CommandBody::SyncPull | CommandBody::SyncSettingsGet => {}
+            CommandBody::SyncSettingsSet { settings } => {
+                args.insert("settings".into(), settings.to_value());
+            }
             CommandBody::ClipGet {
                 meeting,
                 start,
@@ -804,6 +905,9 @@ impl CommandBody {
                 if let Some(end) = open.end {
                     args.insert("end".into(), end.into());
                 }
+                if open.piece {
+                    args.insert("piece".into(), true.into());
+                }
             }
             CommandBody::MediaRead {
                 media,
@@ -814,9 +918,35 @@ impl CommandBody {
                 args.insert("offset".into(), (*offset).into());
                 args.insert("length".into(), (*length).into());
             }
-            CommandBody::SpeakersSplit { meeting, track } => {
+            CommandBody::SpeakersSplit { meeting, track }
+            | CommandBody::SpeakersStatus { meeting, track } => {
                 args.insert("meeting".into(), meeting.as_str().into());
                 args.insert("track".into(), track.as_str().into());
+            }
+            CommandBody::SpeakersDiarize {
+                meeting,
+                track,
+                force,
+            } => {
+                args.insert("meeting".into(), meeting.as_str().into());
+                args.insert("track".into(), track.as_str().into());
+                if *force {
+                    args.insert("force".into(), true.into());
+                }
+            }
+            CommandBody::MeetingDataSet { meeting, data } => {
+                args.insert("meeting".into(), meeting.as_str().into());
+                args.insert("data".into(), Value::Object(data.clone()));
+            }
+            CommandBody::MediaPrefetch { meeting } => {
+                args.insert("meeting".into(), meeting.as_str().into());
+                args.insert("kind".into(), PREFETCH_FRAMES.into());
+            }
+            CommandBody::MediaKeep { meeting, keep } => {
+                args.insert("meeting".into(), meeting.as_str().into());
+                if let Some(keep) = keep {
+                    args.insert("keep".into(), (*keep).into());
+                }
             }
             CommandBody::Unknown { args: unknown, .. } => return Value::Object(unknown.clone()),
         }
@@ -835,6 +965,79 @@ pub struct StartArgs {
     pub screen: Option<ScreenMode>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context: Option<Object>,
+}
+
+/// The bucket sync settings of `sync.settings.get` and `sync.settings.set`: the fields of Voice's
+/// Settings > Storage, the bucket secret and the recovery code. Every field is text of at most
+/// [`MAX_SYNC_FIELD_CHARS`](crate::MAX_SYNC_FIELD_CHARS) characters. `Debug` leaves out the secret
+/// and the code, so a log of a command never holds them.
+#[derive(Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SyncSettings {
+    pub service: String,
+    pub endpoint: String,
+    pub region: String,
+    pub bucket: String,
+    pub prefix: String,
+    pub access_key_id: String,
+    pub url_style: String,
+    pub retention: String,
+    pub secret: String,
+    pub key: String,
+}
+
+impl SyncSettings {
+    /// The field names, as PROTOCOL.md lists them.
+    pub const FIELDS: [&'static str; 10] = [
+        "service",
+        "endpoint",
+        "region",
+        "bucket",
+        "prefix",
+        "accessKeyId",
+        "urlStyle",
+        "retention",
+        "secret",
+        "key",
+    ];
+
+    pub fn to_value(&self) -> Value {
+        serde_json::to_value(self).expect("sync settings serialize to JSON")
+    }
+}
+
+impl fmt::Debug for SyncSettings {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SyncSettings")
+            .field("service", &self.service)
+            .field("endpoint", &self.endpoint)
+            .field("region", &self.region)
+            .field("bucket", &self.bucket)
+            .field("prefix", &self.prefix)
+            .field("access_key_id", &self.access_key_id)
+            .field("url_style", &self.url_style)
+            .field("retention", &self.retention)
+            .field("secret", &"<hidden>")
+            .field("key", &"<hidden>")
+            .finish()
+    }
+}
+
+/// The `reason` of a failed `sync.settings.get` or `sync.settings.set`.
+pub mod sync_reasons {
+    /// A meeting records the screen, which could capture what Rukoo shows.
+    pub const SCREEN: &str = "screen";
+    /// The settings can't be used: a field Voice refuses, or a recovery code that isn't one.
+    pub const SETTINGS: &str = "settings";
+    /// Test connection failed with these settings.
+    pub const TEST: &str = "test";
+    /// This Voice already uploaded meetings with another key, so it keeps that key.
+    pub const KEY_IN_USE: &str = "key_in_use";
+    /// Voice couldn't keep the bucket secret.
+    pub const SECRET: &str = "secret";
+    /// Voice is using another computer's settings, or putting back what that changed, so its
+    /// settings are half old and half new: ask again later.
+    pub const APPLYING: &str = "applying";
 }
 
 /// What `media.open` prepares.
@@ -859,6 +1062,9 @@ pub struct MediaOpenArgs {
     pub start: u64,
     /// Meeting ms; Voice requires it for audio and video.
     pub end: Option<u64>,
+    /// Audio only: Voice may end the mix at a segment boundary while the rest still comes back
+    /// from the bucket, so a player can start early. The ready answer's `end` says where.
+    pub piece: bool,
 }
 
 /// The result of `media.read`: `{ "offset", "data" }`, the bytes in standard base64 with padding
@@ -921,8 +1127,8 @@ pub struct ReplyError {
     /// For `busy`: the meeting that is recording.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub meeting: Option<MeetingId>,
-    /// Why, for codes that say more: `speakers.split`'s `not_available` names one of
-    /// [`split_reasons`].
+    /// Why, for codes that say more: the `not_available` of `speakers.split` and
+    /// `speakers.diarize` names one of [`split_reasons`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reason: Option<String>,
 }
@@ -938,7 +1144,7 @@ impl ReplyError {
     }
 }
 
-/// The `reason` of a `speakers.split` that answers `not_available`.
+/// The `reason` of a `speakers.split` or `speakers.diarize` that answers `not_available`.
 pub mod split_reasons {
     /// The processor, or the platform, can't run speaker labels.
     pub const CPU: &str = "cpu";
@@ -948,22 +1154,174 @@ pub mod split_reasons {
     pub const MODEL: &str = "model";
     /// The track's audio is gone from this computer.
     pub const AUDIO: &str = "audio";
+    /// The cloud diarizer has no API key.
+    pub const KEY: &str = "key";
+    /// The user hasn't agreed to upload a meeting's audio to the cloud diarizer.
+    pub const CONSENT: &str = "consent";
+    /// Voice can't use the diarization settings, such as an endpoint or a model it refuses.
+    pub const CONFIG: &str = "config";
 }
 
-/// The result of `speakers.split`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Where a cloud diarizer's run is, for the `stage` of a running split result. A diarizer on this
+/// computer leaves it out and reports how far it heard the track instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum SplitStage {
+    /// The track's audio is being prepared and sent.
+    Uploading,
+    /// The provider has the audio and its job waits to start.
+    Queued,
+    /// The provider's job runs.
+    Running,
+}
+
+impl SplitStage {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            SplitStage::Uploading => "uploading",
+            SplitStage::Queued => "queued",
+            SplitStage::Running => "running",
+        }
+    }
+
+    pub fn parse(text: &str) -> Option<SplitStage> {
+        match text {
+            "uploading" => Some(SplitStage::Uploading),
+            "queued" => Some(SplitStage::Queued),
+            "running" => Some(SplitStage::Running),
+            _ => None,
+        }
+    }
+}
+
+/// The result of `speakers.split`, `speakers.diarize` and `speakers.status`.
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SplitResult {
-    /// Voice has labelled the track up to meeting time `at` of `end`, both in ms.
-    Running { at: u64, end: u64 },
-    /// The split is done: `voices` voices are left on the track, 1 or more.
-    Done { voices: u64 },
+    /// Voice has labelled the track up to meeting time `at` of `end`, both in ms. A cloud
+    /// diarizer can't say how far it got: it answers `at` and `end` 0 with its `stage`, which is
+    /// written only when it is there.
+    Running {
+        at: u64,
+        end: u64,
+        stage: Option<SplitStage>,
+    },
+    /// Done: `voices` voices are left on the track, 1 or more. `engine` names the diarizer that
+    /// made the stored result, `nemotron` or `pyannote`, and `model` its model when it has one.
+    /// `generation` counts the track's stored diarizations, 1 for the first, so Rukoo can tell a
+    /// rerun that came out the same from the result it had. Each is written only when it is
+    /// there, so `speakers.split`, which leaves all three out, answers what it always did.
+    Done {
+        voices: u64,
+        engine: Option<String>,
+        model: Option<String>,
+        generation: Option<u64>,
+    },
+    /// `speakers.status` only: no run of the track goes on and none was stored.
+    None,
 }
 
 impl SplitResult {
-    pub fn to_value(self) -> Value {
+    /// Done with `voices` voices, without `engine` and `model`.
+    pub fn done(voices: u64) -> SplitResult {
+        SplitResult::Done {
+            voices,
+            engine: None,
+            model: None,
+            generation: None,
+        }
+    }
+
+    /// Running at `at` of `end` ms, without a stage, as a diarizer on this computer answers.
+    pub fn running(at: u64, end: u64) -> SplitResult {
+        SplitResult::Running {
+            at,
+            end,
+            stage: None,
+        }
+    }
+
+    /// Running in a cloud diarizer's `stage`, with `at` and `end` 0.
+    pub fn staged(stage: SplitStage) -> SplitResult {
+        SplitResult::Running {
+            at: 0,
+            end: 0,
+            stage: Some(stage),
+        }
+    }
+
+    pub fn to_value(&self) -> Value {
         match self {
-            SplitResult::Running { at, end } => json!({ "state": "running", "at": at, "end": end }),
-            SplitResult::Done { voices } => json!({ "state": "done", "voices": voices }),
+            SplitResult::Running { at, end, stage } => {
+                let mut value = json!({ "state": "running", "at": at, "end": end });
+                if let Some(stage) = stage {
+                    value["stage"] = stage.as_str().into();
+                }
+                value
+            }
+            SplitResult::Done {
+                voices,
+                engine,
+                model,
+                generation,
+            } => {
+                let mut value = json!({ "state": "done", "voices": voices });
+                if let Some(engine) = engine {
+                    value["engine"] = engine.as_str().into();
+                }
+                if let Some(model) = model {
+                    value["model"] = model.as_str().into();
+                }
+                if let Some(generation) = generation {
+                    value["generation"] = (*generation).into();
+                }
+                value
+            }
+            SplitResult::None => json!({ "state": "none" }),
+        }
+    }
+}
+
+/// The result of `media.open`.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum MediaOpenResult {
+    /// Voice prepares the file: Rukoo sends the same `media.open` again.
+    Preparing { media: String },
+    /// The file is ready to read. `kind` is its media type, sent as `type`. `more` is `true` when
+    /// Voice ended a `piece` at a segment boundary and audio follows; it is left out otherwise.
+    Ready {
+        media: String,
+        kind: String,
+        size: u64,
+        start: u64,
+        end: u64,
+        more: bool,
+    },
+}
+
+impl MediaOpenResult {
+    pub fn to_value(&self) -> Value {
+        match self {
+            MediaOpenResult::Preparing { media } => json!({ "media": media, "ready": false }),
+            MediaOpenResult::Ready {
+                media,
+                kind,
+                size,
+                start,
+                end,
+                more,
+            } => {
+                let mut value = json!({
+                    "media": media,
+                    "ready": true,
+                    "type": kind,
+                    "size": size,
+                    "start": start,
+                    "end": end,
+                });
+                if *more {
+                    value["more"] = true.into();
+                }
+                value
+            }
         }
     }
 }
@@ -1112,6 +1470,133 @@ mod tests {
         assert_eq!(data, json!({ "id": "mic-000000000" }));
         let (name, data) = EventBody::MeetingRemoved { reason: None }.into_parts();
         assert_eq!((name.as_str(), data), ("meeting.removed", json!({})));
+        let (name, data) = EventBody::SpeakerRemoved(SpeakerRemoved {
+            id: "call-3".into(),
+        })
+        .into_parts();
+        assert_eq!(name, "speaker.removed");
+        assert_eq!(data, json!({ "id": "call-3" }));
+        assert!(events::is_meeting_event(events::SPEAKER_REMOVED));
+    }
+
+    #[test]
+    fn a_status_leaves_out_a_missing_diarization() {
+        let status = Status {
+            diarization: Some(StatusDiarization {
+                provider: "pyannote".into(),
+                model: "precision-3".into(),
+                ready: false,
+            }),
+            ..Status::default()
+        };
+        assert_eq!(
+            serde_json::to_value(&status).unwrap(),
+            json!({ "recording": null, "dictating": false,
+                    "diarization": { "provider": "pyannote", "model": "precision-3", "ready": false } })
+        );
+        assert!(serde_json::to_value(Status::default())
+            .unwrap()
+            .get("diarization")
+            .is_none());
+    }
+
+    #[test]
+    fn a_running_result_names_its_stage_only_when_it_has_one() {
+        assert_eq!(
+            SplitResult::running(412_000, 3_605_120).to_value(),
+            json!({ "state": "running", "at": 412_000, "end": 3_605_120 })
+        );
+        for (stage, text) in [
+            (SplitStage::Uploading, "uploading"),
+            (SplitStage::Queued, "queued"),
+            (SplitStage::Running, "running"),
+        ] {
+            assert_eq!(
+                SplitResult::staged(stage).to_value(),
+                json!({ "state": "running", "at": 0, "end": 0, "stage": text })
+            );
+            assert_eq!(SplitStage::parse(text), Some(stage));
+        }
+        assert_eq!(SplitStage::parse("done"), None);
+        assert_eq!(SplitStage::parse("Uploading"), None);
+    }
+
+    #[test]
+    fn a_done_names_its_engine_and_model_only_when_it_has_them() {
+        // `speakers.split` answers exactly what it did before `speakers.diarize` existed.
+        assert_eq!(
+            SplitResult::done(2).to_value(),
+            json!({ "state": "done", "voices": 2 })
+        );
+        let pyannote = SplitResult::Done {
+            voices: 4,
+            engine: Some("pyannote".into()),
+            model: Some("precision-3".into()),
+            generation: None,
+        };
+        assert_eq!(
+            pyannote.to_value(),
+            json!({ "state": "done", "voices": 4, "engine": "pyannote", "model": "precision-3" })
+        );
+        let nemotron = SplitResult::Done {
+            voices: 1,
+            engine: Some("nemotron".into()),
+            model: None,
+            generation: None,
+        };
+        assert_eq!(
+            nemotron.to_value(),
+            json!({ "state": "done", "voices": 1, "engine": "nemotron" })
+        );
+    }
+
+    #[test]
+    fn a_done_names_its_generation_only_when_it_has_one_and_none_is_bare() {
+        let rerun = SplitResult::Done {
+            voices: 2,
+            engine: Some("pyannote".into()),
+            model: Some("precision-3".into()),
+            generation: Some(2),
+        };
+        assert_eq!(
+            rerun.to_value(),
+            json!({ "state": "done", "voices": 2, "engine": "pyannote", "model": "precision-3", "generation": 2 })
+        );
+        assert!(SplitResult::done(2).to_value().get("generation").is_none());
+        assert_eq!(SplitResult::None.to_value(), json!({ "state": "none" }));
+    }
+
+    #[test]
+    fn a_status_names_a_meeting_and_a_track() {
+        let meeting = MeetingId::parse("m-20261030-171203-4f2a").unwrap();
+        let body = CommandBody::SpeakersStatus {
+            meeting,
+            track: Track::Call,
+        };
+        assert_eq!(body.name(), "speakers.status");
+        assert_eq!(
+            body.args(),
+            json!({ "meeting": "m-20261030-171203-4f2a", "track": "call" })
+        );
+    }
+
+    #[test]
+    fn a_diarize_writes_force_only_when_it_is_true() {
+        let meeting = MeetingId::parse("m-20261030-171203-4f2a").unwrap();
+        let body = |track, force| CommandBody::SpeakersDiarize {
+            meeting: meeting.clone(),
+            track,
+            force,
+        };
+        assert_eq!(body(Track::Call, false).name(), "speakers.diarize");
+        assert_eq!(
+            body(Track::Call, false).args(),
+            json!({ "meeting": "m-20261030-171203-4f2a", "track": "call" })
+        );
+        assert_eq!(
+            body(Track::Mic, true).args(),
+            json!({ "meeting": "m-20261030-171203-4f2a", "track": "mic", "force": true })
+        );
     }
 
     #[test]

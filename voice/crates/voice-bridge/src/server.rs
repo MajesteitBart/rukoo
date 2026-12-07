@@ -841,8 +841,8 @@ impl Session {
     }
 
     /// Sends a reply once every event stored before its command finished is out, and after the
-    /// replies before it: `speakers.split` sends a split's events before it answers `done`
-    /// (PROTOCOL.md). Events stored after the command finished don't hold it. Returns whether
+    /// replies before it: `speakers.split`, `speakers.diarize` and `speakers.status` send their
+    /// events before they answer `done` (PROTOCOL.md). Events stored after the command finished don't hold it. Returns whether
     /// it still waits for events this connection hasn't had; the loop's pages send them, with
     /// the reply right after.
     async fn answer(&mut self, answered: Answered) -> Result<bool, End> {
@@ -970,29 +970,28 @@ async fn run_commands(
         let (reply, head) = match job {
             // Nothing ran, so no event of this command is in the log.
             Job::Answer(reply) => (reply, 0),
+            // It tests the bucket, which can take minutes: it runs beside the queue and answers
+            // when it is done, so the commands after it, `status.get` among them, keep their
+            // answers coming (PROTOCOL.md). It finishes also when the connection ends first.
+            Job::Run(
+                Command {
+                    id,
+                    body: body @ CommandBody::SyncSettingsSet { .. },
+                },
+                received,
+            ) => {
+                let (control, log, replies) = (control.clone(), log.clone(), replies.clone());
+                tokio::spawn(async move {
+                    let (reply, head) = run_command(control, log, id, body, received).await;
+                    let _ = replies.send(Answered {
+                        json: within_limit(reply),
+                        head,
+                    });
+                });
+                continue;
+            }
             Job::Run(Command { id, body }, received) => {
-                let control = control.clone();
-                let log_after = log.clone();
-                // The head is read on the command's thread once it returns, so every event it
-                // appended, and every other one appended by then, is at or below it.
-                let run = move || {
-                    let result = dispatch(control.as_ref(), body, received);
-                    (result, log_after.head())
-                };
-                match tokio::task::spawn_blocking(run).await {
-                    Ok((Ok(result), head)) => (Reply::ok(id, result), head),
-                    Ok((Err(error), head)) => (Reply::error(id, reply_error(error)), head),
-                    Err(_) => (
-                        Reply::error(
-                            id,
-                            ReplyError::new(
-                                ErrorCode::Failed,
-                                "Voice failed while running the command.",
-                            ),
-                        ),
-                        log.head(),
-                    ),
-                }
+                run_command(control.clone(), log.clone(), id, body, received).await
             }
         };
         let answered = Answered {
@@ -1002,6 +1001,34 @@ async fn run_commands(
         if replies.send(answered).is_err() {
             return;
         }
+    }
+}
+
+/// Runs one command on a blocking thread: its reply, and the log's head once it had run.
+async fn run_command(
+    control: Arc<dyn MeetingControl>,
+    log: EventLog,
+    id: String,
+    body: CommandBody,
+    received: std::time::Instant,
+) -> (Reply, u64) {
+    let log_after = log.clone();
+    // The head is read on the command's thread once it returns, so every event it appended, and
+    // every other one appended by then, is at or below it.
+    let run = move || {
+        let result = dispatch(control.as_ref(), body, received);
+        (result, log_after.head())
+    };
+    match tokio::task::spawn_blocking(run).await {
+        Ok((Ok(result), head)) => (Reply::ok(id, result), head),
+        Ok((Err(error), head)) => (Reply::error(id, reply_error(error)), head),
+        Err(_) => (
+            Reply::error(
+                id,
+                ReplyError::new(ErrorCode::Failed, "Voice failed while running the command."),
+            ),
+            log.head(),
+        ),
     }
 }
 
@@ -1051,7 +1078,32 @@ fn dispatch(
         CommandBody::SpeakersSplit { meeting, track } => {
             control.split_speakers(meeting.as_str(), track)?
         }
+        CommandBody::SpeakersDiarize {
+            meeting,
+            track,
+            force,
+        } => control.diarize_speakers(meeting.as_str(), track, force)?,
+        CommandBody::SpeakersStatus { meeting, track } => {
+            control.speakers_status(meeting.as_str(), track)?
+        }
         CommandBody::StatusGet => json!(control.status()),
+        CommandBody::SyncPull => {
+            control.pull_meetings();
+            json!({})
+        }
+        CommandBody::SyncSettingsGet => {
+            json!({ "settings": control.sync_settings()?.map(|s| s.to_value()) })
+        }
+        CommandBody::SyncSettingsSet { settings } => {
+            control.use_sync_settings(&settings)?;
+            json!({})
+        }
+        CommandBody::MeetingDataSet { meeting, data } => {
+            control.set_data(meeting.as_str(), &data)?;
+            json!({})
+        }
+        CommandBody::MediaPrefetch { meeting } => control.prefetch_frames(meeting.as_str())?,
+        CommandBody::MediaKeep { meeting, keep } => control.keep_media(meeting.as_str(), keep)?,
         CommandBody::ClipGet {
             meeting,
             start,

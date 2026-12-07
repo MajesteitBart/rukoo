@@ -13,7 +13,7 @@ const executablePath = process.env.SEM_MAC_PACKAGED ? path.join(root, 'dist', pr
 
 test.beforeEach(async () => {
   profile = tempDir('rukoo-mac-');
-  const env = { ...process.env, SEM_DATA_DIR: profile, SEM_AGENT_FAKE: '1', SEM_WHATS_NEW: '0' };
+  const env = { ...process.env, SEM_DATA_DIR: profile, SEM_AGENT_FAKE: '1', SEM_WHATS_NEW: '0', SEM_ONBOARDING: '0' };
   delete env.ELECTRON_RUN_AS_NODE;
   delete env.SEM_HIDDEN;
   app = await electron.launch({ executablePath, args: executablePath ? [] : ['.'], cwd: root, env });
@@ -56,6 +56,8 @@ test('native Mac layout, localized Command hints and zoom work in both windows',
   await editor.locator('[data-field="subject"]').fill('Mac desktop support');
   await editor.locator('.editor').fill('Hi Sanne,\n\nThis is a demo draft in Rukoo on macOS.');
   await win.click('[data-action="settings"]');
+  // The email links row is in the Mail section; the redraws below keep that section on show.
+  await win.click('[data-section="mail"]');
   for (const [theme, language, width, zoom] of [['dark', 'en', 1400, 100], ['light', 'nl', 1400, 100], ['dark', 'nl', 1000, 100], ['light', 'en', 1400, 150]]) {
     await win.evaluate((settings) => window.mail.call('updateSettings', settings), { theme, language });
     await win.evaluate((level) => window.mail.call('setZoom', level), zoom);
@@ -153,7 +155,7 @@ for (const answer of ["Don't save", 'Save']) {
     await closed;
     app = null;
     if (answer === 'Save') {
-      const env = { ...process.env, SEM_DATA_DIR: profile, SEM_AGENT_FAKE: '1', SEM_WHATS_NEW: '0' };
+      const env = { ...process.env, SEM_DATA_DIR: profile, SEM_AGENT_FAKE: '1', SEM_WHATS_NEW: '0', SEM_ONBOARDING: '0' };
       delete env.ELECTRON_RUN_AS_NODE;
       delete env.SEM_HIDDEN;
       app = await electron.launch({ executablePath, args: executablePath ? [] : ['.'], cwd: root, env });

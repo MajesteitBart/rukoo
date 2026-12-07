@@ -132,12 +132,13 @@
 
 /* ---------- keyframes ---------- */
 
-@keyframes bui-shimmer-text {
-  from {
-    background-position: 150% center;
+@keyframes bui-shimmer-pulse {
+  0%,
+  100% {
+    opacity: 0.48;
   }
-  to {
-    background-position: -50% center;
+  50% {
+    opacity: 1;
   }
 }
 @keyframes bui-fade-up {
@@ -209,12 +210,8 @@
 
 .bui-shimmer {
   display: inline-block;
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  background-image: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%);
-  background-size: 200% 100%;
-  animation: bui-shimmer-text 1.8s linear infinite;
+  color: var(--ink-2);
+  animation: bui-shimmer-pulse 1.8s ease-in-out infinite;
 }
 
 .bui-spin {
@@ -479,14 +476,10 @@
 .bui-entity--attached .bui-entity__sub {
   flex-shrink: 0;
 }
-/* A file still on its way: live work, so its name shimmers, as the agent's working label does. No x yet. */
+/* A pending attachment pulses gently on the compositor while upload or conversion runs. */
 .bui-entity--attached.is-pending .bui-entity__name {
-  -webkit-background-clip: text;
-  background-clip: text;
-  color: transparent;
-  background-image: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%);
-  background-size: 200% 100%;
-  animation: bui-shimmer-text 1.8s linear infinite;
+  color: var(--ink-2);
+  animation: bui-shimmer-pulse 1.8s ease-in-out infinite;
 }
 /* The add chip: dashed and empty, a place to put the context (back) into. */
 .bui-entity--add {
@@ -520,7 +513,7 @@
   scale: 0.97;
 }
 
-/* Loading state: 3x3 pixel grid, shimmering label, live timer. */
+/* Loading state: 3x3 pixel grid, label, live timer. */
 .bui-load {
   display: flex;
   width: fit-content;
@@ -544,12 +537,7 @@
 .bui-load__label {
   font-size: 13px;
   font-weight: 500;
-  color: transparent;
-  -webkit-background-clip: text;
-  background-clip: text;
-  background-image: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%);
-  background-size: 200% 100%;
-  animation: bui-shimmer-text 1.4s linear infinite;
+  color: var(--ink-2);
 }
 .bui-load__time {
   font-family: var(--font-mono);
@@ -713,12 +701,7 @@
   font-size: 13px;
   font-weight: 500;
   white-space: nowrap;
-  color: transparent;
-  -webkit-background-clip: text;
-  background-clip: text;
-  background-image: linear-gradient(90deg, var(--ink-3) 35%, var(--ink) 50%, var(--ink-3) 65%);
-  background-size: 200% 100%;
-  animation: bui-shimmer-text 1.4s linear infinite;
+  color: var(--ink-2);
 }
 .bui-think__secs {
   font-family: var(--font-mono);
@@ -1036,6 +1019,11 @@
 }
 .bui-notice--error .bui-notice__text {
   color: var(--ink);
+}
+/* A line with an icon of its own (the paperclip New chat leaves about attachments): the icon alone, no disc. */
+.bui-notice--icon .bui-notice__ico {
+  background: none;
+  color: var(--ink-3);
 }
 .bui-notice__text {
   min-width: 0;
@@ -1758,8 +1746,22 @@
   gap: 8px;
   padding: 0 10px 10px;
 }
+/* A button never gets wider than the card: "Chat with {name}" for a 40-character custom agent ends in an ellipsis
+   (the button's title and accessible name keep the whole label). */
 .bui-rec__foot .bui-btn {
+  max-width: 100%;
+  min-width: 0;
   font-size: 12.5px;
+}
+.bui-rec__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+/* Under way (Try again while the check runs): still focusable, so the keyboard stays on it. */
+.bui-rec__foot .bui-btn[aria-busy='true'] {
+  opacity: 0.55;
+  cursor: progress;
 }
 
 /* ---------- draft card ---------- */
@@ -1975,6 +1977,14 @@
 .bui-pb.is-disabled .bui-pb__box {
   background: var(--inset);
 }
+/* An input that is off but keeps its text readable (setDisabled's readable): shown only while it holds text, and
+   selectable to copy, which the page's text otherwise isn't. */
+.bui-pb.is-disabled .bui-pb__ta {
+  user-select: text;
+}
+.bui-pb.is-disabled .bui-pb__ta.is-empty {
+  display: none;
+}
 .bui-pb__files {
   display: flex;
   flex-wrap: wrap;
@@ -2166,10 +2176,15 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* The narrowest panels: the effort dial alone shows the level (its name is in the tooltip), and the menus lose
- * their chevrons, so the model name stays readable. */
+/* A panel at its usual 380px or narrower: the menus beside the agent lose their chevrons, so the model name and the
+ * permission level both fit, also in Dutch ("Standaard", "Vooraf vragen"). The narrowest panels: the effort
+ * dial alone shows the level, and the shield the permission (their names are in the tooltips). */
+@container (max-width: 360px) {
+  .bui-pb__opt > [data-icon='chevron'] {
+    display: none;
+  }
+}
 @container (max-width: 330px) {
-  .bui-pb__opt > [data-icon='chevron'],
   .bui-pb__opt[data-pick='effort'] .bui-pb__opttext,
   .bui-pb__opt[data-pick='permission'] .bui-pb__opttext {
     display: none;
@@ -2498,11 +2513,27 @@
   height: 1px;
   background: var(--line);
 }
+/* Text for a screen reader only, such as what a status dot in a menu row means. */
+.bui-sr {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+  border: 0;
+}
 .bui-menu__heading {
   padding: 4px 8px;
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-3);
+  /* A long subject over a group of chats ends in an ellipsis. */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 /* ---------- reduced motion ---------- */
@@ -2515,14 +2546,10 @@
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .bui-stream__caret {
-    animation: none;
-  }
-  /* A file on its way keeps a still, readable name in the colour of text that waits, as a proposed task does. */
+  .bui-stream__caret,
+  .bui-shimmer,
   .bui-entity--attached.is-pending .bui-entity__name {
     animation: none;
-    background-image: none;
-    color: var(--ink-2);
   }
   .bui-stream__tail {
     filter: none;

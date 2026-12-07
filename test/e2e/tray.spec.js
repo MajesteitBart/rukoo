@@ -435,7 +435,7 @@ test('a plain quit installs a downloaded update without restarting; switched bac
   expect((await quitEvents()).at(-1)).toBe('install silent');
 });
 
-test('with the automatic check off, Restart to update still installs what Check now downloaded, and restarts', async () => {
+test('with the automatic check off, Restart to update still installs what Check for updates downloaded, and restarts', async () => {
   await watchQuit();
   await win.evaluate(() => window.mail.call('updateSettings', { checkUpdates: false }));
   await updateReady();

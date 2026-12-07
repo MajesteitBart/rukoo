@@ -1,56 +1,68 @@
-//! Splitting the microphone into voices (`speakers.split` in voice/PROTOCOL.md): a batch run of
-//! what the follower does live for the call, over the recorded microphone track of a stopped
-//! meeting.
+//! Telling apart the voices on one track of a stopped meeting: `speakers.split` for the
+//! microphone and `speakers.diarize` for either track (voice/PROTOCOL.md), a batch run of what the
+//! followers do live for the call.
 //!
-//! The track goes to one diarizer stream as fast as the stream takes it, read by meeting time
-//! the way the follower reads the call, with the follower's padding at gaps and at the end, its
-//! labeller and its stream clock. Once the stream heard everything, the voice that is the user
-//! keeps `mic`: the one heard most while the user dictated, else the one heard most. Every other
-//! voice gets `mic-2`, `mic-3` and so on, in the order of its first turn.
+//! Nemotron hears the track as one diarizer stream, as fast as the stream takes it, read by
+//! meeting time the way the follower reads the call, with the follower's padding at gaps and at
+//! the end, its labeller and its stream clock. pyannoteAI gets the track as one WAV file with a
+//! short silence for each gap, and its turns come back through a stream clock too
+//! ([`crate::speakers::batch`]).
 //!
-//! Without headphones the microphone hears the call too. Before the stream hears the track, the
-//! bleed gate silences it wherever the call has speech, [`BLEED_MARGIN_MS`] wider on each side:
-//! the call's turns where Nemotron labelled the call, its passages elsewhere, and where the call
-//! has no word timings or no passages at all, the stretches where its recorded audio sounds
-//! ([`call_speech`]). A call voice heard through the speakers then never becomes a voice at the
-//! microphone. Room speech under call speech is silenced with it, so words there get no clear
-//! voice and stay the user's.
+//! On the microphone, the voice that is the user keeps `mic`: the one heard most while the user
+//! dictated, else the one heard most. Every other voice gets `mic-2`, `mic-3` and so on, in the
+//! order of its first turn. On the call the voices are `call-1`, `call-2` and so on, in the order
+//! of their first turn.
 //!
-//! A microphone passage with word timings is cut where the voice changes, as the pipeline cuts a
-//! labelled call window ([`mic_pieces`]): its first piece keeps the passage's id at a new
+//! Without headphones the microphone hears the call too. Before the diarizer hears the
+//! microphone, the bleed gate silences it wherever the call has speech, [`BLEED_MARGIN_MS`]
+//! wider on each side: the call's turns where they are final, its passages elsewhere, and where
+//! the call has no word timings or no passages at all, the stretches where its recorded audio
+//! sounds ([`call_speech`]). A call voice heard through the speakers then never becomes a voice
+//! at the microphone. Room speech under call speech is silenced with it, so words there get no
+//! clear voice and stay the user's. The call itself is never gated.
+//!
+//! A passage with word timings is cut where the voice changes, as the pipeline cuts a labelled
+//! call window ([`mic_pieces`], [`call_pieces`]): its first piece keeps the passage's id at a new
 //! revision, and each later piece is a new passage. A passage without word timings takes the
-//! voice with a clear majority of its time, the rule the call's passages follow, and one without
-//! a clear majority keeps `mic`. A passage the user dictated is never cut and keeps `mic`.
+//! voice with a clear majority of its time, the rule the call's passages follow; without a clear
+//! majority a microphone passage keeps `mic`, and a call passage takes the voice heard longest
+//! in it, or `call-1`, never an id from before the run. A passage the user dictated is never cut
+//! and keeps `mic`.
 //!
-//! Nothing is written until the stream heard the whole track. Then the microphone's turns, the
-//! passages it changed or made and the number of voices go into `transcript.db` in one
-//! transaction, and the events follow through the event log the way the pipeline sends them: a
-//! `speaker` for each voice that kept passages, then the passages. A split that fails or is
-//! stopped before that transaction leaves the meeting as it was, and the next one starts over;
-//! one that stopped after it sends the events it still owes at Voice's next start
-//! ([`catch_up_split`]) and before the next `done` ([`send_split`]).
+//! Nothing is written until the diarizer heard the whole track. Then the track's turns, the
+//! passages it changed or made, its speakers and the number of voices go into `transcript.db` in
+//! one transaction, and the events follow through the event log the way the pipeline sends them
+//! ([`crate::speakers::reconcile`]): a `speaker` for each voice Rukoo doesn't have, the passages
+//! that changed, and a `speaker.removed` for each voice the run left without passages. A run
+//! that fails or is stopped before that transaction leaves the meeting as it was, and the next
+//! one starts over; one that stopped after it sends the events it still owes at Voice's next
+//! start ([`catch_up_diarization`]) and before the next `done` ([`send_track_diarization`]).
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::io;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, PoisonError};
+use std::sync::Arc;
 
 use voice_bridge::{EventLog, LogError};
+use voice_core::speakers::pyannote::BatchDiarizer;
 use voice_core::speakers::{DiarError, DiarStream, Diarizer};
-use voice_protocol::{events, Passage, Track};
+use voice_core::ProviderError;
+use voice_protocol::{SplitStage, Track};
 
 use crate::library::MeetingDir;
-use crate::pipeline::{emit_once, logged_keys, mic_speaker, passage_key, speaker_of, DRIFT_GAP};
+use crate::pipeline::{speaker_of, DRIFT_GAP};
 use crate::reader::{TrackReader, PER_MS};
 use crate::segmentation::{
     draft, frame_energy, quiet_frame, seconds_to_ms, words, Draft, Token, FRAME,
 };
+use crate::speakers::batch;
 use crate::speakers::follower::{pad_with, FollowerTiming, Labeller};
-use crate::speakers::turns::{passage_speaker, word_speakers, Turn};
+use crate::speakers::reconcile;
+use crate::speakers::turns::{longest_speaker, passage_speaker, word_speakers, Turn};
 use crate::transcript::{
-    mic_number, stored_split_voices, LabelBatch, SplitWrite, StoredPassage, Transcript,
-    LABELLED_KEY, SETTLED_KEY,
+    LabelBatch, SplitWrite, StoredPassage, TrackDiarized, TrackWrite, Transcript, DIARIZE_REASON,
+    LABELLED_KEY, SETTLED_KEY, SPLIT_REASON,
 };
 use crate::watcher::{Stretch, TimelineWatcher};
 
@@ -61,17 +73,22 @@ const LABEL_PREFIX: &str = "voice-";
 /// passages start and end a little off the sound, and the room's echo trails it.
 pub(crate) const BLEED_MARGIN_MS: u64 = 200;
 
-/// Why a split didn't finish.
+/// Turns this far around a passage still decide its words and cuts.
+const NEAR_MS: u64 = 5_000;
+
+/// Why a diarization didn't finish.
 #[derive(Debug)]
 pub enum SplitError {
     /// Asked to stop, or the meeting went.
     Stopped,
     /// The timeline has no `stop` yet: the meeting still records.
     Recording,
-    /// The microphone's audio isn't on this computer, or the meeting never recorded any.
+    /// The track's audio isn't on this computer, or the meeting never recorded any.
     NoAudio,
     /// The speaker worker failed.
     Worker(DiarError),
+    /// pyannoteAI failed. Its message names no key or upload address.
+    Cloud(ProviderError),
     /// The meeting folder, `transcript.db` or the event log failed.
     Store(String),
 }
@@ -82,9 +99,10 @@ impl fmt::Display for SplitError {
             SplitError::Stopped => f.write_str("The split was stopped."),
             SplitError::Recording => f.write_str("The meeting is still recording."),
             SplitError::NoAudio => {
-                f.write_str("The microphone's audio of this meeting is no longer on this computer.")
+                f.write_str("The track's audio of this meeting is no longer on this computer.")
             }
             SplitError::Worker(e) => write!(f, "The speaker worker failed: {}", e.message),
+            SplitError::Cloud(e) => write!(f, "The diarization failed: {}", e.message),
             SplitError::Store(m) => f.write_str(m),
         }
     }
@@ -116,6 +134,81 @@ impl From<LogError> for SplitError {
     }
 }
 
+/// Who diarizes a stopped meeting's track: Nemotron on this computer, or pyannoteAI's
+/// post-meeting jobs.
+#[derive(Clone)]
+pub enum PostDiarizer {
+    Local(Arc<dyn Diarizer>),
+    Cloud(Arc<dyn BatchDiarizer>),
+}
+
+impl PostDiarizer {
+    /// `nemotron` or `pyannote`, as `speakers.diarize`'s `done` names it.
+    pub fn engine_name(&self) -> &'static str {
+        self.backend().engine()
+    }
+
+    /// pyannoteAI's model, such as `precision-3`; Nemotron has none to name.
+    pub fn model_name(&self) -> Option<String> {
+        self.backend().model()
+    }
+
+    fn backend(&self) -> Backend<'_> {
+        match self {
+            PostDiarizer::Local(d) => Backend::Local(d.as_ref()),
+            PostDiarizer::Cloud(d) => Backend::Cloud(d.as_ref()),
+        }
+    }
+}
+
+/// A diarizer, borrowed for one run.
+#[derive(Clone, Copy)]
+enum Backend<'a> {
+    Local(&'a dyn Diarizer),
+    Cloud(&'a dyn BatchDiarizer),
+}
+
+impl Backend<'_> {
+    fn engine(self) -> &'static str {
+        match self {
+            Backend::Local(_) => "nemotron",
+            Backend::Cloud(_) => crate::speakers::pyannote_follower::ENGINE,
+        }
+    }
+
+    fn model(self) -> Option<String> {
+        match self {
+            Backend::Local(_) => None,
+            Backend::Cloud(d) => Some(d.model()),
+        }
+    }
+}
+
+/// A track's stored diarization, as `speakers.diarize` answers it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TrackDiarization {
+    /// The voices on the track, at least 1.
+    pub voices: u64,
+    /// `nemotron` or `pyannote`; `None` for a split stored before Voice named engines.
+    pub engine: Option<String>,
+    pub model: Option<String>,
+    /// The track's stored diarizations, 1 for the first and one more for each run after, also
+    /// one that changed nothing; `None` for a split stored before Voice counted them.
+    pub generation: Option<u64>,
+}
+
+impl From<TrackDiarized> for TrackDiarization {
+    fn from(stored: TrackDiarized) -> TrackDiarization {
+        TrackDiarization {
+            voices: stored.voices,
+            engine: stored.engine,
+            model: stored.model,
+            // 0 is a split from before generations: the protocol's generation is 1 or more.
+            generation: (stored.generation >= 1).then_some(stored.generation),
+        }
+    }
+}
+
 /// The voice of a microphone passage in a split meeting taken whole: the voice with a clear
 /// majority of its time ([`passage_speaker`]), or the user, `mic`, when none has one or the user
 /// dictated it. A passage without word timings follows this rule ([`mic_pieces`]).
@@ -127,12 +220,20 @@ pub(crate) fn mic_voice(turns: &[Turn], start_ms: u64, end_ms: u64, dictation: b
     passage_speaker(turns, start_ms, end_ms).unwrap_or_else(user)
 }
 
-/// A piece of a microphone passage while [`mic_pieces`] builds it.
+/// A piece of a passage while [`cut_by_voice`] builds it.
 struct Piece {
     start: u64,
     end: u64,
     tokens: Vec<Token>,
     voice: String,
+}
+
+/// `whole` as one passage of `voice`.
+fn whole_as(whole: &Draft, voice: String) -> Vec<Draft> {
+    vec![Draft {
+        speaker: Some(voice),
+        ..whole.clone()
+    }]
 }
 
 /// A microphone passage of a split meeting cut where the voice changes, each piece with its
@@ -155,24 +256,69 @@ pub(crate) fn mic_pieces(
     taken: &dyn Fn(u64) -> bool,
 ) -> Vec<Draft> {
     let user = speaker_of(Track::Mic).id;
-    let one = |voice: String| {
-        vec![Draft {
-            speaker: Some(voice),
-            ..whole.clone()
-        }]
-    };
     if dictation {
-        return one(user);
+        return whole_as(whole, user);
     }
-    let by_majority = || mic_voice(turns, whole.start, whole.end, false);
+    let majority = |start: u64, end: u64| mic_voice(turns, start, end, false);
     if !spells(&whole.tokens, &whole.text) {
-        return one(by_majority());
+        return whole_as(whole, majority(whole.start, whole.end));
     }
+    let voices = word_speakers(&whole.tokens, turns)
+        .into_iter()
+        .map(|speaker| speaker.unwrap_or_else(|| user.clone()))
+        .collect();
+    cut_by_voice(whole, voices, taken, &majority)
+}
+
+/// A call passage cut where the voice changes, as [`mic_pieces`] cuts a microphone passage. A
+/// word without a clear speaker belongs to the voice before it, or at the start to the one after
+/// it. A passage without usable word timings, or whose words have no clear speaker at all, takes
+/// the voice with a clear majority of its time, else the voice heard longest in it, else
+/// `call-1`.
+///
+/// The passage's own speaker plays no part: a diarization numbers the call's voices anew, so an
+/// id from before it may name another voice now, or none.
+pub(crate) fn call_pieces(
+    turns: &[Turn],
+    whole: &Draft,
+    taken: &dyn Fn(u64) -> bool,
+) -> Vec<Draft> {
+    let majority = |start: u64, end: u64| {
+        passage_speaker(turns, start, end)
+            .or_else(|| longest_speaker(turns, start, end))
+            .unwrap_or_else(|| speaker_of(Track::Call).id)
+    };
+    if !spells(&whole.tokens, &whole.text) {
+        return whole_as(whole, majority(whole.start, whole.end));
+    }
+    let speakers = word_speakers(&whole.tokens, turns);
+    let Some(mut last) = speakers.iter().flatten().next().cloned() else {
+        return whole_as(whole, majority(whole.start, whole.end));
+    };
+    let voices = speakers
+        .into_iter()
+        .map(|speaker| {
+            if let Some(speaker) = speaker {
+                last = speaker;
+            }
+            last.clone()
+        })
+        .collect();
+    cut_by_voice(whole, voices, taken, &majority)
+}
+
+/// Cuts `whole` into runs of words of one voice; `voices` has one voice per word. See
+/// [`mic_pieces`] for the rules. `majority` gives the voice of a stretch taken whole.
+fn cut_by_voice(
+    whole: &Draft,
+    voices: Vec<String>,
+    taken: &dyn Fn(u64) -> bool,
+    majority: &dyn Fn(u64, u64) -> String,
+) -> Vec<Draft> {
     let list = words(&whole.tokens);
     // Runs of words of one voice: (voice, first word, past the last word).
     let mut runs: Vec<(String, usize, usize)> = Vec::new();
-    for (i, speaker) in word_speakers(&whole.tokens, turns).into_iter().enumerate() {
-        let voice = speaker.unwrap_or_else(|| user.clone());
+    for (i, voice) in voices.into_iter().enumerate() {
         match runs.last_mut() {
             Some(run) if run.0 == voice => run.2 = i + 1,
             _ => runs.push((voice, i, i + 1)),
@@ -207,11 +353,14 @@ pub(crate) fn mic_pieces(
         before.end = before.end.max(until);
         before.tokens.extend(tokens);
         if before.voice != voice {
-            before.voice = mic_voice(turns, before.start, before.end, false);
+            before.voice = majority(before.start, before.end);
         }
     }
     if pieces.len() < 2 {
-        return one(pieces.pop().map_or_else(by_majority, |p| p.voice));
+        let voice = pieces
+            .pop()
+            .map_or_else(|| majority(whole.start, whole.end), |p| p.voice);
+        return whole_as(whole, voice);
     }
     if let Some(last) = pieces.last_mut() {
         last.end = whole.end.max(last.start);
@@ -226,7 +375,7 @@ pub(crate) fn mic_pieces(
         })
         .collect();
     // A piece of nothing but spaces: no cut rather than an empty passage.
-    cut.unwrap_or_else(|| one(by_majority()))
+    cut.unwrap_or_else(|| whole_as(whole, majority(whole.start, whole.end)))
 }
 
 /// Whether `tokens` spell `text`, as a passage's do when the recognizer timed its words.
@@ -235,7 +384,7 @@ fn spells(tokens: &[Token], text: &str) -> bool {
     !tokens.is_empty() && joined.split_whitespace().collect::<Vec<_>>().join(" ") == text
 }
 
-/// A stored passage as [`mic_pieces`] takes it.
+/// A stored passage as [`mic_pieces`] and [`call_pieces`] take it.
 fn whole_of(stored: &StoredPassage) -> Draft {
     Draft {
         start: stored.passage.start,
@@ -246,6 +395,15 @@ fn whole_of(stored: &StoredPassage) -> Draft {
     }
 }
 
+/// The turns that can decide a passage's words and cuts: those within [`NEAR_MS`] of it.
+fn near(turns: &[Turn], start_ms: u64, end_ms: u64) -> Vec<Turn> {
+    turns
+        .iter()
+        .filter(|t| t.start < end_ms + NEAR_MS && t.end + NEAR_MS > start_ms)
+        .cloned()
+        .collect()
+}
+
 /// The voices a split left on the meeting's microphone, `mic` included, once it was split.
 pub fn split_voices(dir: &MeetingDir) -> Result<Option<u64>, SplitError> {
     if !dir.path().is_dir() {
@@ -254,17 +412,38 @@ pub fn split_voices(dir: &MeetingDir) -> Result<Option<u64>, SplitError> {
     Ok(Transcript::open(dir.path())?.split_voices()?)
 }
 
+/// Stored result of the last diarization of `track` (split counts for mic), or None.
+pub fn diarized_track(
+    dir: &MeetingDir,
+    track: Track,
+) -> Result<Option<TrackDiarization>, SplitError> {
+    if !dir.path().is_dir() {
+        return Err(SplitError::Stopped);
+    }
+    Ok(Transcript::open(dir.path())?
+        .diarized(track)?
+        .map(TrackDiarization::from))
+}
+
 /// The end of the microphone audio on this computer, in meeting ms; 0 when there is none, as
 /// after retention removed it.
 pub fn microphone_end(dir: &MeetingDir) -> Result<u64, SplitError> {
+    track_end(dir, Track::Mic)
+}
+
+/// End of the track's audio on this computer in meeting ms; 0 when there is none, as after
+/// retention removed it.
+pub fn track_end(dir: &MeetingDir, track: Track) -> Result<u64, SplitError> {
     let mut watcher = TimelineWatcher::new(dir.path());
     watcher.poll()?;
-    let reader = TrackReader::new(dir.path(), Track::Mic.as_str(), watcher.mapper().segments());
+    let reader = TrackReader::new(dir.path(), track.as_str(), watcher.mapper().segments());
     Ok(reader.end().div_ceil(PER_MS))
 }
 
-/// Tells apart the voices at the meeting's microphone and stores and sends the result; returns
-/// the voices left on the track. A meeting split already only gets the events it still owes.
+/// Tells apart the voices at the meeting's microphone with Nemotron and stores and sends the
+/// result; returns the voices left on the track. A meeting split already only gets the events
+/// it still owes. This is `speakers.split`: [`diarize_track`] of the microphone, without
+/// `force`.
 ///
 /// `progress` hears how far the stream got: meeting ms of the microphone heard so far, and the
 /// end of the track. `stop` ends the split at its next push, without writing anything.
@@ -276,153 +455,206 @@ pub fn split_microphone(
     stop: &AtomicBool,
     progress: &dyn Fn(u64, u64),
 ) -> Result<u64, SplitError> {
-    if split_voices(dir)?.is_some() {
-        return send_split(dir, log);
+    let run = Run {
+        dir,
+        log,
+        track: Track::Mic,
+        backend: Backend::Local(diarizer),
+        force: false,
+        reason: SPLIT_REASON,
+    };
+    // Nemotron always measures how far it got; it has no stage.
+    Ok(run
+        .go(timing, stop, &|at, end, _| progress(at, end))?
+        .voices)
+}
+
+/// [`split_microphone`] with the diarizer Settings chose, Nemotron or pyannoteAI: `speakers.split`
+/// as Voice answers it once it knows `speakers.diarize`. The same as [`diarize_track`] of the
+/// microphone without `force`, but the epoch it stores is a split's. `progress` as for
+/// [`diarize_track`].
+pub fn split_microphone_with(
+    dir: &MeetingDir,
+    log: &EventLog,
+    diarizer: &PostDiarizer,
+    timing: &FollowerTiming,
+    stop: &AtomicBool,
+    progress: &dyn Fn(u64, u64, Option<SplitStage>),
+) -> Result<TrackDiarization, SplitError> {
+    let run = Run {
+        dir,
+        log,
+        track: Track::Mic,
+        backend: diarizer.backend(),
+        force: false,
+        reason: SPLIT_REASON,
+    };
+    run.go(timing, stop, progress)
+}
+
+/// Runs the diarizer over the stopped meeting's track and stores and sends the result. Without
+/// `force`, a track diarized before only gets its owed events. `progress(at_ms, end_ms, stage)`.
+///
+/// Nemotron reports how far its stream heard the track, without a stage. pyannoteAI can't say how
+/// far it got, so it reports `(0, 0)` with its stage: uploading until its job has the audio, then
+/// queued or running as the job goes. `stop` ends the run at its next step without writing
+/// anything.
+#[allow(clippy::too_many_arguments)]
+pub fn diarize_track(
+    dir: &MeetingDir,
+    log: &EventLog,
+    track: Track,
+    diarizer: &PostDiarizer,
+    force: bool,
+    timing: &FollowerTiming,
+    stop: &AtomicBool,
+    progress: &dyn Fn(u64, u64, Option<SplitStage>),
+) -> Result<TrackDiarization, SplitError> {
+    let run = Run {
+        dir,
+        log,
+        track,
+        backend: diarizer.backend(),
+        force,
+        reason: DIARIZE_REASON,
+    };
+    run.go(timing, stop, progress)
+}
+
+/// One diarization of one track.
+struct Run<'a> {
+    dir: &'a MeetingDir,
+    log: &'a EventLog,
+    track: Track,
+    backend: Backend<'a>,
+    force: bool,
+    /// The epoch's reason: `split` for `speakers.split`, `diarize` for `speakers.diarize`.
+    reason: &'static str,
+}
+
+impl Run<'_> {
+    fn go(
+        &self,
+        timing: &FollowerTiming,
+        stop: &AtomicBool,
+        progress: &dyn Fn(u64, u64, Option<SplitStage>),
+    ) -> Result<TrackDiarization, SplitError> {
+        let (dir, track) = (self.dir, self.track);
+        if !self.force && diarized_track(dir, track)?.is_some() {
+            return send_track_diarization(dir, self.log, track);
+        }
+        let mut watcher = TimelineWatcher::new(dir.path());
+        watcher.poll()?;
+        let mapper = watcher.mapper();
+        if mapper.stop().is_none() {
+            return Err(SplitError::Recording);
+        }
+        let reader = TrackReader::new(dir.path(), track.as_str(), mapper.segments());
+        if reader.end() == 0 {
+            return Err(SplitError::NoAudio);
+        }
+        let stretches = mapper.stretches();
+        let mut transcript = Transcript::open(dir.path())?;
+        // Only the microphone hears the call through the speakers.
+        let gate = match track {
+            Track::Mic => {
+                let call = TrackReader::new(dir.path(), Track::Call.as_str(), mapper.segments());
+                call_speech(&transcript, &call)?
+            }
+            Track::Call => Vec::new(),
+        };
+        let heard = match self.backend {
+            Backend::Local(diarizer) => {
+                listen(dir, &reader, &gate, diarizer, timing, stop, &|at, end| {
+                    progress(at, end, None)
+                })?
+            }
+            Backend::Cloud(diarizer) => {
+                let uploaded =
+                    batch::diarize(dir, track, &reader, &gate, diarizer, stop, &|stage| {
+                        progress(0, 0, Some(stage))
+                    })?;
+                Heard {
+                    turns: uploaded.turns,
+                    labels: HashMap::new(),
+                    gated: uploaded.gated,
+                }
+            }
+        };
+        if heard.gated > 0 {
+            eprintln!(
+                "voice-meetings: {}: the bleed gate silenced {} ms of the microphone's {} ms",
+                dir.id(),
+                heard.gated / PER_MS,
+                reader.end().div_ceil(PER_MS)
+            );
+        }
+        let ids = match track {
+            Track::Mic => assign(&heard, &stretches),
+            Track::Call => assign_call(&heard),
+        };
+        if stop.load(Ordering::SeqCst) || !dir.path().is_dir() {
+            return Err(SplitError::Stopped);
+        }
+        let write = TrackWrite {
+            map: ids.map,
+            turns: ids.turns,
+            engine: self.backend.engine().to_owned(),
+            model: self.backend.model(),
+            reason: self.reason.to_owned(),
+            force: self.force,
+        };
+        let turns = write.turns.clone();
+        transcript.record_track_diarization(track, &write, |stored, taken| {
+            let p = &stored.passage;
+            let turns = near(&turns, p.start, p.end);
+            match track {
+                Track::Mic => mic_pieces(&turns, &whole_of(stored), p.dictation, taken),
+                Track::Call => call_pieces(&turns, &whole_of(stored), taken),
+            }
+        })?;
+        drop(transcript);
+        send_track_diarization(dir, self.log, track)
     }
-    let mut watcher = TimelineWatcher::new(dir.path());
-    watcher.poll()?;
-    let mapper = watcher.mapper();
-    if mapper.stop().is_none() {
-        return Err(SplitError::Recording);
-    }
-    let reader = TrackReader::new(dir.path(), Track::Mic.as_str(), mapper.segments());
-    if reader.end() == 0 {
-        return Err(SplitError::NoAudio);
-    }
-    let stretches = mapper.stretches();
-    let mut transcript = Transcript::open(dir.path())?;
-    let call = TrackReader::new(dir.path(), Track::Call.as_str(), mapper.segments());
-    let gate = call_speech(&transcript, &call)?;
-    let heard = listen(dir, &reader, &gate, diarizer, timing, stop, progress)?;
-    if heard.gated > 0 {
-        eprintln!(
-            "voice-meetings: {}: the bleed gate silenced {} ms of the microphone's {} ms",
-            dir.id(),
-            heard.gated / PER_MS,
-            reader.end().div_ceil(PER_MS)
-        );
-    }
-    let write = assign(&heard, &stretches);
-    if stop.load(Ordering::SeqCst) || !dir.path().is_dir() {
-        return Err(SplitError::Stopped);
-    }
-    let turns = write.turns.clone();
-    transcript.record_split(&write, |stored, taken| {
-        mic_pieces(&turns, &whole_of(stored), stored.passage.dictation, taken)
-    })?;
-    send_split(dir, log)
 }
 
 /// Sends what a stored split owes Rukoo: a `speaker` for each other voice at the microphone that
-/// has passages, then each microphone passage at its revision, all that the log lacks: the
-/// passages the split gave another voice or cut, and the pieces it made. Returns the voices on
-/// the track. Run after the split and again whenever a split meeting is asked about, so a Voice
-/// that quit between the two still sends everything before it answers `done`.
+/// has passages, then each microphone passage Rukoo lacks at its revision: the passages the split
+/// gave another voice or cut, and the pieces it made. Returns the voices on the track. Run after
+/// the split and again whenever a split meeting is asked about, so a Voice that quit between the
+/// two still sends everything before it answers `done`.
 pub fn send_split(dir: &MeetingDir, log: &EventLog) -> Result<u64, SplitError> {
-    Ok(send_owed(dir, log, false)?.map_or(0, |(voices, _)| voices))
+    Ok(send_track_diarization(dir, log, Track::Mic)?.voices)
+}
+
+/// Reconciles the log with transcript.db for `track` (speaker, passage, speaker.removed).
+/// Returns the stored result.
+pub fn send_track_diarization(
+    dir: &MeetingDir,
+    log: &EventLog,
+    track: Track,
+) -> Result<TrackDiarization, SplitError> {
+    match reconcile::send_owed(dir, log, track, false)? {
+        Some((diarized, _)) => Ok(diarized.into()),
+        None => Err(SplitError::Stopped),
+    }
 }
 
 /// At Voice's start, before the bridge serves: sends what a split stored by an earlier run still
 /// owes Rukoo ([`send_split`]), as when Voice quit between storing the split and sending its
 /// events. Returns how many events went out. A meeting that wasn't split costs one read of its
 /// `transcript.db`, and none is created; one whose split's events the log noted as all sent
-/// ([`SPLIT_SENT_NOTE`]) costs one more read of the log; only a split without that note is read
-/// again in full. A meeting the log has no events of is left alone, since Rukoo doesn't know it
-/// from this log. No diarizer runs.
+/// costs one more read of the log; only a split without that note is read again in full. A
+/// meeting the log has no events of is left alone, since Rukoo doesn't know it from this log. No
+/// diarizer runs.
 pub fn catch_up_split(dir: &MeetingDir, log: &EventLog) -> Result<usize, SplitError> {
-    if stored_split_voices(dir.path()).is_none() {
-        return Ok(0);
-    }
-    // The note lives in the log, after the split's events: a power cut that lost any of them
-    // lost the note too, whatever the start appended since.
-    if log.noted(dir.id().as_str(), SPLIT_SENT_NOTE)? {
-        return Ok(0);
-    }
-    Ok(send_owed(dir, log, true)?.map_or(0, |(_, sent)| sent))
+    reconcile::catch_up(dir, log, &[Track::Mic])
 }
 
-/// The [`EventLog::note`] that every event of a meeting's microphone split is in the log.
-pub const SPLIT_SENT_NOTE: &str = "split.mic";
-
-/// [`send_split`]'s work: the voices on the track and how many events went out. `None` when
-/// `known_only` and the log has no events of the meeting.
-fn send_owed(
-    dir: &MeetingDir,
-    log: &EventLog,
-    known_only: bool,
-) -> Result<Option<(u64, usize)>, SplitError> {
-    // One sender at a time: two that read the log before either appends would both send.
-    static SENDING: Mutex<()> = Mutex::new(());
-    let _one = SENDING.lock().unwrap_or_else(PoisonError::into_inner);
-    if !dir.path().is_dir() {
-        return Err(SplitError::Stopped);
-    }
-    let transcript = Transcript::open(dir.path())?;
-    let Some(voices) = transcript.split_voices()? else {
-        return Err(SplitError::Store(
-            "The microphone of this meeting wasn't split.".into(),
-        ));
-    };
-    let meeting = dir.id().as_str();
-    let Some(keys) = logged_keys(log, meeting)? else {
-        return Err(SplitError::Stopped);
-    };
-    if known_only && keys.is_empty() {
-        return Ok(None);
-    }
-    let mut emitted: HashSet<String> = keys.into_keys().collect();
-    let known = emitted.len();
-    let microphone: Vec<Passage> = transcript
-        .passages()?
-        .into_iter()
-        .map(|stored| stored.passage)
-        .filter(|p| p.track == Track::Mic)
-        .collect();
-    let ids: BTreeMap<u64, String> = microphone
-        .iter()
-        .filter_map(|p| {
-            let id = p.speaker.clone()?;
-            Some((mic_number(&id)?, id))
-        })
-        .collect();
-    for id in ids.values() {
-        let key = format!("speaker:{id}");
-        if emitted.contains(&key) {
-            continue;
-        }
-        let speaker = mic_speaker(id);
-        transcript.save_speaker(&speaker)?;
-        emit_once::<SplitError>(
-            log,
-            &transcript,
-            &mut emitted,
-            meeting,
-            key,
-            events::SPEAKER,
-            to_data(&speaker),
-        )?;
-    }
-    for passage in &microphone {
-        emit_once::<SplitError>(
-            log,
-            &transcript,
-            &mut emitted,
-            meeting,
-            passage_key(&passage.id, passage.revision),
-            events::PASSAGE,
-            to_data(passage),
-        )?;
-    }
-    // Every event of the split is in the log now. Without the note the next start only reads the
-    // split again.
-    if let Err(e) = log.note(meeting, SPLIT_SENT_NOTE) {
-        eprintln!("voice-meetings: {meeting}: couldn't note that the split's events went out: {e}");
-    }
-    Ok(Some((voices, emitted.len() - known)))
-}
-
-fn to_data(value: &impl serde::Serialize) -> serde_json::Value {
-    serde_json::to_value(value).expect("protocol types serialize")
+/// At start: both tracks, skipping meetings whose generation note is in the log. Returns events
+/// sent. [`catch_up_split`] for the microphone and the call alike.
+pub fn catch_up_diarization(dir: &MeetingDir, log: &EventLog) -> Result<usize, SplitError> {
+    reconcile::catch_up(dir, log, &[Track::Mic, Track::Call])
 }
 
 /// Where the call has speech, in meeting ms: the stretches the bleed gate silences at the
@@ -494,7 +726,8 @@ fn call_sound(call: &TrackReader) -> io::Result<Vec<(u64, u64)>> {
     }
     let frame_ms = FRAME as u64 / PER_MS;
     let mut sound: Vec<(u64, u64)> = Vec::new();
-    for i in (0..energy.len()).filter(|&i| !quiet_frame(&energy, i)) {
+    let mut scratch = Vec::new();
+    for i in (0..energy.len()).filter(|&i| !quiet_frame(&energy, i, &mut scratch)) {
         let start = i as u64 * frame_ms;
         match sound.last_mut() {
             Some(last) if last.1 == start => last.1 = start + frame_ms,
@@ -548,7 +781,7 @@ fn gate_spans(
 
 /// Silences the samples of `pcm`, which starts at meeting sample `at`, inside the gate's
 /// stretches (meeting ms, by start, apart). Returns how many samples it silenced.
-fn mute(pcm: &mut [i16], at: u64, gate: &[(u64, u64)]) -> u64 {
+pub(crate) fn mute(pcm: &mut [i16], at: u64, gate: &[(u64, u64)]) -> u64 {
     let end = at + pcm.len() as u64;
     let first = gate.partition_point(|&(_, stop)| stop.saturating_mul(PER_MS) <= at);
     let mut muted = 0;
@@ -564,7 +797,8 @@ fn mute(pcm: &mut [i16], at: u64, gate: &[(u64, u64)]) -> u64 {
     muted
 }
 
-/// What the stream heard: each turn under the labeller's id, and the stream's label for each id.
+/// What the diarizer heard: each turn under the labeller's id, and the stream's label for each
+/// id. pyannoteAI's turns carry its own labels, which need no map.
 #[derive(Debug, Default, PartialEq)]
 struct Heard {
     turns: Vec<Turn>,
@@ -694,9 +928,9 @@ struct Voice {
     dictating: u64,
 }
 
-/// Gives each voice its id: the user's is `mic`, the others `mic-2` on in the order of their
-/// first turn.
-fn assign(heard: &Heard, stretches: &[Stretch]) -> SplitWrite {
+/// The voices the diarizer heard, in the order of their first turn, with how long each spoke and
+/// spoke while the user dictated in `stretches`.
+fn voices_of(heard: &Heard, stretches: &[Stretch]) -> Vec<Voice> {
     let mut voices: Vec<Voice> = Vec::new();
     for turn in &heard.turns {
         let length = turn.end.saturating_sub(turn.start);
@@ -722,6 +956,13 @@ fn assign(heard: &Heard, stretches: &[Stretch]) -> SplitWrite {
         }
     }
     voices.sort_by(|a, b| a.first.cmp(&b.first).then_with(|| a.id.cmp(&b.id)));
+    voices
+}
+
+/// Gives each voice its id: the user's is `mic`, the others `mic-2` on in the order of their
+/// first turn.
+fn assign(heard: &Heard, stretches: &[Stretch]) -> SplitWrite {
+    let voices = voices_of(heard, stretches);
     // The most of `time`; a tie goes to the voice heard first.
     let most = |time: fn(&Voice) -> u64| {
         voices
@@ -743,6 +984,22 @@ fn assign(heard: &Heard, stretches: &[Stretch]) -> SplitWrite {
         };
         ids.insert(voice.id.as_str(), id);
     }
+    with_ids(heard, &voices, &ids)
+}
+
+/// Gives each call voice its id: `call-1`, `call-2` and so on in the order of their first turn.
+fn assign_call(heard: &Heard) -> SplitWrite {
+    let voices = voices_of(heard, &[]);
+    let ids: HashMap<&str, String> = voices
+        .iter()
+        .enumerate()
+        .map(|(i, voice)| (voice.id.as_str(), format!("call-{}", i + 1)))
+        .collect();
+    with_ids(heard, &voices, &ids)
+}
+
+/// The label map and the turns of `heard` under the ids `ids` gave its voices.
+fn with_ids(heard: &Heard, voices: &[Voice], ids: &HashMap<&str, String>) -> SplitWrite {
     let mut map: Vec<(String, String)> = voices
         .iter()
         .map(|v| {
@@ -869,6 +1126,103 @@ mod tests {
     fn nothing_heard_is_nobody() {
         let write = assign(&Heard::default(), &[]);
         assert!(write.map.is_empty() && write.turns.is_empty());
+        assert_eq!(assign_call(&Heard::default()), SplitWrite::default());
+    }
+
+    #[test]
+    fn call_voices_are_numbered_by_their_first_turn() {
+        let write = assign_call(&heard(vec![
+            turn("voice-2", 0, 1_000),
+            turn("voice-1", 1_000, 9_000),
+            turn("voice-3", 9_000, 9_500),
+            turn("voice-2", 9_500, 10_000),
+        ]));
+        assert_eq!(
+            ids(&write),
+            [
+                ("1".into(), "call-2".into()),
+                ("2".into(), "call-1".into()),
+                ("3".into(), "call-3".into())
+            ]
+        );
+        let speakers: Vec<&str> = write.turns.iter().map(|t| t.speaker.as_str()).collect();
+        assert_eq!(speakers, ["call-1", "call-2", "call-3", "call-1"]);
+    }
+
+    fn call_cut(turns: &[Turn], whole: &Draft) -> Vec<(u64, u64, String, String)> {
+        call_pieces(turns, whole, &|_| false)
+            .into_iter()
+            .map(|d| (d.start, d.end, d.text, d.speaker.unwrap()))
+            .collect()
+    }
+
+    #[test]
+    fn a_call_passage_is_cut_where_the_voice_changes_and_unclear_words_stay_with_a_neighbour() {
+        let turns = vec![turn("call-1", 0, 2_000), turn("call-2", 2_200, 5_000)];
+        // "um" falls between the two turns: it stays with the voice before it.
+        let whole = passage(
+            100,
+            4_000,
+            &[
+                (" So", 0.1, 0.5),
+                (" um", 2.05, 2.15),
+                (" Yes,", 2.3, 2.7),
+                (" right.", 2.8, 4.2),
+            ],
+        );
+        assert_eq!(
+            call_cut(&turns, &whole),
+            [
+                (100, 2_150, "So um".into(), "call-1".into()),
+                (2_300, 4_000, "Yes, right.".into(), "call-2".into())
+            ]
+        );
+        // Unclear words at the start go with the voice after them.
+        let leading = passage(2_050, 3_000, &[(" Uh", 2.05, 2.15), (" yes", 2.3, 2.9)]);
+        assert_eq!(
+            call_cut(&turns, &leading),
+            [(2_050, 3_000, "Uh yes".into(), "call-2".into())]
+        );
+    }
+
+    #[test]
+    fn a_call_passage_without_a_clear_voice_never_keeps_an_id_from_before() {
+        let turns = vec![turn("call-2", 10_000, 12_000)];
+        let lonely = passage(100, 900, &[(" Hm", 0.1, 0.9)]);
+        assert_eq!(
+            call_cut(&turns, &lonely),
+            [(100, 900, "Hm".into(), "call-1".into())]
+        );
+        // An id an earlier run or a live session gave means nothing to this run.
+        let named = Draft {
+            speaker: Some("call-5".into()),
+            ..lonely.clone()
+        };
+        assert_eq!(call_cut(&turns, &named)[0].3, "call-1");
+        // Without word timings, the voice with a clear majority of its time.
+        let untimed = Draft {
+            start: 9_000,
+            end: 12_500,
+            tokens: Vec::new(),
+            ..named.clone()
+        };
+        assert_eq!(call_cut(&turns, &untimed)[0].3, "call-2");
+        // Without a clear majority, the voice heard longest in it, never the old id.
+        let both = vec![turn("call-1", 0, 9_000), turn("call-2", 9_000, 17_000)];
+        let shared = Draft {
+            start: 0,
+            end: 17_000,
+            tokens: Vec::new(),
+            speaker: Some("call-1".into()),
+            ..named.clone()
+        };
+        let shorter_first = vec![turn("call-2", 0, 8_000), turn("call-1", 8_000, 17_000)];
+        assert_eq!(call_cut(&both, &shared)[0].3, "call-1");
+        assert_eq!(call_cut(&shorter_first, &shared)[0].3, "call-1");
+        let swapped = vec![turn("call-1", 0, 8_000), turn("call-2", 8_000, 17_000)];
+        assert_eq!(call_cut(&swapped, &shared)[0].3, "call-2");
+        assert!(near(&turns, 0, 1_000).is_empty());
+        assert_eq!(near(&turns, 0, 5_500).len(), 1);
     }
 
     /// A passage of `(text, start s, end s)` words from `start` to `end` ms.
