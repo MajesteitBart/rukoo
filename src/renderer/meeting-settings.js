@@ -70,6 +70,22 @@ function hideHelp(platform) {
   return t('settings.meetings.hideHelpLinux');
 }
 
+// What the screen recording does with Rukoo now, as the meeting header says it. A Mac Voice that reports it confirms
+// it, and until it has applied the switch the line says Hiding… or Showing…. Elsewhere, whether Rukoo hides its windows.
+function nowLine(v, wantHidden, platform) {
+  const line = (key, cls = '') => `<span class="mtset-now${cls}">${esc(t(key))}</span>`;
+  if (!v) return '';
+  if (v.recording && v.recordsScreen && typeof v.inRecording === 'boolean') {
+    if (v.inRecording) return wantHidden ? line('settings.meetings.hiding', ' is-pending') : line('settings.meetings.visibleNow');
+    if (v.alwaysHidden || v.meetingHidden) return '';
+    return wantHidden ? line('settings.meetings.hiddenNow') : line('settings.meetings.showing', ' is-pending');
+  }
+  // On macOS, ScreenCaptureKit ignores Electron's content protection; while disconnected from Voice during a screen
+  // recording, don't claim Rukoo is hidden until Voice reconnects and confirms its capture filter.
+  if (platform === 'darwin' && v.recording && v.recordsScreen && v.status !== 'connected') return '';
+  return v.hidden ? line('settings.meetings.hiddenNow') : '';
+}
+
 // Why using or sharing the other computer's bucket didn't work (voice/share.js error: Voice's code and reason).
 function shareError(e) {
   if (!e) return '';
@@ -130,8 +146,9 @@ export function meetingSettingsPages({ row, rerender, current }) {
   let checking = false;
   let updating = false;
   // What the section shows of Voice's state, as last drawn. Main sends the state again whenever the Rukoo account
-  // syncs, mostly unchanged, and a redraw replaces the rows of every section on the overview.
-  const shown = (v) => JSON.stringify(v ? [v.status, v.voiceVersion || null, Boolean(v.recording), v.older || null, Boolean(v.hidden), v.share || null] : null);
+  // syncs, mostly unchanged, and a redraw replaces the rows of every section on the overview. The hide switch's lines
+  // (nowLine and the older-Voice warning) follow what a Mac Voice confirms, so its fields count too.
+  const shown = (v) => JSON.stringify(v ? [v.status, v.voiceVersion || null, Boolean(v.recording), v.older || null, Boolean(v.hidden), v.share || null, Boolean(v.alwaysHidden), Boolean(v.meetingHidden), v.inRecording ?? null, Boolean(v.wantHidden), Boolean(v.recordsScreen)] : null);
   let drawn = null;
 
   // The status card's buttons, under its help (voiceSteps in voice-links.js): get Voice, check again, or check for a
@@ -163,10 +180,14 @@ export function meetingSettingsPages({ row, rerender, current }) {
     const platform = window.mail.platform;
     const status = statusOf(voice, platform);
     const canHide = platform === 'win32' || platform === 'darwin';
+    // A Mac Voice older than windows.hide leaves Rukoo out of its recordings whatever the switch says, and so does a
+    // screen recorder an older Voice started for the meeting recording now: the switch's own description says so, in
+    // the warning colour. Only a Mac Voice reports either.
+    const note = !voice ? null : voice.alwaysHidden ? 'settings.meetings.hideOldVoice' : voice.meetingHidden ? 'settings.meetings.hideOldScreen' : null;
+    const voiceHides = note ? `<span class="mtset-warn">${esc(t(note))}</span>` : '';
     const hide = canHide
-      ? row({ title: esc(t('settings.meetings.hide')), desc: esc(hideHelp(platform)), action: 'toggle:meetingHideWindow', toggle: s.meetingHideWindow !== false })
-      : `<div class="row static"><div class="text"><div class="title">${esc(t('settings.meetings.hide'))}</div><div class="desc">${esc(hideHelp(platform))}</div></div></div>`;
-    const hiddenNow = voice && voice.hidden ? `<p class="settings-text">${esc(t('settings.meetings.hiddenNow'))}</p>` : '';
+      ? row({ title: esc(t('settings.meetings.hide')), desc: `${esc(hideHelp(platform))}${voiceHides}${nowLine(voice, s.meetingHideWindow !== false, platform)}`, action: 'toggle:meetingHideWindow', toggle: s.meetingHideWindow !== false })
+      : `<div class="row static"><div class="text"><div class="title">${esc(t('settings.meetings.hide'))}</div><div class="desc">${esc(hideHelp(platform))}${nowLine(voice, s.meetingHideWindow !== false, platform)}</div></div></div>`;
     // The section's heading names Voice, and so does the card's headline: the card needs no heading of its own.
     return `
         <div class="card">
@@ -182,7 +203,6 @@ export function meetingSettingsPages({ row, rerender, current }) {
           ${row({ title: esc(t('settings.meetings.agents')), desc: esc(t('settings.meetings.agentsHelp')), action: 'toggle:meetingAgentsCanRead', toggle: s.meetingAgentsCanRead !== false })}
         </div>
         <p class="settings-text">${esc(t('settings.meetings.notices'))}</p>
-        ${hiddenNow}
         ${othersHtml(voice, row)}`;
   }
 

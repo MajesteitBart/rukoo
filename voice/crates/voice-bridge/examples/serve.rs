@@ -24,6 +24,8 @@
 //! - `{"op":"diarization","provider":"nemotron","model":"","ready":true}` puts that `diarization`
 //!   in the status from now on and sends a `status` event; without `provider` the status leaves
 //!   it out again, as it does at the start, like a Voice from before `speakers.diarize`.
+//! - `{"op":"windows"}` answers the connected Rukoo clients' pids as the macOS screen process
+//!   would get them: `{"hidden":[…],"shown":[…]}`.
 //! - `{"op":"quit"}`, or the end of stdin, stops it.
 //!
 //! Rukoo's commands reach a small scripted Voice that starts, pauses, marks and stops meetings by
@@ -120,6 +122,13 @@ fn main() {
             "split" => voice.fail_next_split(&request),
             "diarize" => voice.fail_next_diarize(&request),
             "diarization" => voice.set_diarization(&request),
+            "windows" => {
+                let windows = server
+                    .as_ref()
+                    .map(Handle::rukoo_windows)
+                    .unwrap_or_default();
+                Ok(json!({ "hidden": windows.hidden, "shown": windows.shown }))
+            }
             "quit" => break,
             other => Err(format!("unknown op {other:?}")),
         };
@@ -1021,6 +1030,7 @@ impl MeetingControl for ScriptedVoice {
             dictating: false,
             screen_default: Some(ScreenMode::Off),
             diarization: self.diarization.lock().unwrap().clone(),
+            rukoo_windows: None,
         }
     }
 }

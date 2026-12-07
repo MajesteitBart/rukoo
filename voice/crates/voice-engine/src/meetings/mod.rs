@@ -87,9 +87,15 @@ pub struct Meetings {
     replacing: Mutex<std::collections::HashSet<String>>,
 }
 
-/// What the last `status` event said: recording, dictating, the screen default, and the
-/// post-meeting diarizer.
-type Published = (Option<String>, bool, ScreenMode, Option<StatusDiarization>);
+/// What the last `status` event said: recording, dictating, the screen default, the
+/// post-meeting diarizer, and on macOS which Rukoo the screen recording keeps in.
+type Published = (
+    Option<String>,
+    bool,
+    ScreenMode,
+    Option<StatusDiarization>,
+    Option<voice_protocol::RukooWindowsReport>,
+);
 
 impl Meetings {
     pub fn new(
@@ -140,14 +146,18 @@ impl Meetings {
                 .and_then(std::sync::Weak::upgrade)
                 .map_or_else(Vec::new, |bridge| bridge.protection_clients())
         }));
-        // On macOS the screen process leaves every connected Rukoo's windows out of its capture.
+        // On macOS the screen process leaves every connected Rukoo's windows out of its capture,
+        // and keeps those of a Rukoo whose user turned hiding off.
         #[cfg(target_os = "macos")]
         let weak = bridge.as_ref().map(Arc::downgrade);
         #[cfg(target_os = "macos")]
         screen.set_exclude_pids(Box::new(move || {
-            weak.as_ref()
+            let windows = weak
+                .as_ref()
                 .and_then(std::sync::Weak::upgrade)
-                .map_or_else(Vec::new, |bridge| bridge.rukoo_pids())
+                .map(|bridge| bridge.rukoo_windows())
+                .unwrap_or_default();
+            voice_screen_files::exclude::Exclusions::new(windows.hidden, windows.shown)
         }));
         Meetings {
             controller,
@@ -539,17 +549,22 @@ impl Meetings {
         let dictating = self.dictating();
         let screen = self.controller.screen_default();
         let diarization = self.control.as_ref().and_then(|c| c.diarization());
+        // On macOS, which Rukoo the screen recording keeps in.
+        let windows = self.screen.rukoo_windows();
         let mut published = self
             .published
             .lock()
             .unwrap_or_else(PoisonError::into_inner);
-        let now = (recording, dictating, screen, diarization);
+        let now = (recording, dictating, screen, diarization, windows);
         if published.as_ref() == Some(&now) {
             return;
         }
         let mut data = json!({"recording": now.0, "dictating": dictating, "screenDefault": screen});
         if let Some(diarization) = &now.3 {
             data["diarization"] = json!(diarization);
+        }
+        if let Some(windows) = &now.4 {
+            data["rukooWindows"] = json!(windows);
         }
         if log
             .append(voice_protocol::events::STATUS, None, data)
