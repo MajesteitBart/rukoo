@@ -27,7 +27,7 @@
   },
   "toolset": {
     "runner": "windows-2025",
-    "msvc": null
+    "msvc": "19.52.37029.0"
   },
   "cpu": [
     "avx2",
@@ -35,6 +35,99 @@
     "f16c",
     "bmi2"
   ],
-  "archive": null,
-  "files": []
+  "archive": {
+    "url": "https://github.com/MajesteitBart/rukoo/releases/download/nemo-runtime-97a15af-1-vulkan/nemo-runtime-97a15af-1-vulkan-win-x64.zip",
+    "size": 19212995,
+    "sha256": "6c7089272d15b80ca85de05eeba03f825392ae8617eb57c72bea65d6724c82f5"
+  },
+  "files": [
+    {
+      "path": "nemo_speech_asr_c.dll",
+      "size": 58368,
+      "sha256": "c4890aec7ddd633cb40deede791aa29bbbc4a122059c8ea45106b875ec39cace"
+    },
+    {
+      "path": "nemo_speech_asr.dll",
+      "size": 4205056,
+      "sha256": "4b4da4444225e31a8e434ccbaf8ec11ae964a18e30a9842e16d1f0cd4a58d0df"
+    },
+    {
+      "path": "ggml.dll",
+      "size": 69120,
+      "sha256": "5a7c627e177bf59c087ea4883a22644c57507a1237bef848c8d859a557de9652"
+    },
+    {
+      "path": "ggml-base.dll",
+      "size": 655872,
+      "sha256": "07566651835da06e224f04dcc5d6d853d295124319ed4353b6512b5f1b165c47"
+    },
+    {
+      "path": "ggml-cpu.dll",
+      "size": 806912,
+      "sha256": "1e89f872092172a02115e4ee709ed9cf74db4ee31d8e3e39094f42eadfcb1e24"
+    },
+    {
+      "path": "ggml-vulkan.dll",
+      "size": 57397248,
+      "sha256": "612bdd63d0e1b2ac43f96170507107d9a1f82a1fde375ca3c57084cad58e18b9"
+    },
+    {
+      "path": "msvcp140.dll",
+      "size": 652136,
+      "sha256": "59d325227321d52b9a523ea401ce6787a5d59f78229a0ff3a6f124e5d3445685",
+      "version": "14.52.37029.0"
+    },
+    {
+      "path": "vcruntime140.dll",
+      "size": 176488,
+      "sha256": "eb1ee979bf02324712346e5bdbfc59c785388bc50d18cc2688aae4b0734915a0",
+      "version": "14.52.37029.0"
+    },
+    {
+      "path": "vcruntime140_1.dll",
+      "size": 50544,
+      "sha256": "a14b4a42a2c6df04d6d53a8340816023d953406f7f3d94996c7cab30c414ff63",
+      "version": "14.52.37029.0"
+    },
+    {
+      "path": "licenses/LICENSE",
+      "size": 12454,
+      "sha256": "6eb0d1526ef4d4e4f5516c6d679eb148aefc36d0d2df9d9cc1fa048fa287963c"
+    },
+    {
+      "path": "licenses/NOTICE",
+      "size": 239,
+      "sha256": "0f55f591903fe80a07f8b1331029983b2b9f460967ccfb8dbe60f958958bec25"
+    },
+    {
+      "path": "licenses/THIRD_PARTY_NOTICES.md",
+      "size": 9399,
+      "sha256": "ab6332bcc1e2f64155eb5c8523faed68cc7adb9c63413d07ed1ad8fd5da57664"
+    },
+    {
+      "path": "licenses/darts-clone.txt",
+      "size": 1491,
+      "sha256": "ed8437dc7358a40ef10afd3635ac1cd43c88fbaaaf6cd27c414f8ada5d68f447"
+    },
+    {
+      "path": "licenses/vcpkg/abseil.txt",
+      "size": 11361,
+      "sha256": "c79a7fea0e3cac04cd43f20e7b648e5a0ff8fa5344e644b0ee09ca1162b62747"
+    },
+    {
+      "path": "licenses/vcpkg/protobuf.txt",
+      "size": 1732,
+      "sha256": "6e5e117324afd944dcf67f36cf329843bc1a92229a8cd9bb573d7a83130fea7d"
+    },
+    {
+      "path": "licenses/vcpkg/sentencepiece.txt",
+      "size": 11358,
+      "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+    },
+    {
+      "path": "licenses/vcpkg/utf8-range.txt",
+      "size": 1091,
+      "sha256": "02de69b64fc36d9e938f418e52723e42f0b2b226d58a9cb3c8dcbdf7059f5074"
+    }
+  ]
 }
