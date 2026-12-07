@@ -19,8 +19,6 @@ pub(crate) struct Http {
     timeout: Duration,
     label: &'static str,
     status_errors: Option<StatusErrors>,
-    /// Whether a redirect is followed. When it isn't, a 3xx answer is an error.
-    redirects: bool,
     /// Scrubbed from a refused request's body before anything reads or cuts it.
     secrets: Vec<String>,
 }
@@ -38,39 +36,31 @@ impl Reply {
 }
 
 impl Http {
+    /// A client that never follows a redirect: a 3xx answer is an error that names its status and
+    /// the host it points at, and nothing goes to that address. Every request here may carry a
+    /// provider key, and a provider whose endpoint must stay `https`, or on this computer, can't
+    /// be sent elsewhere or over plain `http` by a redirect.
     pub fn new(timeout: Duration, label: &'static str) -> Http {
-        Http::build(timeout, label, true)
-    }
-
-    /// A client that never follows a redirect: a 3xx answer is an error that names the status
-    /// only, and nothing goes to the address it points at. A provider whose endpoint must stay
-    /// `https`, or on this computer, uses it, so a redirect can't send a request elsewhere or
-    /// over plain `http`.
-    pub fn no_redirects(timeout: Duration, label: &'static str) -> Http {
-        Http::build(timeout, label, false)
-    }
-
-    fn build(timeout: Duration, label: &'static str, redirects: bool) -> Http {
         // Python's requests applied its timeout to the connection and to each wait for data, not
         // to the whole call, so a long upload on a slow line still goes through. These phase
         // timeouts do the same.
-        let mut config = ureq::Agent::config_builder()
+        let config = ureq::Agent::config_builder()
             .http_status_as_error(false)
+            // Never follow a redirect. Every request here may carry a provider key, and on a
+            // redirect to another server ureq drops `Authorization` but keeps Google's
+            // `x-goog-api-key` and Anthropic's `x-api-key`. With 0 the 3xx answer comes back as it
+            // is, and `finish` turns it into an error.
+            .max_redirects(0)
             .timeout_connect(Some(timeout))
             .timeout_per_write(Some(timeout))
             .timeout_recv_response(Some(timeout))
             .timeout_recv_body(Some(timeout))
             .user_agent(format!("rukoo-voice/{}", env!("CARGO_PKG_VERSION")));
-        if !redirects {
-            // With 0, ureq hands back the 3xx response itself without following it.
-            config = config.max_redirects(0);
-        }
         Http {
             agent: config.build().into(),
             timeout,
             label,
             status_errors: None,
-            redirects,
             secrets: Vec::new(),
         }
     }
@@ -171,14 +161,16 @@ impl Http {
         let mut response = result.map_err(|error| self.transport_error(error, url))?;
         let status = response.status();
         // Refused before its body is read: a redirect whose body stalls or breaks off would
-        // otherwise end as a timeout or a network error, which a caller may try again. The answer
-        // and its Location are left out: they can quote a signed address.
-        if status.is_redirection() && !self.redirects {
-            return Err(ProviderError::provider(format!(
-                "{} answered with a redirect (HTTP {}). Voice doesn't follow redirects, so it sent nothing to the other address.",
-                self.label,
-                status.as_u16()
-            )));
+        // otherwise end as a timeout or a network error, which a caller may try again. Only the
+        // Location's host is named: its path and query can quote a signed address.
+        if status.is_redirection() {
+            let location = response
+                .headers()
+                .get("location")
+                .and_then(|value| value.to_str().ok())
+                .unwrap_or_default()
+                .to_string();
+            return Err(redirect_error(self.label, status.as_u16(), &location));
         }
         let body = response
             .body_mut()
@@ -237,6 +229,21 @@ fn status_kind(status: StatusCode) -> ErrorKind {
         401 | 403 => ErrorKind::Auth,
         _ => ErrorKind::Provider,
     }
+}
+
+/// A provider that answered with a redirect. Voice doesn't follow it, so the key goes nowhere but
+/// the endpoint in Settings; the message names the status and where the provider pointed, by host
+/// only.
+pub(crate) fn redirect_error(label: &str, status: u16, location: &str) -> ProviderError {
+    let host = split(location.trim()).hostname();
+    let target = if host.is_empty() {
+        "another address".to_string()
+    } else {
+        host
+    };
+    ProviderError::provider(format!(
+        "{label} answered with a redirect (HTTP {status}) to {target}. Voice doesn't follow redirects, so it sent nothing there, your API key included."
+    ))
 }
 
 /// Differs from Ownkey on purpose: Ownkey said "Network error - check internet connection." even
@@ -426,7 +433,7 @@ mod tests {
     }
 
     #[test]
-    fn a_client_without_redirects_refuses_a_3xx_and_never_follows_it() {
+    fn a_3xx_is_refused_and_never_followed() {
         // Where the redirect points: it must never be asked.
         let target = TcpListener::bind("127.0.0.1:0").unwrap();
         target.set_nonblocking(true).unwrap();
@@ -438,11 +445,13 @@ mod tests {
             let (url, server) = answer_once(format!(
                 "HTTP/1.1 {status} Moved\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
             ));
-            let http = Http::no_redirects(Duration::from_secs(5), "Test");
+            let http = Http::new(Duration::from_secs(5), "Test");
             let error = http.get(&url, &[], &[]).err().expect("a redirect fails");
             assert_eq!(error.kind, ErrorKind::Provider, "{status}");
             assert!(
-                error.message.contains(&format!("HTTP {status}")),
+                error
+                    .message
+                    .contains(&format!("redirect (HTTP {status}) to 127.0.0.1.")),
                 "{error:?}"
             );
             assert!(!error.message.contains("secret-signature"), "{error:?}");
@@ -453,29 +462,6 @@ mod tests {
                 "the redirect's target got a request after {status}"
             );
         }
-        // The usual client still follows one, so the target is asked.
-        let (url, server) = answer_once(format!(
-            "HTTP/1.1 302 Found\r\nLocation: {location}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
-        ));
-        target.set_nonblocking(false).unwrap();
-        let follower = thread::spawn(move || {
-            let (stream, _) = target.accept().unwrap();
-            let mut reader = BufReader::new(stream.try_clone().unwrap());
-            let mut line = String::new();
-            reader.read_line(&mut line).unwrap();
-            let mut stream = stream;
-            write!(
-                stream,
-                "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
-            )
-            .unwrap();
-            line
-        });
-        Http::new(Duration::from_secs(5), "Test")
-            .get(&url, &[], &[])
-            .unwrap();
-        server.join().unwrap();
-        assert!(follower.join().unwrap().starts_with("GET /elsewhere"));
     }
 
     /// A redirect is refused as soon as its status arrives. A body that never comes, or breaks
@@ -506,7 +492,7 @@ mod tests {
             let _ = held.recv_timeout(Duration::from_secs(30));
         });
         let started = Instant::now();
-        let error = Http::no_redirects(timeout, "Test")
+        let error = Http::new(timeout, "Test")
             .get(&url, &[], &[])
             .err()
             .expect("a redirect fails");
@@ -522,7 +508,7 @@ mod tests {
 
         // The server closes the connection after the head, short of the promised body.
         let (url, server) = answer_once(head.to_string());
-        let error = Http::no_redirects(timeout, "Test")
+        let error = Http::new(timeout, "Test")
             .get(&url, &[], &[])
             .err()
             .expect("a redirect fails");
