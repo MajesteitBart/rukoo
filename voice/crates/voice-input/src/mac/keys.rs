@@ -55,14 +55,18 @@ pub fn is_key_down(key: Key) -> bool {
     };
     let (right_code, left_code, flags) = (read(own_code), read(pair.left_code), flags());
     // One read, one decision and one settle, so two readers can't decide from one memory and store another.
-    let mut down = false;
-    let _ = REMEMBERED.try_update(SeqCst, SeqCst, |word| {
+    let mut word = REMEMBERED.load(SeqCst);
+    loop {
         let (right, remember) = right_down(pair, right_code, left_code, flags, word & pair.remembered != 0);
-        down = right;
         let next = if remember { word | pair.remembered } else { word & !pair.remembered };
-        (next != word).then_some(next)
-    });
-    down
+        if next == word {
+            return right;
+        }
+        match REMEMBERED.compare_exchange(word, next, SeqCst, SeqCst) {
+            Ok(_) => return right,
+            Err(now) => word = now,
+        }
+    }
 }
 
 /// For a lost key-up (lock, sleep): a released key reads up at once, a held one is remembered again.
