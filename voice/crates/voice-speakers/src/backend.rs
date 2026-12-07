@@ -7,12 +7,9 @@ use std::path::PathBuf;
 use crate::cpu::CpuFeatures;
 use crate::protocol::{ErrorKind, Failure};
 
-/// The `v3-streaming` preset with Ownkey's live geometry: 38 frames of 80 ms (3.04 s) per chunk
-/// and 1 frame of right context. It ran 8.2 times faster than real time on the maintainer's PC
-/// with batch accuracy and 26 times on an Apple M4; the preset's own 13-frame chunk ran 3.3 times
-/// faster than real time on the PC.
+/// Streaming geometry in 80 ms encoder frames.
 pub const PRESET: &str = "v3-streaming";
-pub const CHUNK_FRAMES: i32 = 38;
+pub const CHUNK_FRAMES: i32 = 124;
 pub const RIGHT_CONTEXT_FRAMES: i32 = 1;
 
 /// The audio rate the worker accepts.
@@ -27,6 +24,7 @@ pub struct LoadRequest {
     pub dll_dirs: Vec<PathBuf>,
     /// The Nemotron GGUF.
     pub model: PathBuf,
+    pub gpu: bool,
     pub preset: String,
     pub chunk_frames: i32,
     pub right_context_frames: i32,
@@ -36,6 +34,7 @@ pub struct LoadRequest {
 pub struct Loaded {
     pub speakers: usize,
     pub seconds_per_frame: f64,
+    pub gpu: bool,
     pub runtime_version: Option<String>,
 }
 
@@ -88,6 +87,7 @@ impl Backend for Native {
             &request.preset,
             request.chunk_frames,
             request.right_context_frames,
+            request.gpu,
         )?;
         // One model per process, alive until it exits, so streams can borrow it for good.
         let model: &'static crate::nemo::Model = Box::leak(Box::new(model));
@@ -95,6 +95,7 @@ impl Backend for Native {
         Ok(Loaded {
             speakers: model.speakers(),
             seconds_per_frame: model.seconds_per_frame(),
+            gpu: model.gpu,
             runtime_version: runtime.version(),
         })
     }

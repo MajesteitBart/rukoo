@@ -123,6 +123,7 @@ pub fn run(options: &Options) -> Result<Report, String> {
         PRESET,
         CHUNK_FRAMES,
         RIGHT_CONTEXT_FRAMES,
+        false,
     )
     .map_err(failed)?;
     let load_ms = started.elapsed().as_millis() as u64;

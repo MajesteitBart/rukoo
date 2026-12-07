@@ -11,12 +11,20 @@
 //   later=1 turns every feature in state.features on; features=screen,speakers,sync turns on the ones listed.
 //   speakers=ready|off|platform|cpu|runtime|runtimeFailed|model|modelDamaged|key|consent|mistral|stopped: Speaker labels
 //   in that state, with the feature on.
+//   meetingModel=realtime|batch|orukeet: the meeting model, Mistral's realtime model (speaker diarization built in),
+//   Mistral's batch model or Orukeet (none built in), with the feature on.
+//   diarization=nemotron|pyannote|pyannote-nokey|pyannote-noconsent|pyannote-batch: the diarization provider, with
+//   the feature on: Nemotron; pyannoteAI with a key and the agreement the settings need; without a key; without an
+//   agreement; with an agreement for uploads only. diarizationTest=network|timeout|provider makes Test connection fail
+//   that way; otherwise it passes for the key "pk-ok", which a saved key is, and refuses any other.
 //   <sync> turns the sync feature on and sets bucket sync: fresh (the default: nothing filled in), tested (filled in
 //   and tested, still off), on (up to date), live (a meeting uploads), retrying (the bucket can't be reached), failing
 //   (the bucket refuses, three files lost), paused (a new secret or field waits for Test connection, with files still
 //   waiting), unavailable (the switch is on but the sync store didn't open), key (the encryption key can't be opened),
 //   key-denied (macOS refused Voice the keychain item, with Try again), unlocking (waiting for the system to open the
-//   key, the keychain dialog on macOS), restore (two meetings to restore), restore-failed (a restore that stopped).
+//   key, the keychain dialog on macOS), restore (two meetings to restore), restore-failed (a restore that stopped),
+//   pulled, pulling and pull-failed (the last look for meetings from the other computers), cached (media fetched back
+//   from the bucket close to its limit).
 //   1 means on. Test connection fails for the bucket "fail" and finds another key in the bucket "shared".
 //   eventFirst=1: the first settings_state answers with the state from before a change whose event arrives first,
 //   as the app can (for dev/check.js).
@@ -34,6 +42,10 @@ const ZERO_CODE = `RKV1-${Array(11).fill('00000').join('-')}`;
 const REALTIME = 'voxtral-mini-transcribe-realtime';
 const REALTIME_MODEL = 'voxtral-mini-transcribe-realtime-3';
 
+// pyannoteAI, as voice-core's speakers::pyannote has it.
+const PYANNOTE_ENDPOINT = 'https://api.pyannote.ai/v1';
+const PYANNOTE_MODELS = ['precision-3', 'precision-2', 'community-1'];
+
 const PROVIDERS = {
   audio: [
     { id: 'openai', endpoints: ['https://api.openai.com/v1/audio/transcriptions'], streamingPrefix: null },
@@ -50,8 +62,15 @@ const PROVIDERS = {
     { id: 'ollama', endpoints: ['http://localhost:11434/api/chat', 'https://ollama.com/api/chat'] },
     { id: 'openrouter', endpoints: ['https://openrouter.ai/api/v1/chat/completions'] },
     { id: 'custom', endpoints: ['http://localhost:1234/v1/chat/completions'] }
+  ],
+  diarization: [
+    { id: 'nemotron', local: true, endpoint: '', models: [], defaultModel: '', liveModel: null },
+    { id: 'pyannote', local: false, endpoint: PYANNOTE_ENDPOINT, models: PYANNOTE_MODELS, defaultModel: 'precision-3', liveModel: 'live-1' }
   ]
 };
+
+// The mock's working pyannoteAI key; Test connection refuses any other.
+const PYANNOTE_GOOD_KEY = 'pk-ok';
 
 const MODELS = {
   mistral: ['voxtral-mini-latest', 'voxtral-small-latest', REALTIME_MODEL, 'mistral-small-latest', 'mistral-medium-latest'],
@@ -127,12 +146,18 @@ function baseState() {
         retention: 'days7',
         stopKey: 'off',
         screen: 'off',
-        liveSpeakers: true
+        speakersGpu: false,
+        liveSpeakers: true,
+        diarizationProvider: 'nemotron',
+        diarizationEndpoint: '',
+        diarizationModel: '',
+        diarizationKeySaved: false,
+        diarizationConsent: null
       },
       ui: { language: 'system', theme: 'system', pillEdge: 'bottom', hidePillFromCapture: true },
       updates: { check: false },
       storage: {
-        sync: { enabled: false, service: 'upcloud', endpoint: '', region: '', bucket: '', prefix: '', accessKeyId: '', retention: 'keep', secretSaved: false, tested: false, secret: '' }
+        sync: { enabled: false, service: 'upcloud', endpoint: '', region: '', bucket: '', prefix: '', accessKeyId: '', retention: 'keep', cache: 'gb5', secretSaved: false, tested: false, secret: '' }
       }
     },
     providers: PROVIDERS,
@@ -166,7 +191,7 @@ function baseState() {
     },
     // Worked out from the rest on every state (speakersState below).
     speakers: null,
-    storage: { folder: 'C:\\Users\\you\\AppData\\Local\\Rukoo Voice\\meetings', usedBytes: 2.4e9, freeBytes: 182e9 },
+    storage: { folder: 'C:\\Users\\you\\AppData\\Local\\Rukoo Voice\\meetings', usedBytes: 2.4e9, freeBytes: 182e9, cacheBytes: 0 },
     screen: { available: true, hardwareEncoder: 'NVIDIA H.264 Encoder MFT', ocr: ['nl-NL', 'en-US'], monitors: 2 },
     updates: { state: 'idle', version: null },
     ownkey: {
@@ -202,7 +227,8 @@ function baseState() {
       screenRecording: false,
       key: { exists: false, id: null, exported: false },
       restore: { state: 'idle', available: 0, done: 0, total: 0, error: null },
-      otherKeys: 0
+      otherKeys: 0,
+      pull: { at: null, running: false, error: null }
     }
   };
 }
@@ -320,6 +346,29 @@ const SYNC_SCENARIOS = {
     SYNC_SCENARIOS.restore(s);
     s.sync.restore = { state: 'failed', available: 1, done: 1, total: 2, error: 'The disk has less room than Voice keeps free, so it stopped before "Weekly".' };
     return false;
+  },
+  // Meetings from the other computers: the last look a few minutes ago, one running, one that stopped.
+  pulled: (s) => {
+    SYNC_SCENARIOS.on(s);
+    s.sync.pull = { at: NOW - 4 * MIN, running: false, error: null };
+    return false;
+  },
+  pulling: (s) => {
+    SYNC_SCENARIOS.on(s);
+    s.sync.pull = { at: NOW - 6 * MIN, running: true, error: null };
+    return false;
+  },
+  'pull-failed': (s) => {
+    SYNC_SCENARIOS.on(s);
+    s.sync.pull = { at: NOW - 9 * MIN, running: false, error: 'The bucket answered with 503 Service Unavailable.' };
+    return false;
+  },
+  // Media fetched back from the bucket close to a 20 GB limit.
+  cached: (s) => {
+    SYNC_SCENARIOS.pulled(s);
+    s.config.storage.sync.cache = 'gb20';
+    s.storage.cacheBytes = 18.4e9;
+    return false;
   }
 };
 SYNC_SCENARIOS['1'] = SYNC_SCENARIOS.on;
@@ -428,34 +477,91 @@ const SPEAKER_SCENARIOS = {
   }
 };
 
+// Speaker diarization, ?diarization=<name>: the provider that labels when the meeting model doesn't, and diarizes
+// finished meetings. Each turns the speakers feature on. The pyannoteAI agreement is set once the meeting model is
+// known (diarizationConsentFor), so it matches what the settings need.
+const DIARIZATION_SCENARIOS = {
+  nemotron: (m) => Object.assign(m, { diarizationProvider: 'nemotron', diarizationEndpoint: '', diarizationModel: '', diarizationKeySaved: false, diarizationConsent: null }),
+  pyannote: (m) => Object.assign(m, { diarizationProvider: 'pyannote', diarizationEndpoint: PYANNOTE_ENDPOINT, diarizationModel: 'precision-3', diarizationKeySaved: true, diarizationConsent: 'agreed' }),
+  'pyannote-nokey': (m) => Object.assign(DIARIZATION_SCENARIOS.pyannote(m), { diarizationKeySaved: false }),
+  'pyannote-noconsent': (m) => Object.assign(DIARIZATION_SCENARIOS.pyannote(m), { diarizationConsent: null }),
+  // Agreed to uploads of finished meetings only, while live labels are on: the stream waits for a new agreement.
+  'pyannote-batch': (m) => Object.assign(DIARIZATION_SCENARIOS.pyannote(m), { diarizationConsent: { provider: 'pyannote', host: 'api.pyannote.ai', mode: 'batch' } })
+};
+
+// The meeting model, ?meetingModel=<name>: Mistral's realtime model, which labels speakers itself, Mistral's batch
+// model, or Orukeet. Each with its key and agreement, and the speakers feature on.
+const MEETING_MODELS = {
+  realtime: (m) => Object.assign(m, MISTRAL_MEETINGS, { consent: { provider: 'mistral', host: 'api.mistral.ai', mode: 'stream' } }),
+  batch: (m) =>
+    Object.assign(m, MISTRAL_MEETINGS, { model: 'voxtral-mini-latest', consent: { provider: 'mistral', host: 'api.mistral.ai', mode: 'windows' } }),
+  orukeet: (m) => Object.assign(m, { provider: 'orukeet', endpoint: '', model: 'orukeet-onnx-int8', keySaved: false, consent: null })
+};
+
+const hostOf = (url) => {
+  try {
+    return new URL(url).hostname.toLowerCase();
+  } catch {
+    return '';
+  }
+};
+const LOOPBACK_HOSTS = ['localhost', '127.0.0.1', '[::1]', '::1'];
+const builtIn = (m) => m.provider === 'mistral' && String(m.model).startsWith(REALTIME);
+// What a pyannoteAI agreement must cover for these settings: `stream` while new meetings label live with pyannoteAI,
+// else `batch` (API.md, settings_save_provider).
+const diarizationMode = (m) => (m.liveSpeakers && !builtIn(m) ? 'stream' : 'batch');
+const diarizationConsentFor = (m) => ({ provider: 'pyannote', host: hostOf(m.diarizationEndpoint || PYANNOTE_ENDPOINT), mode: diarizationMode(m) });
+
+// speakers.consent and speakers.batchConsent: whether pyannoteAI may get audio in `mode`. A stream agreement covers
+// uploads too.
+function diarizationConsentState(m, mode) {
+  const host = hostOf(m.diarizationEndpoint || PYANNOTE_ENDPOINT);
+  if (m.diarizationProvider !== 'pyannote' || LOOPBACK_HOSTS.includes(host)) return { state: 'not_needed', mode: null, host: null };
+  const c = m.diarizationConsent;
+  const agreed = Boolean(c) && c.provider === 'pyannote' && c.host === host && (mode === 'stream' ? c.mode === 'stream' : ['batch', 'stream'].includes(c.mode));
+  return { state: agreed ? 'granted' : 'required', mode, host };
+}
+
+// Why pyannoteAI can't run in `mode`, or null: its key, then its endpoint and model, then the agreement.
+function pyannoteReason(m, mode) {
+  if (!m.diarizationKeySaved) return 'key';
+  const endpoint = m.diarizationEndpoint || PYANNOTE_ENDPOINT;
+  if ((!endpoint.startsWith('https://') && !LOOPBACK.test(endpoint)) || !PYANNOTE_MODELS.includes(m.diarizationModel || 'precision-3')) return 'config';
+  return diarizationConsentState(m, mode).state === 'required' ? 'consent' : null;
+}
+
 // SettingsState.speakers as the engine works it out (API.md).
 function speakersState(state, forced) {
   const m = state.config.meetings;
-  const host = (() => {
-    try {
-      return new URL(m.endpoint).hostname.toLowerCase();
-    } catch {
-      return '';
-    }
-  })();
-  const mistral = m.provider === 'mistral' && String(m.model).startsWith(REALTIME);
+  const mistral = builtIn(m);
+  const cloud = m.diarizationProvider === 'pyannote';
   const installed = state.models.nemotron.stage === 'installed';
-  const streamConsent = m.consent?.provider === 'mistral' && m.consent.host === host && m.consent.mode === 'stream';
+  const streamConsent = m.consent?.provider === 'mistral' && m.consent.host === hostOf(m.endpoint) && m.consent.mode === 'stream';
+  // Nemotron on this computer: null when it can run, else why not.
+  const nemotron = forced.reason || (installed ? null : 'model');
   let reason = null;
   if (!m.liveSpeakers) reason = 'off';
   // The stream needs the meeting key before the agreement matters.
   else if (mistral) reason = !m.keySaved ? 'key' : streamConsent ? null : 'consent';
-  else if (forced.reason) reason = forced.reason;
-  else if (!installed) reason = 'model';
+  else if (cloud) reason = pyannoteReason(m, 'stream');
+  else reason = nemotron;
+  const postMeetingReason = cloud ? pyannoteReason(m, 'batch') : nemotron;
   return {
-    engine: mistral ? 'mistral' : 'nemotron',
+    engine: mistral ? 'mistral' : cloud ? 'pyannote' : 'nemotron',
+    builtIn: mistral,
     ready: reason === null,
+    localSupported: !['platform', 'cpu', 'notPublished'].includes(forced.reason),
     reason,
-    detail: reason && reason === forced.reason ? forced.detail || null : null,
-    missing: reason === 'cpu' ? forced.missing || [] : [],
+    detail: forced.detail && [reason, postMeetingReason].includes(forced.reason) ? forced.detail : null,
+    missing: [reason, postMeetingReason].includes('cpu') ? forced.missing || [] : [],
     cpu: forced.cpu || { avx2: true, fma: true, f16c: true, bmi2: true, neon: false, dotprod: false, fp16: false },
-    runtime: !forced.reason && installed ? { location: 'voice', commit: '97a15af' } : null,
-    live: forced.live || []
+    runtime: !forced.reason && installed ? { location: 'voice', commit: '97a15af', gpu: Boolean(forced.gpu) } : null,
+    live: forced.live || [],
+    postMeetingEngine: cloud ? 'pyannote' : 'nemotron',
+    postMeetingReady: postMeetingReason === null,
+    postMeetingReason,
+    consent: diarizationConsentState(m, diarizationMode(m)),
+    batchConsent: diarizationConsentState(m, 'batch')
   };
 }
 
@@ -508,6 +614,19 @@ export function createMock(params) {
     (SPEAKER_SCENARIOS[speakers] || SPEAKER_SCENARIOS.ready)(state, forcedSpeakers);
     state.features.speakers = true;
   }
+  const meetingModel = params.get('meetingModel');
+  if (meetingModel) {
+    (MEETING_MODELS[meetingModel] || MEETING_MODELS.orukeet)(state.config.meetings);
+    state.features.speakers = true;
+  }
+  const diarization = params.get('diarization');
+  if (diarization) {
+    (DIARIZATION_SCENARIOS[diarization] || DIARIZATION_SCENARIOS.nemotron)(state.config.meetings);
+    state.features.speakers = true;
+  }
+  if (state.config.meetings.diarizationConsent === 'agreed') state.config.meetings.diarizationConsent = diarizationConsentFor(state.config.meetings);
+  // The saved pyannoteAI key, which the app keeps and never shows the page: Test connection with the saved key uses it.
+  let pyannoteKey = state.config.meetings.diarizationKeySaved ? PYANNOTE_GOOD_KEY : '';
   state.speakers = speakersState(state, forcedSpeakers);
   // A Mac has never run Ownkey: the models are in Voice's own folder, and nothing there is shared with Ownkey.
   if (state.platform === 'macos') macosFolders(state);
@@ -651,7 +770,8 @@ export function createMock(params) {
     },
     settings_save_provider: async ({ save }) => {
       window.__lastSave = structuredClone(save);
-      await wait(save.provider === 'orukeet' ? 1200 : 500);
+      await wait(save.provider === 'orukeet' ? 1200 : save.target === 'diarization' ? 300 : 500);
+      if (save.target === 'diarization') return saveDiarization(save);
       if (save.provider !== 'orukeet' && (!save.endpoint || !save.model)) fail('need_endpoint_model', 'Choose an endpoint and model before saving.');
       if (save.provider !== 'orukeet' && save.model === 'fail') fail('failed', 'HTTP 401 from api.mistral.ai: Unauthorized. Check the API key.');
       if (save.target !== 'meetings' && String(save.model).startsWith(REALTIME)) fail('invalid_value', 'Realtime models work for meeting transcription only.');
@@ -676,9 +796,33 @@ export function createMock(params) {
       if (target === 'sync') {
         state.config.storage.sync.secretSaved = false;
         syncUntested();
+      } else if (target === 'diarization') {
+        state.config.meetings.diarizationKeySaved = false;
+        pyannoteKey = '';
       } else state.config[target].keySaved = false;
       emit();
       return null;
+    },
+    // pyannoteAI's GET /test with the key: the typed one, or with null the saved one for the saved host. "pk-ok" is
+    // the one key the mock accepts. &diarizationTest=<code>, or window.__settingsMockDiarizationTest, makes every test
+    // fail with that code (network, timeout, provider).
+    settings_test_diarization: async ({ endpoint, apiKey }) => {
+      await wait(400);
+      const forcedCode = window.__settingsMockDiarizationTest || params.get('diarizationTest');
+      const m = state.config.meetings;
+      const url = String(endpoint || '').trim() || PYANNOTE_ENDPOINT;
+      if (!url.startsWith('https://') && !LOOPBACK.test(url)) fail('config', 'The pyannoteAI endpoint must start with https://, or http:// to this computer.');
+      let key = apiKey;
+      if (key == null) {
+        const sameHost = m.diarizationProvider === 'pyannote' && hostOf(m.diarizationEndpoint || PYANNOTE_ENDPOINT) === hostOf(url);
+        if (!m.diarizationKeySaved || !sameHost) fail('config', 'Enter the API key to test.');
+        key = pyannoteKey;
+      }
+      if (forcedCode === 'network') fail('network', `Connection refused (os error 10061) connecting to ${hostOf(url)}:443.`);
+      if (forcedCode === 'timeout') fail('timeout', `${hostOf(url)} didn't answer within 60 seconds.`);
+      if (forcedCode === 'provider') fail('provider', 'pyannoteAI subscription or credits required.');
+      if (key !== PYANNOTE_GOOD_KEY) fail('auth', `HTTP 401 from ${hostOf(url)}: Unauthorized. Check the API key.`);
+      return { ok: true };
     },
     settings_list_models: async ({ request }) => {
       await wait(700);
@@ -825,6 +969,43 @@ export function createMock(params) {
     settings_close: () => null
   };
 
+  // settings_save_provider for the diarization target, with the engine's rules (API.md): Nemotron saves empty
+  // settings and no key; pyannoteAI checks its endpoint and model (empty means Precision-3), keeps the saved key for
+  // the same provider and host only, and with `consent: true` stores the agreement these settings need unless the
+  // stored one covers it already, as a stream agreement covers uploads. `false` clears the agreement; `null` keeps it
+  // for the same provider and host, like the key. `liveSpeakers` true or false saves the live switch in the same
+  // commit, before the agreement's mode is worked out; `null` or no `liveSpeakers` keeps it. A refused save changes
+  // nothing, the switch included.
+  function saveDiarization(save) {
+    const m = state.config.meetings;
+    if (![true, false, null, undefined].includes(save.consent)) fail('invalid_value', 'consent is true, false or null.');
+    if (![true, false, null, undefined].includes(save.liveSpeakers)) fail('invalid_value', 'liveSpeakers is true, false or null.');
+    const live = typeof save.liveSpeakers === 'boolean' ? save.liveSpeakers : m.liveSpeakers;
+    if (save.provider === 'nemotron') {
+      Object.assign(m, { diarizationProvider: 'nemotron', diarizationEndpoint: '', diarizationModel: '', diarizationKeySaved: false, liveSpeakers: live });
+      pyannoteKey = '';
+      if (save.consent !== true) m.diarizationConsent = null;
+      emit();
+      return null;
+    }
+    if (save.provider !== 'pyannote') fail('invalid_value', `Unknown diarization provider ${save.provider}.`);
+    const endpoint = String(save.endpoint || '').trim().replace(/\/+$/, '') || PYANNOTE_ENDPOINT;
+    if (!endpoint.startsWith('https://') && !LOOPBACK.test(endpoint)) fail('invalid_value', 'The pyannoteAI endpoint must start with https://, or http:// to this computer.');
+    const model = String(save.model || '').trim().toLowerCase() || PYANNOTE_MODELS[0];
+    if (!PYANNOTE_MODELS.includes(model)) fail('invalid_value', `pyannoteAI has no model ${model}.`);
+    const same = m.diarizationProvider === 'pyannote' && hostOf(m.diarizationEndpoint || PYANNOTE_ENDPOINT) === hostOf(endpoint);
+    if (save.apiKey === null) {
+      if (!same) pyannoteKey = '';
+    } else pyannoteKey = String(save.apiKey);
+    Object.assign(m, { diarizationProvider: 'pyannote', diarizationEndpoint: endpoint, diarizationModel: model, diarizationKeySaved: Boolean(pyannoteKey), liveSpeakers: live });
+    if (save.consent === false) m.diarizationConsent = null;
+    else if (save.consent === true) {
+      if (diarizationConsentState(m, diarizationMode(m)).state === 'required') m.diarizationConsent = diarizationConsentFor(m);
+    } else if (!same) m.diarizationConsent = null;
+    emit();
+    return null;
+  }
+
   // settings_set for storage.sync.*, with the engine's rules (API.md).
   function setSync(field, value) {
     const sync = state.config.storage.sync;
@@ -833,6 +1014,7 @@ export function createMock(params) {
     if (field === 'enabled' && value === true && !sync.tested) fail('needs_test', 'Test the connection before you turn sync on.');
     if (field === 'service' && !['upcloud', 'r2', 'other'].includes(value)) fail('invalid_value', `Unknown service ${value}.`);
     if (field === 'retention' && !['keep', 'days365', 'days90'].includes(value)) fail('invalid_value', `Unknown retention ${value}.`);
+    if (field === 'cache' && !['gb2', 'gb5', 'gb20'].includes(value)) fail('invalid_value', `Unknown cache limit ${value}.`);
     if (field === 'endpoint' && value && !value.startsWith('https://') && !LOOPBACK.test(value)) fail('invalid_value', 'The endpoint must start with https://, or http:// to this computer.');
     if (SYNC_FIELDS.includes(field) && sync[field] !== value) syncUntested();
     sync[field] = value;

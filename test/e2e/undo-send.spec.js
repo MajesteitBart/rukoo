@@ -1,4 +1,4 @@
-// Undo send (#104): Send holds the email for the time in Settings > General > Undo send, the main window's notice
+// Undo send (#104): Send holds the email for the time in Settings > Mail > Undo send, the main window's notice
 // takes it back, and its editor opens again with everything in it. Test runs send at once unless SEM_UNDO_SEND=1
 // (main.js undoSendDelay), so this file turns it on. No test waits out a notice: they take the email back, or send
 // it now through the outbox's flush(), which is what a quit does.
@@ -53,6 +53,32 @@ const held = () => app.evaluate(() => global.__semRefused.size);
 // How often a quit asked about waiting email (main.js askQuitWithHeldMail), and how many emails' clocks stand still.
 const quitQuestions = () => app.evaluate(() => global.__semQuitAsked || 0);
 const paused = () => app.evaluate(() => [...global.__semOutbox.entries.values()].filter((e) => e.left !== undefined).length);
+// The seconds the notice shows, and the whole seconds main's outbox still gives the email that waits (its until),
+// read at the same moment. Main and the page read the same system clock. The page draws each second as it passes, so
+// for a moment it may still show the second before.
+async function countAgainstMain() {
+  const until = await app.evaluate(() => [...global.__semOutbox.entries.values()].find((e) => e.state === 'waiting').until);
+  return win.evaluate(
+    (until) => ({
+      shown: parseInt(document.querySelector('#toast .toast-count').textContent, 10),
+      left: Math.ceil((until - Date.now()) / 1000)
+    }),
+    until
+  );
+}
+async function expectCountOfMain() {
+  const { shown, left } = await countAgainstMain();
+  expect([left, left + 1]).toContain(shown);
+}
+// A 'send-queued' event from main to the main window, as if the window heard of an email late. untilIn: ms from now.
+const tellQueued = (id, ms, untilIn) =>
+  app.evaluate(
+    ({ BrowserWindow }, { id, ms, untilIn }) => {
+      const w = BrowserWindow.getAllWindows().find((x) => x.webContents.getURL().endsWith('index.html'));
+      w.webContents.send('mail:event', { type: 'send-queued', payload: { id, ms, until: Date.now() + untilIn } });
+    },
+    { id, ms, untilIn }
+  );
 // The main window as main sees it, or null while there is none.
 const mainWindow = () =>
   app.evaluate(({ BrowserWindow }) => {
@@ -119,10 +145,18 @@ test('Undo in the notice brings a reply back in the reading pane as it was, and 
   await c.locator('[data-c="include"]').click();
   await c.locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   await expect(notice().locator('button')).toHaveText('Undo');
   expect((await notice().locator('button').boundingBox()).height).toBeGreaterThanOrEqual(24);
   expect(await waiting()).toBe(1);
+  // The seconds the email still waits count down between the text and Undo, without being read out every second.
+  const count = notice().locator('.toast-count');
+  await expect(count).toHaveText(/^(30|29) s$/);
+  await expect(count).toHaveAttribute('aria-hidden', 'true');
+  const seconds = parseInt(await count.textContent(), 10);
+  await expect.poll(async () => parseInt(await count.textContent(), 10), { timeout: 3000 }).toBeLessThan(seconds);
+  // It counts down to the time main's outbox sends the email.
+  await expectCountOfMain();
 
   await notice().locator('button').click();
   await expect(c.locator('.editor')).toContainText('Thursday at ten works for me.');
@@ -167,7 +201,7 @@ test('a held email keeps its draft until it goes, and Ctrl+Z takes it back too',
   await expect(c).toHaveAttribute('data-dirty', 'false');
   await c.locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   expect(await subjects('drafts')).toContain('Held, then sent');
 
   // The keyboard path to the notice's Undo.
@@ -179,7 +213,7 @@ test('a held email keeps its draft until it goes, and Ctrl+Z takes it back too',
 
   await c.locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   expect(await subjects('drafts')).toContain('Held, then sent');
   expect(await subjects('sent')).not.toContain('Held, then sent');
   await sendWaiting();
@@ -188,6 +222,66 @@ test('a held email keeps its draft until it goes, and Ctrl+Z takes it back too',
   expect(await subjects('sent')).toContain('Held, then sent');
   expect(await subjects('drafts')).not.toContain('Held, then sent');
   await expect(item('Held, then sent')).toBeVisible({ timeout: 10000 });
+});
+
+test('in Dutch the notice says the email is queued, with the seconds left', async () => {
+  await win.evaluate(() => window.mail.call('updateSettings', { language: 'nl' }));
+  await expect(win.locator('[data-action="compose"] span')).toHaveText('Nieuw bericht');
+  const c = await newMessage(win, { to: 'demo@example.com', subject: 'Klaar voor verzending', text: 'Even wachten.' });
+  await c.locator('[data-c="send"]').click();
+  await composerGone();
+  await expect(notice()).toContainText('E-mail staat klaar voor verzending');
+  await expect(notice().locator('.toast-count')).toHaveText(/^(30|29) s$/);
+  await win.keyboard.press('Control+z');
+  await expect(c.locator('[data-field="subject"]')).toHaveValue('Klaar voor verzending');
+  expect(await waiting()).toBe(0);
+});
+
+// The notice counts down to the time main's outbox sends the email, however late the window hears of it, so it never
+// shows more time than the email has. One the window hears of only after that time offers no Undo at all.
+test("the notice counts down to main's time for the email, however late the window hears of it", async () => {
+  await tellQueued('heard-too-late', 30000, -1000);
+  // A call from the window returns after main's events before it have reached the window.
+  await win.evaluate(() => window.mail.call('state'));
+  await expect(notice()).not.toContainText('Email queued to send');
+
+  // Heard of 20 seconds into a 30-second wait: 10 seconds are left, not 30.
+  await tellQueued('heard-late', 30000, 10000);
+  await expect(notice()).toContainText('Email queued to send');
+  await expect(notice().locator('.toast-count')).toHaveText(/^(10|9) s$/);
+});
+
+// A server that takes a while to accept the email: the notice goes at the email's time, although the pointer is still
+// on it, so it never offers Undo at 0 s for an email that is on its way.
+test('the notice goes when its email does, also with the pointer on it', async () => {
+  await app.evaluate(() => {
+    const engine = global.__semEngine;
+    engine.settings.undoSend = 5;
+    // The send holds until the test lets it go, so "Email sent" doesn't take the notice's place.
+    const send = engine.send.bind(engine);
+    engine.send = async (...args) => {
+      await new Promise((resolve) => (global.__releaseSend = resolve));
+      return send(...args);
+    };
+  });
+  await newMessage(win, { to: 'demo@example.com', subject: 'Hovered at its time', text: 'Gone at zero.' });
+  await composer().locator('[data-c="send"]').click();
+  await composerGone();
+  await expect(notice()).toContainText('Email queued to send');
+  await expectCountOfMain();
+  await notice().hover();
+
+  // Main's time is up and the email is on its way; the notice went with it.
+  await expect.poll(() => app.evaluate(() => typeof global.__releaseSend), { timeout: 10000 }).toBe('function');
+  await expect(notice()).not.toHaveClass(/show/);
+  // Nothing is left to undo.
+  await win.keyboard.press('Control+z');
+  await expect(composer()).toHaveCount(0);
+  expect(await app.evaluate(() => [...global.__semOutbox.entries.values()].map((e) => e.state))).toEqual(['sending']);
+
+  await app.evaluate(() => global.__releaseSend());
+  await expect(notice()).toContainText('Email sent');
+  expect(await subjects('sent')).toContain('Hovered at its time');
 });
 
 test('an email from a compose window comes back in a new compose window, with its attachment', async () => {
@@ -204,7 +298,7 @@ test('an email from a compose window comes back in a new compose window, with it
   await clickClosing(popped, '[data-c="send"]');
 
   // The notice is in the main window, which also gets the editor back in a window of its own.
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   const [again] = await Promise.all([app.waitForEvent('window'), notice().locator('button').click()]);
   await again.waitForSelector('.composer .editor');
   await expect(again.locator('.editor')).toContainText('Here is the proposal.');
@@ -222,8 +316,9 @@ test('an email from a compose window comes back in a new compose window, with it
   await expect(win.locator('.att-name')).toHaveText('Proposal-v3.pdf');
 });
 
-test('Settings > General > Undo send offers Off to 30 seconds in English and Dutch, and Off sends at once', async () => {
+test('Settings > Mail > Undo send offers Off to 30 seconds in English and Dutch, and Off sends at once', async () => {
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="mail"]');
   const row = win.locator('[data-a="undo-send"]');
   await expect(row.locator('.title')).toHaveText('Undo send');
   await expect(row.locator('.value')).toHaveText('30 seconds');
@@ -233,8 +328,11 @@ test('Settings > General > Undo send offers Off to 30 seconds in English and Dut
   await expect(row.locator('.value')).toHaveText('Off');
   expect(await app.evaluate(() => global.__semEngine.settings.undoSend)).toBe(0);
 
+  // Language is under General, Undo send under Mail.
+  await win.click('[data-section="general"]');
   await win.click('[data-a="language"]');
   await win.click('.radio-row:has-text("Nederlands")');
+  await win.click('[data-section="mail"]');
   await expect(row.locator('.title')).toHaveText('Verzenden ongedaan maken');
   await expect(row.locator('.value')).toHaveText('Uit');
   await row.click();
@@ -255,7 +353,7 @@ test("quitting with an email that waits asks first, and Don't quit keeps it wait
   await newMessage(win, { to: 'demo@example.com', subject: 'Kept by the question', text: 'Still undoable.' });
   await composer().locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   expect(await waiting()).toBe(1);
   // Don't quit: Rukoo stays, the email still waits, and Undo still brings it back.
   await app.evaluate(({ app }) => {
@@ -280,7 +378,7 @@ test("Don't quit brings the main window back from the tray with the Undo notice"
   await newMessage(win, { to: 'demo@example.com', subject: 'Back from the tray', text: 'Still undoable.' });
   await composer().locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   await closeMain();
   await expect.poll(mainWindow).toEqual({ visible: false });
   await app.evaluate(() => {
@@ -288,9 +386,10 @@ test("Don't quit brings the main window back from the tray with the Undo notice"
     global.__semTray.menu.getMenuItemById('quit').click();
   });
   await expect.poll(mainWindow).toEqual({ visible: true });
-  // The email's clock runs again, with its notice in the window.
+  // The email's clock runs again, with its notice in the window, which counts down to the email's new time.
   await expect.poll(paused).toBe(0);
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
+  await expectCountOfMain();
   expect(await waiting()).toBe(1);
   expect(await quitQuestions()).toBe(1);
   await notice().locator('button').click();
@@ -313,7 +412,7 @@ test("Don't quit after the last window closed keeps the email until the new main
   await newMessage(win, { to: 'demo@example.com', subject, text: 'Still undoable.' });
   await composer().locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   await app.evaluate(({ app }) => {
     global.__semQuitAnswer = 1;
     // Only the new main window's page loads late; any other window made meanwhile loads as usual.
@@ -336,7 +435,7 @@ test("Don't quit after the last window closed keeps the email until the new main
     app.evaluate(() => [...global.__semOutbox.entries.values()].map((e) => ({ state: e.state, paused: e.left !== undefined })));
   expect(await held()).toEqual([{ state: 'waiting', paused: true }]);
   win = await fresh;
-  await expect(notice()).toContainText('Sending email…', { timeout: 20000 });
+  await expect(notice()).toContainText('Email queued to send', { timeout: 20000 });
   expect(await waiting()).toBe(1);
   expect(await subjects('sent')).not.toContain(subject);
   expect(await mainWindow()).toEqual({ visible: true });
@@ -381,7 +480,7 @@ test("Don't quit also calls off a quit an editor held while its Send waited for 
   await composerGone();
   // The editor let the quit go on, and that asked about the email.
   await expect.poll(() => app.evaluate(() => global.__quits)).toBe(2);
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   expect(await waiting()).toBe(1);
   expect(await mainWindow()).toEqual({ visible: true });
 
@@ -407,7 +506,7 @@ test('quitting with an email that waits sends it before Rukoo exits, also when a
   await newMessage(win, { to: 'demo@example.com', subject: 'Sent while quitting', text: 'Out before the exit.' });
   await composer().locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   expect(await waiting()).toBe(1);
 
   // The send holds until the test lets it go, so the second quit (Quit again in the tray) comes while it runs.
@@ -450,7 +549,7 @@ test('an email a quit can neither send nor keep in Drafts opens again at the nex
   await newMessage(win, { to: 'someone@example.com', subject: 'Not lost on quit', text: 'Still here after the restart.' });
   await composer().locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
 
   await closeApp(app);
   expect(fs.existsSync(path.join(dataDir, 'data', 'unsent.json'))).toBe(true);
@@ -548,7 +647,7 @@ test('emails that wait when Rukoo is killed open again at the next start, unsent
   await newMessage(win, { to: 'someone@example.com', subject: 'On its way', text: 'Maybe sent.' });
   await composer().locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   expect(kept()).toEqual([['waiting', 'On its way']]);
   // On its way now; its send never ends, so the call doesn't wait for it.
   await app.evaluate(() => {
@@ -604,7 +703,7 @@ test('emails that wait when Rukoo is killed open again at the next start, unsent
 
   // Sent again, it waits in the outbox under a new id, and its old record went in the same step. Undo takes it back.
   await Promise.all([waited.waitForEvent('close'), waited.click('[data-c="send"]')]);
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   expect(kept()).toEqual([
     ['sending', 'On its way'],
     ['waiting', 'Kept through a crash']
@@ -680,7 +779,7 @@ test('an email reopened after a crash comes back after another crash, until its 
   await out.locator('.dialog .buttons button').click();
   await expect(out.locator('.editor')).toContainText('Out in the end.');
   await Promise.all([out.waitForEvent('close'), out.click('[data-c="send"]')]);
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   await sendWaiting();
   await expect(notice()).toContainText('Email sent');
   expect(kept()).toEqual([]);
@@ -716,13 +815,10 @@ test('an email refused while the session ends is written down at once, though an
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].emit('session-end'));
   const unsentFile = path.join(dataDir, 'data', 'unsent.json');
   const heldFile = path.join(dataDir, 'data', 'held.json');
-  const subjectsIn = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).map((e) => e.restore.state.subject) : []);
   await expect.poll(() => subjectsIn(unsentFile)).toEqual(['Refused at the end']);
   await expect.poll(() => subjectsIn(heldFile)).toEqual(['Hanging at the end']);
 
-  const exited = app.waitForEvent('close');
-  kill(app.process());
-  await exited;
+  await crash();
   await launch();
   // No autosave settles the hanging one before the test looks.
   await app.evaluate(() => {
@@ -740,9 +836,141 @@ test('an email refused while the session ends is written down at once, though an
   await expect(refusedOne.locator('.dialog')).toContainText('Mailbox full');
   const hanging = await bySubject('Hanging at the end');
   await expect(hanging.locator('.dialog')).toContainText('Check Sent before you send it again.');
-  // unsent.json is read once; held.json keeps the hanging one while its editor only holds it in memory.
+  // unsent.json is read once, into held.json, which keeps both while their editors only hold them in memory (#309).
   expect(fs.existsSync(unsentFile)).toBe(false);
-  expect(subjectsIn(heldFile)).toEqual(['Hanging at the end']);
+  expect(subjectsIn(heldFile)).toEqual(['Hanging at the end', 'Refused at the end']);
+});
+
+// Ends this Rukoo instance's process, as a crash would, and waits until it has gone.
+async function crash() {
+  const exited = app.waitForEvent('close');
+  kill(app.process());
+  await exited;
+}
+
+const subjectsIn = (file) => (fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')).map((e) => e.restore.state.subject) : []);
+
+// After a restart: the main window only, once it has had the time to open what the profile kept.
+async function nothingReopens() {
+  await expect(win.locator('.item').first()).toBeVisible({ timeout: 15000 });
+  await win.waitForTimeout(2000);
+  expect(app.windows()).toHaveLength(1);
+}
+
+// #309: the next start removed unsent.json before the compose window it opened had its editor. Now held.json takes
+// the email over first and keeps it until that editor has settled it, so a kill in that moment brings it back once.
+test('an email a quit left opens again once after a kill while its compose window waits for its editor', async () => {
+  test.setTimeout(120000);
+  const unsentFile = path.join(dataDir, 'data', 'unsent.json');
+  const heldFile = path.join(dataDir, 'data', 'held.json');
+  await app.evaluate(() => {
+    const engine = global.__semEngine;
+    engine.send = async () => {
+      throw new Error('Mailbox full');
+    };
+    engine.saveDraft = async () => {
+      throw new Error('No connection');
+    };
+  });
+  await newMessage(win, { to: 'someone@example.com', subject: 'Left by the quit', text: 'Back after the kill.' });
+  await composer().locator('[data-c="send"]').click();
+  await composerGone();
+  await closeApp(app);
+  expect(subjectsIn(unsentFile)).toEqual(['Left by the quit']);
+
+  // The next start holds its compose window before the editor (SEM_COMPOSE_HOLD, main.js composeInit) and dies then.
+  const env = { ...process.env, SEM_DATA_DIR: dataDir, SEM_HIDDEN: '1', SEM_UNDO_SEND: '1', SEM_COMPOSE_HOLD: '1' };
+  delete env.ELECTRON_RUN_AS_NODE;
+  app = await electron.launch({ args: ['.'], cwd: path.join(__dirname, '..', '..'), env });
+  win = await app.firstWindow();
+  await expect.poll(() => app.windows().length, { timeout: 15000 }).toBe(2);
+  await expect.poll(() => app.evaluate(() => global.__semComposeHeld || 0), { timeout: 15000 }).toBe(1);
+  await expect(app.windows().find((w) => w !== win).locator('.editor')).toHaveCount(0);
+  await crash();
+  expect(subjectsIn(heldFile)).toEqual(['Left by the quit']);
+
+  await launch();
+  // No autosave settles it before the test does.
+  await app.evaluate(() => {
+    global.__semEngine.saveDraft = () => Promise.reject(new Error('No connection'));
+  });
+  await expect.poll(() => app.windows().length, { timeout: 15000 }).toBe(2);
+  const again = app.windows().find((w) => w !== win);
+  again.on('dialog', () => {});
+  await again.waitForSelector('.composer .editor');
+  await expect(again.locator('.dialog')).toContainText("couldn't send this email while it was quitting");
+  await expect(again.locator('.dialog')).toContainText('Mailbox full');
+  await again.locator('.dialog .buttons button').click();
+  await expect(again.locator('[data-field="subject"]')).toHaveValue('Left by the quit');
+  await expect(again.locator('.editor')).toContainText('Back after the kill.');
+  expect(fs.existsSync(unsentFile)).toBe(false);
+  expect(subjectsIn(heldFile)).toEqual(['Left by the quit']);
+
+  // Deleted in its editor, it goes from held.json and doesn't come back.
+  await again.locator('.editor').click();
+  await again.keyboard.type(' Not needed.');
+  await again.click('[data-c="discard"]');
+  await clickClosing(again, '.scrim .buttons button:text-is("Delete")');
+  await expect.poll(() => subjectsIn(heldFile)).toEqual([]);
+  await crash();
+  await launch();
+  await nothingReopens();
+});
+
+// #309: a refused email the reading pane hadn't opened lived only in main's memory. Now held.json lists it from before
+// the outbox lets it go until an editor has it, so a kill in that moment brings it back once.
+test('a refused email the reading pane had not opened when Rukoo is killed opens again once at the next start', async () => {
+  test.setTimeout(120000);
+  const heldFile = path.join(dataDir, 'data', 'held.json');
+  await refuseAndHoldSaves('Half written');
+  await sendRefused('Refused before a kill');
+  // The reading pane waits for this editor's save, so it doesn't take the refused email.
+  await newMessage(win, { to: 'other@example.com', subject: 'Half written', text: 'Unsaved.' });
+  await sendWaiting();
+  await expect.poll(() => app.evaluate(() => global.__saves.length)).toBeGreaterThan(0);
+  expect(await held()).toBe(1);
+  expect(await waiting()).toBe(0);
+  expect(subjectsIn(heldFile)).toEqual(['Refused before a kill']);
+  await crash();
+
+  await launch();
+  await expect.poll(() => app.windows().length, { timeout: 15000 }).toBe(2);
+  const again = app.windows().find((w) => w !== win);
+  await again.waitForSelector('.composer .editor');
+  await expect(again.locator('.dialog')).toContainText('Mailbox full');
+  await again.locator('.dialog .buttons button').click();
+  await expect(again.locator('[data-field="subject"]')).toHaveValue('Refused before a kill');
+  await expect(again.locator('.editor')).toContainText('Refused before a kill, every word.');
+  expect(subjectsIn(heldFile)).toEqual(['Refused before a kill']);
+
+  // Sent this time, it goes from held.json and doesn't come back. Until it is on its way, every state held.json goes
+  // through names it once: the kept email leaves in the write that lists its queued copy, so no kill in between finds
+  // it twice and opens two, or finds no file and loses it.
+  await app.evaluate(() => {
+    const fs = process.mainModule.require('fs');
+    const { renameSync, rmSync } = fs;
+    global.__heldLists = [];
+    fs.renameSync = (from, to) => {
+      renameSync(from, to);
+      if (String(to).endsWith('held.json')) global.__heldLists.push(JSON.parse(fs.readFileSync(to, 'utf8')).map((e) => e.restore.state.subject));
+    };
+    fs.rmSync = (file, options) => {
+      rmSync(file, options);
+      if (String(file).endsWith('held.json')) global.__heldLists.push([]);
+    };
+  });
+  await clickClosing(again, '[data-c="send"]');
+  await expect(notice()).toContainText('Email queued to send');
+  const lists = await app.evaluate(() => global.__heldLists);
+  expect(lists.length).toBeGreaterThan(0);
+  for (const list of lists) expect(list).toEqual(['Refused before a kill']);
+  await sendWaiting();
+  await expect(notice()).toContainText('Email sent');
+  expect(await subjects('sent')).toContain('Refused before a kill');
+  expect(subjectsIn(heldFile)).toEqual([]);
+  await crash();
+  await launch();
+  await nothingReopens();
 });
 
 // The server refuses an email while a quit waits for another editor's answer, so it goes to Drafts, and the quit is
@@ -858,7 +1086,7 @@ test('an email refused while a new main window still loads opens there once it i
   await newMessage(win, { to: 'someone@example.com', subject, text: 'Waits for the new window.' });
   await composer().locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   await app.evaluate((_e, subject) => {
     const engine = global.__semEngine;
     const saveDraft = engine.saveDraft.bind(engine);
@@ -959,7 +1187,7 @@ test('an older email that goes leaves the Undo of a newer one in place', async (
   // A call from the window returns after main's events before it, 'send-done' included, have reached the window.
   await win.evaluate(() => window.mail.call('state'));
   expect(await subjects('sent')).toContain('First of two');
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   await expect(notice().locator('button')).toHaveText('Undo');
 
   await notice().locator('button').click();
@@ -977,7 +1205,7 @@ test('an email the server refuses after the wait opens again with its text and t
   await newMessage(win, { to: 'someone@example.com', subject: 'Refused later', text: 'Keep every word of this.' });
   await composer().locator('[data-c="send"]').click();
   await composerGone();
-  await expect(notice()).toContainText('Sending email…');
+  await expect(notice()).toContainText('Email queued to send');
   await sendWaiting();
   const dialog = win.locator('.dialog');
   await expect(dialog.locator('h2')).toHaveText('Sending failed');
@@ -988,8 +1216,9 @@ test('an email the server refuses after the wait opens again with its text and t
   await expect(composer().locator('[data-field="subject"]')).toHaveValue('Refused later');
   await expect(composer().locator('.editor')).toContainText('Keep every word of this.');
   await expect(composer().locator('[data-rfield="to"] .recipient')).toHaveText(['someone@example.com']);
-  // Its editor is open, so main let it go.
+  // Its editor is open, so main let it go, from held.json too (#309).
   await expect.poll(held).toBe(0);
+  expect(subjectsIn(path.join(dataDir, 'data', 'held.json'))).toEqual([]);
 });
 
 test('a refused email still comes back when the main window holds an editor that is busy asking', async () => {

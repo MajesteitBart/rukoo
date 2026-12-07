@@ -3,11 +3,15 @@
 //!
 //! The worker only turns audio into frame probabilities; turning those into speaker turns and
 //! stable `call-N` ids happens in voice-meetings.
+//!
+//! `pyannote` is the cloud alternative a user can choose instead: pyannoteAI's live and
+//! post-meeting diarization.
 
 pub mod api;
 mod availability;
 mod client;
 mod cpu;
+pub mod pyannote;
 mod runtime;
 
 pub use api::*;

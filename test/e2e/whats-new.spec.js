@@ -1,5 +1,5 @@
-// Rukoo 2.1's "What's new" guide, the keyboard schemes and the update check, in the real app with a throwaway
-// profile and the demo account.
+// The setup wizard that came with Rukoo 2.1 ("Set up inbox categories"), the keyboard schemes and the update check, in
+// the real app with a throwaway profile and the demo account.
 const { test, expect, _electron: electron } = require('@playwright/test');
 const fs = require('fs');
 const http = require('http');
@@ -62,7 +62,7 @@ test('the guide explains categories first, sorts only at the end, and shows once
   await launch({ SEM_WHATS_NEW: '1' });
   await win.waitForSelector('.provider-grid');
   await win.click('[data-s="demo"]');
-  await expect(guide().locator('h2')).toHaveText("What's new in Rukoo 2.1", { timeout: 15000 });
+  await expect(guide().locator('h2')).toHaveText('Set up inbox categories', { timeout: 15000 });
   await expect(win.locator('.nav-item.nav-sub')).toHaveCount(0);
   // The first step also names the calendar and the booking page, which ship in the same release.
   await expect(guide().locator('.wn-feature b')).toHaveText(['Inbox categories', 'The same on every device', 'Smarter sorting, if you want it', 'Calendar and booking page']);
@@ -98,8 +98,12 @@ test('the guide explains categories first, sorts only at the end, and shows once
   await win.waitForTimeout(800);
   await expect(guide()).toHaveCount(0);
   await win.click('[data-action="settings"]');
-  await win.locator('.page.settings [data-a="whats-new"]').click();
-  await expect(guide().locator('h2')).toHaveText("What's new in Rukoo 2.1");
+  // The row is in General, where Settings opens, under the guide's own title; Updates & about doesn't repeat it.
+  const row = win.locator('.page.settings [data-pane="general"] [data-a="categories-guide"]');
+  await expect(row.locator('.title')).toHaveText('Set up inbox categories');
+  await expect(win.locator('.page.settings [data-a="categories-guide"]')).toHaveCount(1);
+  await row.click();
+  await expect(guide().locator('h2')).toHaveText('Set up inbox categories');
   await next();
   await expect(guide()).toContainText('These are your categories');
 });
@@ -127,7 +131,7 @@ test('signing in during the guide keeps the categories the account already has',
     await launch({ RUKOO_ACCOUNT_SERVER: server.url, SEM_WHATS_NEW: '1' });
     await win.waitForSelector('.provider-grid');
     await win.click('[data-s="demo"]');
-    await expect(guide().locator('h2')).toHaveText("What's new in Rukoo 2.1", { timeout: 15000 });
+    await expect(guide().locator('h2')).toHaveText('Set up inbox categories', { timeout: 15000 });
     await next();
     await guide().locator('.wn-cat', { hasText: 'Money' }).click();
     await next();
@@ -190,9 +194,11 @@ test('a newer release on GitHub shows a button above the sync status that opens 
   await button.click();
   await expect.poll(() => app.evaluate(() => global.__opened)).toEqual(['https://github.com/MajesteitBart/rukoo/releases/tag/v9.1.0']);
 
-  // Switched off in Settings, Rukoo stops asking; Check now still asks.
+  // Switched off in Settings, Rukoo stops asking; Check for updates still asks.
   await win.click('[data-action="settings"]');
   const page = win.locator('.page.settings');
+  await page.locator('[data-section="about"]').click();
+  await expect(page.locator('[data-a="toggle:checkUpdates"] .title')).toHaveText('Automatic update checks');
   await page.locator('[data-a="toggle:checkUpdates"]').click();
   await expect(page.locator('[data-a="toggle:checkUpdates"] .switch')).not.toHaveClass(/on/);
   await page.locator('[data-a="updates-check"]').click();
@@ -209,6 +215,7 @@ test('the nightly channel offers nightly builds, and a downloaded update restart
 
   await win.click('[data-action="settings"]');
   const page = win.locator('.page.settings');
+  await page.locator('[data-section="about"]').click();
   const channel = page.locator('[data-a="updates-channel"]');
   await expect(channel.locator('.value')).toHaveText('Stable');
   await channel.click();
@@ -263,7 +270,7 @@ test("after the guide, the sidebar and a panel show what Jev is doing, and when 
   await launch({ SEM_WHATS_NEW: '1' });
   await win.waitForSelector('.provider-grid');
   await win.click('[data-s="demo"]');
-  await expect(guide().locator('h2')).toHaveText("What's new in Rukoo 2.1", { timeout: 15000 });
+  await expect(guide().locator('h2')).toHaveText('Set up inbox categories', { timeout: 15000 });
   // Jev, answering each email after a moment; Money unless told it's busy.
   await app.evaluate(() => {
     global.__busy = false;

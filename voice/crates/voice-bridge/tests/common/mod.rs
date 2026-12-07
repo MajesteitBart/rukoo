@@ -16,7 +16,8 @@ use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message as Frame, WebSocket};
 use voice_bridge::{
     BridgeServer, ControlError, EventLog, Handle, MediaKind, MediaOpenArgs, MeetingControl,
-    MeetingSummary, Options, SplitResult, StartArgs, Status, Track,
+    MeetingSummary, Options, SplitResult, StartArgs, Status, StatusDiarization, SyncSettings,
+    Track,
 };
 use voice_protocol::{
     media_read_result, validate_discovery, validate_incoming, MeetingId, MeetingState, Message,
@@ -94,6 +95,14 @@ pub struct FakeControl {
     pub splits: AtomicUsize,
     /// What the next split that is done appends before it answers.
     pub split_events: Mutex<Option<SplitEvents>>,
+    /// What the next `speakers.diarize` answers instead of diarizing.
+    pub diarize_refusal: Mutex<Option<ControlError>>,
+    /// `speakers.diarize`s that reached the fake: the first is running, later ones are done.
+    pub diarizations: AtomicUsize,
+    /// What `speakers.status` answers for a known meeting; `None` answers `{ state: "none" }`.
+    pub speakers_status: Mutex<Option<SplitResult>>,
+    /// The `diarization` of the fake's status.
+    pub diarization: Mutex<Option<StatusDiarization>>,
     /// `meeting.protected` waits until the test sends on this gate's other end. The server
     /// answers it on the connection's own loop, so the loop sends nothing meanwhile.
     pub hold_protection: Mutex<Option<mpsc::Receiver<()>>>,
@@ -101,6 +110,13 @@ pub struct FakeControl {
     /// runs: an upper bound of the events stored before the command finished.
     pub list_log: Mutex<Option<EventLog>>,
     pub list_heads: Mutex<Vec<u64>>,
+    /// What `sync.settings.get` answers, and what `sync.settings.set` stored.
+    pub sync_settings: Mutex<Option<SyncSettings>>,
+    /// What the next `sync.settings.get` or `sync.settings.set` answers instead.
+    pub sync_refusal: Mutex<Option<ControlError>>,
+    /// `sync.settings.set` waits until the test sends on this gate's other end, as a slow Test
+    /// connection would.
+    pub hold_sync_set: Mutex<Option<mpsc::Receiver<()>>>,
 }
 
 /// Passages a split that is done appends to the log once the test opens `go`, as Voice sends a
@@ -158,6 +174,27 @@ impl FakeControl {
 }
 
 impl MeetingControl for FakeControl {
+    fn sync_settings(&self) -> Result<Option<SyncSettings>, ControlError> {
+        self.call("sync.settings.get".into());
+        if let Some(refusal) = self.sync_refusal.lock().unwrap().take() {
+            return Err(refusal);
+        }
+        Ok(self.sync_settings.lock().unwrap().clone())
+    }
+
+    fn use_sync_settings(&self, settings: &SyncSettings) -> Result<(), ControlError> {
+        self.call(format!("sync.settings.set {}", settings.bucket));
+        let gate = self.hold_sync_set.lock().unwrap().take();
+        if let Some(gate) = gate {
+            let _ = gate.recv();
+        }
+        if let Some(refusal) = self.sync_refusal.lock().unwrap().take() {
+            return Err(refusal);
+        }
+        *self.sync_settings.lock().unwrap() = Some(settings.clone());
+        Ok(())
+    }
+
     fn start(&self, args: StartArgs) -> Result<String, ControlError> {
         self.call("start".into());
         let mut recording = self.recording.lock().unwrap();
@@ -362,10 +399,7 @@ impl MeetingControl for FakeControl {
             return Err(ControlError::busy(id, "The meeting is still recording."));
         }
         Ok(match self.splits.fetch_add(1, Ordering::SeqCst) {
-            0 => SplitResult::Running {
-                at: 412_000,
-                end: 3_605_120,
-            },
+            0 => SplitResult::running(412_000, 3_605_120),
             _ => {
                 let events = self.split_events.lock().unwrap().take();
                 if let Some(events) = events {
@@ -380,10 +414,46 @@ impl MeetingControl for FakeControl {
                             .unwrap();
                     }
                 }
-                SplitResult::Done { voices: 3 }
+                SplitResult::done(3)
             }
         }
         .to_value())
+    }
+
+    /// As a split, on either track: the first diarization runs and the next ones are done with
+    /// pyannoteAI, with the numbers of the shared vectors.
+    fn diarize_speakers(&self, id: &str, track: Track, force: bool) -> Result<Value, ControlError> {
+        self.call(format!("speakers.diarize {id} {track} {force}"));
+        if let Some(refusal) = self.diarize_refusal.lock().unwrap().take() {
+            return Err(refusal);
+        }
+        self.known(id)?;
+        if self.recording.lock().unwrap().as_deref() == Some(id) {
+            return Err(ControlError::busy(id, "The meeting is still recording."));
+        }
+        Ok(match self.diarizations.fetch_add(1, Ordering::SeqCst) {
+            0 => SplitResult::running(412_000, 3_605_120),
+            _ => SplitResult::Done {
+                voices: 4,
+                engine: Some("pyannote".into()),
+                model: Some("precision-3".into()),
+                generation: None,
+            },
+        }
+        .to_value())
+    }
+
+    /// What the test set, for a meeting the fake knows; it never counts as a diarization.
+    fn speakers_status(&self, id: &str, track: Track) -> Result<Value, ControlError> {
+        self.call(format!("speakers.status {id} {track}"));
+        self.known(id)?;
+        Ok(self
+            .speakers_status
+            .lock()
+            .unwrap()
+            .clone()
+            .unwrap_or(SplitResult::None)
+            .to_value())
     }
 
     fn media_read(&self, media: &str, offset: u64, length: u64) -> Result<Value, ControlError> {
@@ -400,6 +470,7 @@ impl MeetingControl for FakeControl {
             recording: recording.as_deref().and_then(MeetingId::parse),
             dictating: false,
             screen_default: None,
+            diarization: self.diarization.lock().unwrap().clone(),
         }
     }
 }

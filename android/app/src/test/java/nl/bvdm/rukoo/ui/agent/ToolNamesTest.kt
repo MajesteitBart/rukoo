@@ -71,5 +71,9 @@ class ToolNamesTest {
         assertEquals(ToolLabel.Unknown(running = false), ToolNames.label(tool("")))
         // A Rukoo tool name without the hub's flag or a prefix is someone else's.
         assertEquals(ToolLabel.Literal("search mail"), ToolNames.label(tool("search_mail")))
+        // get_context read the chat's email, or, in a chat about no email, what Rukoo had open.
+        assertEquals(ToolLabel.Rukoo("get_context", running = false), ToolNames.label(tool("get_context", rukoo = true)))
+        assertEquals(ToolLabel.Rukoo("get_context_view", running = false), ToolNames.label(tool("get_context", rukoo = true), email = false))
+        assertEquals(ToolLabel.Rukoo("search_mail", running = false), ToolNames.label(tool("search_mail", rukoo = true), email = false))
     }
 }

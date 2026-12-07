@@ -3,7 +3,7 @@
 Builds the NeMo-Speech.cpp runtime that Rukoo Voice's speaker worker loads.
 
 .DESCRIPTION
-Builds NVIDIA NeMo-Speech.cpp at the commit pinned in manifest.json (next to this script) with the CPU backend and
+Builds NVIDIA NeMo-Speech.cpp at the commit pinned in manifest.json (next to this script) with the selected backend and
 the asr profile, which contains diarization, and stages the runtime folder Voice ships as nemo_speech\:
 
   nemo_speech_asr_c.dll, nemo_speech_asr.dll, ggml.dll, ggml-base.dll, ggml-cpu.dll
@@ -49,6 +49,7 @@ powershell -File voice\nemo-runtime\build.ps1 -Out tmp\nemo\nemo_speech -Jobs 6
 [CmdletBinding()]
 param(
   [Parameter(Mandatory = $true)][string]$Out,
+  [ValidateSet('cpu', 'vulkan')][string]$Backend = 'cpu',
   [string]$Source,
   [string]$BuildDir,
   [int]$Jobs = [Environment]::ProcessorCount,
@@ -60,6 +61,13 @@ Set-StrictMode -Version 2.0
 
 $Manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Raw | ConvertFrom-Json
 $Libraries = @('nemo_speech_asr_c.dll', 'nemo_speech_asr.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll')
+if ($Backend -eq 'vulkan') {
+  if (-not $env:VULKAN_SDK) { throw 'Set VULKAN_SDK to an installed LunarG Vulkan SDK before building the Vulkan runtime.' }
+  $Libraries += 'ggml-vulkan.dll'
+  $Manifest.name += '-vulkan'
+  $Manifest.build = $Manifest.build.Replace('cpu backend', 'vulkan backend')
+  $Manifest.flags | Add-Member -NotePropertyName GGML_VULKAN -NotePropertyValue ON
+}
 $Crt = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
 $Licenses = @('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md')
 # SentencePiece compiles in Darts-clone (its third_party\darts_clone), whose BSD license wants its notice with every
@@ -123,7 +131,7 @@ function Resolve-Full {
 $Out = Resolve-Full $Out
 if (-not $Source) { $Source = Join-Path (Split-Path -Parent $Out) 'NeMo-Speech.cpp' }
 $Source = Resolve-Full $Source
-if (-not $BuildDir) { $BuildDir = Join-Path $Source 'build-voice-cpu' }
+if (-not $BuildDir) { $BuildDir = Join-Path $Source "build-voice-$Backend" }
 $BuildDir = Resolve-Full $BuildDir
 $commit = $Manifest.commit
 $short = $commit.Substring(0, 7)
@@ -166,11 +174,11 @@ if (-not (Test-Path -LiteralPath $cachePath)) {
   [IO.File]::WriteAllText($cachePath, (($seed -join "`n") + "`n"), [Text.Encoding]::ASCII)
 }
 
-Write-Host '[nemo-runtime] Building the CPU runtime (asr profile, which contains diarization)'
+Write-Host "[nemo-runtime] Building the $Backend runtime (asr profile)"
 # NeMo's driver targets Windows PowerShell, also when this script runs under pwsh.
 $windowsPowerShell = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 Invoke-Native $windowsPowerShell @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', (Join-Path $Source 'scripts\windows\build.ps1'),
-  '-Backend', 'cpu', '-Profile', 'asr', '-BuildDir', $BuildDir, '-Jobs', "$Jobs")
+  '-Backend', $Backend, '-Profile', 'asr', '-BuildDir', $BuildDir, '-Jobs', "$Jobs")
 
 $cache = Get-Content -LiteralPath $cachePath
 foreach ($flag in $Manifest.flags.PSObject.Properties) {
@@ -200,6 +208,9 @@ if (-not $dumpbin) { throw "dumpbin.exe not found in $vs" }
 # The worker loads these system DLLs from System32 before the runtime; a new one also goes into SYSTEM_IMPORTS in
 # voice/crates/voice-speakers/src/nemo.rs.
 $allowed = '^(nemo_speech_asr\.dll|ggml(-[a-z]+)?\.dll|msvcp140\.dll|vcruntime140(_1)?\.dll|kernel32\.dll|advapi32\.dll|dbghelp\.dll|api-ms-win-crt-[a-z0-9-]+\.dll)$'
+if ($Backend -eq 'vulkan') {
+  $allowed = $allowed.Replace('kernel32\.dll|', 'vulkan-1\.dll|kernel32\.dll|')
+}
 $bin = Join-Path $BuildDir 'bin'
 foreach ($name in $Libraries) {
   $file = Join-Path $bin $name

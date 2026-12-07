@@ -21,7 +21,10 @@ pub use ids::{
 };
 pub use message::*;
 pub use paths::Platform;
-pub use validate::{validate_discovery, validate_incoming, validate_split_result, Invalid};
+pub use validate::{
+    validate_discovery, validate_incoming, validate_media_open_result, validate_split_result,
+    validate_sync_settings_result, Invalid,
+};
 
 /// The newest protocol version this crate speaks.
 pub const PROTOCOL: u32 = 2;
@@ -51,8 +54,11 @@ pub const MAX_TITLE_CHARS: usize = 200;
 pub const MAX_LABEL_CHARS: usize = 200;
 /// The largest `context` `meeting.start` accepts, in bytes of compact JSON.
 pub const MAX_CONTEXT_BYTES: usize = 16 * 1024;
-/// The longest command id and `client` name, in characters.
+/// The longest command id and `client` name, in characters. A status's `diarization.provider`
+/// keeps to it too.
 pub const MAX_ID_CHARS: usize = 64;
+/// The longest `diarization.model` in a status, in characters.
+pub const MAX_DIARIZATION_MODEL_CHARS: usize = 128;
 /// The most characters of screen text a `frame` carries.
 pub const MAX_FRAME_TEXT_CHARS: usize = 8_000;
 /// The longest stretch `clip.get` cuts, in ms from `start`. RUK-110's video media links share it.
@@ -69,6 +75,9 @@ pub const SNAPSHOT_FRAME_TEXT: usize = 4 << 20;
 pub const MAX_MEDIA_SPAN_MS: u64 = 3_600_000;
 /// The most bytes one `media.read` returns.
 pub const MAX_MEDIA_READ: u64 = 1 << 20;
+/// The longest field of `sync.settings.*`'s settings, in characters: the bucket secret Voice
+/// keeps is at most this long too.
+pub const MAX_SYNC_FIELD_CHARS: usize = 1024;
 
 /// WebSocket close codes from "Connecting".
 pub mod close {

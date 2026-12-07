@@ -32,6 +32,7 @@ import nl.bvdm.rukoo.ui.mail.DialogRequest
 import nl.bvdm.rukoo.ui.mail.ResourceStrings
 import nl.bvdm.rukoo.ui.mail.UiStrings
 import nl.bvdm.rukoo.workspaces.ChatState
+import nl.bvdm.rukoo.workspaces.MadeAgent
 import nl.bvdm.rukoo.workspaces.Member
 import nl.bvdm.rukoo.workspaces.ResendMode
 import nl.bvdm.rukoo.workspaces.Room
@@ -58,6 +59,18 @@ interface ChatUiHost {
  * ([member], a display name) and the server of an invitation link for another server ([linkHost]).
  */
 data class ErrorContext(val host: String = "", val workspace: String = "", val member: String? = null, val linkHost: String? = null)
+
+/**
+ * What a channel's mention list is loaded again by, in [ChatUi.mentionMembers] and the open picker: the room's roster
+ * revision ([Room.roster]), which moves with every join and leave, also when one agent replaces another and both
+ * counts stay. The counts come with the feed's row and the join or leave with the room's events, which can arrive a
+ * run later when the cache was behind; either one changing loads the list again.
+ */
+data class MentionRoster(val people: Int, val agents: Int, val roster: Long) {
+    companion object {
+        fun of(room: Room) = MentionRoster(room.members, room.agents, room.roster)
+    }
+}
 
 /** The texts of contract §3.15 for a [WorkspaceError], and of a failed send's reason (§3.8). Pure, for the tests. */
 object ChatErrors {
@@ -99,6 +112,12 @@ object ChatErrors {
                 else -> s.get(R.string.chat_errors_quota, ctx.workspace)
             }
             "invalid" -> if (e.field in NAME_FIELDS) s.get(R.string.chat_errors_invalid_name) else s.get(R.string.chat_errors_invalid)
+            "agent_limit" -> s.get(R.string.chat_errors_agent_limit, ctx.workspace)
+            "agent_in_dm" -> s.get(R.string.chat_errors_agent_in_dm)
+            "agent_not_manager" -> s.get(R.string.chat_errors_agent_not_manager)
+            "agent_block" -> s.get(R.string.chat_errors_agent_block)
+            "agent_role" -> s.get(R.string.chat_errors_agent_role)
+            "sponsor_not_in_channel" -> s.get(R.string.chat_errors_agent_sponsor_not_in_channel)
             "bad_link" -> s.get(R.string.chat_join_bad_link)
             "other_server" -> s.get(R.string.chat_join_other_host, ctx.linkHost.orEmpty(), ctx.host)
             "not_saved" -> s.get(R.string.chat_errors_not_saved)
@@ -114,6 +133,7 @@ object ChatErrors {
         "archived" -> s.get(R.string.chat_errors_archived)
         "quota" -> s.get(R.string.chat_errors_quota, ctx.workspace)
         "mentions" -> s.get(R.string.chat_errors_mentions)
+        "root_removed" -> s.get(R.string.chat_errors_root_removed)
         "invalid" -> s.get(R.string.chat_errors_invalid)
         "no_access" -> s.get(R.string.chat_errors_gone_conversation)
         else -> s.get(R.string.chat_errors_failed)
@@ -334,23 +354,23 @@ class ChatUi(
         mentionIds.clear()
     }
 
-    // Who can be mentioned in each channel, with the member count it was loaded at: `GET /channels/{c}/members`.
-    private val mentionIds = HashMap<String, Pair<Int, List<String>>>()
+    // Who can be mentioned in each channel, with the roster it was loaded at: `GET /channels/{c}/members`.
+    private val mentionIds = HashMap<String, Pair<MentionRoster, List<String>>>()
 
     /**
      * The member IDs of [room], for the mention picker; null when they couldn't load (offline). A channel's list is
-     * kept while its member count stays, and loaded again when it changes or with [fresh], which the picker asks for
-     * each time it opens: someone replaced in the channel leaves the count as it was (§3.17). When that load fails,
-     * the kept list stands in.
+     * kept while its [MentionRoster] stays, and loaded again when it changes or with [fresh], which the picker asks
+     * for each time it opens (§3.17). When that load fails, the kept list stands in.
      */
     suspend fun mentionMembers(ws: String, room: Room, fresh: Boolean = false): List<String>? {
         if (room.kind == RoomKind.DM) return room.participants.orEmpty()
         val key = "$ws/${room.id}"
         val kept = mentionIds[key]
-        if (!fresh && kept != null && kept.first == room.members) return kept.second
+        val roster = MentionRoster.of(room)
+        if (!fresh && kept != null && kept.first == roster) return kept.second
         val w = workspaces ?: return kept?.second
         return try {
-            w.roomMembers(ws, room.id).map { it.member }.also { mentionIds[key] = room.members to it }
+            w.roomMembers(ws, room.id).map { it.member }.also { mentionIds[key] = roster to it }
         } catch (e: CancellationException) {
             throw e
         } catch (_: Exception) {
@@ -606,14 +626,22 @@ class ChatUi(
      * Leave a channel (desktop-ui 6.9). The only manager of a channel with others in it picks a successor from its full
      * members ([members] is the directory) in [prompt], without a confirmation first; anyone else is asked, with what
      * leaving means here. When the channel's members don't load, the server's `last_manager` opens the prompt instead.
+     * Leaving a private channel, or any channel as its last person, takes the person's agents out of it too, and both
+     * say so; the channel's members load for that only when the directory holds an agent of theirs. When they don't
+     * load, the line says so without names.
      */
     fun askLeaveChannel(ws: String, room: Room, members: Map<String, Member>, me: String?) = launch("leave:${room.id}", context(ws)) {
-        if (SheetRules.sharedManaged(listOf(room)).isNotEmpty()) {
-            val inside = membersOrNull(ws, room.id)
-            if (inside != null && SheetRules.soleManager(inside, me)) {
+        val managed = SheetRules.sharedManaged(listOf(room)).isNotEmpty()
+        var inside: List<RoomMember>? = null
+        if (managed || SheetRules.mayTakeAgents(room, members, me)) {
+            inside = membersOrNull(ws, room.id)
+            if (managed && inside != null && SheetRules.soleManager(inside, me, agentIds(members))) {
                 expectGone(room.id)
                 promptError = null
-                prompt = ChatPrompt.Successor(ws, room, SheetRules.successors(inside.map { it.member }, members, me, collator()))
+                prompt = ChatPrompt.Successor(
+                    ws, room, SheetRules.successors(inside.map { it.member }, members, me, collator()),
+                    leavingAgentsLine(room, inside, members, me, others = true),
+                )
                 return@launch
             }
         }
@@ -623,7 +651,8 @@ class ChatUi(
             LeaveBody.PRIVATE -> strings.get(R.string.chat_channel_leave_body_private)
             LeaveBody.PUBLIC -> strings.get(R.string.chat_channel_leave_body_public)
         }
-        if (!confirm(strings.get(R.string.chat_channel_leave_title, name), body, strings.get(R.string.chat_channel_leave), danger = true)) return@launch
+        val text = listOfNotNull(body, leavingAgentsLine(room, inside, members, me)).joinToString("\n\n")
+        if (!confirm(strings.get(R.string.chat_channel_leave_title, name), text, strings.get(R.string.chat_channel_leave), danger = true)) return@launch
         expectGone(room.id)
         try {
             leaveChannel(ws, room.id, null)
@@ -636,17 +665,37 @@ class ChatUi(
             promptError = null
             prompt = asking
             try {
-                val ids = roomMembers(ws, room.id).map { it.member }
-                if (prompt === asking) prompt = asking.copy(people = SheetRules.successors(ids, members, me, collator()))
+                val loaded = roomMembers(ws, room.id)
+                if (prompt === asking) {
+                    prompt = asking.copy(
+                        people = SheetRules.successors(loaded.map { it.member }, members, me, collator()),
+                        agents = leavingAgentsLine(room, loaded, members, me, others = true),
+                    )
+                }
             } catch (e2: CancellationException) {
                 throw e2
             } catch (e2: Exception) {
                 if (prompt === asking) {
-                    prompt = asking.copy(people = emptyList())
+                    prompt = asking.copy(people = emptyList(), agents = leavingAgentsLine(room, null, members, me, others = true))
                     promptError = errorText(e2, context(ws))
                 }
             }
         }
+    }
+
+    /**
+     * What leaving [room] says about the agents [me] made among its members ([inside]), or null (desktop's
+     * chat-dialogs.js `leavingAgentsLine`): up to three names, past that how many, and without names when the members
+     * didn't load ([inside] null). [others]: someone else is known to be in the channel, as when it needs a successor.
+     */
+    private fun leavingAgentsLine(room: Room, inside: List<RoomMember>?, members: Map<String, Member>, me: String?, others: Boolean = false): String? {
+        val agents = SheetRules.leavingAgents(room, inside, members, me, collator(), others)
+            ?: return strings.get(R.string.chat_channel_leave_agents_unknown)
+        if (agents.isEmpty()) return null
+        if (agents.size > SheetRules.LEAVING_AGENTS_NAMED) return strings.plural(R.plurals.chat_channel_leave_agents_many, agents.size, agents.size)
+        val names = chatNames(strings)
+        if (agents.size == 1) return strings.get(R.string.chat_channel_leave_agent, names.display(agents[0]))
+        return strings.get(R.string.chat_channel_leave_agents, names.list(agents.map { names.display(it) }))
     }
 
     /** The successor [prompt]'s submit: leave, handing the channel to [successor]. */
@@ -737,7 +786,7 @@ class ChatUi(
                         return@launch
                     }
                     val channels = when {
-                        SheetRules.soleManager(inside, me) -> shown.channels.map { ch ->
+                        SheetRules.soleManager(inside, me, agentIds(directory)) -> shown.channels.map { ch ->
                             if (ch.id == room.id) ch.copy(people = SheetRules.successors(inside.map { it.member }, directory, me, collator())) else ch
                         }
                         else -> shown.channels.filter { it.id != room.id }
@@ -959,6 +1008,52 @@ class ChatUi(
             }
         }
 
+    // ---- agents in channels ----
+
+    /** The busy key of making a new key for [agent]. */
+    fun agentKeyKey(agent: String) = "agentKey:$agent"
+
+    /** A key made from Workspace members, on its way to the Agents sheet, which shows it once. Never saved. */
+    private var heldAgentKey: Pair<String, MadeAgent>? = null
+
+    /** Keeps [made], the new key of an agent in workspace [ws], for the Agents sheet to show next. */
+    fun holdAgentKey(ws: String, made: MadeAgent) {
+        heldAgentKey = ws to made
+    }
+
+    /** The key [holdAgentKey] kept for [agent] in [ws], once: it is forgotten either way. */
+    fun takeAgentKey(ws: String, agent: String): MadeAgent? {
+        val held = heldAgentKey
+        heldAgentKey = null
+        return held?.takeIf { it.first == ws && it.second.agent.id == agent }?.second
+    }
+
+    /**
+     * A new key for [agent] (named [name]), asked first, as the old key stops working at once; [onKey] gets the agent
+     * and its key, which nothing else shows again.
+     */
+    fun askNewAgentKey(ws: String, agent: String, name: String, onKey: (MadeAgent) -> Unit) = launch(agentKeyKey(agent), context(ws)) {
+        val ok = confirm(
+            strings.get(R.string.chat_agents_new_key_title, name),
+            strings.get(R.string.chat_agents_new_key_body),
+            strings.get(R.string.chat_agents_new_key_confirm),
+        )
+        if (ok) onKey(newAgentKey(ws, agent))
+    }
+
+    /** Remove an agent from the workspace, asked first: its key stops working and it leaves every channel. */
+    fun askRemoveAgent(ws: String, agent: String, name: String) = launch("remove:$agent", context(ws)) {
+        val ok = confirm(
+            strings.get(R.string.chat_agents_remove_title, name),
+            strings.get(R.string.chat_agents_remove_body, name),
+            strings.get(R.string.chat_agents_remove_confirm),
+            danger = true,
+        )
+        if (!ok) return@launch
+        removeAgent(ws, agent)
+        toasts.showToast(strings.get(R.string.chat_agents_removed, name))
+    }
+
     /** Remove someone from a channel (desktop-ui 6.6), asked first. */
     fun askRemoveFromChannel(ws: String, channel: Room, member: String, name: String) = launch("channelRemove:$member", context(ws)) {
         val channelName = channel.name.orEmpty()
@@ -990,9 +1085,10 @@ class ChatUi(
 sealed interface ChatPrompt {
     /**
      * The only manager of [room] picks who manages it next before leaving (desktop-ui 6.9): its active full members
-     * other than the person, [people] null while they load.
+     * other than the person, [people] null while they load. [agents] says which of the person's agents leave the
+     * channel with them, or is null.
      */
-    data class Successor(val ws: String, val room: Room, val people: List<Member>?) : ChatPrompt
+    data class Successor(val ws: String, val room: Room, val people: List<Member>?, val agents: String? = null) : ChatPrompt
 
     /**
      * Leaving [ws] (named [name]) as the only manager of [channels]: a successor is picked for each, then one button
@@ -1006,6 +1102,9 @@ sealed interface ChatPrompt {
  * they load; empty and [failed] when they didn't load).
  */
 data class HandOverChannel(val id: String, val name: String, val private: Boolean, val people: List<Member>? = null, val failed: Boolean = false)
+
+/** The agents of a directory, which never count as a channel's people (SheetRules.soleManager). */
+internal fun agentIds(members: Map<String, Member>): Set<String> = members.values.filter { it.isAgent }.mapTo(HashSet()) { it.id }
 
 /** Members' names as [s] words them: Former member, Deleted member, " and N others" and the language's list. */
 fun chatNames(s: UiStrings): ChatNames = ChatNames(

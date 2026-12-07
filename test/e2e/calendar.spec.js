@@ -74,9 +74,14 @@ test('answers an invitation from its card', async () => {
   await expect(card().locator('h2')).toHaveText('Quarterly planning');
   await expect(card()).toContainText('3 guests');
   await expect(card()).toContainText('Joris Bakker');
+  // The answers as one segmented choice, nothing chosen yet, and no status until there is an answer.
+  await expect(card().getByRole('radiogroup', { name: 'Going?' }).getByRole('radio')).toHaveText(['Yes', 'Maybe', 'No']);
+  await expect(card().locator('.rsvp-pill')).toHaveCount(0);
   await card().locator('[data-rsvp="accepted"]').click();
   await expect(win.locator('#toast')).toHaveText('Invitation accepted');
-  await expect(card().locator('[data-rsvp="accepted"]')).toHaveClass(/active/);
+  await expect(card().locator('[data-rsvp="accepted"]')).toHaveAttribute('aria-checked', 'true');
+  await expect(card().locator('.cal-rsvp .rsvp-pill')).toHaveText('Going');
+  await expect(card().locator('.cal-rsvp .rsvp-note')).toHaveText('This event is in your calendar, which sends your answer to the organizer.');
   await expect(invite).not.toHaveClass(/needs/);
   await win.keyboard.press('Escape');
   await expect(card()).toHaveCount(0);
@@ -276,16 +281,19 @@ test('a calendar gets another colour from its menu in the sidebar, everywhere it
   const colour = (title) => varOf(event(title));
   // The page changes with the restart below; each lookup goes to the current one.
   const menu = () => win.locator('.menu');
-  // The demo's calendars have no colour of their own, so they show in the account's.
-  expect(await check('Work')).toBe('#2fd6c0');
-  expect(await colour('Roadmap review')).toBe('#2fd6c0');
+  // The demo's calendars have no colour of their own. The personal one shows in the account's teal, and Work in the
+  // next colour of Rukoo's palette.
+  expect(await check('Demo User')).toBe('#2fd6c0');
+  expect(await check('Work')).toBe('#4a7dff');
+  expect(await check('Birthdays')).toBe('#ff8a3d');
+  expect(await colour('Roadmap review')).toBe('#4a7dff');
 
   // Without a pick, Default color has nothing to undo; its dot shows the colour it goes back to.
   const fallback = () => menu().locator('button', { hasText: 'Default color' });
   await toggle('Work').click({ button: 'right' });
   await expect(fallback()).toBeDisabled();
-  expect(await varOf(fallback().locator('.mi .cal-dot'))).toBe('#2fd6c0');
-  await expect(menu().locator('[aria-checked="true"][data-color="#2fd6c0"]')).toBeFocused();
+  expect(await varOf(fallback().locator('.mi .cal-dot'))).toBe('#4a7dff');
+  await expect(menu().locator('[aria-checked="true"][data-color="#4a7dff"]')).toBeFocused();
   await menu().locator('.cal-swatch-btn[aria-label="Purple"]').click();
   await expect(menu()).toHaveCount(0);
   // Work's events, its box in the sidebar, its events' cards and the new-event dialog take the colour. The other
@@ -316,17 +324,17 @@ test('a calendar gets another colour from its menu in the sidebar, everywhere it
   expect(await check('Work')).toBe('#c56cf0');
 
   // From the keyboard, the menu key opens the same menu on the calendar that has the focus, at its colour. Default
-  // color, just above the last item, goes back to the account's colour, and the focus returns to the calendar.
+  // color, just above the last item, goes back to its colour from the palette, and the focus returns to the calendar.
   await toggle('Work').focus();
   await win.keyboard.press('Shift+F10');
   await expect(menu().locator('[aria-checked="true"][data-color="#c56cf0"]')).toBeFocused();
-  expect(await varOf(fallback().locator('.mi .cal-dot'))).toBe('#2fd6c0');
+  expect(await varOf(fallback().locator('.mi .cal-dot'))).toBe('#4a7dff');
   await win.keyboard.press('End');
   await win.keyboard.press('ArrowUp');
   await expect(fallback()).toBeFocused();
   await win.keyboard.press('Enter');
-  await expect.poll(() => colour('Roadmap review')).toBe('#2fd6c0');
-  expect(await check('Work')).toBe('#2fd6c0');
+  await expect.poll(() => colour('Roadmap review')).toBe('#4a7dff');
+  expect(await check('Work')).toBe('#4a7dff');
   await expect(toggle('Work')).toBeFocused();
 });
 
@@ -528,11 +536,11 @@ test('a Google calendar shows beside the demo calendar in its own colour, and ch
   await addGoogleAccount();
   const board = event('Board meeting');
   await expect(board).toBeVisible({ timeout: 10000 });
-  // Each calendar in its own colour: the Google calendars in theirs from Google, the demo's in the account's.
+  // Each calendar in its own colour: the Google calendars in theirs from Google, the demo's from Rukoo's palette.
   const colour = (title) => event(title).evaluate((el) => el.style.getPropertyValue('--c'));
   expect(await colour('Board meeting')).toBe('#16a765');
   expect(await colour('School play')).toBe('#9a9cff');
-  expect(await colour('Roadmap review')).toBe('#2fd6c0');
+  expect(await colour('Roadmap review')).toBe('#4a7dff');
   await expect(win.locator('.sidebar .nav-section', { hasText: 'work@gmail.com' })).toBeVisible();
   // The primary calendar carries the account's name rather than its address again.
   await expect(win.locator('.sidebar .cal-toggle', { hasText: 'Work account' })).toHaveCount(1);

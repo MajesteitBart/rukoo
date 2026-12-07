@@ -26,8 +26,9 @@ const route = (ws, rest = '') => `/v1/workspaces/${ws}${rest}`;
 // The fields of contract 4.6, so a view can't gain or lose one unnoticed.
 const ROOM_VIEW = ['at', 'complete', 'draft', 'events', 'hasOlder', 'hi', 'lo', 'pending', 'readAtOpen', 'room'];
 const THREAD_VIEW = ['complete', 'draft', 'expired', 'pending', 'replies', 'root'];
+// agents: the agents in a channel, which members leaves out (server/WORKSPACES.md "Agents").
 const ROOM = [
-  'archived', 'attention', 'closedReason', 'floor', 'hasCache', 'head', 'id', 'kind', 'lastAt', 'members', 'mentions', 'muted', 'name',
+  'agents', 'archived', 'attention', 'closedReason', 'floor', 'hasCache', 'head', 'id', 'kind', 'lastAt', 'members', 'mentions', 'muted', 'name',
   'participants', 'read', 'readMark', 'readingPaused', 'role', 'startedBy', 'unread', 'visibility'
 ];
 const EVENT = ['actor', 'at', 'attachments', 'data', 'id', 'kind', 'mentions', 'previews', 'reactions', 'redacted', 'root', 'seq', 'text'];
@@ -598,7 +599,11 @@ test('the open room catches up from the feed: inline events, then forward pages'
   await svc.sync(ws.id);
   room = await caughtUp(svc, ws.id, ws.general);
   assert.equal(room.hi, room.head);
-  assert.deepEqual(eventCalls(more, ws.general), [`after=${room.head - 10}&limit=100`]);
+  const asked = eventCalls(more, ws.general);
+  assert.deepEqual(asked.filter((q) => q.startsWith('after=')), [`after=${room.head - 10}&limit=100`]);
+  // The window has no focus here, and the cache was behind when the run ended, so the notifier looked at the open
+  // channel's newest page for a reply to the person (issue #376): one page, once.
+  assert.deepEqual(asked.filter((q) => !q.startsWith('after=')), [`before=${room.head + 1}&limit=20`]);
   const texts = pushes(svc, ws.general).flatMap((p) => p.events.map((e) => e.text)).filter((x) => x && x.startsWith('burst'));
   assert.equal(new Set(texts).size, 30);
 });

@@ -21,7 +21,7 @@ test('which accounts have a calendar: Google with the grant, Google without it, 
       { id: 'g2', type: 'imap', provider: 'google', auth: 'oauth2', email: 'old@example.com', secret: 'rt' },
       { id: 'g3', type: 'imap', provider: 'google', auth: 'password', email: 'pw@example.com', secret: 'pw' },
       { id: 'y1', type: 'imap', provider: 'yahoo', auth: 'password', email: 'me@yahoo.com', secret: 'pw' },
-      { id: 'd1', type: 'demo', provider: 'demo', email: 'demo@example.com', name: 'Demo User' }
+      { id: 'd1', type: 'demo', provider: 'demo', email: 'demo@example.com', name: 'Demo User', color: '#ff5d73' }
     ]
   });
   const view = calendars.view({ start: monday(), end: monday() + 7 * DAY });
@@ -30,9 +30,15 @@ test('which accounts have a calendar: Google with the grant, Google without it, 
   // Accounts without the calendar never reach Google.
   return settle(calendars).then(() => {
     assert.ok(fake.requests.every((r) => r.auth === 'Bearer token-1'));
-    // The demo's calendars have no colour of their own: they show in the account's.
+    // The demo's calendars have no colour of their own. The primary one shows in the account's and each next one in
+    // the next colour of Rukoo's palette, round to its start after the last.
     const demo = calendars.view({ start: monday(), end: monday() + 7 * DAY }).accounts.find((a) => a.id === 'd1');
     assert.deepEqual(demo.calendars.map((c) => c.providerColor), [null, null, null]);
+    assert.deepEqual(demo.calendars.map((c) => [c.id, c.defaultColor, c.color]), [
+      ['personal', '#ff5d73', '#ff5d73'],
+      ['work', '#5ec2ff', '#5ec2ff'],
+      ['birthdays', '#2fd6c0', '#2fd6c0']
+    ]);
     // The demo user's own calendars are Personal and Work; the birthdays aren't.
     assert.deepEqual(demo.calendars.map((c) => [c.id, c.mine]), [['personal', true], ['work', true], ['birthdays', false]]);
   });
@@ -60,11 +66,12 @@ test('a view fetches its weeks once, with expanded recurring events, and later o
   const second = calendars.view(week);
   assert.equal(second.accounts[0].loading, false);
   // Team comes without selected, which Google means as switched off in Google Calendar. Each calendar keeps the colour
-  // it has in Google Calendar; one Google gives in another form leaves it without, and it shows in the account's.
-  assert.deepEqual(second.accounts[0].calendars.map((c) => [c.name, c.writable, c.selected, c.providerColor, c.color]), [
-    ['me@example.com', true, true, '#9fe1e7', '#9fe1e7'],
-    ['Holidays', false, false, '#16a765', '#16a765'],
-    ['Team', true, false, null, '#4a7dff']
+  // it has in Google Calendar; one Google gives in another form leaves it without, and it takes the palette's colour
+  // for its place: the third calendar, two steps on from the account's blue.
+  assert.deepEqual(second.accounts[0].calendars.map((c) => [c.name, c.writable, c.selected, c.providerColor, c.defaultColor, c.color]), [
+    ['me@example.com', true, true, '#9fe1e7', '#9fe1e7', '#9fe1e7'],
+    ['Holidays', false, false, '#16a765', '#16a765', '#16a765'],
+    ['Team', true, false, null, '#c56cf0', '#c56cf0']
   ]);
   const titles = second.events.map((e) => e.title).sort();
   assert.deepEqual(titles, ['Offsite', 'Planning'], 'working locations are left out');
@@ -582,4 +589,21 @@ test('the demo calendar seeds a week of sample events and keeps changes', async 
   const workAgain = await again.events(cals[1], m - 14 * DAY, m + 42 * DAY);
   assert.equal(workAgain.find((e) => e.title === 'Quarterly planning').response, 'accepted');
   assert.equal(workAgain.filter((e) => e.seriesId === 'standup').length, 0);
+});
+
+test("an event id from another of the user's computers finds the same calendar's event here", async () => {
+  const m = monday();
+  const fake = fakeCalendar({
+    events: [{ id: 'm1', summary: 'Review', start: { dateTime: iso(at(m, 2, 10)) }, end: { dateTime: iso(at(m, 2, 11)) }, organizer: { email: 'me@example.com', self: true } }]
+  });
+  const { calendars } = setup(fake);
+  const week = { start: m, end: m + 7 * DAY };
+  calendars.view(week);
+  await settle(calendars);
+  const here = calendars.view(week).events.find((e) => e.title === 'Review');
+  // The same event as the laptop linked it: its own account id, the same calendar and event.
+  const [, calendarId, eventId] = here.id.split(':');
+  const fromLaptop = ['a-laptop-account', calendarId, eventId].join(':');
+  assert.equal(calendars.event(fromLaptop).title, 'Review');
+  assert.equal(calendars.event(['a-laptop-account', 'another-calendar', eventId].join(':')), null);
 });

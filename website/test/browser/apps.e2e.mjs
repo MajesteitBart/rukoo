@@ -97,14 +97,14 @@ test('a: signed out, no notice; signed in, the apps in order, with the downloads
   await expect(box.locator('.web-apps-title')).toHaveText(tr('en', 'chat.web.apps.title'));
   await expect(box.locator('.web-apps-step .web-apps-name')).toHaveText(['chat.web.apps.desktopName', 'chat.web.apps.phoneName', 'chat.web.apps.voiceName'].map((k) => tr('en', k)));
   // The desktop step's first link is the file for the system Chromium runs on (Windows on a desktop, Linux in CI); the
-  // phone and Voice steps link the APK and the Voice release.
+  // phone and Voice steps link the APK and Voice's downloads.
   const guess = await box.getAttribute('data-platform-guess');
   const first = { windows: 'https://rukoo.io/download/installer', mac: 'https://rukoo.io/download/mac-arm64', linux: 'https://rukoo.io/download/deb' }[guess];
   assert.ok(first, `a desktop system was recognised (${guess})`);
   await expect(box.locator('[data-step="desktop"] a').first()).toHaveAttribute('href', first);
   await expect(box.locator('[data-step="desktop"] a').last()).toHaveAttribute('href', 'https://rukoo.io/#download');
   await expect(box.locator('[data-step="phone"] a')).toHaveAttribute('href', 'https://rukoo.io/download/android');
-  await expect(box.locator('[data-step="voice"] a')).toHaveAttribute('href', /\/releases\/tag\/voice-v\d+\.\d+\.\d+$/);
+  await expect(box.locator('[data-step="voice"] a')).toHaveAttribute('href', 'https://rukoo.io/download/voice');
   for (const a of await box.locator('a').all()) await expect(a).toHaveAttribute('target', '_blank');
   // It sits above the chat, which keeps the rest of the window and its composer.
   const n = await box.boundingBox();

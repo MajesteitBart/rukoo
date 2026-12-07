@@ -15,7 +15,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -381,8 +381,7 @@ pub struct ScreenSupervisor {
     timing: ScreenTiming,
     free_bytes: Option<FreeBytes>,
     log: Option<EventLog>,
-    slot: Mutex<Option<ScreenLive>>,
-    changed: Condvar,
+    watch: Arc<super::WatchSlot<ScreenLive>>,
     acks: Mutex<HashMap<String, u32>>,
     acked: Condvar,
     clients: Mutex<Option<RukooClients>>,
@@ -393,7 +392,6 @@ pub struct ScreenSupervisor {
     mode_acked: Condvar,
     caps: OnceLock<Capabilities>,
     on_change: Box<dyn Fn(ScreenChange) + Send + Sync>,
-    stopped: AtomicBool,
     watchdog: Mutex<Option<JoinHandle<()>>>,
 }
 
@@ -420,8 +418,7 @@ impl ScreenSupervisor {
             timing: opts.timing,
             free_bytes: opts.free_bytes,
             log,
-            slot: Mutex::new(None),
-            changed: Condvar::new(),
+            watch: super::WatchSlot::new(),
             acks: Mutex::new(HashMap::new()),
             acked: Condvar::new(),
             clients: Mutex::new(None),
@@ -432,7 +429,6 @@ impl ScreenSupervisor {
             mode_acked: Condvar::new(),
             caps: OnceLock::new(),
             on_change: Box::new(on_change),
-            stopped: AtomicBool::new(false),
             watchdog: Mutex::new(None),
         });
         let weak = Arc::downgrade(&supervisor);
@@ -634,6 +630,7 @@ impl ScreenSupervisor {
                 ScreenMode::Off,
                 Phase::Starting,
             ));
+            self.watch.changed.notify_all();
             // Start inert, so a requested monitor is selected before the first capture.
             self.first_launch(
                 id,
@@ -698,7 +695,7 @@ impl ScreenSupervisor {
     }
 
     fn lock(&self) -> MutexGuard<'_, Option<ScreenLive>> {
-        lock(&self.slot)
+        lock(&self.watch.live)
     }
 
     // Capabilities ---------------------------------------------------------------------------
@@ -821,6 +818,7 @@ impl ScreenSupervisor {
                 meeting.screen,
                 Phase::Starting,
             ));
+            self.watch.changed.notify_all();
         }
         let this = Arc::clone(self);
         let id = id.to_string();
@@ -867,7 +865,7 @@ impl ScreenSupervisor {
                 live.file = Some(file);
                 *slot = Some(live);
                 drop(slot);
-                self.changed.notify_all();
+                self.watch.changed.notify_all();
                 return;
             }
             if !self.exe.is_file() {
@@ -875,6 +873,7 @@ impl ScreenSupervisor {
             }
             live.phase = Phase::Starting;
             *slot = Some(live);
+            self.watch.changed.notify_all();
         }
         let this = Arc::clone(self);
         let id = id.to_string();
@@ -938,7 +937,7 @@ impl ScreenSupervisor {
             ),
         }
         drop(slot);
-        self.changed.notify_all();
+        self.watch.changed.notify_all();
     }
 
     /// A screen process that refused to start, or to start again, because the computer doesn't
@@ -959,7 +958,7 @@ impl ScreenSupervisor {
             live.no_permission = true;
         }
         drop(slot);
-        self.changed.notify_all();
+        self.watch.changed.notify_all();
         log::warn!("screen: {id}: the screen process won't start without permission: {message}");
         let was_recording = journal_has_content(dir);
         if was_recording {
@@ -1107,6 +1106,7 @@ impl ScreenSupervisor {
                 && Instant::now() < deadline
             {
                 slot = self
+                    .watch
                     .changed
                     .wait_timeout(slot, Duration::from_millis(100))
                     .unwrap_or_else(PoisonError::into_inner)
@@ -1120,7 +1120,7 @@ impl ScreenSupervisor {
                     Phase::Starting => {
                         let taken = slot.take();
                         drop(slot);
-                        self.changed.notify_all();
+                        self.watch.changed.notify_all();
                         self.acked.notify_all();
                         if let Some(mut live) = taken {
                             match self.finalize(id, &live.dir, "interrupted") {
@@ -1158,7 +1158,7 @@ impl ScreenSupervisor {
                 _ => None,
             }
         };
-        self.changed.notify_all();
+        self.watch.changed.notify_all();
         let Some(mut live) = taken else {
             return;
         };
@@ -1393,6 +1393,7 @@ impl ScreenSupervisor {
                 break;
             }
             slot = self
+                .watch
                 .changed
                 .wait_timeout(slot, left.min(Duration::from_millis(100)))
                 .unwrap_or_else(PoisonError::into_inner)
@@ -1491,8 +1492,7 @@ impl ScreenSupervisor {
 
     /// Stops watching. A screen process that records goes on; the next start reattaches to it.
     pub fn shutdown(&self) {
-        self.stopped.store(true, Ordering::SeqCst);
-        self.changed.notify_all();
+        self.watch.stop();
         self.acked.notify_all();
         let thread = lock(&self.watchdog).take();
         if let Some(thread) = thread {
@@ -1556,7 +1556,7 @@ impl ScreenSupervisor {
                     return Ok((child, file));
                 }
             }
-            if Instant::now() >= deadline || self.stopped.load(Ordering::SeqCst) {
+            if Instant::now() >= deadline || self.watch.stopped.load(Ordering::SeqCst) {
                 let _ = child.kill();
                 let _ = child.wait();
                 return Err(LaunchError {
@@ -1684,7 +1684,7 @@ impl ScreenSupervisor {
             // It stopped on its own: everything dropped, or the meeting's stop.
             live.phase = Phase::Stopped;
             drop(slot);
-            self.changed.notify_all();
+            self.watch.changed.notify_all();
             self.emit_all(changes);
             return;
         }
@@ -1693,7 +1693,7 @@ impl ScreenSupervisor {
             // The meeting stopped while the screen process was down: nothing to resume.
             live.phase = Phase::Stopped;
             drop(slot);
-            self.changed.notify_all();
+            self.watch.changed.notify_all();
             self.emit_all(changes);
             if let Err(e) = self.finalize(&id, &dir, "interrupted") {
                 log::warn!("screen: {id}: couldn't finish the screen journal: {e}");
@@ -1705,7 +1705,7 @@ impl ScreenSupervisor {
             live.phase = Phase::Stopped;
             live.gave_up = true;
             drop(slot);
-            self.changed.notify_all();
+            self.watch.changed.notify_all();
             self.emit_all(changes);
             if let Err(e) = self.finalize(&id, &dir, "failed") {
                 log::warn!("screen: {id}: couldn't finish the screen journal: {e}");
@@ -1725,10 +1725,10 @@ impl ScreenSupervisor {
         self.emit_all(changes);
 
         let deadline = Instant::now() + delay;
-        while Instant::now() < deadline && !self.stopped.load(Ordering::SeqCst) {
+        while Instant::now() < deadline && !self.watch.stopped.load(Ordering::SeqCst) {
             thread::sleep(Duration::from_millis(20).min(delay));
         }
-        let result = if self.stopped.load(Ordering::SeqCst) {
+        let result = if self.watch.stopped.load(Ordering::SeqCst) {
             Err(LaunchError {
                 code: None,
                 message: "Voice is quitting".into(),
@@ -1767,7 +1767,7 @@ impl ScreenSupervisor {
             Err(e) => log::warn!("screen: {id}: restart failed: {}", e.message),
         }
         drop(slot);
-        self.changed.notify_all();
+        self.watch.changed.notify_all();
     }
 }
 
@@ -1806,14 +1806,20 @@ fn record_args(
     args
 }
 
+impl Drop for ScreenSupervisor {
+    fn drop(&mut self) {
+        self.watch.stop();
+    }
+}
+
 fn watch(supervisor: Weak<ScreenSupervisor>) {
-    loop {
+    let Some(watch) = supervisor.upgrade().map(|this| Arc::clone(&this.watch)) else {
+        return;
+    };
+    while watch.wait_for_live() {
         let Some(this) = supervisor.upgrade() else {
             return;
         };
-        if this.stopped.load(Ordering::SeqCst) {
-            return;
-        }
         this.check();
         let poll = this.timing.poll;
         drop(this);

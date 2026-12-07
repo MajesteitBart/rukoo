@@ -25,8 +25,8 @@ const MODEL_FILE: &str = "Nemotron-3-Diarization.q8_0.gguf";
 const AMI_WAV: &str = "ami_en2002d_2132.wav";
 /// The excerpt is 60 s, so 6,000 frames of 10 ms.
 const AMI_FRAMES: i64 = 6_000;
-/// One chunk of the live geometry: 38 encoder frames of 80 ms.
-const CHUNK: i64 = 38 * 8;
+/// One chunk of the live geometry: 124 encoder frames of 80 ms.
+const CHUNK: i64 = 124 * 8;
 const SPEAKERS: usize = 8;
 
 /// One test with the runtime at a time. NeMo-Speech.cpp runs four compute threads that wait
@@ -66,7 +66,7 @@ fn assets() -> Option<Assets> {
 
 fn load(assets: &Assets) -> Value {
     json!({"op": "load", "id": 2, "runtime": assets.runtime, "model": assets.model,
-           "preset": "v3-streaming", "chunkFrames": 38, "rightContextFrames": 1})
+           "preset": "v3-streaming", "chunkFrames": 124, "rightContextFrames": 1})
 }
 
 /// The excerpt's samples as raw s16le bytes, after the canonical 44-byte header.
@@ -98,7 +98,10 @@ fn labels_the_ami_excerpt_in_one_second_pushes() {
     let Some(assets) = assets() else { return };
     let _one = one_at_a_time();
     let mut worker = Worker::spawn();
-    let loaded = worker.request(&load(&assets));
+    let mut request = load(&assets);
+    request["gpu"] = json!(true);
+    let loaded = worker.request(&request);
+    assert!(loaded["gpu"].is_boolean(), "{loaded}");
     assert_eq!(loaded["ok"], json!(true), "{loaded}\n{}", worker.stderr());
     assert_eq!(loaded["speakers"], json!(SPEAKERS));
     assert_eq!(loaded["secondsPerFrame"], json!(0.01));

@@ -8,14 +8,17 @@ import * as B from './bui.js';
 import { shortcutList, shortcutByKey, actionsFor, commandsFor, skillCommands, MEETING_ACTIONS, meetingActionByKey } from './actions.js';
 import { replyEnvelope } from '../composer.js';
 import { expired } from './expired.js';
+// BLOCKED: the states that keep an agent from taking a message until they are fixed in Settings. The draft's agent
+// and its hold: see the notes above startDraft() in pick.js. What Send goes to: sendTarget().
+import { BLOCKED, readyAgents, startDraft, followDraft, keepDraft, pickDraft, sendTarget, overLimit } from './pick.js';
 
 const AGENTS = ['clark', 'claude', 'codex', 'openclaw'];
 // Product names, not translated.
 const PRODUCTS = { clark: 'Hermes Agent', claude: 'Claude Code', codex: 'Codex', openclaw: 'OpenClaw' };
-const STATES = ['starting', 'ready', 'offline', 'unconfigured', 'disabled', 'missing', 'unauthorized', 'unknown'];
-// Until these are fixed in Settings the agent cannot take a message.
-const BLOCKED = new Set(['unconfigured', 'disabled', 'missing', 'unauthorized']);
-const CODES = new Set(['offline', 'unauthorized', 'not-configured', 'not-installed', 'disabled', 'spawn-failed', 'busy', 'window', 'timeout', 'protocol', 'rate-limited', 'stopped', 'unknown']);
+// 'removed': an agent that is no longer in Settings (stateOf()).
+const STATES = ['starting', 'ready', 'offline', 'unconfigured', 'disabled', 'missing', 'unauthorized', 'removed', 'unknown'];
+// 'removed': main refused to start a chat with an agent that is no longer in Settings (hub.js create()).
+const CODES = new Set(['offline', 'unauthorized', 'not-configured', 'not-installed', 'disabled', 'removed', 'spawn-failed', 'busy', 'window', 'timeout', 'protocol', 'rate-limited', 'stopped', 'unknown']);
 // Rukoo's own tools: their kind picks the chip icon and their label is ours to translate.
 const RUKOO_TOOLS = {
   get_context: 'mail',
@@ -128,13 +131,15 @@ function mcpLabel(name) {
   return `${server.replace(/_/g, ' ')}: ${tool.replace(/_/g, ' ')}`;
 }
 
-// While a tool runs its chip says what it is doing ("Searching your mail…"), afterwards what it did.
-function toolProps(item) {
+// While a tool runs its chip says what it is doing ("Searching your mail…"), afterwards what it did. email: whether the
+// chat is about an email. get_context then read that email; in any other chat it read what Rukoo had open. Neither is
+// a look at the screen, which Rukoo Voice can record.
+function toolProps(item, { email = true } = {}) {
   const tool = rukooTool(item.name);
   const name = String(item.name || '');
   const tense = item.status === 'running' ? 'running.' : '';
   let label;
-  if (RUKOO_TOOLS[tool] && (item.rukoo || tool !== item.name)) label = t(`agent.tools.${tense}${tool}`);
+  if (RUKOO_TOOLS[tool] && (item.rukoo || tool !== item.name)) label = t(`agent.tools.${tense}${tool === 'get_context' && !email ? 'get_context_view' : tool}`);
   else {
     const generic = GENERIC_TOOLS.find(([re]) => re.test(name));
     if (generic) label = t(`agent.tools.${tense}generic.${generic[1]}`);
@@ -164,8 +169,12 @@ export function mountAgentPanel(ctx) {
     config: null,
     status: null,
     unavailable: false,
-    // The agent a new conversation goes to.
-    agentId: 'clark',
+    // The chat being written: the agent it goes to and how it holds it ({agent, hold}, pick.js). 'auto' follows the
+    // default in Settings, or the first ready agent while the default can't take a message; 'kept' stays on the agent
+    // on screen once the person typed, attached or picked one, until the draft is sent or New chat starts another.
+    next: { agent: 'clark', hold: 'auto' },
+    // The agent whose connection the empty state's Try again is checking.
+    checking: null,
     conv: null,
     // The email the panel last followed, and whether it had fully loaded.
     emailId: null,
@@ -192,6 +201,14 @@ export function mountAgentPanel(ctx) {
     attach: { files: [], emails: [] },
     // Dropped or pasted files main is still being handed ({name, size}): shown as pending chips until it has them.
     adding: [],
+    // The paperclip's picks main is still staging: a token each. Like the chips in adding, they move with the message
+    // they were picked for (leaveOut, putBack), so their files land there.
+    picks: [],
+    // What New chat took out of the message being written: {files, emails, adding, picks}, the same shapes as attach,
+    // adding and picks. A line above the input says so, and its Put back returns them; null when there is nothing to put
+    // back. Main keeps the files until they are put back, or lets go of them once the next message has gone or New chat
+    // leaves out others.
+    leftOut: null,
     // The model and effort picked for a chat that has not started yet (null: the agent's default). A started chat
     // keeps its own on the conversation.
     draft: { model: null, effort: null },
@@ -236,20 +253,24 @@ export function mountAgentPanel(ctx) {
 
   // ---------- agents ----------
 
-  const currentAgent = () => (P.conv ? P.conv.agent : P.agentId);
+  const currentAgent = () => (P.conv ? P.conv.agent : P.next.agent);
   // Custom agents (Settings > Agents > Add an agent) come after the built-in ones. A chat with one the user removed
-  // keeps its name until the panel reloads.
+  // keeps its name until the panel reloads (knownNames).
   const customOf = (id) => (P.config && Array.isArray(P.config.custom) && P.config.custom.find((x) => x.id === id)) || null;
   const agentIds = () => [...AGENTS, ...((P.config && P.config.custom) || []).map((x) => x.id)];
+  const knownNames = new Map();
   const productOf = (id) => {
     const x = customOf(id);
     return x ? t(`settings.agents.preset.${x.preset || 'runs'}`) : PRODUCTS[id];
   };
   const agentName = (id) => {
-    if (/^cx_[a-z0-9]{10}$/.test(String(id || ''))) return (customOf(id) || {}).name || t('settings.agents.removedAgent');
+    if (/^cx_[a-z0-9]{10}$/.test(String(id || ''))) return (customOf(id) || {}).name || knownNames.get(id) || t('settings.agents.removedAgent');
     return id === 'clark' ? (P.config && P.config.clark && P.config.clark.name) || 'Hermes' : id === 'claude' ? 'Claude' : id === 'codex' ? 'Codex' : id === 'openclaw' ? 'OpenClaw' : String(id || '');
   };
+  // An agent the config no longer has (a custom agent the user removed) is 'removed': a draft kept on it, or a chat with
+  // it, can't send, and the panel says so.
   const stateOf = (id) => {
+    if (!P.unavailable && P.config && !agentIds().includes(id)) return 'removed';
     const s = P.unavailable ? 'unknown' : P.status && P.status[id] ? P.status[id].state : 'starting';
     return STATES.includes(s) ? s : 'unknown';
   };
@@ -258,24 +279,25 @@ export function mountAgentPanel(ctx) {
   // offered; main queues the message when the agent can't take it after all.
   const canSteer = (id) => !(P.status && P.status[id] && P.status[id].steer === false);
   const statusText = (id) => t(`agent.status.${stateOf(id)}`);
-  const agentRows = () =>
-    agentIds().map((id) => ({ id, name: agentName(id), label: agentName(id), tag: productOf(id), status: dotOf(stateOf(id)), checked: id === currentAgent() }));
+  // The agent on screen is in the menu also when it was removed, so the chip names it instead of the first agent.
+  const agentRows = () => {
+    const id = currentAgent();
+    const ids = agentIds();
+    return [...ids, ...(ids.includes(id) ? [] : [id])].map((x) => ({ id: x, name: agentName(x), label: agentName(x), tag: productOf(x) || '', status: dotOf(stateOf(x)), checked: x === id }));
+  };
 
   // The config is local and answers at once; status can wait on the network (an offline Hermes server takes
   // seconds). So the default agent and the panel come first, and the status fills in when it arrives.
   async function loadAgents() {
     try {
       const config = await api('agentConfig');
-      const before = P.config ? P.config.defaultAgent : null;
       P.config = config;
       P.shortcuts = shortcutList(config.shortcuts);
       P.unavailable = false;
-      // A new default in Settings applies to the next new chat; an open chat keeps its own agent.
-      if (agentIds().includes(config.defaultAgent) && config.defaultAgent !== before) {
-        // What was picked for the chat that has not started belongs to the agent before.
-        if (!P.conv && P.agentId !== config.defaultAgent) P.draft = { model: null, effort: null, permission: P.draft.permission || null };
-        P.agentId = config.defaultAgent;
-      }
+      for (const x of config.custom || []) knownNames.set(x.id, x.name);
+      // A new default in Settings applies to an untouched draft at once; a draft the person wrote in or picked an agent
+      // for keeps it, and an open chat keeps its own agent.
+      followRule();
     } catch (err) {
       // No agent support in main (yet): show the panel, but say so instead of failing quietly.
       if (!P.config) P.unavailable = true;
@@ -289,7 +311,45 @@ export function mountAgentPanel(ctx) {
     } catch (_) {
       // The status lines keep their last known state.
     }
+    followRule();
     redrawAgents();
+  }
+
+  // The rule for an untouched draft (pick.js startingAgent()), or null while there is nothing to go by.
+  const rule = () => (P.config && !P.unavailable ? { defaultAgent: P.config.defaultAgent, agents: agentIds(), status: P.status } : null);
+
+  // Every change to the draft's agent goes through here. What was picked for the draft (model, effort) belongs to the
+  // agent before; the permission level stays.
+  function setDraft(next) {
+    if (next.agent !== P.next.agent) P.draft = { model: null, effort: null, permission: P.draft.permission || null };
+    P.next = next;
+  }
+
+  // A new chat starts on the default agent, or on the first ready one while the default isn't set up, is turned off,
+  // isn't installed or has its key refused, so a fresh profile without Hermes starts on Claude Code or Codex when they
+  // are there. Only while the draft is untouched; the default in Settings is not changed. What the input holds right
+  // now decides, not the edit that put it there: a draft with anything in it is kept before the rule can move it.
+  function followRule() {
+    setDraft(followDraft(P.next, rule(), draftWritten()));
+  }
+
+  // The draft is done (sent) or New chat starts another: the next one starts on the rule again.
+  function freshDraft() {
+    setDraft(startDraft(rule(), P.next.agent));
+    noteWritten();
+  }
+
+  // Whether the draft on screen holds anything, read from the input as it is now: text after trim, an attached email
+  // or file, or a file on its way. While a chat is open the input belongs to that chat, so the draft holds nothing
+  // then; its text becomes the draft's on New chat (freshDraft()).
+  const inputHolds = () => Boolean(chat && (chat.getValue().trim() || hasAttachments() || holding()));
+  const draftWritten = () => !P.conv && inputHolds();
+
+  // Something in the input: the draft keeps the agent on screen from now on, also once the input is empty again.
+  // Called on every edit of the input (its onChange: typing, paste, cut, undo, a picked skill or command, text set by
+  // code), and when attachments or files on their way change (refreshHolding()).
+  function noteWritten() {
+    if (P.next.hold === 'auto' && draftWritten()) P.next = keepDraft(P.next);
   }
 
   function redrawAgents() {
@@ -300,15 +360,21 @@ export function mountAgentPanel(ctx) {
 
   // ---------- header ----------
 
+  // An agent's monogram has its own colour, the same here as on the title bar's agent chip (app.js setAgentPresence).
+  const agentMono = (id, size) => B.monogram({ label: [...agentName(id)][0] || '?', size, hue: hue(id) });
+
   function renderHead() {
     const id = currentAgent();
     const name = agentName(id);
-    head.mono.replaceChildren(elOf(B.monogram({ label: [...name][0] || '?', size: 24, agent: true })));
+    head.mono.replaceChildren(elOf(agentMono(id, 24)));
     head.agent.textContent = name;
     head.dot.dataset.state = dotOf(stateOf(id));
     head.dot.title = statusText(id);
     head.title.textContent = P.conv ? P.conv.title || t('agent.panel.newChat') : P.unavailable ? t('agent.status.unavailable') : statusText(id);
     head.title.title = head.title.textContent;
+    // The title bar's chip names the agent the panel shows, and whether it works.
+    ctx.agentPresence?.({ id, name });
+    renderBusy();
   }
 
   function localizeChrome() {
@@ -477,7 +543,9 @@ export function mountAgentPanel(ctx) {
         onDollar: () => loadOwnSkills(currentAgent(), true),
         onRemoveContext: () => detach(),
         onAttach: () => pickFiles(),
-        onFiles: (list) => addFiles(list)
+        onFiles: (list) => addFiles(list),
+        // Any edit of the input, however it came (bui.js changed()): the draft keeps the agent on screen.
+        onChange: () => noteWritten()
       }
     );
     foot.append(chat.el);
@@ -513,10 +581,11 @@ export function mountAgentPanel(ctx) {
   // While a file is still on its way (a pending chip, or the paperclip's files being read) nothing is sent or
   // started: the message would go without it, or it would land on the next one. Send is off, Enter leaves the text
   // as it is, and quick actions and skills say why. Once the files are there, the user sends.
-  let picking = 0;
-  const holding = () => P.adding.length > 0 || picking > 0;
+  const holding = () => P.adding.length > 0 || P.picks.length > 0;
   function refreshHolding() {
     if (chat) chat.setHolding(holding(), t('agent.panel.waitFiles'));
+    // Something attached or on its way: the draft keeps its agent.
+    noteWritten();
   }
 
   function removeFile(id) {
@@ -540,16 +609,18 @@ export function mountAgentPanel(ctx) {
   const refusal = (r) => t(REFUSALS[r.error] || 'agent.files.unreadable', { name: r.name });
 
   // What main staged ({id, name, size, kind}) or refused ({name, error}); 'too-many': past what the message takes.
-  // Past MAX_FILES, main lets go of the rest.
-  function takeFiles(results) {
+  // Past MAX_FILES, main lets go of the rest; a pick Put back brought here keeps them on New chat's line instead
+  // (line). A null went elsewhere (addFiles).
+  function takeFiles(results, { line = false } = {}) {
     const notes = [];
     let full = false;
-    for (const r of Array.isArray(results) ? results : []) {
+    for (const r of (Array.isArray(results) ? results : []).filter(Boolean)) {
       if (r.error === 'too-many') full = true;
       else if (r.error) notes.push(refusal(r));
       else if (P.attach.files.length >= MAX_FILES) {
         full = true;
-        api('agentDropFile', r.id).catch(() => {});
+        if (line) leaveBack({ files: [{ id: r.id, name: r.name, size: r.size, kind: r.kind }], emails: [] });
+        else api('agentDropFile', r.id).catch(() => {});
       } else P.attach.files.push({ id: r.id, name: r.name, size: r.size, kind: r.kind });
     }
     if (full) notes.push(t('agent.files.tooMany', { count: MAX_FILES }));
@@ -559,17 +630,42 @@ export function mountAgentPanel(ctx) {
 
   // The paperclip: main's own file dialog. Main stages no more than the message still takes.
   async function pickFiles() {
-    picking++;
+    const pick = {};
+    P.picks.push(pick);
     refreshHolding();
+    let results = null;
     try {
-      takeFiles(await api('agentPickFiles', Math.max(0, MAX_FILES - P.attach.files.length - P.adding.length)));
+      results = await api('agentPickFiles', Math.max(0, MAX_FILES - P.attach.files.length - P.adding.length));
     } catch (err) {
       showError(err);
-    } finally {
-      picking--;
-      refreshHolding();
     }
+    // New chat may have left this message out while main staged the files: they go where the pick went.
+    const here = P.picks.includes(pick);
+    const left = Boolean(P.leftOut && P.leftOut.picks.includes(pick));
+    P.picks = P.picks.filter((x) => x !== pick);
+    if (P.leftOut) P.leftOut.picks = P.leftOut.picks.filter((x) => x !== pick);
+    if (results && here) takeFiles(results, { line: Boolean(pick.putBack) });
+    else if (results) landElsewhere(results, left);
+    else showLeftOut();
+    refreshHolding();
     chat.focus();
+  }
+
+  // Files main staged for a message New chat has since left out (left: they join its line), or one that is gone
+  // (main lets go of them). A file main refused is still said.
+  function landElsewhere(results, left) {
+    const notes = [];
+    let full = false;
+    for (const r of Array.isArray(results) ? results : []) {
+      if (!r) continue;
+      if (r.error === 'too-many') full = true;
+      else if (r.error) notes.push(refusal(r));
+      else if (left && P.leftOut) P.leftOut.files.push({ id: r.id, name: r.name, size: r.size, kind: r.kind });
+      else api('agentDropFile', r.id).catch(() => {});
+    }
+    if (full) notes.push(t('agent.files.tooMany', { count: MAX_FILES }));
+    refusals(notes);
+    showLeftOut();
   }
 
   // Dropped or pasted files: [{file, folder}]. The renderer has no path it may hand on, so main gets the bytes. What
@@ -597,9 +693,132 @@ export function mountAgentPanel(ctx) {
         results[g.at] = { name: g.file.name, error: 'unreadable' };
       }
     }
+    // New chat may have left these out while main read them (P.leftOut.adding): they land there, not in the new
+    // message. One whose line went away meanwhile (a message was sent, or another New chat) is let go.
+    const lost = [];
+    for (const g of going) {
+      if (P.adding.includes(g.pending)) continue;
+      const r = results[g.at];
+      // A file main refused is still said, below.
+      if (!r || r.error) continue;
+      results[g.at] = null;
+      if (P.leftOut && P.leftOut.adding.includes(g.pending)) P.leftOut.files.push({ id: r.id, name: r.name, size: r.size, kind: r.kind });
+      else lost.push(r.id);
+    }
+    for (const id of lost) api('agentDropFile', id).catch(() => {});
+    if (P.leftOut) P.leftOut.adding = P.leftOut.adding.filter((p) => !going.some((g) => g.pending === p));
     // The pending chips give way to the files main has, all at once, so none blinks out in between.
     P.adding = P.adding.filter((p) => !going.some((g) => g.pending === p));
     takeFiles(results);
+    showLeftOut();
+  }
+
+  // ---------- what New chat leaves out ----------
+
+  // New chat starts a message of its own: what was attached to the one being written stays behind, and a line above
+  // the input says so, with Put back. Files still on their way stay behind too, and land there.
+  function leaveOut() {
+    const { files, emails } = P.attach;
+    if (!files.length && !emails.length && !P.adding.length && !P.picks.length) return;
+    letGoLeftOut();
+    P.leftOut = { files, emails, adding: P.adding, picks: P.picks };
+    P.attach = { files: [], emails: [] };
+    P.adding = [];
+    P.picks = [];
+    showAttachments();
+    showLeftOut();
+  }
+
+  // The files and emails of a message that didn't go, when New chat started another since it was sent: they wait on
+  // the line New chat left, not in the next message.
+  function leaveBack({ files, emails }) {
+    if (!files.length && !emails.length) return;
+    const left = P.leftOut || { files: [], emails: [], adding: [], picks: [] };
+    left.files = [...files, ...left.files];
+    left.emails = [...emails, ...left.emails.filter((m) => !emails.some((x) => sameEmail(x, m)))];
+    P.leftOut = left;
+    showLeftOut();
+  }
+
+  // The line goes, and main lets go of its files: a message went without them, or New chat left out others.
+  function letGoLeftOut() {
+    const left = P.leftOut;
+    if (!left) return;
+    P.leftOut = null;
+    for (const f of left.files) api('agentDropFile', f.id).catch(() => {});
+    showLeftOut();
+  }
+
+  // Put back: the files and emails come back before anything attached since, as far as the message still takes them;
+  // what it has no room for stays on the line, to put back once there is. An email the chat on screen has already
+  // isn't added, so it doesn't go twice.
+  function putBack() {
+    const left = P.leftOut;
+    if (!left) return;
+    const room = Math.max(0, MAX_FILES - P.attach.files.length - P.adding.length);
+    const files = left.files.slice(0, room);
+    const emails = [];
+    const restEmails = [];
+    for (const m of left.emails) {
+      if (inChat(m) || P.attach.emails.some((x) => sameEmail(x, m)) || emails.some((x) => sameEmail(x, m))) continue;
+      if (emails.length + P.attach.emails.length < MAX_EMAILS) emails.push(m);
+      else restEmails.push(m);
+    }
+    P.attach = { files: [...files, ...P.attach.files], emails: [...emails, ...P.attach.emails] };
+    // Files still on their way come back while there is room for them; a pick, which can bring several, while there is
+    // room for one more. The rest wait on the line, and a pick that brings more than fits leaves the rest there too.
+    let free = room - files.length;
+    const adding = left.adding.slice(0, Math.max(0, free));
+    free -= adding.length;
+    const picks = free > 0 ? left.picks : [];
+    for (const pick of picks) pick.putBack = true;
+    P.adding = [...adding, ...P.adding];
+    P.picks = [...picks, ...P.picks];
+    const rest = { files: left.files.slice(room), emails: restEmails, adding: left.adding.slice(adding.length), picks: free > 0 ? [] : left.picks };
+    P.leftOut = rest.files.length || rest.emails.length || rest.adding.length || rest.picks.length ? rest : null;
+    if (rest.files.length || rest.adding.length) toast(t('agent.files.tooMany', { count: MAX_FILES }), 6000);
+    else if (rest.emails.length) toast(t('agent.files.tooManyEmails', { count: MAX_EMAILS }), 6000);
+    showAttachments();
+    showLeftOut();
+    chat.focus();
+  }
+
+  // Drawn again only when what it counts changes, so Put back keeps the keyboard focus through a redraw.
+  let leftOutEl = null;
+  let leftOutLine = null;
+  let shownLeftOut = '';
+  function showLeftOut() {
+    const left = P.leftOut;
+    if (!left) {
+      leftOutEl?.remove();
+      leftOutEl = null;
+      leftOutLine = null;
+      shownLeftOut = '';
+      return;
+    }
+    const files = left.files.length + left.adding.length;
+    const emails = left.emails.length;
+    // Nothing left to put back, or nothing yet: the paperclip's files may still land here.
+    if (!files && !emails) {
+      if (!left.picks.length) P.leftOut = null;
+      leftOutEl?.remove();
+      leftOutEl = null;
+      leftOutLine = null;
+      shownLeftOut = '';
+      return;
+    }
+    const text = files && emails ? t('agent.panel.leftOutBoth', { count: files + emails }) : files ? t('agent.panel.leftOutFiles', { count: files }) : t('agent.panel.leftOutEmails', { count: emails });
+    if (leftOutEl && foot.contains(leftOutEl) && text === shownLeftOut) return;
+    shownLeftOut = text;
+    const item = { text, tone: 'info', icon: 'clip', undo: true };
+    if (leftOutLine && leftOutEl && foot.contains(leftOutEl)) return leftOutLine.update(item);
+    leftOutEl?.remove();
+    leftOutLine = B.noticeLine(item, { labels: { undo: t('agent.panel.putBack') }, onUndo: () => putBack() });
+    leftOutEl = document.createElement('div');
+    leftOutEl.className = 'ap-leftout';
+    leftOutEl.setAttribute('role', 'status');
+    leftOutEl.append(elOf(leftOutLine));
+    foot.prepend(leftOutEl);
   }
 
   // An email the chat has already: its own, or a newer one in its thread it was continued from (main's continueFrom),
@@ -647,12 +866,15 @@ export function mountAgentPanel(ctx) {
     const text = document.createElement('span');
     text.textContent = P.unavailable ? t('agent.status.unavailable') : t(`agent.setup.${state}`, { name });
     note.append(text);
-    if (!P.unavailable) {
+    // A removed agent has nothing to set up; the agent menu next to this note picks another.
+    if (!P.unavailable && state !== 'removed') {
       const link = document.createElement('button');
       link.type = 'button';
       link.className = 'link-btn';
       link.dataset.ap = 'setup';
       link.textContent = t('agent.panel.setUp', { name });
+      // Ends in an ellipsis for a long name; the whole label stays its accessible name and tooltip.
+      link.title = link.textContent;
       note.append(link);
     }
     return note;
@@ -671,7 +893,8 @@ export function mountAgentPanel(ctx) {
     chat.setPlaceholder(placeholder());
     const state = stateOf(id);
     const blocked = P.unavailable || BLOCKED.has(state);
-    chat.setDisabled(blocked, blocked ? setupNote(id, state) : null);
+    // A removed agent has nothing to set up, so its chat's or draft's text stays readable to copy.
+    chat.setDisabled(blocked, blocked ? setupNote(id, state) : null, !P.unavailable && state === 'removed');
     refreshPickers();
     // Whether the agent can steer decides what a waiting message offers.
     showQueue();
@@ -693,6 +916,12 @@ export function mountAgentPanel(ctx) {
   const modelName = (list, id) => {
     const m = modelEntry(list, id);
     return m ? m.label : String(id).split('::').pop();
+  };
+  // A model's name without the provider or router in front ("openai/gpt-6-astra" → "gpt-6-astra") and without a
+  // release date at the end ("claude-sonnet-4-5-20250929" → "claude-sonnet-4-5").
+  const shortModel = (name) => {
+    const short = String(name).split('/').pop().replace(/-(?:20\d{6}|latest)$/i, '');
+    return short || String(name);
   };
   // The efforts on offer for a model (null: the default model). Without a list there are none to go by.
   const effortsOf = (list, model) => {
@@ -857,8 +1086,11 @@ export function mountAgentPanel(ctx) {
     if (!list && !blocked && !P.loadingModels.has(id) && ctx.agentOpen()) loadModels(id);
     const { model, effort } = choiceOf();
     const shown = model || (list && list.defaultModel) || '';
-    const modelText = shown ? modelName(list, shown) : t('agent.model.defaultButton');
-    chat.setPicker('model', { text: modelText, label: t('agent.model.button', { model: modelText }), items: modelItems, hidden: blocked });
+    // The button names the model without its provider ("gpt-6-astra" for "openai/gpt-6-astra"), so it fits a narrow
+    // panel beside a Dutch permission label; its tooltip and the menu keep the full name.
+    const fullText = shown ? modelName(list, shown) : t('agent.model.defaultButton');
+    const modelText = shown ? shortModel(fullText) : fullText;
+    chat.setPicker('model', { text: modelText, label: t('agent.model.button', { model: fullText }), items: modelItems, hidden: blocked });
     chat.setPicker('effort', {
       text: effort ? effortName(effort) : '',
       label: t('agent.effort.button', { effort: effort ? effortName(effort) : t('agent.effort.default') }),
@@ -1020,6 +1252,9 @@ export function mountAgentPanel(ctx) {
     }
     P.related = related && related.id ? { ...related, for: m.id } : null;
     if (P.conv && !otherEmail && P.conv.message && P.conv.message.id === m.id) return refreshComposer();
+    // Something was written while main looked: the new chat keeps the agent it was written under, held like any draft
+    // with text in it.
+    if (inputHolds()) setDraft({ agent: currentAgent(), hold: 'kept' });
     // A chat about another email keeps running in the background; this email starts fresh.
     showEmpty();
   }
@@ -1065,6 +1300,8 @@ export function mountAgentPanel(ctx) {
       return openConversation(found.id, current);
     }
     if (P.conv && P.conv.meeting && P.conv.meeting.id === m.id) return refreshComposer();
+    // As for an email: what was written while main looked keeps the agent it was written under.
+    if (inputHolds()) setDraft({ agent: currentAgent(), hold: 'kept' });
     showEmpty();
   }
 
@@ -1138,11 +1375,15 @@ export function mountAgentPanel(ctx) {
     chat.focus();
   }
 
+  // From the agent menu under the input, and Chat with on the setup card. The pick stays with this draft.
   function pickAgent(id) {
     if (!agentIds().includes(id)) return;
+    // The open chat's own agent: nothing changes, and the next new draft still starts on the rule.
+    if (P.conv && P.conv.agent === id) return;
+    const next = pickDraft(P.next, id, P.conv ? P.conv.agent : null);
     // A model or effort picked for one agent means nothing to another; the permission level does.
     if (id !== currentAgent()) P.draft = { model: null, effort: null, permission: P.draft.permission || null };
-    P.agentId = id;
+    setDraft(next);
     // A conversation stays with its agent; another agent starts a new one about the same email.
     if (P.conv && P.conv.agent !== id) return showEmpty();
     renderHead();
@@ -1152,27 +1393,43 @@ export function mountAgentPanel(ctx) {
 
   // ---------- sending ----------
 
-  async function ensureConversation() {
-    if (P.conv) return P.conv;
+  // The id of the chat a message goes to, as Send captured it (sent, from capture()): the chat it was sent in, or a new
+  // one on the agent Send was pressed for. Main refuses an agent it doesn't have ('removed') rather than pick another.
+  async function ensureConversation(sent) {
+    if (sent.conv) return sent.conv;
     started++;
+    const conv = await api('agentCreate', { agent: sent.agent, ...sent.create });
+    P.draft = { model: null, effort: null };
+    showConversation(conv);
+    // Sent: the next new chat starts on the rule again, not on this one's agent.
+    freshDraft();
+    return conv.id;
+  }
+
+  // What Send goes to, taken once when it is pressed: the agent the input shows, the chat on screen or the draft, and
+  // for a new chat its email or meeting and the model, effort and level the menus show (a level picked for Claude Code
+  // that a Hermes chat can't have stays behind). Null when the input shows another agent than the panel would send
+  // to: the panel draws itself again and nothing goes.
+  function capture() {
+    const target = sendTarget({ shown: chat ? chat.shownAgent() : null, conv: P.conv, draft: P.next });
+    if (!target || target.conv) return target;
     const meeting = contextMeeting();
     const m = meeting ? null : contextEmail();
-    // The level the menu shows: one picked for Claude Code that a Hermes chat can't have stays behind.
-    const conv = await api('agentCreate', {
-      agent: P.agentId,
+    target.create = {
       message: m ? messageRef(m) : null,
       meeting: meeting ? { id: meeting.id, title: meeting.title || '', eventId: meeting.eventId || null } : null,
       model: P.draft.model,
       effort: P.draft.effort,
       permission: ownPermission()
-    });
-    P.draft = { model: null, effort: null };
-    showConversation(conv);
-    return P.conv;
+    };
+    return target;
   }
 
   // skill: the name of a skill to start. Main writes that message from the skill itself.
   let sending = false;
+  // How many times New chat was clicked: a message that comes back after one returns its attachments to the line it
+  // left (deliver), not into the next chat's message.
+  let newChats = 0;
   // The files or emails main says are no longer there ({kind, ids}, from missingError in hub.js), or null.
   const missingOf = (why) => {
     const m = /^(file|email)-missing: (\[[\s\S]*\])$/.exec(why);
@@ -1192,26 +1449,54 @@ export function mountAgentPanel(ctx) {
   function send(text, action = null, skill = null, mode = null) {
     const body = String(text || '').trim();
     if (sending || holding() || (!body && !action && !skill && !hasAttachments())) return false;
+    // Main cuts a longer text, so nothing goes and the input keeps all of it to shorten.
+    const over = action || skill ? 0 : overLimit(body);
+    if (over) {
+      toast(t('agent.panel.tooLong', { count: over, shown: over.toLocaleString(getLocale()) }), 6000);
+      return false;
+    }
+    const sent = capture();
+    if (!sent) {
+      redrawAgents();
+      return false;
+    }
     sending = true;
     clearTurnError();
+    // A draft being sent is touched: it keeps its agent on screen while the chat is made.
+    if (!sent.conv) setDraft(keepDraft(P.next));
     const attached = P.attach;
     P.attach = { files: [], emails: [] };
     showAttachments();
     const busy = Boolean(P.conv && P.conv.status === 'running');
-    deliver({ body, action, skill, attached, mode: busy ? (action || skill ? 'queue' : mode || 'steer') : null }).finally(() => (sending = false));
+    // What New chat left out stays out of this message; once main has it, they are let go (deliver).
+    const context = { leftOut: P.leftOut, newChats };
+    deliver(sent, { body, action, skill, attached, context, mode: busy ? (action || skill ? 'queue' : mode || 'steer') : null }).finally(() => (sending = false));
     return true;
   }
 
-  async function deliver({ body, action, skill, attached, mode = null }) {
-    // Not sent: the chips come back, before anything the user attached meanwhile.
+  // sent: what Send captured (capture()). The chat it goes to and the agent an error names go by it, not by the panel
+  // as it is by the time main answers.
+  async function deliver(sent, { body, action, skill, attached, context = {}, mode = null }) {
+    // Not sent: the chips come back, before anything the user attached meanwhile. After a New chat since, they wait on
+    // its line instead, so they don't go with the next chat's message.
     const restore = () => {
+      if (context.newChats !== undefined && context.newChats !== newChats) return leaveBack(attached);
       P.attach = { files: [...attached.files, ...P.attach.files], emails: [...attached.emails, ...P.attach.emails] };
       showAttachments();
     };
+    // And the text, above anything written in the input since, after an empty line: all of it is on screen to edit
+    // before the next Send, and undo takes it out again. A quick action's or skill's text is Rukoo's, not the person's.
+    const giveBack = () => {
+      if (action || skill || !chat || !body) return;
+      if (chat.getValue().trim()) chat.prepend(`${body}\n\n`);
+      else chat.setValue(body);
+    };
     try {
-      const conv = await ensureConversation();
+      const id = await ensureConversation(sent);
       const message = action ? { text: action.prompt, action: action.action, display: action.label } : skill ? { skill } : { text: body };
-      await api('agentSend', conv.id, { ...message, files: attached.files.map((f) => f.id), emails: attached.emails.map((m) => m.id), ...(mode ? { mode } : {}) });
+      await api('agentSend', id, { ...message, files: attached.files.map((f) => f.id), emails: attached.emails.map((m) => m.id), ...(mode ? { mode } : {}) });
+      // The message went without what New chat left out: main lets go of those files, unless the line changed since.
+      if (context.leftOut && P.leftOut === context.leftOut) letGoLeftOut();
       follow(true);
     } catch (err) {
       const why = String((err && err.message) || '');
@@ -1226,7 +1511,7 @@ export function mountAgentPanel(ctx) {
       }
       restore();
       if (gone) {
-        if (!action && !skill && chat && !chat.getValue()) chat.setValue(body);
+        giveBack();
         return;
       }
       if (skill && /skill-missing/.test(why)) {
@@ -1234,8 +1519,13 @@ export function mountAgentPanel(ctx) {
         loadSkills();
         return;
       }
-      if (!action && !skill && chat && !chat.getValue()) chat.setValue(body);
-      showError(err);
+      giveBack();
+      showError(err, sent.agent);
+      // The text is back in the input: the draft keeps the agent it was written for.
+      noteWritten();
+      // Main no longer has the draft's agent: the draft stays as it is, and the panel catches up with the agent list,
+      // which shows it as removed with the agents to pick instead.
+      if (/^removed\b/.test(why)) loadAgents();
     }
   }
 
@@ -1271,8 +1561,9 @@ export function mountAgentPanel(ctx) {
     return send(text, null, null, mode);
   }
 
-  function showError(err) {
-    const { text, detail } = describeError(err, agentName(currentAgent()));
+  // agent: whose error it is. A failed send names the agent Send went to, whatever is on screen by then.
+  function showError(err, agent = currentAgent()) {
+    const { text, detail } = describeError(err, agentName(agent));
     toast(detail ? `${text} (${detail})` : text, 6000);
   }
 
@@ -1342,7 +1633,7 @@ export function mountAgentPanel(ctx) {
     for (const id of run.ids) {
       const view = views.get(id);
       if (!view || cardToolDone(view.item) || waiting(view.item)) continue;
-      const props = toolProps(view.item);
+      const props = toolProps(view.item, { email: Boolean(P.conv && P.conv.message) });
       const status = view.item.status || 'done';
       const last = runs[runs.length - 1];
       if (last && last.label === props.label && last.status === status && last.kind === props.kind) last.items.push(view.item);
@@ -1802,8 +2093,74 @@ export function mountAgentPanel(ctx) {
 
   // ---------- empty state ----------
 
+  // The setup card's buttons. An agent that isn't set up gets Set up (its card in Settings) and Chat with for up to two
+  // ready agents, which switch this chat the way the agent menu does. One that can't be reached gets Try again, Check
+  // settings and Chat with for one ready agent. One that was removed has nothing to set up: Chat with alone, the
+  // first one primary. Primary last, so it sits on the right.
+  function emptyActions(id, { blocked, offline, removed }) {
+    if (P.unavailable || (!blocked && !offline)) return [];
+    const name = agentName(id);
+    const others = readyAgents({ agents: agentIds(), status: P.status, except: id, limit: blocked ? 2 : 1 });
+    const actions = others.map((other) => ({ id: `chat:${other}`, label: t('agent.empty.chatWith', { name: agentName(other) }) }));
+    if (removed) return actions.map((a, i) => (i === actions.length - 1 ? { ...a, kind: 'primary' } : a));
+    if (blocked) return [...actions, { id: 'setup', label: t('agent.panel.setUp', { name }), kind: 'primary' }];
+    // While the check runs Try again stays where it is, and keeps the keyboard focus: busy, not disabled.
+    const checking = P.checking === id;
+    return [
+      ...actions,
+      { id: 'setup', label: t('agent.empty.checkSettings') },
+      { id: 'retry', label: checking ? t('agent.empty.checking') : t('agent.empty.tryAgain'), kind: 'primary', busy: checking }
+    ];
+  }
+
+  function onEmptyAction(id, action) {
+    if (action === 'setup') return setUp(id);
+    if (action === 'retry') return checkAgain(id);
+    if (action.startsWith('chat:')) {
+      pickAgent(action.slice(5));
+      chat.focus();
+    }
+  }
+
+  // Settings > Agents, scrolled to the agent's card with the control its state needs in focus (settings.js
+  // revealAgent(), pick.js setupTarget()). The state goes along: Settings has none of its own until its status check
+  // answers.
+  function setUp(id) {
+    return ctx.openSettings('agents', { id, state: stateOf(id) });
+  }
+
+  // Try again on the card of an agent that can't be reached: main tests it and sends every agent's status, which
+  // draws the panel again.
+  async function checkAgain(id) {
+    if (P.checking) return;
+    P.checking = id;
+    if (!P.conv) renderEmpty();
+    try {
+      await api('agentTest', id);
+    } catch (_) {
+      // The card stays as it was.
+    }
+    P.checking = null;
+    if (!P.conv) renderEmpty();
+  }
+
+  // The action of the card's button the keyboard is on, or null. Drawn again (Try again, a status update), the card
+  // gives the focus back to the same action, else to its primary one, or to the chat input once it has none.
+  function emptyFocus() {
+    const el = document.activeElement;
+    return el && transcript.contains(el) && el.closest('.ap-empty .bui-rec__foot') && el.dataset.action ? el.dataset.action : null;
+  }
+  function restoreEmptyFocus(action) {
+    if (!action) return;
+    const buttons = [...transcript.querySelectorAll('.ap-empty .bui-rec__foot .bui-btn')];
+    const target = buttons.find((b) => b.dataset.action === action) || buttons[buttons.length - 1];
+    if (target) target.focus({ preventScroll: true });
+    else if (chat) chat.focus();
+  }
+
   function renderEmpty() {
     if (P.conv) return;
+    const focused = emptyFocus();
     views.clear();
     waitsFor.clear();
     toolRun = null;
@@ -1825,13 +2182,27 @@ export function mountAgentPanel(ctx) {
     const box = document.createElement('div');
     box.className = 'ap-empty';
     const blocked = P.unavailable || BLOCKED.has(state);
+    // A custom agent the user removed while this draft was kept on it: nothing to set up, only another agent to pick.
+    const removed = !P.unavailable && state === 'removed';
+    // Rukoo couldn't reach the agent when it last looked: the card says so instead of offering quick actions that would
+    // fail. The input stays, since the agent may be back by now.
+    const offline = !blocked && state === 'offline';
     // The user turned agents' access to meetings off (Settings > Meetings): the agent gets nothing from the meeting.
     const meetingsOff = Boolean(S.data && S.data.settings && S.data.settings.meetingAgentsCanRead === false);
-    const titleKey = blocked ? 'setupTitle' : meeting ? 'titleMeeting' : teamChat ? 'titleChat' : calendar ? 'titleCalendar' : m ? 'title' : 'titleNoEmail';
+    const titleKey = removed ? 'removedTitle' : blocked ? 'setupTitle' : offline ? 'offlineTitle' : meeting ? 'titleMeeting' : teamChat ? 'titleChat' : calendar ? 'titleCalendar' : m ? 'title' : 'titleNoEmail';
     const title = t(`agent.empty.${titleKey}`, { name });
-    const body = blocked
-      ? t('agent.empty.setupBody', { name })
-      : meeting
+    // The input is hidden while the agent can't take a message: what the person wrote is still there, and the card
+    // says so.
+    const kept = blocked && !P.unavailable && draftWritten();
+    const body = removed
+      ? t('agent.empty.removedBody', { name })
+      : blocked
+      ? kept
+        ? t('agent.empty.setupBodyDraft', { name })
+        : t('agent.empty.setupBody', { name })
+      : offline
+        ? t('agent.empty.offlineBody', { name })
+        : meeting
         ? meetingsOff
           ? t('agent.empty.bodyMeetingOff')
           : t('agent.empty.bodyMeeting')
@@ -1844,13 +2215,17 @@ export function mountAgentPanel(ctx) {
               : leftOut
                 ? t('agent.empty.bodyLeftOut')
                 : t('agent.empty.bodyNoEmail', { name });
-    const card = B.recommendationCard({ eyebrow: name, title, body, actions: [], icon: B.icon('sparkle', 11) }, () => {});
+    // No eyebrow with the agent's name: the header right above says it. An agent that isn't set up gets its Set up
+    // button here, on the card, where the eye lands (emptyActions).
+    const card = B.recommendationCard({ title, body, actions: emptyActions(id, { blocked, offline, removed }) }, (action) => onEmptyAction(id, action));
     box.append(elOf(card));
-    if (!blocked && meeting) {
+    // No quick actions while the agent can't take them; the card offers the way out.
+    const usable = !blocked && !offline;
+    if (usable && meeting) {
       const chips = elOf(B.suggestionChips(MEETING_ACTIONS.map((a) => ({ id: a.key, label: a.label, icon: a.icon })), (key) => runAction(key)));
       chips.classList.add('ap-actions');
       box.append(chips);
-    } else if (!blocked) {
+    } else if (usable) {
       const list = actionsFor(m, P.shortcuts);
       const chips = B.suggestionChips(
         list.map((a) => ({ id: a.key, label: a.label, icon: a.icon })),
@@ -1872,7 +2247,7 @@ export function mountAgentPanel(ctx) {
           B.offerRow({
             label: t('agent.panel.continueChat'),
             sub: `${who} · ${listTime(offer.updatedAt)}`,
-            monogram: { label: [...who][0] || '?', agent: true },
+            monogram: agentMono(offer.agent, 20),
             title: offer.title || null,
             onClick: () => continueChat(offer)
           })
@@ -1881,6 +2256,7 @@ export function mountAgentPanel(ctx) {
     }
     transcript.replaceChildren(box);
     jump.hidden = true;
+    restoreEmptyFocus(focused);
   }
 
   // ---------- actions from the transcript ----------
@@ -1898,8 +2274,17 @@ export function mountAgentPanel(ctx) {
   // A source being looked up: finding a moved email can sync a folder first, so clicks meanwhile are ignored.
   let locating = false;
 
+  // Mail turned off in Settings > General > Tabs: an email would open in a reading pane nobody sees and could be marked
+  // read there. The notice says so, and its Turn on opens it after all (app.js whenModeShown).
+  const mailOff = () => Boolean(ctx.modeShown) && !ctx.modeShown('mail');
+  // After an await: whether Mail still shows, as main has it now too (app.js stillShown).
+  const mailStillOn = async () => !mailOff() && (!ctx.stillShown || (await ctx.stillShown('mail')));
+
+  // With Mail off the notice's Turn on runs this again, so the email is looked up as it is then: by its Message-ID, as
+  // any click on a source is, and a source that is gone says so.
   async function openSource(source) {
     if (source && source.messageId) {
+      if (mailOff()) return ctx.whenModeShown('mail', () => openSource(source), 'mail-open');
       if (locating) return;
       // The email may have moved since the agent showed it; main finds it again by its Message-ID.
       let id = source.messageId;
@@ -1912,6 +2297,8 @@ export function mountAgentPanel(ctx) {
         locating = false;
       }
       if (!id) return toast(t('agent.panel.sourceGone'));
+      // Mail turned off while the email was looked up: the notice, and nothing opens or is marked read.
+      if (!(await mailStillOn())) return ctx.modeOffNotice('mail', { what: 'mail-open', run: () => openSource(source) });
       P.keepFor = id;
       return ctx.openMessage(id);
     }
@@ -1954,9 +2341,48 @@ export function mountAgentPanel(ctx) {
     refreshDrafts();
   }
 
+  // A card as it is now, found by its conversation and item: a save in another window gives it a newer draft meanwhile.
+  async function currentItem(cid, itemId) {
+    if (P.conv && P.conv.id === cid) {
+      const view = views.get(itemId);
+      if (view && view.item) return view.item;
+    }
+    const conv = await api('agentGet', cid).catch(() => null);
+    return ((conv && conv.items) || []).find((x) => x.id === itemId && x.type === 'draft') || null;
+  }
+
+  // Show on a draft card while Mail is off: the notice's Turn on shows the card's draft as it is then. A draft or email
+  // id the card still has from the click is checked against what it pointed at then (app.js offerMail).
+  async function showDraftLater(item) {
+    const cid = P.conv && P.conv.id;
+    const [draftIdent, refIdent] = await Promise.all([item.draftId, item.messageRef].map((id) => (id && ctx.mailIdentity ? ctx.mailIdentity(id) : null)));
+    ctx.modeOffNotice('mail', {
+      what: 'mail-open',
+      run: async () => {
+        const fresh = cid ? await currentItem(cid, item.id) : null;
+        if (!fresh) return toast(t('agent.draft.gone'));
+        const c = openComposerFor(fresh);
+        if (c) return c.focus();
+        if (fresh.draftId) {
+          const id = fresh.draftId === item.draftId && draftIdent ? await ctx.resolveMail(draftIdent) : fresh.draftId;
+          if (!id) return toast(t('settings.modes.goneMail'));
+          return ctx.compose({ mode: 'draft', id });
+        }
+        if (fresh.messageRef) {
+          const id = refIdent ? await ctx.resolveMail(refIdent) : null;
+          if (!id) return toast(t('settings.modes.goneMail'));
+          P.keepFor = id;
+          return ctx.openMessage(id);
+        }
+        return toast(t('agent.draft.gone'));
+      }
+    });
+  }
+
   function draftAction(item, action) {
     const c = openComposerFor(item);
     if (action === 'show') {
+      if (mailOff()) return showDraftLater(item);
       if (c) return c.focus();
       if (item.draftId) return ctx.compose({ mode: 'draft', id: item.draftId });
       if (item.messageRef) {
@@ -2031,8 +2457,23 @@ export function mountAgentPanel(ctx) {
     const label = list.length ? t('agent.panel.historyNews', { count: list.length }) : t('agent.panel.history');
     bell.title = label;
     bell.setAttribute('aria-label', label);
-    // With the panel closed, the title bar button says there is news.
-    ctx.agentNews?.(list.length ? tone : null);
+    // With the panel closed, the title bar's chip says there is news: an answer (a dot), or how many chats wait for
+    // your approval (a count), and whose it is, newest first as main lists them.
+    const waiting = list.filter((s) => s.waiting);
+    const newest = (waiting.length ? waiting : list)[0];
+    ctx.agentNews?.(list.length ? tone : null, { count: waiting.length, name: newest ? agentName(newest.agent) : '' });
+    renderBusy();
+  }
+
+  // While the chip's agent works on an answer, the title bar's chip spins and counts the seconds: the chat on screen
+  // when it runs, else that agent's chat that started last. Another agent's work stays in the bell's list, so the ring
+  // never sits on the wrong name. A chat that waits for your approval counts as news, not as work.
+  function renderBusy() {
+    const agent = currentAgent();
+    const running = P.sessions.filter((s) => s.agent === agent && s.status === 'running' && !s.waiting && Number(s.runningSince));
+    const own = P.conv ? running.find((s) => s.id === P.conv.id) : null;
+    const s = own || running.reduce((a, b) => (!a || b.runningSince > a.runningSince ? b : a), null);
+    ctx.agentBusy?.(s ? { since: Number(s.runningSince), name: agentName(s.agent) } : null);
   }
 
   // Tells main which chat is on screen: an answer that comes in it is read, one in any other chat waits in the list.
@@ -2071,20 +2512,51 @@ export function mountAgentPanel(ctx) {
   // The preview starts an answer, which can be Markdown: on one line its list marks, heading marks and bold are noise.
   const plain = (text) => String(text || '').replace(/^\s*(?:[-*+>]|#{1,6}|\d+[.)])\s+/, '').replace(/\*\*|__|`/g, '');
 
-  // Every chat, newest message first (main keeps at most 170): one the bell counts is always in the list, which scrolls.
+  // Every chat (main keeps at most 170): one the bell counts is always in the list, which scrolls. Chats about the same
+  // email or meeting sit together under one heading with its subject, the group where its newest message is, so the
+  // rows don't all repeat it. A row is named by what the user asked first (a quick action by its label), with the
+  // agent and what the chat is doing, or its last answer, under it.
+  // One email as main matches it (hub.js list() emailKey: its Message-ID within its account), so the same email in two
+  // accounts has chats of its own in each.
+  const chatGroup = (s) => (s.message ? `m:${s.emailKey || s.message.id}` : s.meeting ? `t:${s.meeting.id}` : 'other');
   function chatItems() {
-    const items = P.sessions.map((s) => {
+    const groups = new Map();
+    for (const s of P.sessions) {
+      const key = chatGroup(s);
+      if (!groups.has(key)) groups.set(key, { key, first: s, rows: [] });
       const state = chatState(s);
-      const what = STATE_TEXT[state] ? t(STATE_TEXT[state]) : plain(s.preview);
-      return {
+      // The last answer, also one you haven't read (the blue dot says so); a chat that works, waits or failed says that
+      // instead.
+      const answer = plain('answer' in s ? s.answer : s.preview);
+      const what = state === 'unread' && answer ? answer : STATE_TEXT[state] ? t(STATE_TEXT[state]) : answer;
+      groups.get(key).rows.push({
         id: s.id,
-        label: s.title || t('agent.panel.newChat'),
+        label: s.request || s.title || t('agent.panel.newChat'),
         tag: listTime(s.lastAt || s.updatedAt),
         sub: what ? `${agentName(s.agent)} · ${what}` : agentName(s.agent),
+        // The whole request, which the row may cut off.
+        title: s.request || s.title || null,
         status: state,
+        // The dot is for the eye; a screen reader hears that the answer is new.
+        statusLabel: state === 'unread' && answer ? t('agent.panel.chatReady') : '',
         checked: Boolean(P.conv && s.id === P.conv.id)
-      };
-    });
+      });
+    }
+    const items = [];
+    for (const g of groups.values()) {
+      const s = g.first;
+      // Chats about nothing in particular get a heading only beside groups that have one.
+      const heading = s.message
+        ? t('agent.panel.historyFrom', { title: s.message.subject || t('mailbox.message.noSubject') })
+        : s.meeting
+          ? t('agent.panel.historyFrom', { title: s.meeting.title || t('meeting.untitledNoTime') })
+          : groups.size > 1
+            ? t('agent.panel.historyOther')
+            : '';
+      if (items.length) items.push({ separator: true });
+      if (heading) items.push({ heading });
+      items.push(...g.rows);
+    }
     if (!items.length) items.push({ id: '', label: t('agent.panel.noHistory'), tag: '', disabled: true });
     return items;
   }
@@ -2121,7 +2593,8 @@ export function mountAgentPanel(ctx) {
       return;
     }
     const refs = [...(conv.continued || [])].reverse().concat(conv.message ? [conv.message] : []);
-    if (!refs.length) return;
+    // With Mail off the chat opens without its email, which stays as it is, unread too.
+    if (!refs.length || mailOff()) return;
     let target = null;
     for (const ref of refs) {
       try {
@@ -2131,7 +2604,9 @@ export function mountAgentPanel(ctx) {
       }
       if (target) break;
     }
-    if (!P.conv || P.conv.id !== id || S.selectedId !== before) return;
+    // Mail turned off while the email was looked up: the chat stays without it, as when Mail was off at the click.
+    const mailOn = await mailStillOn();
+    if (!mailOn || !P.conv || P.conv.id !== id || S.selectedId !== before) return;
     if (!target) return toast(t('agent.panel.sourceGone'));
     if (target === S.selectedId) return;
     P.keepFor = target;
@@ -2176,6 +2651,12 @@ export function mountAgentPanel(ctx) {
       case 'new':
         P.detached = false;
         P.draft = { model: null, effort: null };
+        // A fresh draft: the rule picks its agent again. Text still in the input keeps the agent it then shows. The
+        // files and emails attached to it stay behind, with Put back (leaveOut), so none goes along unseen.
+        P.conv = null;
+        newChats++;
+        leaveOut();
+        freshDraft();
         showEmpty();
         return chat.focus();
       case 'close':
@@ -2186,7 +2667,7 @@ export function mountAgentPanel(ctx) {
         jump.hidden = true;
         return;
       case 'setup':
-        return ctx.openSettings('agents');
+        return setUp(currentAgent());
     }
   });
 
@@ -2557,6 +3038,11 @@ export function mountAgentPanel(ctx) {
     relocalize() {
       localizeChrome();
       buildComposer();
+      // The line New chat left is drawn again, for its Put back in the new language.
+      leftOutEl?.remove();
+      leftOutEl = null;
+      leftOutLine = null;
+      showLeftOut();
       renderHead();
       if (P.conv) renderTranscript();
       else renderEmpty();

@@ -17,7 +17,7 @@
 //! | Request | Response |
 //! |---|---|
 //! | `{"op":"ping","id":1}` | `{"id":1,"ok":true,"pid":4242,"version":"0.1.0","cpu":{"avx2":true,"fma":true,"f16c":true,"bmi2":true}}`, plus `neon`, `dotprod` and `fp16` on Apple Silicon |
-//! | `{"op":"load","id":2,"runtime":"C:\\…\\nemo_speech","model":"C:\\…\\Nemotron-3-Diarization.q8_0.gguf","preset":"v3-streaming","chunkFrames":38,"rightContextFrames":1}` | `{"id":2,"ok":true,"speakers":8,"secondsPerFrame":0.01,"loadMs":812,"runtimeVersion":"…"}` |
+//! | `{"op":"load","id":2,"runtime":"C:\\…\\nemo_speech","model":"C:\\…\\Nemotron-3-Diarization.q8_0.gguf","preset":"v3-streaming","gpu":false,"chunkFrames":124,"rightContextFrames":1}` | `{"id":2,"ok":true,"speakers":8,"secondsPerFrame":0.01,"gpu":false,"loadMs":812,"runtimeVersion":"…"}` |
 //! | `{"op":"open","id":3}` | `{"id":3,"ok":true}` |
 //! | `{"op":"push","id":4,"rate":16000,"bytes":32000}` + 32000 bytes of s16le mono | `{"id":4,"ok":true,"first":0,"frames":304,"count":304,"probs":"<base64>"}` |
 //! | `{"op":"finish","id":5}` | the shape of `push`, with the frames the tail produced |

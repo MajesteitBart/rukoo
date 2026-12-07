@@ -4,41 +4,45 @@ const fs = require('fs');
 const path = require('path');
 const { simpleParser } = require('mailparser');
 const MailComposer = require('nodemailer/lib/mail-composer');
+const { t, getLanguage } = require('../i18n');
 const util = require('./mailutil');
 const { mailSignals } = require('./categories/signals');
+const { demoText, demoLanguage } = require('./demo-text');
 
 const DEMO_EMAIL = 'demo@example.com';
 
+// The folders with a role. The seed adds two folders of its own, named in its language (demo-text.js), and
+// createFolder the ones the user makes.
 const FOLDERS = [
   { path: 'INBOX', name: 'INBOX', role: 'inbox' },
   { path: 'Sent', name: 'Sent', role: 'sent' },
   { path: 'Drafts', name: 'Drafts', role: 'drafts' },
   { path: 'Trash', name: 'Trash', role: 'trash' },
   { path: 'Junk', name: 'Junk', role: 'junk' },
-  { path: 'Archive', name: 'Archive', role: 'archive' },
-  { path: 'Invoices', name: 'Invoices', role: null },
-  { path: 'Travel', name: 'Travel', role: null }
+  { path: 'Archive', name: 'Archive', role: 'archive' }
 ];
+const ROLE_PATHS = new Set(FOLDERS.map((f) => f.path));
 
-function newsletter({ brand, color, title, intro, items }) {
+// frame: the words around the content, in the seed's language (demo-text.js newsletter).
+function newsletter({ brand, color, title, intro, items }, frame) {
   const blocks = items
     .map(
       (i) => `<tr><td style="padding:16px 24px;border-top:1px solid #e6e6e6">
 <h3 style="margin:0 0 6px;font:600 18px Arial,sans-serif;color:#111">${i.title}</h3>
 <p style="margin:0;font:15px/1.5 Arial,sans-serif;color:#444">${i.text}</p>
-<p style="margin:10px 0 0"><a href="https://example.com/${encodeURIComponent(i.title)}" style="color:${color};font:600 14px Arial,sans-serif">Read more</a></p>
+<p style="margin:10px 0 0"><a href="https://example.com/${encodeURIComponent(i.title)}" style="color:${color};font:600 14px Arial,sans-serif">${frame.more}</a></p>
 </td></tr>`
     )
     .join('');
-  return `<!doctype html><html lang="en"><body style="margin:0;background:#f2f2f2">
+  return `<!doctype html><html lang="${frame.lang}"><body style="margin:0;background:#f2f2f2">
 <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f2f2f2"><tr><td align="center" style="padding:24px 12px">
 <table role="presentation" width="600" cellpadding="0" cellspacing="0" style="background:#ffffff;max-width:600px">
-<tr><td style="padding:14px 24px;text-align:right;font:12px Arial,sans-serif"><a href="https://example.com/browser" style="color:#3b78c4">View email in browser</a></td></tr>
+<tr><td style="padding:14px 24px;text-align:right;font:12px Arial,sans-serif"><a href="https://example.com/browser" style="color:#3b78c4">${frame.browser}</a></td></tr>
 <tr><td style="padding:20px 24px;background:${color};color:#fff;font:700 26px Arial,sans-serif">${brand}</td></tr>
 <tr><td style="padding:24px"><h1 style="margin:0 0 8px;font:700 26px Arial,sans-serif;color:#111">${title}</h1>
 <p style="margin:0;font:16px/1.5 Arial,sans-serif;color:#333">${intro}</p></td></tr>
 ${blocks}
-<tr><td style="padding:20px 24px;background:#fafafa;font:12px Arial,sans-serif;color:#777">You are receiving this email because you subscribed. <a href="https://example.com/unsubscribe" style="color:#777">Unsubscribe</a></td></tr>
+<tr><td style="padding:20px 24px;background:#fafafa;font:12px Arial,sans-serif;color:#777">${frame.footer} <a href="https://example.com/unsubscribe" style="color:#777">${frame.unsubscribe}</a></td></tr>
 </table></td></tr></table></body></html>`;
 }
 
@@ -48,7 +52,13 @@ const textBytes = (m) => Buffer.byteLength(m.text || '') + Buffer.byteLength(m.h
 const attachmentBytes = (a) => (Buffer.isBuffer(a.content) ? a.content.length : Buffer.byteLength(String(a.content || ''), a.encoding === 'base64' ? 'base64' : 'utf8'));
 const messageBytes = (m) => textBytes(m) + (m.attachments || []).reduce((n, a) => n + attachmentBytes(a), 0);
 
-function seed(now = Date.now()) {
+// The sample mail of a new demo profile, worded in language (demo-text.js). Both languages make the same mailbox:
+// the same senders, dates, flags, attachments and threads. The state keeps the language, so the demo calendar made
+// later beside it (calendar/demo.js) gets its events in the same one.
+function seed(now = Date.now(), language = getLanguage()) {
+  const words = demoText(language);
+  const say = words.mail;
+  const letter = (content) => newsletter(content, words.newsletter);
   const today = new Date(now);
   const at = (daysAgo, h, m) => {
     const d = new Date(today);
@@ -61,7 +71,7 @@ function seed(now = Date.now()) {
     if (now >= midnight + 15 * 3600000) return d.getTime();
     return midnight + Math.floor(((h * 60 + m) / (15 * 60)) * (now - midnight));
   };
-  const me = { name: 'Demo User', address: DEMO_EMAIL };
+  const me = { name: words.me, address: DEMO_EMAIL };
   const pdf = (name) => ({
     filename: name,
     contentType: 'application/pdf',
@@ -73,117 +83,82 @@ function seed(now = Date.now()) {
 
   const inbox = [
     {
-      from: { name: 'ANWB Newsletter', address: 'newsletter@anwb.nl' },
-      subject: 'Traffic fines in 2027: what you will pay',
+      from: { name: say.anwb.from, address: 'newsletter@anwb.nl' },
+      subject: say.anwb.subject,
       date: at(0, 14, 45),
-      html: newsletter({
-        brand: 'ANWB',
-        color: '#0b5cad',
-        title: 'Driving in low sun: keep your windows clean',
-        intro: 'Follow these tips to improve visibility and avoid dangerous situations.',
-        items: [
-          { title: 'Top 10 cheapest new cars', text: 'These models cost the least to buy and maintain.' },
-          { title: 'Traffic fines in 2027: what you will pay', text: 'An overview of the new fines for each offence.' },
-          { title: 'Winter tyres: when should you switch?', text: 'Below 7°C, winter tyres offer better grip than summer tyres.' }
-        ]
-      }),
+      html: letter({ brand: 'ANWB', color: '#0b5cad', ...say.anwb.letter }),
       unread: true
     },
     {
       from: { name: 'Forward Future (Matthew Berman)', address: 'newsletter@forwardfuture.ai' },
-      subject: 'The music industry can\'t agree on AI',
+      subject: say.forward.subject,
       date: at(0, 14, 6),
-      html: newsletter({
-        brand: 'Forward Future',
-        color: '#111111',
-        title: 'Video: 28 Days of OpenAI',
-        intro: 'This week in AI: labels split on licensing, new agent benchmarks and a look back at a busy month.',
-        items: [
-          { title: 'The music industry can\'t agree on AI', text: 'Two major labels signed deals while a third filed suit.' },
-          { title: 'Agents in the enterprise', text: 'Why most pilots stall after the demo, and what the successful ones do differently.' }
-        ]
-      }),
+      html: letter({ brand: 'Forward Future', color: '#111111', ...say.forward.letter }),
       unread: true
     },
     {
       from: { name: 'Vandebron', address: 'support@vandebron.nl' },
-      subject: 'Here is another copy of your contract',
+      subject: say.contract.subject,
       date: at(0, 13, 0),
-      text: 'Dear Demo User,\n\nCustomer number: 2434702\n\nDo you agree to your new contract? The contract confirmation is attached.\n\nGreen regards,\nVandebron',
-      attachments: [pdf('Contract-confirmation.pdf')],
+      text: say.contract.text,
+      attachments: [pdf(say.contract.file)],
       unread: true
     },
     {
       from: { name: 'Vandebron', address: 'support@vandebron.nl' },
-      subject: 'Here is another copy of your contract',
+      subject: say.contract.subject,
       date: at(0, 12, 54),
-      text: 'Dear Demo User,\n\nCustomer number: 2434702\n\nDo you agree to your new contract? The contract confirmation is attached.\n\nGreen regards,\nVandebron',
-      attachments: [pdf('Contract-confirmation.pdf')],
+      text: say.contract.text,
+      attachments: [pdf(say.contract.file)],
       unread: true
     },
     {
       from: { name: 'Vandebron No Reply', address: 'noreply@vandebron.nl' },
-      subject: 'Your password has changed',
+      subject: say.password.subject,
       date: at(0, 12, 30),
-      text: 'Your password has changed.\n\nIf this was not you, contact us immediately.',
+      text: say.password.text,
       unread: true
     },
     {
       from: { name: 'Vandebron No Reply', address: 'noreply@vandebron.nl' },
-      subject: 'Your sign-in details have been updated',
+      subject: say.details.subject,
       date: at(0, 12, 30),
-      text: 'Your sign-in details have been updated.\n\nYou can now sign in to My Vandebron with your new details.',
+      text: say.details.text,
       unread: false
     },
     {
       from: { name: 'Vandebron No Reply', address: 'noreply@vandebron.nl' },
-      subject: 'How to change your My Vandebron password',
+      subject: say.reset.subject,
       date: at(0, 12, 29),
-      text: 'How to change your My Vandebron password.\n\nClick the link below to set a new password:\nhttps://example.com/password',
+      text: say.reset.text,
       unread: false
     },
     {
       from: { name: 'Vandebron No Reply', address: 'noreply@vandebron.nl' },
-      subject: 'Failed sign-in attempt on your My Vandebron account',
+      subject: say.failed.subject,
       date: at(0, 12, 29),
-      text: 'Failed sign-in attempt on your My Vandebron account.\n\nWe noticed a failed sign-in attempt. If this was not you, change your password.',
+      text: say.failed.text,
       unread: false
     },
     {
       from: { name: 'Bencompare', address: 'info@bencompare.nl' },
-      subject: 'Sign in to Bencompare',
+      subject: say.bencompare.subject,
       date: at(0, 12, 28),
-      text: 'Your Bencompare account\n\nSign in using the link below. The link is valid for 15 minutes.\nhttps://example.com/sign-in',
+      text: say.bencompare.text,
       unread: false
     },
     {
       from: { name: 'Google', address: 'no-reply@accounts.google.com' },
-      subject: 'You updated some of your Google Account details',
+      subject: say.google.subject,
       date: at(0, 11, 2),
-      html: newsletter({
-        brand: 'Google',
-        color: '#1a73e8',
-        title: 'Your Google Account details have been updated',
-        intro: 'You updated some of your Google Account details. If this was you, no action is needed.',
-        items: [{ title: 'Security check', text: 'Review recent security activity in your Google Account.' }]
-      }),
+      html: letter({ brand: 'Google', color: '#1a73e8', ...say.google.letter }),
       unread: true
     },
     {
       from: { name: 'Serus', address: 'alerts@serus.example' },
-      subject: '5 more exposures ready to review',
+      subject: say.serus.subject,
       date: at(0, 10, 20),
-      html: newsletter({
-        brand: 'Serus',
-        color: '#7b61ff',
-        title: '5 more exposures ready to review',
-        intro: 'Your email may be exposed in data breaches. Unlock all now or review the ones below.',
-        items: [
-          { title: 'Myspace (High)', text: 'Account data exposed in a historic breach.' },
-          { title: 'Wbgames (Low)', text: 'Account e-mail address exposed.' },
-          { title: 'Adobe (High)', text: 'E-mail address and password hint exposed.' }
-        ]
-      }),
+      html: letter({ brand: 'Serus', color: '#7b61ff', ...say.serus.letter }),
       unread: false,
       starred: true
     },
@@ -192,41 +167,41 @@ function seed(now = Date.now()) {
       from: { name: 'Sanne de Vries', address: 'sanne@example.com' },
       to: [me],
       cc: [{ name: 'Joris Bakker', address: 'joris@example.com' }],
-      subject: 'Call on Thursday',
+      subject: say.call.subject,
       date: at(1, 16, 12),
-      text: 'Hi!\n\nShall we have a call on Thursday at 10:00 to discuss the proposal? I have attached the latest version.\n\nBest,\nSanne',
-      attachments: [pdf('Proposal-v3.pdf')],
+      text: say.call.text,
+      attachments: [pdf(say.call.file)],
       unread: true
     },
     {
       from: { name: 'NS', address: 'noreply@ns.nl' },
-      subject: 'Your travel summary for September',
+      subject: say.ns.subject,
       date: at(1, 9, 3),
-      text: 'Your travel summary for September is ready in My NS.\n\nTotal distance travelled: 412 km.',
+      text: say.ns.text,
       unread: false
     },
     {
       from: { name: 'bol', address: 'service@bol.com' },
-      subject: 'Your parcel is on its way',
+      subject: say.bol.subject,
       date: at(2, 18, 40),
-      text: 'Good news! Your parcel is on its way and will arrive tomorrow between 13:00 and 16:00.',
+      text: say.bol.text,
       unread: false
     },
     {
       replyTo: 'dinner',
       from: { name: 'Joris Bakker', address: 'joris@example.com' },
       to: [me],
-      subject: 'Re: Dinner on Saturday',
+      subject: say.dinnerReply.subject,
       date: at(3, 20, 15),
-      text: 'Great, I will book a table for 19:30. See you on Saturday!\n\n> Saturday works for me too.',
+      text: say.dinnerReply.text,
       unread: false,
       starred: true
     },
     {
-      from: { name: 'Dutch Tax Administration', address: 'noreply@belastingdienst.example' },
-      subject: 'You have a new message',
+      from: { name: say.tax.from, address: 'noreply@belastingdienst.example' },
+      subject: say.tax.subject,
       date: at(9, 8, 0),
-      text: 'You have a new message in your inbox on MijnOverheid.',
+      text: say.tax.text,
       unread: false
     }
   ];
@@ -236,47 +211,47 @@ function seed(now = Date.now()) {
       replyTo: 'call',
       from: me,
       to: [{ name: 'Sanne de Vries', address: 'sanne@example.com' }],
-      subject: 'Re: Call on Thursday',
+      subject: say.callReply.subject,
       date: at(1, 17, 2),
-      text: 'Thursday at 10:00 works for me. I will call you.\n\nSent from my PC',
+      text: say.callReply.text,
       unread: false
     },
     {
       key: 'dinner',
       from: me,
       to: [{ name: 'Joris Bakker', address: 'joris@example.com' }],
-      subject: 'Dinner on Saturday',
+      subject: say.dinner.subject,
       date: at(3, 19, 50),
-      text: 'Saturday works for me too. Could you book a table?',
+      text: say.dinner.text,
       unread: false
     },
     {
       from: me,
       to: [{ name: 'Vandebron', address: 'support@vandebron.nl' }],
-      subject: 'Question about my contract',
+      subject: say.question.subject,
       date: at(4, 10, 30),
-      text: 'Good afternoon,\n\nCould you send the contract again? I have not received it.\n\nKind regards,\nDemo User',
+      text: say.question.text,
       unread: false
     }
   ];
 
   const drafts = [
-    { from: me, to: [{ name: '', address: 'info@example.com' }], subject: 'Quote request', date: at(2, 11, 0), text: 'Hello,\n\nI would like to request a quote for', unread: false },
-    { from: me, to: [], subject: 'Holiday ideas', date: at(5, 21, 0), text: 'Lisbon? Porto?', unread: false },
-    { from: me, to: [{ name: 'Sanne de Vries', address: 'sanne@example.com' }], subject: 'Notes', date: at(6, 9, 30), text: 'Action items:\n- send the proposal\n- create a schedule', unread: false }
+    { from: me, to: [{ name: '', address: 'info@example.com' }], subject: say.quote.subject, date: at(2, 11, 0), text: say.quote.text, unread: false },
+    { from: me, to: [], subject: say.holiday.subject, date: at(5, 21, 0), text: say.holiday.text, unread: false },
+    { from: me, to: [{ name: 'Sanne de Vries', address: 'sanne@example.com' }], subject: say.notes.subject, date: at(6, 9, 30), text: say.notes.text, unread: false }
   ];
 
   const trash = [
-    { from: { name: 'Webshop', address: 'promo@webshop.example' }, subject: 'Last chance: 50% off', date: at(4, 7, 0), text: 'Today only: half price.', unread: false }
+    { from: { name: 'Webshop', address: 'promo@webshop.example' }, subject: say.promo.subject, date: at(4, 7, 0), text: say.promo.text, unread: false }
   ];
 
   const invoices = [
     {
       from: { name: 'Ziggo', address: 'billing@ziggo.example' },
-      subject: 'Your invoice for October',
+      subject: say.ziggo.subject,
       date: at(5, 6, 0),
-      text: 'Your invoice for October is ready. The amount of €54.95 will be debited around the 28th.',
-      attachments: [pdf('Invoice-October.pdf')],
+      text: say.ziggo.text,
+      attachments: [pdf(say.ziggo.file)],
       unread: false
     }
   ];
@@ -284,9 +259,9 @@ function seed(now = Date.now()) {
   const travel = [
     {
       from: { name: 'KLM', address: 'noreply@klm.example' },
-      subject: 'Your booking to Lisbon',
+      subject: say.klm.subject,
       date: at(12, 14, 0),
-      text: 'Thank you for your booking. Booking reference: QX7P2L.\nDeparture: 14 November, 07:15 from Amsterdam Schiphol.',
+      text: say.klm.text,
       unread: false
     }
   ];
@@ -336,13 +311,13 @@ function seed(now = Date.now()) {
   fill('Trash', trash);
   fill('Junk', []);
   fill('Archive', []);
-  fill('Invoices', invoices);
-  fill('Travel', travel);
+  fill(words.folders.invoices, invoices);
+  fill(words.folders.travel, travel);
   for (const [msg, key] of replies) {
     msg.inReplyTo = keyed.get(key).messageId;
     msg.references = [msg.inReplyTo];
   }
-  return { boxes, nextUid: uid };
+  return { boxes, nextUid: uid, language: demoLanguage(language) };
 }
 
 // A stored demo message's flags in the cache's form.
@@ -379,6 +354,8 @@ class DemoAccount {
     this.state = null;
   }
 
+  // A profile without the file yet gets the sample mail in the language Rukoo shows now; one with it keeps its mail,
+  // whatever language it was made in.
   load() {
     if (this.state) return this.state;
     try {
@@ -401,6 +378,12 @@ class DemoAccount {
     return box;
   }
 
+  // A folder whose state has readOnly turns changes down, as a server does a shared folder you may only read: flags,
+  // moving mail in or out, and deleting. The errors are ImapAccount's for the same refusals. The Electron tests set it.
+  refuse(key, ...paths) {
+    if (paths.some((p) => this.box(p).readOnly)) throw Object.assign(new Error(t(key)), { refused: true });
+  }
+
   find(p, uid) {
     const msg = this.box(p).messages.find((m) => m.uid === Number(uid));
     if (!msg) throw new Error('Bericht niet gevonden.');
@@ -409,9 +392,13 @@ class DemoAccount {
 
   async verify() {}
 
+  // The folders with a role, then the seed's own (Invoices and Travel, or Facturen and Reizen), then the ones the user
+  // made, each in the order it came.
   async listFolders() {
     const state = this.load();
-    const extra = (state.extraFolders || []).map((name) => ({ path: name, name, role: null }));
+    const made = state.extraFolders || [];
+    const seeded = Object.keys(state.boxes).filter((p) => !ROLE_PATHS.has(p) && !made.includes(p));
+    const extra = [...seeded, ...made].map((name) => ({ path: name, name, role: null }));
     return [...FOLDERS, ...extra].map((f) => ({ ...f, delimiter: '/', specialUse: null }));
   }
 
@@ -515,6 +502,7 @@ class DemoAccount {
   // The flags of many messages in folder p at once, saved once, as ImapAccount.setFlagsMany. Like a server's UID
   // STORE, it skips a uid the folder no longer has.
   async setFlagsMany(p, uids, { unread, starred, answered }) {
+    this.refuse('errors.flags.refused', p);
     const want = new Set(uids.map(Number));
     for (const m of this.box(p).messages) {
       if (!want.has(m.uid)) continue;
@@ -533,8 +521,9 @@ class DemoAccount {
     const src = this.box(p);
     const dest = this.box(destination);
     if (expectUidValidity && String(src.uidValidity) !== String(expectUidValidity)) {
-      throw Object.assign(new Error('De map is op de server opnieuw opgebouwd.'), { code: 'UIDVALIDITY' });
+      throw Object.assign(new Error('De map is op de server opnieuw opgebouwd.'), { code: 'UIDVALIDITY', unsent: true });
     }
+    this.refuse('errors.move.refused', p, destination);
     const idx = src.messages.findIndex((m) => m.uid === Number(uid));
     if (idx < 0) throw new Error('Bericht niet gevonden.');
     const [m] = src.messages.splice(idx, 1);
@@ -546,9 +535,42 @@ class DemoAccount {
   }
 
   async deleteForever(p, uid) {
+    this.refuse('errors.delete.refused', p);
     const box = this.box(p);
     box.messages = box.messages.filter((m) => m.uid !== Number(uid));
     this.persist();
+  }
+
+  // What ImapAccount.moveMany and deleteMany answer: a Map uid → the result of move() or deleteForever() for that
+  // email, or { error }. They go one email at a time through those two, which the Electron tests replace to act out a
+  // server's answers.
+  async moveMany(p, uids, destination, { stopped = null, ...opts } = {}) {
+    return this.each(uids, (uid) => this.move(p, uid, destination, opts), stopped);
+  }
+
+  async deleteMany(p, uids, { expectUidValidity = null, stopped = null } = {}) {
+    if (expectUidValidity && String(this.box(p).uidValidity) !== String(expectUidValidity)) {
+      const error = Object.assign(new Error('De map is op de server opnieuw opgebouwd.'), { code: 'UIDVALIDITY', unsent: true });
+      return new Map(uids.map((uid) => [Number(uid), { error }]));
+    }
+    return this.each(uids, async (uid) => (await this.deleteForever(p, uid)) || {}, stopped);
+  }
+
+  // stopped(): as for ImapAccount.inTurns, the rest of a batch is unsent once it says so.
+  async each(uids, fn, stopped = null) {
+    const out = new Map();
+    for (const uid of uids) {
+      if (stopped && stopped()) {
+        out.set(Number(uid), { error: Object.assign(new Error(t('errors.connection.closed')), { unsent: true }) });
+        continue;
+      }
+      try {
+        out.set(Number(uid), await fn(uid));
+      } catch (error) {
+        out.set(Number(uid), { error });
+      }
+    }
+    return out;
   }
 
   async append(p, raw, flags = []) {

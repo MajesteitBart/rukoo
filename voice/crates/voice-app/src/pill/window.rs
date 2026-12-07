@@ -293,7 +293,7 @@ mod imp {
         }
     }
 
-    pub fn set_capture_excluded(hwnd: HWND, excluded: bool) {
+    pub fn set_capture_excluded(hwnd: HWND, excluded: bool) -> bool {
         let affinity = if excluded {
             WDA_EXCLUDEFROMCAPTURE
         } else {
@@ -301,7 +301,9 @@ mod imp {
         };
         if let Err(error) = unsafe { SetWindowDisplayAffinity(hwnd, affinity) } {
             log::warn!("pill: display affinity {}: {error}", affinity.0);
+            return false;
         }
+        true
     }
 
     pub fn styles_of(hwnd: HWND) -> Styles {

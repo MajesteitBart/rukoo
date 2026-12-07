@@ -21,8 +21,8 @@ Dark is the default on `:root`. Light overrides it on `:root.light`, which `ui.j
 | `--chip` | `#2a2c34` | `#eff1f4` | Chip and field fill, default `.btn` |
 | `--text` | `#ecedf1` | `#16181d` | Content, names, titles |
 | `--text-2` | `#a7adba` | `#565c69` | Supporting text, icons in toolbars |
-| `--text-3` | `#7a808e` | `#868b98` | Metadata, timestamps, counts, placeholders |
-| `--ch-text-3` | `#8a909e` | `#666b7a` | Chat's caption grey: replaces `--text-3` inside `.chat`, `.ch-nav`, `.ch-ws-switch` and `.ch-form` so chat's times and counts pass 4.5:1; mail keeps `--text-3` |
+| `--text-3` | `#9197a5` | `#666b7a` | Metadata, timestamps, counts, placeholders. Passes 4.5:1 on `--panel`, `--bg`, `--sel` and `--raised` in both themes; `test/chat-contrast.test.js` checks it. The selected row is the tightest: 4.57:1 in dark, 4.54:1 in light |
+| `--ch-text-3` | `var(--text-3)` | `var(--text-3)` | Team chat's old caption grey, from before `--text-3` passed 4.5:1. An alias for one release that nothing uses any more; then it goes. Don't use it in new work |
 | `--accent` | `#7aa5f5` | `#2f66d6` | Unread dot, unread stack count, accent marks |
 | `--accent-soft` | blue at 15% | blue at 10% | Accent tint behind selected or active items |
 | `--link` | `#8ab0ff` | `#2f63c8` | Links and link buttons |
@@ -69,6 +69,8 @@ The panel uses Beautiful UI's token names. Most of them point at the app tokens,
 
 Status pills (`.bui-task__pill`, `.bui-donepill`) put text in the status color on its tint, with no ring: `background: var(--green-tint); color: var(--green)`. Neutral states use `--field` without a ring: a skipped task has `--ink-3` text, a grey done pill `--ink-2`. A proposed task, which still waits for you, is the exception: `--ink-2` text with `--shadow-hairline`. The danger button is the one place a ring of the status color appears: `color-mix(in oklch, var(--red) 28%, transparent)`. Beautiful UI's colored `ValuePill` tones use that same 28% ring, while its neutral tone uses `--shadow-hairline`.
 
+Outside the panel, the answer to an invitation (`.rsvp-pill` in `styles.css`) is a 22px pill with a 6px dot: Going on a 14% `--ok` tint, Maybe on a 14% `--warn` tint, Not going in `--text-2` on `--chip`. Its ink is the status color mixed 65% with `--text`, because light's `--ok` and `--warn` alone reach only 2.8:1 on their tint as 12px text; `test/chat-contrast.test.js` checks the mix.
+
 Base text under `.bui` is 13px, line height 1.5, letter-spacing -0.01em, with `font-feature-settings: 'cv11', 'ss01'`.
 
 ## Type scale
@@ -85,8 +87,8 @@ The app's base is 13px with line height 1.4. Beautiful UI uses the same small si
 | 13.5px | 400 to 650 | Sender name in the reader, form fields, settings rows |
 | 13px | 400 to 500 | Body, menus, buttons, chat text |
 | 12.5px | 400 to 500 | Labels, filters, attachment chips, compact list lines |
-| 12px | 500 | Chips, counts, dates in the reader, captions, `.bui-btn--xs` |
-| 11.5px | 400 to 500 | Metadata, group heads ("Today"), section labels, menu headings |
+| 12px | 500 to 600 | Chips, counts, dates in the reader, captions, group heads ("Today"), the mini month's days and weekday letters, status pills, `.bui-btn--xs` |
+| 11.5px | 400 to 500 | Metadata, section labels, menu headings |
 | 11px | 500 | `kbd`, filter counts, small pills |
 
 Weights: 400 for running text, 500 for controls, card titles and emphasis, 600 for section headings in the agent panel (a plan's title, "Sources") and the dialog and page buttons (`.btn`), 650 for the app's titles, 700 for unread senders only.

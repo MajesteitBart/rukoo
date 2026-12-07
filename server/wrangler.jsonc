@@ -110,6 +110,11 @@
     "WORKSPACE_CONVERSATIONS": 8192,
     "WORKSPACE_BYTES": 1073741824,
     "WORKSPACE_RETENTION_DAYS": 90,
+    // Agents in channels (WORKSPACES.md, Agents in channels): how many agents one workspace may have, or 0 or "off" to
+    // turn them off; how long a chain of agents answering agents may get; and replies one agent may post in an hour.
+    "WORKSPACE_AGENTS": 20,
+    "WORKSPACE_AGENT_DEPTH": 3,
+    "WORKSPACE_AGENT_REPLIES": 120,
     // Files in team chat, once the WORKSPACE_FILES bucket below is bound: the largest file in bytes (25 MiB), and the
     // bytes of files one workspace may keep, stored and reserved together (5 GiB). These are counted apart from
     // WORKSPACE_BYTES, which stays message text only.
@@ -167,7 +172,8 @@
     "logs": { "invocation_logs": false }
   },
 
-  // The server Rukoo itself uses, run by its maintainer: npm run deploy -- --env bvdm. A fork deploys the settings
+  // The server Rukoo itself uses, run by its maintainer. A change that reaches main deploys it through
+  // .github/workflows/server.yml; by hand it is npm run deploy -- --env bvdm. A fork deploys the settings
   // above with its own vars instead. Bindings and vars don't carry over into an environment, so they're repeated.
   // meet.rukoo.io is this Worker's own custom domain, for the booking pages. rukoo.io reaches it through the
   // rukoo-site Worker's ACCOUNT service binding (README.md) for the account API. rukoo-account.bvdm.ai stays for
@@ -236,6 +242,9 @@
         "WORKSPACE_CONVERSATIONS": 8192,
         "WORKSPACE_BYTES": 1073741824,
         "WORKSPACE_RETENTION_DAYS": 90,
+        "WORKSPACE_AGENTS": 20,
+        "WORKSPACE_AGENT_DEPTH": 3,
+        "WORKSPACE_AGENT_REPLIES": 120,
         // Files in team chat live in UpCloud Managed Object Storage in Frankfurt, path-style. The access key is two
         // Worker secrets: npx wrangler secret put WORKSPACE_FILES_S3_ACCESS_KEY_ID --env bvdm, and the same for
         // WORKSPACE_FILES_S3_SECRET_ACCESS_KEY. Until both are set, files stay off and the Worker logs which is

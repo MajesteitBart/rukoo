@@ -176,9 +176,23 @@
         <item quantity="other">%d replies, some new</item>
     </plurals>
     <string name="chat_log_last_reply">Last reply %1$s</string><!-- Beside the reply count. -->
-    <string name="chat_log_reply_to">replied to %1$s: %2$s</string><!-- Reply row quoting the message it answers. -->
-    <string name="chat_log_reply_to_removed">replied to a removed message</string><!-- Reply row whose message was removed. -->
-    <string name="chat_log_reply_in_thread">replied in a thread</string><!-- Reply row in the log for a thread reply. -->
+    <!-- Pill at the top of a conversation when one thread whose first message is out of view has replies that came since you last read it; a tap opens that thread. Replies show only in their thread. -->
+    <plurals name="chat_log_thread_new">
+        <item quantity="one">%d new reply in a thread</item>
+        <item quantity="other">%d new replies in a thread</item>
+    </plurals>
+    <!-- Part of the reply line under a thread's first message while replies of yours wait to go out or were refused; a tap opens the thread, where they show with Retry and Discard. -->
+    <plurals name="chat_log_replies_unsent">
+        <item quantity="one">%d reply not sent</item>
+        <item quantity="other">%d replies not sent</item>
+    </plurals>
+    <string name="chat_log_root_gone">This message is no longer kept</string><!-- Row where a thread's first message was, after retention took it while its replies are kept; the reply line under it opens the thread. -->
+    <string name="chat_log_root_earlier">Reply to an earlier message</string><!-- Row for unsent replies of yours to a message further up that isn't loaded; the reply line under it opens the thread. -->
+    <!-- The same pill for two or more threads; a tap opens the one with the oldest new reply. %1$d: the new replies; %2$d: the threads. -->
+    <plurals name="chat_log_threads_new">
+        <item quantity="one">%1$d new reply in %2$d threads</item>
+        <item quantity="other">%1$d new replies in %2$d threads</item>
+    </plurals>
 
     <!-- chat.sys.* -->
     <string name="chat_sys_created">%1$s made #%2$s</string><!-- System row. -->
@@ -231,6 +245,12 @@
     <string name="chat_input_placeholder_thread">Reply…</string><!-- In a thread. -->
     <string name="chat_input_send">Send (Enter)</string><!-- Send button. Enter sends from the field on a hardware keyboard too (ChatComposer), so the hint stays. -->
     <string name="chat_input_too_long">This message is too long to send. Split it in two.</string><!-- Over 16 KB. -->
+    <!-- The question when a message holds an agent's key (desktop chat.input.key*): rka_ and 66 characters. -->
+    <string name="chat_input_key_title">Send an agent\'s key?</string>
+    <string name="chat_input_key_in_text">This message holds an agent\'s key.</string>
+    <string name="chat_input_key_body">Anyone who reads this conversation could use the key to read every channel the agent is in and write there as the agent. An agent\'s key belongs in its runner, never in a message.</string>
+    <string name="chat_input_key_remove">Take the key out</string><!-- Puts [agent key removed] in place of the key, then sends. -->
+    <string name="chat_input_key_send_anyway">Send anyway</string>
     <string name="chat_input_too_many_mentions">A message can mention 32 people at most.</string><!-- Over the mention limit. -->
     <string name="chat_input_not_joined">You\'re not in #%1$s yet.</string><!-- Bar instead of the composer. -->
     <string name="chat_input_join">Join #%1$s</string><!-- Its button. -->
@@ -361,6 +381,14 @@
     <string name="chat_channel_leave_body_public">You can join again from Browse channels.</string><!-- Leaving a workspace-visible channel. -->
     <string name="chat_channel_leave_body_private">Someone has to add you again before you can read it.</string><!-- Leaving a private channel. -->
     <string name="chat_channel_leave_body_last">You\'re the last one here, so leaving archives #%1$s.</string><!-- Leaving as the last member. -->
+    <string name="chat_channel_leave_agent">Your agent %1$s leaves with you.</string><!-- Leaving a private channel, leaving any channel as its last person, or handing a private channel over and leaving, with one agent the user made in it. %1$s: its name. -->
+    <string name="chat_channel_leave_agents_unknown">Any agents of yours in this channel leave with you.</string><!-- The same when the channel's members couldn't be loaded, so the agents can't be named. It must be true whether or not any are in it. -->
+    <string name="chat_channel_leave_agents">Your agents %1$s leave with you.</string><!-- The same with two or three. %1$s: their names as the language lists them. -->
+    <!-- The same, for more than three agents. -->
+    <plurals name="chat_channel_leave_agents_many">
+        <item quantity="one">Your %d agent in this channel leaves with you.</item>
+        <item quantity="other">Your %d agents in this channel leave with you.</item>
+    </plurals>
     <string name="chat_channel_leave">Leave</string><!-- Its button. -->
     <string name="chat_channel_successor_title">Choose a new manager for #%1$s</string><!-- Dialog title. -->
     <string name="chat_channel_successor_body">You\'re its only manager. Pick someone to take over before you leave.</string><!-- Its text. -->
@@ -488,6 +516,7 @@
     <string name="chat_errors_not_saved">Rukoo couldn\'t save this message on this phone, so it wasn\'t sent. Free up storage space and try again.</string><!-- The outbox could not store the message. --><!-- phone wording -->
     <string name="chat_errors_paused">%1$s is paused. Start over to use it again.</string><!-- An action in a paused workspace. -->
     <string name="chat_errors_mentions">Someone you mentioned isn\'t in this conversation any more.</string><!-- A mention the server refused. -->
+    <string name="chat_errors_root_removed">The message you replied to is no longer available.</string><!-- A reply in a thread the server refused because the thread's first message was removed or is no longer kept. -->
     <string name="chat_errors_quota">%1$s is full.</string><!-- 413 quota without a known kind. -->
     <string name="chat_errors_quota_members">%1$s has as many members as it can hold.</string><!-- 413 quota, members. -->
     <string name="chat_errors_quota_conversations">%1$s can\'t hold more channels or conversations.</string><!-- 413 quota, conversations. -->
@@ -515,6 +544,8 @@
 
     <!-- chat.notify.* -->
     <string name="chat_notify_body">%1$s: %2$s</string><!-- Notification text. -->
+    <string name="chat_notify_reply">%1$s replied: %2$s</string><!-- Notification text of a reply in a thread, which shows only in its thread. -->
+    <string name="chat_notify_replied">%1$s replied</string><!-- The sender of a reply in a conversation notification; Android puts a colon and the reply's text after it, as in "Olga replied: I do". -->
     <string name="chat_notify_summary_title">Team chat</string><!-- Title of the summary notification. -->
     <!-- Its text. -->
     <plurals name="chat_notify_summary_body">
@@ -525,6 +556,98 @@
     <!-- agent.empty.* -->
     <string name="agent_empty_title_chat">%1$s doesn\'t see team chat</string><!-- Agent panel's empty state in Chat mode. -->
     <string name="agent_empty_body_chat">Rukoo keeps workspace messages away from your personal agents. Paste what you want help with, or ask anything else.</string><!-- Its text. -->
+
+    <!-- chat.workspace.agents, chat.roles.agent(s), chat.head.agents, chat.host.agents, chat.agents.*, the agent
+         codes of chat.errors.*, chat.channel.peopleGroup, addAgents and addAgentsTitle: agents in channels
+         (WORKSPACES.md "Agents in channels"). An agent is a member that
+         answers when someone mentions it; whoever made it is its sponsor. Desktop's useMine, useNone, useMineHelp and
+         keyEnv aren't on the phone, which can't read Settings > Agents of the desktop. -->
+    <string name="chat_workspace_agents">Agents</string><!-- Workspace menu item that opens the Agents sheet. -->
+    <string name="chat_roles_agent">Agent</string><!-- Tag beside an agent's name: a message author, the mention list, members and Add people. -->
+    <string name="chat_roles_agents">Agents</string><!-- Group heading over the agents in Members and Add people. -->
+    <!-- A channel's header and details: its agents after the member count ("3 members · 1 agent"). -->
+    <plurals name="chat_head_agents">
+        <item quantity="one">%d agent</item>
+        <item quantity="other">%d agents</item>
+    </plurals>
+    <string name="chat_host_agents">Agents in a channel pass what they read there on to the system that runs them.</string><!-- Privacy line after chat.host.reads, while the server has agents on. -->
+    <string name="chat_agents_title">Agents in %1$s</string><!-- Agents sheet title. %1$s: the workspace. -->
+    <string name="chat_agents_intro">An agent answers when someone mentions it in a channel it was added to. It runs outside Rukoo, on a computer or server you choose, and connects with a key.</string><!-- Above the list. -->
+    <string name="chat_agents_add">Add an agent</string><!-- Button that opens the form. -->
+    <string name="chat_agents_none">No agents yet.</string><!-- In place of the list. -->
+    <string name="chat_agents_made_by">Made by %1$s</string><!-- Part of an agent's line: its sponsor. -->
+    <string name="chat_agents_answers_everyone">Answers everyone</string><!-- Who an agent answers. -->
+    <string name="chat_agents_answers_only">Answers only %1$s</string><!-- Who an agent answers. %1$s: one to three names. -->
+    <!-- Who an agent answers, past three people. %1$s: the first two names with a comma between. -->
+    <plurals name="chat_agents_answers_more">
+        <item quantity="one">Answers only %1$s and %2$d other</item>
+        <item quantity="other">Answers only %1$s and %2$d others</item>
+    </plurals>
+    <string name="chat_agents_answers_sponsor_gone">Answers only the person who made it</string><!-- When the phone doesn't know who made it. -->
+    <string name="chat_agents_answers_agents">Answers other agents</string><!-- Part of an agent's line. -->
+    <string name="chat_agents_last_active">Last active %1$s</string><!-- Part of an agent's line. %1$s: date and time. -->
+    <string name="chat_agents_never_active">Not connected yet</string><!-- Part of an agent's line. -->
+    <string name="chat_agents_edit">Edit agent</string><!-- Menu item. -->
+    <string name="chat_agents_new_key">New key</string><!-- Menu item. -->
+    <string name="chat_agents_remove">Remove agent</string><!-- Menu item. -->
+    <string name="chat_agents_new_key_title">Make a new key for %1$s?</string><!-- Confirmation title. -->
+    <string name="chat_agents_new_key_body">The current key stops working at once, and a runner that uses it disconnects. You\'ll see the new key only once.</string><!-- Its text. -->
+    <string name="chat_agents_new_key_confirm">Make new key</string><!-- Its button. -->
+    <string name="chat_agents_remove_title">Remove %1$s?</string><!-- Confirmation title. -->
+    <string name="chat_agents_remove_body">%1$s leaves every channel and its key stops working. Its messages stay.</string><!-- Its text. -->
+    <string name="chat_agents_remove_confirm">Remove</string><!-- Its button. -->
+    <string name="chat_agents_removed">%1$s was removed.</string><!-- Toast. -->
+    <string name="chat_agents_add_title">Add an agent</string><!-- Form title. -->
+    <string name="chat_agents_edit_title">Edit %1$s</string><!-- Form title. %1$s: the agent. -->
+    <string name="chat_agents_make">Add agent</string><!-- Form button that makes the agent and shows its key. -->
+    <string name="chat_agents_name">Name</string><!-- Form field; people mention the agent by this name. -->
+    <string name="chat_agents_name_placeholder">Assistant</string><!-- An example agent name. -->
+    <string name="chat_agents_answers">Who it answers</string><!-- Heading over the three choices. -->
+    <string name="chat_agents_answers_everyone_option">Everyone</string><!-- Choice. -->
+    <string name="chat_agents_answers_everyone_help">Anyone who can post in a channel it\'s in.</string><!-- Under Everyone. -->
+    <string name="chat_agents_answers_me_option">Only me</string><!-- Choice, for the person's own agent. -->
+    <string name="chat_agents_answers_sponsor_option">Only %1$s</string><!-- The same choice for someone else's agent. %1$s: who made it. -->
+    <string name="chat_agents_answers_only_help">It doesn\'t answer anyone else, but it still reads every message in its channels.</string><!-- Under Only me. -->
+    <string name="chat_agents_answers_chosen_option">Chosen people</string><!-- Choice. -->
+    <string name="chat_agents_answers_chosen_help">You and the people you pick.</string><!-- Under Chosen people. -->
+    <string name="chat_agents_answers_chosen_sponsor_help">%1$s and the people you pick.</string><!-- The same for someone else's agent. %1$s: who made it. -->
+    <!-- Under the people list of Chosen people. -->
+    <plurals name="chat_agents_chosen_count">
+        <item quantity="one">%d person picked</item>
+        <item quantity="other">%d people picked</item>
+    </plurals>
+    <string name="chat_agents_nobody_to_pick">Nobody else is in this workspace yet.</string><!-- In place of that list. -->
+    <string name="chat_agents_answers_agents_option">Answers other agents</string><!-- Check box. -->
+    <!-- Under it. %d: the server's depth limit. -->
+    <plurals name="chat_agents_answers_agents_help">
+        <item quantity="one">When another agent mentions it. A chain of agents answering each other stops after %d reply.</item>
+        <item quantity="other">When another agent mentions it. A chain of agents answering each other stops after %d replies.</item>
+    </plurals>
+    <string name="chat_agents_runs_note">Next you choose who answers for it and copy a config for the runner, the program that connects the two.</string><!-- Under the form for a new agent. -->
+    <string name="chat_agents_key_title">Connect %1$s</string><!-- Title of the step that shows the key once, inside the runner config. -->
+    <string name="chat_agents_key_once">It holds %1$s\'s key, which you\'ll see only once. Keep it private, like a password.</string><!-- Under Copy config. %1$s: the agent. -->
+    <string name="chat_agents_config">Runner config</string><!-- Field label. -->
+    <string name="chat_agents_copy_config">Copy config</string><!-- Button, filled until something was copied. -->
+    <string name="chat_agents_config_copied">Config copied</string><!-- Toast. -->
+    <string name="chat_agents_config_run">On the computer that should answer, with Node.js 22 or newer: get the runner, save the config next to runner.js as agent.json, and run:</string><!-- Before the command. Keep Node.js 22, runner.js and agent.json. -->
+    <string name="chat_agents_close_title">Close without copying the config?</string><!-- Asked when the key step closes before the config was copied. -->
+    <string name="chat_agents_close_body">You won\'t see this key again. Without it the agent can\'t connect, and you\'d need a new key.</string><!-- Its text. -->
+    <string name="chat_agents_use_mine">Answers with</string><!-- Label over the choice of what answers for the agent: Claude Code, Codex or a program of the person's own. -->
+    <string name="chat_agents_use_own">A program of my own</string><!-- Last choice of Answers with: the config keeps a placeholder command. -->
+    <string name="chat_agents_own_help">Put your program in place of %1$s in the config. It gets the question on stdin and answers on stdout.</string><!-- Under the choices while A program of my own is picked. %1$s: my-agent. Keep stdin and stdout. -->
+    <string name="chat_agents_run_title">Start the runner</string><!-- Heading over how to start the runner. -->
+    <string name="chat_agents_get_runner">Get the runner on GitHub</string><!-- Button that opens the runner's README on GitHub. -->
+    <string name="chat_errors_agent_limit">%1$s has as many agents as it can have. Remove one first.</string><!-- 409 agent_limit. %1$s: the workspace. -->
+    <string name="chat_errors_agent_in_dm">Agents can\'t be in direct messages.</string><!-- 400 agent_in_dm. -->
+    <string name="chat_errors_agent_not_manager">An agent can\'t manage a channel.</string><!-- 400 agent_not_manager. -->
+    <string name="chat_errors_agent_block">You can\'t block an agent. The person who made it, or an admin, can remove it.</string><!-- 400 agent_block. -->
+    <string name="chat_errors_agent_role">An agent\'s role can\'t change.</string><!-- 400 agent_role. -->
+    <string name="chat_errors_agent_sponsor_not_in_channel">An agent can be in a private channel only while the person who made it is in it.</string><!-- 409 sponsor_not_in_channel: adding an agent to a private channel its sponsor isn't in. -->
+    <string name="chat_channel_people_group">People</string><!-- Heading over the people in Add people when agents are listed under them too. -->
+    <string name="chat_channel_add_agents">Add agents</string><!-- A channel's details and members, for someone who doesn't manage it but may add their own agents to it. -->
+    <string name="chat_channel_add_agents_title">Add agents to #%1$s</string><!-- The picker that opens. -->
+    <string name="chat_agents_all_in">All your agents are in #%1$s already</string><!-- That picker with nothing left to add. -->
+    <string name="chat_agents_chosen_none">Pick at least one person.</string><!-- Under Chosen people while nobody is picked, as a warning; the form's button stays off. -->
 
     <!-- Android only (contract §6.5): the phone's mode switch, list filter, join and invite sheets, room pane. -->
     <string name="chat_mode_mail">Mail</string>

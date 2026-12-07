@@ -177,7 +177,8 @@ function blankState() {
     unread: false,
     workspaces: [],
     capabilities: [],
-    files: null
+    files: null,
+    agents: null
   };
 }
 
@@ -204,6 +205,15 @@ function filesOf(info) {
   return { maxBytes: isInt(f.maxBytes) ? f.maxBytes : null, workspaceBytes: isInt(f.workspaceBytes) ? f.workspaceBytes : null, origin };
 }
 
+// /v1/info's workspace.agents when agents are listed (server/WORKSPACES.md "Agents"): { max, depth, repliesPerHour },
+// each null when the server doesn't say.
+function agentsOf(info) {
+  if (!capabilitiesOf(info).includes('agents')) return null;
+  const a = info.workspace.agents && typeof info.workspace.agents === 'object' ? info.workspace.agents : {};
+  const n = (v) => (isInt(v) ? v : null);
+  return { max: n(a.max), depth: n(a.depth), repliesPerHour: n(a.repliesPerHour) };
+}
+
 class WorkspaceService extends EventEmitter {
   // settings: () => engine.settings. timing: overrides of TIMING (chatTiming). WebSocket, now, random and timers can
   // be replaced in tests. host: what only Electron does for files.js (dialogs, opening a file, nativeImage), which
@@ -222,9 +232,13 @@ class WorkspaceService extends EventEmitter {
     timers = realTimers,
     host = {},
     autoInfo = true,
-    keepJoin = true
+    keepJoin = true,
+    chatHidden = null
   }) {
     super();
+    // Whether Chat is turned off in Settings > General > Tabs, as the desktop's main decides it (src/main/modes.js);
+    // notify.js reads the setting itself when nobody says.
+    this.chatHidden = typeof chatHidden === 'function' ? chatHidden : null;
     this.account = account;
     this.dataDir = dataDir;
     this.autoInfo = autoInfo;
@@ -1225,6 +1239,11 @@ class WorkspaceService extends EventEmitter {
     return filesOf(this.info);
   }
 
+  // /v1/info's workspace.agents, or null without agents.
+  agentsInfo() {
+    return agentsOf(this.info);
+  }
+
   // { id, name, role } of the person in ws, from GET /, or null before it answered.
   me(ws) {
     const row = this.store && this.store.getWs(ws);
@@ -1320,6 +1339,9 @@ class WorkspaceService extends EventEmitter {
       available: this.available,
       storage: this.storage,
       signedIn: this.signedIn,
+      // Which session: a number that moves on whenever one ends or begins (endSession), also when another browser tab
+      // signs in to another account. What only one session may see, such as an agent's key, goes when it changes.
+      session: this.epoch,
       server: this.server,
       host: hostOf(this.server),
       operator,
@@ -1339,7 +1361,9 @@ class WorkspaceService extends EventEmitter {
       workspaces,
       // Rich messages (rich contract 2.1): what the renderer shows only when the server lists it.
       capabilities: this.capabilities(),
-      files: this.filesInfo()
+      files: this.filesInfo(),
+      // Agents in channels: how many a workspace may have and how deep they answer each other.
+      agents: this.agentsInfo()
     };
     if (take && this.lostUnsent) {
       this.lostUnsent = 0;

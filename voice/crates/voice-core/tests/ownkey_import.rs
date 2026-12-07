@@ -130,6 +130,11 @@ fn import_reads_without_writing_and_copies_the_settings() {
     ] {
         assert!(!cfg.extra.contains_key(key), "{key}");
     }
+    // Ownkey's retired pyannote key never becomes Voice's diarization key.
+    assert_eq!(cfg.meetings_diarization_provider, "nemotron");
+    assert_eq!(cfg.meetings_diarization_api_key, "");
+    assert_eq!(cfg.meetings_diarization_consent, None);
+    assert!(!format!("{cfg:?}").contains("old-pyannote-key"));
 
     let report_text = serde_json::to_string(&report).unwrap();
     for secret in [AUDIO_KEY, REWRITE_KEY, MEETING_KEY, "old-pyannote-key"] {
@@ -328,4 +333,26 @@ fn missing_and_broken_files_are_reported() {
     let list = dir.join("list.json");
     std::fs::write(&list, b"[1, 2]").unwrap();
     assert!(matches!(import(&list), Err(ImportError::Invalid(_))));
+}
+
+#[test]
+fn the_import_leaves_the_diarization_provider_alone() {
+    let dir = TempDir::new("ownkey-diarization");
+    let path = write_ownkey(&dir, &full_ownkey_config());
+    let mut cfg = Config::defaults(false);
+    cfg.switch_diarization_provider("pyannote");
+    cfg.meetings_diarization_api_key = "pa-voice-key".into();
+    cfg.meetings_diarization_consent = Some(Consent {
+        provider: "pyannote".into(),
+        host: "api.pyannote.ai".into(),
+        mode: ConsentMode::Batch,
+    });
+    let before = cfg.diarization_config();
+    let consent = cfg.meetings_diarization_consent.clone();
+    let report = import(&path).unwrap().apply(&mut cfg, false);
+    assert_eq!(cfg.diarization_config(), before);
+    assert_eq!(cfg.meetings_diarization_consent, consent);
+    let report_text = serde_json::to_string(&report).unwrap();
+    assert!(!report_text.contains("pa-voice-key"));
+    assert!(!report_text.contains("old-pyannote-key"));
 }

@@ -175,12 +175,12 @@ export function shimmer(text) {
   return h('span', { class: 'bui-shimmer', text });
 }
 
-// Stops a timer once the element has been attached and then removed, so forgotten components do not tick forever.
+// Allow a tick to mount the component. A discarded component also stops if it never reached the page.
 function autoStop(el, stop) {
-  let seen = false;
+  let grace = true;
   return () => {
-    if (el.isConnected) seen = true;
-    else if (seen) stop();
+    if (!el.isConnected && !grace) stop();
+    grace = false;
   };
 }
 
@@ -503,7 +503,12 @@ export function streamText({ interim = false } = {}) {
     el.append(...live);
   }
 
+  let delayTimer = null;
+  let lastArrival = 0;
+
   function stop() {
+    clearTimeout(delayTimer);
+    delayTimer = null;
     clearInterval(timer);
     timer = null;
   }
@@ -515,15 +520,28 @@ export function streamText({ interim = false } = {}) {
       render();
       return;
     }
-    // Catch up quickly when a big chunk arrived, otherwise 2 chars per 9 ms like the original.
+    // Reveal roughly 220 characters per second, catching up faster on a large chunk.
     const backlog = text.length - count;
-    count = Math.min(text.length, count + Math.max(2, Math.ceil(backlog / 40)));
+    count = Math.min(text.length, count + Math.max(18, Math.ceil(backlog / 5)));
     if (count < text.length && /[\uD800-\uDBFF]/.test(text[count - 1])) count++;
-    if (count >= text.length || performance.now() - lastRender >= RENDER_MS) render();
+    if (count >= text.length) stop();
+    render();
   }
 
-  function start() {
-    if (!timer) timer = setInterval(tick, 9);
+  function start(smallTrickle = false) {
+    if (timer || delayTimer) return;
+    const step = smallTrickle ? 16 : RENDER_MS;
+    const wait = Math.max(0, step - (performance.now() - lastRender));
+    if (wait === 0) {
+      tick();
+      if (count < text.length && !timer) timer = setInterval(tick, RENDER_MS);
+    } else {
+      delayTimer = setTimeout(() => {
+        delayTimer = null;
+        tick();
+        if (count < text.length && !timer) timer = setInterval(tick, RENDER_MS);
+      }, wait);
+    }
   }
 
   render();
@@ -531,18 +549,28 @@ export function streamText({ interim = false } = {}) {
     el,
     append(delta) {
       if (!delta) return;
-      text += String(delta);
-      start();
+      const str = String(delta);
+      const now = performance.now();
+      const slowArrival = !lastArrival || now - lastArrival >= 25;
+      lastArrival = now;
+      const caughtUp = count === text.length;
+      text += str;
+      start(slowArrival && caughtUp && str.length <= 18);
     },
     set(next) {
       next = String(next ?? '');
+      const now = performance.now();
+      const slowArrival = !lastArrival || now - lastArrival >= 25;
+      lastArrival = now;
+      const caughtUp = count === text.length;
+      const small = slowArrival && next.startsWith(text) && caughtUp && next.length > text.length && next.length - text.length <= 18;
       if (!next.startsWith(text)) {
         count = 0;
         reset();
       }
       text = next;
       final = false;
-      start();
+      start(small);
     },
     finish() {
       done = true;
@@ -857,6 +885,7 @@ export function queuedBubble({ text = '', attachments = [], skills = [], status 
   return h('div', { class: `bui-ubwrap bui-queued bui-queued--${tone}` }, chips, bubble, line);
 }
 
+// item.icon: an icon in place of the tone's mark, such as the paperclip on the line New chat leaves about attachments.
 export function noticeLine(item = {}, { labels = {}, onUndo } = {}) {
   const ico = h('span', { class: 'bui-notice__ico' });
   const text = h('span', { class: 'bui-notice__text' });
@@ -870,8 +899,8 @@ export function noticeLine(item = {}, { labels = {}, onUndo } = {}) {
   function update(next = {}) {
     current = { ...current, ...next };
     const tone = current.tone || 'info';
-    el.className = `bui-notice bui-notice--${tone}`;
-    ico.replaceChildren(tone === 'success' ? icon('check', 9, 3.5) : tone === 'error' ? icon('x', 9, 3.5) : icon('minus', 9, 3));
+    el.className = `bui-notice bui-notice--${tone}` + (current.icon ? ' bui-notice--icon' : '');
+    ico.replaceChildren(current.icon ? icon(current.icon, 13, 1.9) : tone === 'success' ? icon('check', 9, 3.5) : tone === 'error' ? icon('x', 9, 3.5) : icon('minus', 9, 3));
     text.textContent = current.text || '';
     undo.hidden = !current.undo || !onUndo;
   }
@@ -1146,18 +1175,29 @@ export function contextCards(item = {}, { onOpen, labels = {} } = {}) {
 
 // ---------- recommendation card ----------
 
+// actions: [{id, label, kind, disabled, busy}]. busy: the action is under way; the button stays focusable (so the
+// keyboard stays on it) but does nothing. A label too long for the card ends in an ellipsis; the button's accessible
+// name and its tooltip keep all of it.
 export function recommendationCard({ eyebrow, title, body, actions = [], icon: eyebrowIcon = null } = {}, onAction) {
   const foot = h(
     'div',
     { class: 'bui-rec__foot' },
-    actions.map((a) =>
-      button({
-        label: a.label,
+    actions.map((a) => {
+      const el = button({
+        label: h('span', { class: 'bui-rec__label', text: a.label }),
         kind: a.kind === 'primary' ? 'primary' : a.kind === 'danger' ? 'danger' : 'secondary',
         size: 'sm',
-        onClick: () => onAction && onAction(a.id)
-      })
-    )
+        disabled: Boolean(a.disabled),
+        title: a.label,
+        onClick: () => !a.busy && onAction && onAction(a.id)
+      });
+      el.dataset.action = String(a.id);
+      if (a.busy) {
+        el.setAttribute('aria-disabled', 'true');
+        el.setAttribute('aria-busy', 'true');
+      }
+      return el;
+    })
   );
   const el = h(
     'div',
@@ -1251,6 +1291,8 @@ export function offerRow({ label, sub, monogram: mono, title, onClick } = {}) {
 // ---------- glide menu ----------
 
 let openMenu = null;
+// Ids for menu headings, which their rows point at (glideMenu fill).
+let headingIds = 0;
 
 // The agents' connection states, and a chat's: 'unread' (an answer you have not seen), 'waiting' (for your approval),
 // 'error', and 'none' (an empty slot that keeps the rows aligned).
@@ -1281,6 +1323,8 @@ function menuRow(it, pick) {
     it.status ? (two ? h('span', { class: 'bui-menu__mark' }, statusDot(it.status)) : statusDot(it.status)) : null,
     two ? h('span', { class: 'bui-menu__text' }, h('span', { class: 'bui-menu__top' }, label, tag), h('span', { class: 'bui-menu__sub', text: it.sub })) : label,
     two ? null : tag,
+    // What a status dot says, for a screen reader only: the dot itself is hidden from it.
+    it.statusLabel ? h('span', { class: 'bui-sr', text: it.statusLabel }) : null,
     h('span', { class: 'bui-menu__check' }, icon('check', 13, 2.5))
   );
   row.disabled = Boolean(it.disabled);
@@ -1299,20 +1343,26 @@ export function glideMenu({ items = [], anchor, onPick, align = 'left', width } 
     close();
     if (onPick) onPick(it.id, it);
   };
+  // A heading names the rows under it, up to the next separator: each row's description, so a screen reader that moves
+  // from option to option still hears which email or provider a row belongs to.
   function fill(next) {
     rows = [];
     list.replaceChildren(hl);
+    let heading = null;
     for (const it of next) {
       if (!it) continue;
       if (it.separator) {
         list.append(h('div', { class: 'bui-menu__sep', role: 'separator' }));
+        heading = null;
         continue;
       }
       if (it.heading) {
-        list.append(h('div', { class: 'bui-menu__heading', text: it.heading }));
+        heading = `bui-menu-h${++headingIds}`;
+        list.append(h('div', { class: 'bui-menu__heading', id: heading, text: it.heading }));
         continue;
       }
       const row = menuRow(it, pick);
+      if (heading) row.setAttribute('aria-describedby', heading);
       rows.push(row);
       list.append(row);
     }
@@ -1494,6 +1544,8 @@ export function chatComposer(opts = {}, handlers = {}) {
   const ta = h('div', {
     class: 'bui-pb__ta is-empty',
     contenteditable: 'plaintext-only',
+    // Also in the Tab order while off and read-only (setDisabled's readable), when the editable no longer is.
+    tabindex: '0',
     role: 'textbox',
     'aria-multiline': 'true',
     spellcheck: 'true',
@@ -1663,11 +1715,20 @@ export function chatComposer(opts = {}, handlers = {}) {
     placeSelection(Math.min(state.caret, value().length));
   }
 
+  // What the input holds changed. Every edit ends here, whatever put it there: typing and an IME (settle()), a paste
+  // or cut (insert()), undo and redo, a picked skill or command, and text set by code (setValue()) or cleared after
+  // Send. Pastes and undo cancel the browser's own edit and fire no input event, so the owner hears of edits from
+  // this, not from the DOM.
+  function changed() {
+    if (handlers.onChange) handlers.onChange();
+  }
+
   // ---------- undo ----------
 
   // Adds what the input holds now as a step. Keys typed in a row, without a pause and from where the last ones
   // ended, are one step: moving the caret starts a new one, as in a textarea.
   function record(type = '') {
+    changed();
     const snap = { parts: current(), caret: caret() };
     const top = history.list[history.at];
     const from = history.from;
@@ -1695,9 +1756,12 @@ export function chatComposer(opts = {}, handlers = {}) {
     history.list = [{ parts: current(), caret: state.caret }];
     history.at = 0;
     history.type = '';
+    changed();
   }
   // step -1 undoes, 1 redoes.
   function undo(step) {
+    // Text that can't be edited isn't undone either.
+    if (state.disabled) return;
     const i = history.at + step;
     if (i < 0 || i >= history.list.length) return;
     history.at = i;
@@ -1708,6 +1772,7 @@ export function chatComposer(opts = {}, handlers = {}) {
     state.dismissed = false;
     refreshMenu();
     updateSend();
+    changed();
   }
 
   // After the user changed the text: a $name of a skill with a space or punctuation after it becomes a chip, a line
@@ -1968,7 +2033,8 @@ export function chatComposer(opts = {}, handlers = {}) {
     const pasted = data ? [...data.files] : [];
     const types = data ? [...data.types] : [];
     e.preventDefault();
-    if (pasted.length && handlers.onFiles && !state.disabled && !types.includes('text/plain')) {
+    if (state.disabled) return;
+    if (pasted.length && handlers.onFiles && !types.includes('text/plain')) {
       handlers.onFiles(pasted.map((file) => ({ file, folder: false })));
       return;
     }
@@ -1985,7 +2051,8 @@ export function chatComposer(opts = {}, handlers = {}) {
     if (cut) insert('', 'cut');
   }
   ta.addEventListener('copy', (e) => copy(e, false));
-  ta.addEventListener('cut', (e) => copy(e, true));
+  // An input that is off only copies.
+  ta.addEventListener('cut', (e) => copy(e, !state.disabled));
 
   ta.addEventListener('compositionstart', () => {
     composing = true;
@@ -2022,6 +2089,12 @@ export function chatComposer(opts = {}, handlers = {}) {
     // pick a command or send.
     if (e.isComposing || e.keyCode === 229) return;
     const key = e.key.toLowerCase();
+    // Read-only, Ctrl+A selects the input's text, not the page's, for Ctrl+C to copy.
+    if (state.disabled && (e.ctrlKey || e.metaKey) && !e.altKey && key === 'a') {
+      e.preventDefault();
+      placeSelection(0, value().length);
+      return;
+    }
     if ((e.ctrlKey || e.metaKey) && !e.altKey && (key === 'z' || key === 'y')) {
       e.preventDefault();
       undo(key === 'y' || e.shiftKey ? 1 : -1);
@@ -2115,8 +2188,22 @@ export function chatComposer(opts = {}, handlers = {}) {
       resetHistory();
       updateSend();
     },
+    // Text put before what the input holds, as one step to undo. The selection stays on the same text.
+    prepend(text) {
+      const add = String(text ?? '');
+      if (!add) return;
+      const { anchor, focus } = selection();
+      render(reconcile(spliceParts(current(), 0, 0, add)), anchor + add.length, focus + add.length);
+      record('prepend');
+      updateSend();
+    },
     getValue() {
       return value();
+    },
+    // The id of the agent the agent menu shows, as drawn: what Send was pressed for.
+    shownAgent() {
+      const a = state.agents.find((x) => x.id === state.agentId) || state.agents[0];
+      return a ? a.id : null;
     },
     setRunning(running) {
       state.running = Boolean(running);
@@ -2138,10 +2225,14 @@ export function chatComposer(opts = {}, handlers = {}) {
       else if (was && document.activeElement === ta) refreshMenu();
       updateSend();
     },
-    setDisabled(disabled, reason) {
+    // readable: while off, the text stays on screen to select and copy, and can't be changed or sent.
+    setDisabled(disabled, reason, readable = false) {
       state.disabled = Boolean(disabled);
       el.classList.toggle('is-disabled', state.disabled);
-      ta.hidden = state.disabled;
+      ta.hidden = state.disabled && !readable;
+      const editable = state.disabled ? 'false' : 'plaintext-only';
+      if (ta.getAttribute('contenteditable') !== editable) ta.setAttribute('contenteditable', editable);
+      ta.setAttribute('aria-readonly', String(state.disabled));
       disabledRow.hidden = !state.disabled;
       disabledRow.replaceChildren();
       if (state.disabled && reason != null) disabledRow.append(reason instanceof Node ? reason : String(reason));

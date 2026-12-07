@@ -59,6 +59,8 @@ impl State {
 /// Owned by the event loop thread, like every window.
 pub struct HitWindow {
     hwnd: HWND,
+    rect: Cell<Option<Rect>>,
+    excluded: Cell<Option<bool>>,
 }
 
 impl HitWindow {
@@ -96,7 +98,11 @@ impl HitWindow {
                 }
             };
             SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA)?;
-            Ok(HitWindow { hwnd })
+            Ok(HitWindow {
+                hwnd,
+                rect: Cell::new(None),
+                excluded: Cell::new(None),
+            })
         }
     }
 
@@ -112,9 +118,12 @@ impl HitWindow {
 
     /// Over the button and above the pill: called right after every raise of the pill, so it sits
     /// directly above it in the topmost band.
-    pub fn show_at(&self, r: Rect) {
-        unsafe {
-            let _ = SetWindowPos(
+    pub fn show_at(&self, r: Rect, raised: bool) {
+        if !raised && self.rect.get() == Some(r) {
+            return;
+        }
+        if unsafe {
+            SetWindowPos(
                 self.hwnd,
                 Some(HWND_TOPMOST),
                 r.left,
@@ -122,11 +131,26 @@ impl HitWindow {
                 r.width(),
                 r.height(),
                 SWP_NOACTIVATE | SWP_SHOWWINDOW,
-            );
+            )
+        }
+        .is_ok()
+        {
+            self.rect.set(Some(r));
+        }
+    }
+
+    pub fn set_capture_excluded(&self, excluded: bool) {
+        if self.excluded.get() != Some(excluded)
+            && super::window::set_capture_excluded(self.hwnd, excluded)
+        {
+            self.excluded.set(Some(excluded));
         }
     }
 
     pub fn hide(&self) {
+        if self.rect.replace(None).is_none() {
+            return;
+        }
         unsafe {
             let _ = ShowWindow(self.hwnd, SW_HIDE);
         }

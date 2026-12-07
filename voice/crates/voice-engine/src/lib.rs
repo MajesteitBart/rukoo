@@ -5,6 +5,7 @@
 
 pub mod api;
 pub mod autostart;
+pub mod cache;
 mod dictation;
 mod engine;
 pub mod media;
@@ -230,6 +231,10 @@ pub fn start_with(
             (None, Some(e))
         }
     };
+    // Settings from another computer that Voice stopped applying halfway go back first.
+    if let Some(sync) = &sync {
+        settings::recover_sync_apply(&mut cfg, sync, &data_dir);
+    }
     if sync::migrate_secret(
         &mut cfg,
         sync.as_deref(),
@@ -250,6 +255,9 @@ pub fn start_with(
             Arc::new(move |path: &std::path::Path| system.free_bytes(path))
         },
     );
+    media
+        .cache()
+        .set_limit(sync::cache_limit(&cfg, services.sync_timing.cache_gb));
     let meetings = Meetings::new(
         controller,
         screen,
@@ -258,9 +266,24 @@ pub fn start_with(
         &options.version,
         Arc::clone(&media),
         {
-            // Nemotron on this computer, for `speakers.split`, whoever transcribes the meeting.
-            let speech = Arc::clone(&services.speech);
-            Arc::new(move || speech.diarizer())
+            // The diarizer Settings choose when Rukoo asks, Nemotron or pyannoteAI, for
+            // `speakers.split` and `speakers.diarize`, whoever transcribed the meeting. The
+            // engine holds the Settings; nothing asks before it exists.
+            let engine = Arc::clone(&engine);
+            Arc::new(move || {
+                let core = engine.get().and_then(Weak::upgrade).ok_or_else(|| {
+                    voice_bridge::ControlError::failed("Voice is starting or quitting.")
+                })?;
+                // The upload checks the Settings saved by then once more before it starts.
+                let weak = Arc::downgrade(&core);
+                let current: meetings::diarization::CurrentConfig =
+                    Arc::new(move || weak.upgrade().map(|core| core.config()));
+                meetings::diarization::post_diarizer(
+                    &core.config(),
+                    core.svc.speech.as_ref(),
+                    current,
+                )
+            })
         },
     );
     let core = Arc::new(Core::new(
@@ -277,7 +300,11 @@ pub fn start_with(
     ));
     let _ = engine.set(Arc::downgrade(&core));
     core.set_this();
+    if let Some(sync) = &core.sync {
+        sync.set_pull_hooks(Arc::new(sync::EnginePull(Arc::downgrade(&core))));
+    }
     if let Some(control) = core.meetings.control() {
+        control.set_engine(Arc::downgrade(&core));
         let weak = Arc::downgrade(&core);
         control.set_retry(Box::new(move |id| {
             let core = weak.upgrade().ok_or("Voice is quitting.")?;
@@ -293,6 +320,7 @@ pub fn start_with(
 
     let cfg = core.config();
     sync::configure_sync(&core, &cfg);
+    core.svc.speech.set_speaker_gpu(cfg.meetings_speakers_gpu);
     core.svc
         .speech
         .local_configure(core.registry(&cfg), cfg.idle_timeout());
@@ -313,6 +341,7 @@ pub fn start_with(
     for id in core.meetings.unfinished() {
         core.follow(&id);
     }
+    core.settle_pulled();
     core.sweep();
     core.meetings.publish_status();
     if let Some(head) = core.meetings.log.as_ref().map(|log| log.head()) {

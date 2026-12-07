@@ -62,7 +62,8 @@ test('every rukoo.io download link is one the site redirects', () => {
     if (url.hostname !== 'rukoo.io' || !url.pathname.startsWith('/download/')) continue;
     assert.match(redirects, new RegExp(`^${url.pathname}\\s+https://`, 'm'), `${name}: ${url.pathname} is in site/_redirects`);
   }
-  assert.match(apps.LINKS.voice, /^https:\/\/github\.com\/MajesteitBart\/rukoo\/releases\/tag\/voice-v\d+\.\d+\.\d+$/);
+  // Rukoo Voice goes through the site too, so a new Voice release changes only site/_redirects.
+  assert.equal(apps.LINKS.voice, 'https://rukoo.io/download/voice');
 });
 
 test('closing the notice is remembered, and storage that fails counts as not closed', () => {

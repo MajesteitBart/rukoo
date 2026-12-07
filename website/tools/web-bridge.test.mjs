@@ -414,7 +414,9 @@ test('every chat*, account and host method answers; anything else says it is not
   const page = openPage();
   t.after(() => page.close());
   await page.ready();
-  assert.equal(CHAT_METHODS.length, 55);
+  // 55 before agents in channels, plus chatAgents, chatCreateAgent, chatUpdateAgent, chatNewAgentKey, chatRemoveAgent,
+  // and chatRedactStaged, which takes an agent key out of a staged file.
+  assert.equal(CHAT_METHODS.length, 61);
   for (const name of CHAT_METHODS) {
     const res = await page.invoke(name);
     if (name === 'chatState') {
@@ -535,7 +537,25 @@ test('every method the chat, account, ui, i18n, diag and web shell modules call 
     const text = fs.readFileSync(path.join(root, 'src', 'renderer', file), 'utf8');
     for (const m of text.matchAll(/\b(?:api|invoke|call)\(\s*['"`]([A-Za-z]+)['"`]/g)) called.add(m[1]);
   }
-  const desktopOnly = new Set(['accountSetServer', 'accountSync', 'accountChangePassword', 'accountNewRecoveryKey', 'accountExport', 'nativeEdit']);
+  // agentConfig and agentStatus: the Settings, Agents a runner's backend comes from and which of them are ready, which
+  // chat-dialogs.js asks for only off the web. agentRun*: Run on this computer (src/main/agent-runs.js), which
+  // chat-dialogs.js and chat-agent-runs.js call only off the web.
+  const desktopOnly = new Set([
+    'accountSetServer',
+    'accountSync',
+    'accountChangePassword',
+    'accountNewRecoveryKey',
+    'accountExport',
+    'nativeEdit',
+    'agentConfig',
+    'agentStatus',
+    'agentRuns',
+    'agentRunStart',
+    'agentRunStop',
+    'agentRunForget',
+    'agentRunExport',
+    'agentRunRelease'
+  ]);
   const page = openPage();
   t.after(() => page.close());
   await page.ready();
@@ -653,10 +673,15 @@ test('notifications: a toast while the page is in front, else a browser notifica
   const open = { ws: W('A'), conversation: C('D'), seq: 7 };
   const id = `chat:${W('A')}:${C('D')}`;
 
-  // In front, with focus: the tagged toast (main.js showChatNotification).
+  // In front, with focus: the tagged toast (main.js showChatNotification), with where its Open goes, as a click on the
+  // notification would: a reply's thread (web-shell.js chatToastAction). A target that isn't valid gives none.
   svc.show({ id, title: 'Olga', body: 'Olga: hi', open });
   await until(() => page.eventsOf('chat-toast').length, 2000, 'the toast');
-  assert.deepEqual({ ...page.eventsOf('chat-toast')[0].payload }, { id, body: 'Olga: hi' });
+  const toasted = page.eventsOf('chat-toast')[0].payload;
+  assert.deepEqual({ ...toasted, open: { ...toasted.open } }, { id, body: 'Olga: hi', open: { kind: 'open', ws: W('A'), conversation: C('D'), seq: 7 } });
+  svc.show({ id: 'chat:summary', title: 'Rukoo', body: 'New messages', open: { ws: 'nope' } });
+  await until(() => page.eventsOf('chat-toast').length > 1, 2000, 'the second toast');
+  assert.equal(page.eventsOf('chat-toast')[1].payload.open, null);
   assert.equal(page.record.notifications.length, 0);
 
   // Visible but another window has focus: a browser notification, tagged with the alert's id.

@@ -477,7 +477,8 @@ private fun Transcript(
     sent: Int,
 ) {
     val running = conversation.status == ConversationStatus.RUNNING
-    val rows = remember(conversation.items, running) { TranscriptModel.rows(conversation.items, running) }
+    val email = conversation.message != null
+    val rows = remember(conversation.items, running, email) { TranscriptModel.rows(conversation.items, running, email) }
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     // Follows new text unless the user scrolled up to read; then a small arrow takes them back down.

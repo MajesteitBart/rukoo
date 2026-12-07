@@ -43,7 +43,34 @@ export function afterDrag(done) {
 // for an invalid date, and one thrown while the list is drawn stops every redraw of that list.
 const isDate = (ts) => ts !== null && ts !== undefined && ts !== '' && Number.isFinite(new Date(ts).getTime());
 
-const dateFormat = (ts, options) => (isDate(ts) ? new Intl.DateTimeFormat(getLocale(), options).format(new Date(ts)) : '');
+const dateOptions = {
+  time: { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' },
+  monthDay: { day: 'numeric', month: 'short' },
+  weekday: { weekday: 'long' },
+  longMonthDay: { day: 'numeric', month: 'long' },
+  monthYear: { month: 'long', year: 'numeric' },
+  fullDate: { day: 'numeric', month: 'long', year: 'numeric' },
+  numeric: { day: '2-digit', month: '2-digit', year: 'numeric' },
+  reader: { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' },
+  seconds: { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }
+};
+const formatters = new Map();
+let formatterZone = '';
+
+export function dateFormat(ts, style) {
+  if (ts === null || ts === undefined || ts === '') return '';
+  const d = new Date(ts);
+  if (!Number.isFinite(d.getTime())) return '';
+  const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  if (zone !== formatterZone) {
+    formatters.clear();
+    formatterZone = zone;
+  }
+  const locale = getLocale();
+  const key = `${locale}/${style}`;
+  if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat(locale, dateOptions[style]));
+  return formatters.get(key).format(d);
+}
 
 const pad = (n) => String(n).padStart(2, '0');
 
@@ -54,7 +81,7 @@ function startOfDay(d) {
 }
 
 export function hhmm(ts) {
-  return dateFormat(ts, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  return dateFormat(ts, 'time');
 }
 
 // List time: "14:45" today, "5 okt." this year, "05-10-2025" before that.
@@ -62,7 +89,7 @@ export function listTime(ts, now = Date.now()) {
   if (!isDate(ts)) return '';
   const d = new Date(ts);
   if (startOfDay(ts) === startOfDay(now)) return hhmm(ts);
-  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, { day: 'numeric', month: 'short' });
+  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, 'monthDay');
   return numericDate(ts);
 }
 
@@ -73,18 +100,18 @@ export function groupLabel(ts, now = Date.now()) {
   if (diff <= 0) return t('common.dates.today');
   if (diff === 1) return t('common.dates.yesterday');
   const d = new Date(ts);
-  if (diff < 7) return dateFormat(ts, { weekday: 'long' }).replace(/^./, (c) => c.toUpperCase());
-  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, { day: 'numeric', month: 'long' });
-  return dateFormat(ts, { month: 'long', year: 'numeric' }).replace(/^./, (c) => c.toUpperCase());
+  if (diff < 7) return dateFormat(ts, 'weekday').replace(/^./, (c) => c.toUpperCase());
+  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, 'longMonthDay');
+  return dateFormat(ts, 'monthYear').replace(/^./, (c) => c.toUpperCase());
 }
 
 export function longDate(ts) {
   if (!isDate(ts)) return '';
-  return `${dateFormat(ts, { day: 'numeric', month: 'long', year: 'numeric' })}  ${hhmm(ts)}`;
+  return `${dateFormat(ts, 'fullDate')}  ${hhmm(ts)}`;
 }
 
 export function numericDate(ts) {
-  return dateFormat(ts, { day: '2-digit', month: '2-digit', year: 'numeric' });
+  return dateFormat(ts, 'numeric');
 }
 
 export function quoteDate(ts) {
@@ -119,7 +146,7 @@ export function readerDate(ts, now = Date.now()) {
   const diff = Math.round((startOfDay(now) - startOfDay(ts)) / 86400000);
   if (diff === 0) return `${t('common.dates.today')} ${hhmm(ts)}`;
   if (diff === 1) return `${t('common.dates.yesterday')} ${hhmm(ts)}`;
-  return `${dateFormat(ts, { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' })}, ${hhmm(ts)}`;
+  return `${dateFormat(ts, 'reader')}, ${hhmm(ts)}`;
 }
 
 // ---------- previews ----------
@@ -190,6 +217,22 @@ let toastWaits = false;
 let toastWaiting = null;
 // The tag of the toast on screen (opts.tag), such as a chat alert's id, which dropTaggedToast takes down.
 let toastTag = null;
+// What to do once the toast on screen goes without its action (opts.onGone).
+let toastGone = null;
+// The next step of the countdown in the toast on screen (opts.countdown).
+let toastTick = null;
+
+function toastWent() {
+  const gone = toastGone;
+  toastGone = null;
+  if (gone) {
+    try {
+      gone();
+    } catch (_) {
+      // The toast is gone either way.
+    }
+  }
+}
 
 function showWaiting() {
   const next = toastWaiting;
@@ -198,7 +241,13 @@ function showWaiting() {
 }
 
 function hideToast({ next = true } = {}) {
-  document.getElementById('toast')?.classList.remove('show');
+  clearTimeout(toastTick);
+  toastWent();
+  const el = document.getElementById('toast');
+  el?.classList.remove('show');
+  // A toast fades out and stays in the page until the next one: its action, such as an Undo that has run out, leaves
+  // the Tab order with it. The next toast draws a new button.
+  el?.querySelectorAll('button').forEach((b) => (b.tabIndex = -1));
   toastAction = null;
   toastTag = null;
   if (next) showWaiting();
@@ -207,7 +256,11 @@ function hideToast({ next = true } = {}) {
 // opts: a duration in ms, or { ms, action: { label, run, shortcut }, wait }. A toast with an action stays longer
 // and its action also runs on Ctrl+Z (see runToastAction), unless shortcut is false. wait: while a toast with an
 // action is up, such as Undo, this one waits until the toasts before it have gone, instead of taking their place. It
-// does replace a toast that waited itself. tag: a name dropTaggedToast takes the toast down by.
+// does replace a toast that waited itself. tag: a name dropTaggedToast takes the toast down by. onGone: called once
+// when the toast goes without its action having run, by its time, by a newer toast or by dropTaggedToast.
+// countdown: { until, label(seconds) }, the whole seconds left until the time until, shown between the message and the
+// action and drawn again each second. Screen readers hear the message, not every second. At until the toast goes, also
+// with the pointer on it, since what its action offers, such as Undo send, has run out by then.
 // It stays while the pointer is on it, and goes 2.5 s after the pointer leaves, or at ms after it showed when that is
 // later.
 export function toast(message, opts = {}) {
@@ -218,6 +271,9 @@ export function toast(message, opts = {}) {
     toastWaiting = toastAction && !toastWaits ? { message, opts } : null;
     if (toastWaiting) return;
   }
+  // A toast on screen that this one replaces goes now.
+  if (el.classList.contains('show')) toastWent();
+  toastGone = opts.onGone || null;
   toastWaits = Boolean(opts.wait);
   toastTag = opts.tag ?? null;
   const ms = opts.ms || (opts.action ? 8000 : 2600);
@@ -225,6 +281,27 @@ export function toast(message, opts = {}) {
   const text = document.createElement('span');
   text.textContent = message;
   el.appendChild(text);
+  clearTimeout(toastTick);
+  let tick = null;
+  if (opts.countdown) {
+    const { until: end, label } = opts.countdown;
+    const count = document.createElement('span');
+    count.className = 'toast-count';
+    count.setAttribute('aria-hidden', 'true');
+    el.appendChild(count);
+    // On each whole second left, so the number changes as the second passes. The first call comes once the toast is
+    // set up below, so a time already past takes it down again at once.
+    tick = () => {
+      const left = Math.max(0, end - Date.now());
+      count.textContent = label(Math.ceil(left / 1000));
+      if (left > 0) {
+        toastTick = setTimeout(tick, left % 1000 || 1000);
+        return;
+      }
+      clearTimeout(toastTimer);
+      hideToast();
+    };
+  }
   toastAction = opts.action || null;
   if (toastAction) {
     const b = document.createElement('button');
@@ -242,6 +319,7 @@ export function toast(message, opts = {}) {
     clearTimeout(toastTimer);
     toastTimer = setTimeout(hideToast, Math.max(2500, until - Date.now()));
   };
+  if (tick) tick();
 }
 
 // Whether the toast on screen is still the one with action.
@@ -256,11 +334,13 @@ export function dropToast(action) {
   hideToast();
 }
 
-// Takes the toast with that tag down while it still shows, and drops it from the wait when it waits there.
+// Takes the toast with that tag down while it still shows, and drops it from the wait when it waits there. tag may
+// also be a function that says which tags go, such as every toast of a mode turned off.
 export function dropTaggedToast(tag) {
   if (tag === null || tag === undefined) return;
-  if (toastWaiting && toastWaiting.opts.tag === tag) toastWaiting = null;
-  if (toastTag !== tag || !document.getElementById('toast')?.classList.contains('show')) return;
+  const matches = (x) => x !== null && x !== undefined && (typeof tag === 'function' ? Boolean(tag(String(x))) : x === tag);
+  if (toastWaiting && matches(toastWaiting.opts.tag)) toastWaiting = null;
+  if (!matches(toastTag) || !document.getElementById('toast')?.classList.contains('show')) return;
   clearTimeout(toastTimer);
   hideToast();
 }
@@ -270,6 +350,8 @@ export function dropTaggedToast(tag) {
 export function runToastAction({ click = false } = {}) {
   const action = toastAction;
   if (!action || (!click && action.shortcut === false)) return false;
+  // The action uses what the toast was for: it didn't go unused.
+  toastGone = null;
   hideToast({ next: false });
   const done = () => {
     if (!document.getElementById('toast')?.classList.contains('show')) showWaiting();
@@ -334,6 +416,12 @@ export function closeMenu({ refocus = false } = {}) {
 
 export const menuOpen = () => Boolean(openMenu);
 export const menuCount = () => menusOpened;
+
+// Closes the menu that opened as number n (menuCount() right after its showMenu) while it is still the one open, such as
+// a calendar menu when Calendar is turned off; a newer menu stays.
+export function closeMenuNumber(n) {
+  if (n && openMenu && menusOpened === n) closeMenu();
+}
 
 // items: [{ label, sub, action, icon, shortcut, danger, checked, disabled }] or { separator: true } or { heading }.
 // sub is an optional quieter second line under the label, such as an account's address under its name.
@@ -534,10 +622,11 @@ export function dialog({ title, body = '', buttons = [{ get label() { return t('
   });
 }
 
+// message: one paragraph, or a list of them.
 export function confirmDialog(title, message, okLabel = t('common.actions.ok'), danger = false) {
   return dialog({
     title,
-    body: `<p>${esc(message)}</p>`,
+    body: [].concat(message).map((p) => `<p>${esc(p)}</p>`).join(''),
     buttons: [
       { get label() { return t('common.actions.cancel'); }, value: false },
       { label: okLabel, value: true, danger, primary: !danger }

@@ -2,7 +2,7 @@
 
 Rukoo Mail has a chat panel next to the reading pane. In it you hand an email to an agent: a Hermes Agent such as Clark, Claude Code, Codex, an OpenClaw agent, or an agent of your own on Booper or another framework ([custom agents](#custom-agents)). The agent keeps its own tools, memory and integrations. Rukoo adds the chat and a small set of tools the agent uses to read your mail and change what is on your screen. It writes the reply draft, shows a plan or its sources, and asks you before anything happens.
 
-Open the panel with the sparkle button in the title bar or with `Ctrl+J`. While it is open the folders shrink to a rail, so you see the list, the email and the chat. The rail button brings the folders back, and the reading pane's expand button hides the list too, leaving the email and the chat.
+Open the panel with the agent's chip at the right of the title bar or with `Ctrl+J`. The chip shows the agent the panel is on, by its initial and name. While an agent works on an answer, a ring turns around the initial and the seconds count up after the name. With the panel closed, a blue dot after the name says an answer came in that you haven't seen, and an orange number says how many chats wait for your approval, as the Chat and Calendar tabs show theirs. In a narrow window the chip folds to the initial, with the dot or number on its corner. While Rukoo Voice records a meeting, the meeting's clock sits in the same strip, before the chip. While it is open the folders shrink to a rail, so you see the list, the email and the chat. The rail button brings the folders back, and the reading pane's expand button hides the list too, leaving the email and the chat.
 
 ![The chat panel next to a reply that Clark drafted](screenshots/dark/11-agent-reply.png)
 
@@ -10,15 +10,27 @@ Open the panel with the sparkle button in the title bar or with `Ctrl+J`. While 
 
 The panel offers quick actions for the open email. The same actions work as slash commands in the chat input, such as `/reply`. [Skills](#skills) are slash commands too. Type `$` for the [agent's own skills](#the-agents-own-skills). You can also type anything else.
 
-The quick actions are the same with every agent. Settings → Agents → Shortcuts, or the round button after them in a new chat, lists them in their order:
+The quick actions are the same with every agent. Settings → Agents & phone → Quick actions, or the round button after them in a new chat, lists them in their order:
 
 - The switch takes one out of new chats. Its slash command keeps working.
 - The arrows move one up or down.
 - Click one to change its name or the instructions the agent gets. A quick action of Rukoo's keeps its command; "Restore default" gives it back its own name and instructions.
-- "Add a shortcut" makes one of your own: a name, a command, an icon, the instructions, and whether it shows only with an open email or always. The agent gets the instructions with the open email, if there is one.
-- "Restore Rukoo's shortcuts" removes your own and your changes.
+- "Add a quick action" makes one of your own: a name, a command, an icon, the instructions, and whether it shows only with an open email or always. The agent gets the instructions with the open email, if there is one.
+- "Restore Rukoo's quick actions" removes your own and your changes.
 
-Rukoo keeps the list in `agents.json`. It holds at most 40 shortcuts, with a name of up to 60 characters and instructions of up to 4,000.
+Rukoo keeps the list in `agents.json`. It holds at most 40 quick actions, with a name of up to 60 characters and instructions of up to 4,000.
+
+A new chat starts on the default agent from Settings → Agents. While that agent can't take a message, because it isn't set up, is turned off, isn't installed or didn't accept its key, a new chat starts on the first agent that is ready, in this order: Claude Code, Codex, OpenClaw, your own agents in their Settings order, Hermes. So on a fresh install without a Hermes server, the panel opens on Claude Code or Codex when either is installed. The default in Settings stays as it was, and the Default agent row shows its status, such as "Hermes · Not set up".
+
+That choice only moves a new chat nobody has touched yet. Once the input has anything in it, however it got there (typed, pasted, dropped, brought back by undo), or once you attach an email or a file or pick an agent in the menu under the input or with a "Chat with" button, the chat keeps the agent it shows until you send it or click New chat. It keeps it also when you empty the input again. New statuses and a new default in Settings don't change it. If that agent then stops taking messages, your message stays where it is, the panel says why, and you set the agent up or pick another one. Picking the agent an open chat already has changes nothing. After you send, or when you click New chat, the next chat starts on the default or the first ready agent again.
+
+A message only goes to the agent on screen. Send takes the agent the input shows at that moment, with the chat it was pressed in or the new chat and its email: the chat Rukoo creates and the error that names the agent if it fails both use that. When the input's menu shows another agent than the panel would send to, Send does nothing and the panel draws itself again. A message that isn't sent comes back into the input with its files, above anything you wrote there since and separated from it by an empty line, so you see all of it before you send again. A message longer than 20,000 characters isn't sent: the panel says how much too long it is and keeps all of it in the input.
+
+When you open an email or a meeting without a chat of its own and start typing before Rukoo has looked, the text stays under the agent it was typed under.
+
+When the agent on screen isn't set up, the panel shows "Set up {agent}" and "Chat with" buttons for up to two agents that are ready. Set up opens Settings → Agents at that agent's card with the keyboard where the fix starts: the Use switch of an agent that is turned off, Replace for a saved key the agent refused, the program path of one that isn't installed, otherwise the first empty field. When Rukoo couldn't reach the agent the last time it checked, the panel says so instead of offering the shortcuts, with Try again, Check settings and a ready agent to chat with. You can still type a message to it. Try again keeps the keyboard on the button while it checks; once the agent answers, the keyboard goes to the input.
+
+If you remove one of your own agents while a new chat for it is open, the panel says it was removed and offers the agents that are ready, and what you wrote stays. In a chat or a new chat whose agent was removed, the text in the input stays on screen to select and copy, also with Tab, Ctrl+A and Ctrl+C, and can't be sent until you pick another agent. Rukoo never starts a chat on another agent than the one you chose: when the agent was removed just before you pressed Send, Rukoo doesn't send the message and keeps it in the input.
 
 A new chat is about the open email. The email shows as a chip above the input and goes to the agent with your first message. To ask something without it, click the × on the chip. An "Add this email" chip takes its place; click it to put the email back. Once a chat has started it keeps its email, so the chip has no ×. Start a new chat to leave the email out.
 
@@ -56,6 +68,8 @@ The paperclip before the email chip opens a file dialog. You can also drop files
 
 Your next message takes the chips along, also a quick action or a skill. A message can be just attachments, without text. The chips show above your message in the chat. A message takes up to 10 files and 10 emails.
 
+New chat starts a message of its own, so the chips of the one you were writing don't come along. A line above the input says how many it left out, with Put back to attach them again. Files that were still being added land there too. Rukoo keeps the files until your next message goes or New chat leaves out others; then it lets go of them.
+
 An email you attached can move after you send it, for example when you archive it. Your message keeps the email's Message-ID and account, so Rukoo finds it again, as it does the chat's own email. The id the agent got still works with `read_message` and `read_attachment`, and a recap after a lost session names the id the email has now.
 
 Rukoo refuses programs and scripts, the same file types it never opens from an email (`.exe`, `.js`, `.ps1`, `.lnk` and the like), and files over 10 MB. A short notice says which file and why. A folder is refused too: add the files in it.
@@ -78,7 +92,7 @@ Rukoo reads the text of a PDF itself. Codex takes no PDF as input, and Hermes on
 
 ### Where the files are
 
-Rukoo keeps each chat's files in `agent-workspace/files` inside its profile, in a folder per chat. The profile is `%APPDATA%\Rukoo Mail` on Windows, `${XDG_CONFIG_HOME:-~/.config}/Rukoo Mail` on Linux, and `~/Library/Application Support/Rukoo Mail` on macOS. Settings → About shows the actual profile path. Claude Code and Codex work in `agent-workspace`, so they open a copy without asking. Each copy is named after its `file_id`, so a file name you got from someone else never ends up in a path the agent sees. `conversations.json` keeps each file's name, type, size and id, not its content. The files stay with the chat after a restart, and deleting the chat deletes them. When an agent has lost its session, the recap names the files and emails of earlier messages with their ids, so the new session can read them again.
+Rukoo keeps each chat's files in `agent-workspace/files` inside its profile, in a folder per chat. The profile is `%APPDATA%\Rukoo Mail` on Windows, `${XDG_CONFIG_HOME:-~/.config}/Rukoo Mail` on Linux, and `~/Library/Application Support/Rukoo Mail` on macOS. Settings → Updates & about → About Rukoo shows the actual profile path. Claude Code and Codex work in `agent-workspace`, so they open a copy without asking. Each copy is named after its `file_id`, so a file name you got from someone else never ends up in a path the agent sees. `conversations.json` keeps each file's name, type, size and id, not its content. The files stay with the chat after a restart, and deleting the chat deletes them. When an agent has lost its session, the recap names the files and emails of earlier messages with their ids, so the new session can read them again.
 
 Until you send, the files wait in Rukoo's memory, for up to two hours. Rukoo reads a file from its own dialog itself. For a dropped or pasted file the panel sends the bytes, never a path for Rukoo to open.
 
@@ -90,15 +104,15 @@ Continuing opens that chat. The chat stays about its own email. While the newer 
 
 ## Several chats at once
 
-A chat keeps working when you open another email. The bell in the panel's header lists your chats, the one with the newest message first. Each row names the chat's email, its agent and the time of that message, with what the chat is doing:
+A chat keeps working when you open another email. The bell in the panel's header lists your chats. Chats about the same email or meeting sit together under its subject, such as From "Call on Thursday", and the group with the newest message comes first. Each row is named after what you asked first, or the quick action you started it with, and shows its agent and the time of the last message, with what the chat is doing:
 
 - A spinner and "Working…" while the agent answers.
 - An orange dot and "Waiting for you" when it waits for your approval.
-- A blue dot and "Reply ready" when it answered while you were looking at another chat, or had the panel closed.
+- A blue dot and the start of its answer when it answered while you were looking at another chat, or had the panel closed. A screen reader hears "Reply ready" with it, and the row says "Reply ready" when the answer has no text.
 - A red dot and "Stopped with an error" when it stopped on an error you haven't seen.
-- Otherwise, the start of the last message.
+- Otherwise, the start of the agent's last answer.
 
-The bell shows how many chats have a reply ready or wait for you. It turns orange while one waits for you, and blue otherwise. With the panel closed, a dot on its button in the title bar says the same. The list updates while it is open.
+The bell shows how many chats have a reply ready or wait for you. It turns orange while one waits for you, and blue otherwise. With the panel closed, the agent's chip in the title bar says the same. The list updates while it is open.
 
 Pick a chat to open it together with its email. For a chat you continued from a newer email, that's the newest one. If the email has moved since, Rukoo finds it again by its Message-ID. Opening a chat marks its reply as read. A chat you stopped yourself doesn't count as news. Rukoo keeps which replies you haven't read in `conversations.json`, so they're still marked after a restart.
 
@@ -243,7 +257,7 @@ Rukoo for Android does mail on the phone and talks to Hermes and OpenClaw itself
 
 ### Pairing
 
-1. In Settings → Agents → Phone, choose "Pair a phone", then "Pair and send my accounts and agent settings" or "Pair only". Pairing turns on "Let my phone use this computer", which makes Rukoo listen on this computer's Tailscale address. It is the same listener and port (47800) that Clark's bridge uses. Windows asks once whether Rukoo may accept connections; allow it for private networks.
+1. In Settings → Agents & phone → Rukoo for Android, choose "Pair a phone", then "Pair and send my accounts and agent settings" or "Pair only". Pairing turns on "Let my phone use this computer", which makes Rukoo listen on this computer's Tailscale address. It is the same listener and port (47800) that Clark's bridge uses. Windows asks once whether Rukoo may accept connections; allow it for private networks.
 2. Rukoo shows this computer's address, such as `http://100.64.0.5:47800`, and a code such as `K7QM-2XPA`. Enter both in Rukoo on the phone. The code works once, for five minutes. Case and the dash don't matter, and O counts as 0, I and L as 1. After five wrong tries the code stops working and you start again.
 3. The dialog closes when the phone has paired. The phone then shows up in the list, with when it last reached this computer. Click it for "Send accounts and settings again" or "Remove this phone".
 
@@ -278,7 +292,7 @@ Deleting a chat on the phone closes its Claude Code process here.
 - Pairing allows five tries a minute from one address and ten a minute in total. Twenty wrong tokens within a minute lock that address out for five minutes. Each phone gets 60 requests a minute besides its streams, four turns at once and one turn per chat. A turn counts from the moment its upload starts, and all phones together get eight.
 - A phone can only continue the Claude Code sessions and Codex threads this computer started for that phone's own chats. Rukoo keeps that list in `data/phone-sessions.json`, so it survives a restart; deleting the chat on the phone or removing the phone clears its entries. Any other session or thread the phone names is dropped, and the turn starts a new one, as for a lost session.
 - A paired phone can run Claude Code and Codex on this computer, with your sign-ins and files. That is why its turns always ask before they act. Tailscale's access controls can narrow which devices reach this computer's port 47800.
-- If you lose the phone, remove it in Settings → Agents → Phone: its token stops working at once. Accounts and keys it already fetched stay on the phone, so change those passwords, remove Rukoo's access in your Google account, and give Hermes and OpenClaw new keys. The phone can also unpair itself.
+- If you lose the phone, remove it in Settings → Agents & phone → Rukoo for Android: its token stops working at once. Accounts and keys it already fetched stay on the phone, so change those passwords, remove Rukoo's access in your Google account, and give Hermes and OpenClaw new keys. The phone can also unpair itself.
 
 ### The protocol
 
@@ -331,7 +345,7 @@ Sometimes the agent no longer has the session. By default, Claude Code deletes t
 
 | Tool | What it does |
 |---|---|
-| `get_context` | What you see: the open email, related mail in the same thread, selected emails, the draft in the composer, your accounts and folders |
+| `get_context` | What you see: the open email, related mail in the same thread, selected emails, the draft in the composer, your accounts and folders. Its row in the chat says "Read the open email", or "Looked at what's open" in a chat about no email. It reads Rukoo's data, never the screen |
 | `search_mail` | Searches the mail Rukoo has downloaded, in every account and folder |
 | `read_message` | One email in full, as text, with its Message-ID, attachments and List-Unsubscribe links |
 | `read_attachment` | An attachment: text, an image, a PDF's text with the file, or the file itself. Claude Code and Codex also get a local copy to open |
@@ -357,7 +371,7 @@ Sometimes the agent no longer has the session. By default, Claude Code deletes t
 
 Times go to the agent in ISO 8601 with your time zone's offset. All-day events have dates, and their end date is the day after the last day. A long `list_events` answer stays under about 40,000 characters, so it fits what MCP clients take from one call: descriptions are cut at 500 characters and guest lists at 10, then the list stops with `truncated` and a note that tells the agent to ask for a shorter stretch, one calendar or a query. When none of your calendars counts toward your availability, `find_free_time` says its times weren't checked against any calendar. Guests need a calendar that sends invitations itself: a Google calendar, or a CalDAV calendar whose server does. Elsewhere `create_event` refuses guests before any card appears, and the agent is told to leave them out.
 
-The meeting tools read what Rukoo keeps of Rukoo Voice's meetings, so they also answer while Voice is closed; the transcript then says it may be incomplete. Without a meeting named, they take the chat's meeting, else the one recording now, else the newest. A chat about a meeting tells the agent on each turn how many passages are new, and `read_meeting_transcript` returns them. The transcript never goes into the turn itself. It says when the screen changed but not what it showed: a run of changes with nothing said in between becomes one line, and `get_meeting_frame` and `get_meeting_clip` show the screen. Frames, clips and media links come from Rukoo Voice, so those three tools need it running. Settings › Meetings › "Agents can read meetings" turns all seven off; they then tell the agent you turned them off. A new chat about a meeting is then named after your first message instead of the meeting, because the agent gets the chat's name. No tool starts or stops a recording.
+The meeting tools read what Rukoo keeps of Rukoo Voice's meetings, so they also answer while Voice is closed; the transcript then says it may be incomplete. Without a meeting named, they take the chat's meeting, else the one recording now, else the newest. A chat about a meeting tells the agent on each turn how many passages are new, and `read_meeting_transcript` returns them. The transcript never goes into the turn itself. It says when the screen changed but not what it showed: a run of changes with nothing said in between becomes one line, and `get_meeting_frame` and `get_meeting_clip` show the screen. Frames, clips and media links come from Rukoo Voice, so those three tools need it running. Settings › Meetings & Voice › "Agents can read meetings" turns all seven off; they then tell the agent you turned them off. A new chat about a meeting is then named after your first message instead of the meeting, because the agent gets the chat's name. No tool starts or stops a recording.
 
 A media link needs Rukoo Voice running on this computer, because Voice holds the media and the key that decrypts your bucket. `get_meeting_media_link` asks Voice to prepare the file before it hands out the link, so a range Voice can't serve fails in the tool call. For video it waits up to 15 seconds for Voice to cut the stretch, so `to_seconds` says where the video really ends when a pause or a monitor switch ends it early; when the cut takes longer, `to_seconds` is the end the agent asked for and the note says so. Audio of a meeting that still records gets the same wait, because Voice mixes only what is recorded so far: `to_seconds` says where the WAV ends, or, when the mix takes longer, what was recorded when the agent asked, and the note says so. Audio of a finished meeting never says more than the meeting's length. The link is `http://<listener>/media/v1/<token>/<file name>` on the listener the agent called: a plain `GET` downloads it, and a `Range` header asks for part of it. An expired link answers `410`. While Voice is still preparing the file, for instance fetching it back from your bucket, it answers `503` with `Retry-After`, and the agent can fetch the same link again a little later.
 
@@ -439,9 +453,9 @@ There are four kinds. The [permission level](#permission-level) decides when the
 
 ## Permission level
 
-The permission level decides which of Rukoo's approval cards a chat shows. Settings → Agents → Permission level sets it for every chat. The shield button beside Send shows the level of the chat on screen and sets one for that chat alone; Default follows Settings again. A chat keeps its own level after a restart. Rukoo checks the level in the app itself each time an agent calls a tool, so a change counts from the agent's next action.
+The permission level decides which of Rukoo's approval cards a chat shows. Settings → Agents & phone → Permission level sets it for every chat. The shield button beside Send shows the level of the chat on screen and sets one for that chat alone; Default follows Settings again. A chat keeps its own level after a restart. Rukoo checks the level in the app itself each time an agent calls a tool, so a change counts from the agent's next action.
 
-| | Ask (default) | Auto | Full permission |
+| | Ask first (default) | Auto | Full permission |
 |---|---|---|---|
 | Archive, move between folders, mark read or unread, star | Card | Goes ahead | Goes ahead |
 | Delete, or move into Trash | Card | Card | Goes ahead |
@@ -485,6 +499,6 @@ Before the levels, Settings had "Let agents archive, move and mark mail without 
 - Rukoo reads each PDF in a separate process, with a time limit of 10 seconds and a memory cap. A malformed or unusually built PDF can't freeze or crash the app; at worst it costs those 10 seconds. The agent then hears that Rukoo couldn't extract the text, or that the text stops where Rukoo's reader stopped, and that the rest is only in the file itself. Two PDFs are read at a time. Of the PDFs an agent asks for with `read_attachment` or `read_chat_file`, at most four (32 MB together) wait for a turn, each for at most 30 seconds; a request beyond that, or one still waiting after 30 seconds, gets no text and no file, and is told to ask again later. The PDFs of your own message also wait at most 30 seconds for a reader, and Rukoo loads each one into memory only when a reader takes it. A PDF still waiting after that goes along without text, and the agent hears that `read_chat_file` can try again.
 - Word, Excel and other files go to the agent as files. Rukoo doesn't extract their text.
 - `Ctrl+J` doesn't work while the focus is inside an email's frame. Click outside the email first.
-- Agents don't see [team chat](chat.md). In Chat mode the panel stays open but gets no workspace messages, Rukoo's tools offer none, and there is no way to add a team message to a chat. Paste what you want help with.
+- Agents in this panel don't see [team chat](chat.md). In Chat mode the panel stays open but gets no workspace messages, Rukoo's tools offer none, and there is no way to add a team message to a chat. Paste what you want help with. An agent can answer in a channel through a separate connection: an agent account in the workspace and a runner that holds its key ([Agents in channels](chat.md#agents-in-channels)). On the computer, the key step can fill the runner's config from an agent in Settings → Agents; the config then names an environment variable for that agent's key instead of holding it.
 
 The chat panel's components are ported from [Beautiful UI](https://www.beautifului.dev) by Shane Levine, under the MIT license.

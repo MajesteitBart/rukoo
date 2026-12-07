@@ -333,7 +333,8 @@
     <string name="agentui_tools_running_generic_vision">Looking at an image...</string>
     <string name="agentui_tools_running_generic_web_page">Opening a web page...</string>
     <string name="agentui_tools_running_generic_web_search">Searching the web...</string>
-    <string name="agentui_tools_get_context">Looked at your screen</string>
+    <string name="agentui_tools_get_context">Read the open email</string>
+    <string name="agentui_tools_get_context_view">Looked at what\'s open</string>
     <string name="agentui_tools_get_draft">Checked the draft</string>
     <string name="agentui_tools_mail_action">Proposed a mail action</string>
     <string name="agentui_tools_propose_action">Asked for approval</string>
@@ -357,7 +358,8 @@
     <string name="agentui_tools_get_meeting_media_link">Got a link to the meeting\'s audio or screen</string>
     <string name="agentui_tools_name_meeting_speaker">Named a voice in the meeting</string>
     <string name="agentui_tools_unknown">Used a tool</string>
-    <string name="agentui_tools_running_get_context">Looking at your screen...</string>
+    <string name="agentui_tools_running_get_context">Reading the open email...</string>
+    <string name="agentui_tools_running_get_context_view">Looking at what\'s open...</string>
     <string name="agentui_tools_running_get_draft">Checking the draft...</string>
     <string name="agentui_tools_running_mail_action">Proposing a mail action...</string>
     <string name="agentui_tools_running_propose_action">Asking for approval...</string>

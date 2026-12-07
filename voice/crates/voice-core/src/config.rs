@@ -19,10 +19,14 @@ use crate::cleanup::{self, CleanupConfig, Correction};
 use crate::consent::{self, ConsentState, Disclosure};
 use crate::fsutil;
 use crate::paths;
+use crate::providers::stream::has_built_in_diarization;
 use crate::providers::{
-    default_endpoint, normalize_provider, provider_from_endpoint, Activity, Hints, ProviderConfig,
-    Purpose, AUDIO_PROVIDER_IDS, DICTATION_TIMEOUT, MEETING_TIMEOUT, ORUKEET_MODEL_ID,
-    REWRITE_PROVIDER_IDS,
+    default_endpoint, normalize_provider, provider_from_endpoint, redacted, Activity, Hints,
+    ProviderConfig, ProviderError, Purpose, AUDIO_PROVIDER_IDS, DICTATION_TIMEOUT, MEETING_TIMEOUT,
+    ORUKEET_MODEL_ID, REWRITE_PROVIDER_IDS,
+};
+use crate::speakers::pyannote::{
+    PyannoteConfig, DEFAULT_PYANNOTE_ENDPOINT, DEFAULT_PYANNOTE_MODEL, PYANNOTE_MODELS,
 };
 
 pub const CONFIG_VERSION: u64 = 1;
@@ -40,7 +44,7 @@ pub const HOTKEYS: [&str; 8] = [
     "scroll lock",
 ];
 /// The keys a Mac accepts on load, as stored: Ownkey's and Right Command, so a config copied from
-/// Windows keeps its key.
+/// Windows, or saved when Settings still offered F13 to F15 and Right Control, keeps its key.
 #[cfg(target_os = "macos")]
 pub const HOTKEYS: [&str; 9] = [
     "right alt",
@@ -53,18 +57,12 @@ pub const HOTKEYS: [&str; 9] = [
     "pause",
     "scroll lock",
 ];
-/// The keys a Mac keyboard has. Pause and Scroll Lock don't exist there; Right Command is the one
-/// Mac key Voice adds, and Right Option is the same key as Right Alt.
-#[cfg(target_os = "macos")]
-pub const MACOS_HOTKEYS: [&str; 7] = [
-    "right alt",
-    "right command",
-    "right ctrl",
-    "right shift",
-    "f13",
-    "f14",
-    "f15",
-];
+/// The keys every Mac keyboard has, which Settings offers there: those of a MacBook and of the
+/// compact Magic Keyboard. Right Option is the same key as Right Alt, and Right Command is the one
+/// Mac key Voice adds. Right Control and F13 to F15 exist only on extended and PC keyboards, and
+/// Pause and Scroll Lock not at all, so none of them is offered. A Mac still loads a stored one
+/// (see [`HOTKEYS`]), and Voice keeps answering it.
+pub const MACOS_HOTKEYS: [&str; 3] = ["right alt", "right command", "right shift"];
 
 /// The keys this platform can offer in Settings, so a key the keyboard lacks can't be chosen:
 /// [`HOTKEYS`] off macOS, as before.
@@ -92,7 +90,17 @@ pub const DEFAULT_REWRITE_MODEL: &str = "mistral-small-latest";
 pub const SAME_AS_DICTATION: &str = "same";
 
 /// Keys that hold API keys. They never appear in Debug output or import reports.
-pub const SECRET_KEYS: [&str; 3] = ["audio_api_key", "rewrite_api_key", "meetings_audio_api_key"];
+pub const SECRET_KEYS: [&str; 4] = [
+    "audio_api_key",
+    "rewrite_api_key",
+    "meetings_audio_api_key",
+    "meetings_diarization_api_key",
+];
+
+/// Who labels speakers when the meeting provider doesn't: Nemotron on this computer, or
+/// pyannoteAI in the cloud.
+pub const DIARIZATION_PROVIDERS: [&str; 2] = ["nemotron", "pyannote"];
+pub const DEFAULT_DIARIZATION_PROVIDER: &str = "nemotron";
 
 /// Keys an old Ownkey config used for one shared provider; read for migration, then dropped.
 const LEGACY_KEYS: [&str; 4] = ["api_key", "endpoint", "model", "chat_endpoint"];
@@ -195,8 +203,49 @@ pub enum ConsentMode {
     /// Recorded windows of up to 28 seconds, one request each.
     #[default]
     Windows,
-    /// A continuous stream to a realtime model while the meeting records.
+    /// A continuous stream to a realtime model while the meeting records. For diarization it
+    /// covers uploads after the meeting too.
     Stream,
+    /// A finished track uploaded after the meeting, for diarization only.
+    Batch,
+}
+
+/// The diarization provider choice: the provider, its key, endpoint and post-meeting model.
+/// Nemotron has neither endpoint nor model.
+#[derive(Clone, PartialEq)]
+pub struct DiarizationConfig {
+    pub provider: String,
+    pub api_key: String,
+    pub endpoint: String,
+    pub model: String,
+}
+
+impl fmt::Debug for DiarizationConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiarizationConfig")
+            .field("provider", &self.provider)
+            .field("api_key", &redacted(&self.api_key))
+            .field("endpoint", &self.endpoint)
+            .field("model", &self.model)
+            .finish()
+    }
+}
+
+impl DiarizationConfig {
+    /// Whether speaker labels come from pyannoteAI in the cloud.
+    pub fn is_cloud(&self) -> bool {
+        self.provider == "pyannote"
+    }
+
+    /// The checked pyannoteAI setup; a config error for Nemotron or a setup that doesn't check.
+    pub fn pyannote(&self) -> Result<PyannoteConfig, ProviderError> {
+        if !self.is_cloud() {
+            return Err(ProviderError::config(
+                "Choose pyannoteAI for speaker diarization in Settings > Meetings > Transcription first.",
+            ));
+        }
+        PyannoteConfig::new(&self.api_key, &self.endpoint, &self.model)
+    }
 }
 
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
@@ -256,6 +305,23 @@ pub struct Config {
     /// Speaker labels while a meeting records. `meetings_auto_speakers` is Ownkey's "label after
     /// Stop", which the import keeps filling but nothing reads.
     pub meetings_live_speakers: bool,
+    #[serde(default)]
+    pub meetings_speakers_gpu: bool,
+    /// One of DIARIZATION_PROVIDERS: who labels speakers when the meeting provider doesn't, live
+    /// and after the meeting.
+    #[serde(default)]
+    pub meetings_diarization_provider: String,
+    #[serde(default)]
+    pub meetings_diarization_api_key: String,
+    /// "" for Nemotron; pyannoteAI's API address otherwise.
+    #[serde(default)]
+    pub meetings_diarization_endpoint: String,
+    /// "" for Nemotron; one of pyannoteAI's post-meeting models otherwise.
+    #[serde(default)]
+    pub meetings_diarization_model: String,
+    /// The agreement to send meeting audio to pyannoteAI, in mode `stream` or `batch`.
+    #[serde(default)]
+    pub meetings_diarization_consent: Option<Consent>,
 
     // General
     pub ui_language: UiLanguage,
@@ -349,6 +415,12 @@ impl Config {
             meetings_stop_key: "off".into(),
             meetings_auto_speakers: false,
             meetings_live_speakers: true,
+            meetings_speakers_gpu: false,
+            meetings_diarization_provider: DEFAULT_DIARIZATION_PROVIDER.into(),
+            meetings_diarization_api_key: String::new(),
+            meetings_diarization_endpoint: String::new(),
+            meetings_diarization_model: String::new(),
+            meetings_diarization_consent: None,
             ui_language: UiLanguage::System,
             ui_theme: Theme::System,
             updates_check: false,
@@ -533,6 +605,89 @@ impl Config {
                 true
             }
         }
+    }
+
+    /// The diarization provider, its key, endpoint and post-meeting model.
+    pub fn diarization_config(&self) -> DiarizationConfig {
+        DiarizationConfig {
+            provider: self.meetings_diarization_provider.clone(),
+            api_key: self.meetings_diarization_api_key.clone(),
+            endpoint: self.meetings_diarization_endpoint.clone(),
+            model: self.meetings_diarization_model.clone(),
+        }
+    }
+
+    /// How the diarization provider would get meeting audio as Settings stand: a stream while
+    /// the meeting records when live labels are on and the meeting provider doesn't label
+    /// speakers itself, else uploads after the meeting.
+    fn diarization_mode(&self) -> ConsentMode {
+        if self.meetings_live_speakers && !has_built_in_diarization(&self.meeting_audio()) {
+            ConsentMode::Stream
+        } else {
+            ConsentMode::Batch
+        }
+    }
+
+    /// Whether meeting audio may go to the diarization provider the way Settings send it now:
+    /// streamed while the meeting records, or uploaded after it (see `diarization_mode`).
+    pub fn diarization_consent(&self) -> ConsentState {
+        consent::diarization_state(
+            &self.diarization_config(),
+            self.diarization_mode(),
+            self.meetings_diarization_consent.as_ref(),
+        )
+    }
+
+    /// Whether a finished track may be uploaded to the diarization provider. An agreement to
+    /// stream covers this too.
+    pub fn diarization_batch_consent(&self) -> ConsentState {
+        consent::diarization_state(
+            &self.diarization_config(),
+            ConsentMode::Batch,
+            self.meetings_diarization_consent.as_ref(),
+        )
+    }
+
+    /// Records the user's agreement to what [`Config::diarization_consent`] asks for. Returns
+    /// false when the provider keeps audio on this computer.
+    pub fn grant_diarization_consent(&mut self) -> bool {
+        match self.diarization_consent() {
+            ConsentState::NotNeeded => false,
+            ConsentState::Granted => true,
+            ConsentState::Required {
+                provider,
+                host,
+                mode,
+                ..
+            } => {
+                self.meetings_diarization_consent = Some(Consent {
+                    provider,
+                    host,
+                    mode,
+                });
+                true
+            }
+        }
+    }
+
+    /// Selects another diarization provider with its defaults. The key is cleared so it can't go
+    /// to the new provider; the agreement stays, as it names its own provider and host.
+    pub fn switch_diarization_provider(&mut self, provider: &str) {
+        let choice = provider.trim().to_lowercase();
+        let id = if DIARIZATION_PROVIDERS.contains(&choice.as_str()) {
+            choice
+        } else {
+            DEFAULT_DIARIZATION_PROVIDER.to_string()
+        };
+        self.meetings_diarization_api_key.clear();
+        if id == "pyannote" {
+            self.meetings_diarization_endpoint = DEFAULT_PYANNOTE_ENDPOINT.into();
+            self.meetings_diarization_model = DEFAULT_PYANNOTE_MODEL.into();
+        } else {
+            self.meetings_diarization_endpoint.clear();
+            self.meetings_diarization_model.clear();
+        }
+        self.meetings_diarization_provider = id;
     }
 
     /// Selects another dictation provider. Credentials are provider-specific: the key is cleared
@@ -728,6 +883,26 @@ fn consent_value(value: Option<&Value>) -> Value {
     json!({ "provider": provider, "host": host, "mode": mode })
 }
 
+/// A stored diarization agreement, or null. Only pyannoteAI asks for one, and only an explicit
+/// stream agreement covers streaming; any other mode reads as an agreement to upload after the
+/// meeting.
+fn diarization_consent_value(value: Option<&Value>) -> Value {
+    let Some(Value::Object(map)) = value else {
+        return Value::Null;
+    };
+    let provider = text(map.get("provider")).trim().to_lowercase();
+    let host = text(map.get("host")).trim().to_lowercase();
+    if provider != "pyannote" || host.is_empty() {
+        return Value::Null;
+    }
+    let mode = if text(map.get("mode")).trim().eq_ignore_ascii_case("stream") {
+        ConsentMode::Stream
+    } else {
+        ConsentMode::Batch
+    };
+    json!({ "provider": provider, "host": host, "mode": mode })
+}
+
 /// Ownkey's `load_config` migrations and checks, then Voice's own, producing a complete object.
 pub(crate) fn normalize(value: &Value, dev_mode: bool) -> Map<String, Value> {
     let disk = match value {
@@ -886,6 +1061,7 @@ pub(crate) fn normalize(value: &Value, dev_mode: bool) -> Map<String, Value> {
         "auto_rewrite",
         "rewrite_formatting",
         "meetings_auto_speakers",
+        "meetings_speakers_gpu",
         "updates_check",
     ] {
         let flag = truthy(cfg.get(key));
@@ -970,6 +1146,41 @@ pub(crate) fn normalize(value: &Value, dev_mode: bool) -> Map<String, Value> {
     );
     let consent = consent_value(cfg.get("meetings_transcription_consent"));
     cfg.insert("meetings_transcription_consent".into(), consent);
+
+    let diarization = sanitized_choice(
+        cfg.get("meetings_diarization_provider"),
+        &DIARIZATION_PROVIDERS,
+        DEFAULT_DIARIZATION_PROVIDER,
+    );
+    for key in [
+        "meetings_diarization_api_key",
+        "meetings_diarization_endpoint",
+        "meetings_diarization_model",
+    ] {
+        let value = text(cfg.get(key)).trim().to_string();
+        cfg.insert(key.into(), json!(value));
+    }
+    if diarization == "pyannote" {
+        if text(cfg.get("meetings_diarization_endpoint")).is_empty() {
+            cfg.insert(
+                "meetings_diarization_endpoint".into(),
+                json!(DEFAULT_PYANNOTE_ENDPOINT),
+            );
+        }
+        let model = sanitized_choice(
+            cfg.get("meetings_diarization_model"),
+            &PYANNOTE_MODELS,
+            DEFAULT_PYANNOTE_MODEL,
+        );
+        cfg.insert("meetings_diarization_model".into(), json!(model));
+    } else {
+        // Nemotron runs here with its one model: there is no endpoint and nothing to choose.
+        cfg.insert("meetings_diarization_endpoint".into(), json!(""));
+        cfg.insert("meetings_diarization_model".into(), json!(""));
+    }
+    cfg.insert("meetings_diarization_provider".into(), json!(diarization));
+    let consent = diarization_consent_value(cfg.get("meetings_diarization_consent"));
+    cfg.insert("meetings_diarization_consent".into(), consent);
     let imported = cfg
         .get("ownkey_imported_at")
         .and_then(Value::as_u64)

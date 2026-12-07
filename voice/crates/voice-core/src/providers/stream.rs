@@ -14,6 +14,12 @@ pub fn streams(cfg: &ProviderConfig) -> bool {
         && cfg.model.trim().starts_with(REALTIME_MODEL_PREFIX)
 }
 
+/// Whether this meeting provider labels speakers itself while it transcribes: the realtime model
+/// does, so a meeting on it needs no separate diarization provider during the recording.
+pub fn has_built_in_diarization(cfg: &ProviderConfig) -> bool {
+    streams(cfg)
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct StreamSession {
     pub diarize: bool,

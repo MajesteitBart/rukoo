@@ -17,7 +17,7 @@ const READ_EVERY = 15 * MINUTE;
 // A read that brings an event after its reminder time still reminds of it: a check looks back this far before the
 // last one. Fired keys keep that from showing anything twice.
 const LOOK_BACK = 15 * MINUTE;
-// How long a change or a sync waits before its account is read again, so a burst of changes reads once.
+// How long a local change waits before its account is read again, so a burst of changes reads once.
 const REREAD_AFTER = 2000;
 // The most events one combined notification names.
 const MAX_LINES = 4;
@@ -63,7 +63,12 @@ class ReminderRunner {
     on(this.powerMonitor, 'resume', wake);
     on(this.powerMonitor, 'unlock-screen', wake);
     on(this.calendars, 'changed', (c) => this.changed(c));
-    on(this.calendars, 'synced', (s) => s && this.reread(s.accountId));
+    on(this.calendars, 'synced', (s) => {
+      if (!s) return;
+      // A read of several accounts may still be waiting on another provider. Apply the newer cache after it.
+      if (this.running) this.running.then(() => this.timer && this.synced(s.accountId)).catch(() => {});
+      else this.synced(s.accountId);
+    });
     this.tick().catch(() => {});
   }
 
@@ -100,7 +105,58 @@ class ReminderRunner {
     this.range = range;
   }
 
-  // One account read again, fresh from its provider: after a change or a sync, so a moved event re-arms.
+  // The sync covered the calendar view, which may be narrower than the reminder horizon.
+  // Merge what it covered; if any slice of the reminder horizon (which covers supported reminder
+  // offsets up to four weeks ahead) wasn't covered, refresh only those uncovered slices.
+  synced(accountId) {
+    if (!this.range) return;
+    const fresh = typeof this.calendars.syncedEvents === 'function' ? this.calendars.syncedEvents(accountId, this.range) : null;
+    if (fresh) {
+      const ids = new Set(fresh.events.map((e) => e.id));
+      this.events = this.events.filter((e) => e.accountId !== accountId ||
+        (!ids.has(e.id) && (e.end <= fresh.start || e.start >= fresh.end)));
+      this.events = this.events.concat(fresh.events);
+    }
+    const { start: needStart, end: needEnd } = this.range;
+    if (needStart >= needEnd) return;
+    const gaps = [];
+    if (!fresh || fresh.end <= needStart || fresh.start >= needEnd) {
+      gaps.push({ start: needStart, end: needEnd });
+    } else {
+      if (fresh.start > needStart) gaps.push({ start: needStart, end: fresh.start });
+      if (fresh.end < needEnd) gaps.push({ start: fresh.end, end: needEnd });
+    }
+    if (gaps.length && !this.rereads.has(accountId)) this.rereadGaps(accountId, gaps);
+  }
+
+  rereadGaps(accountId, gaps) {
+    if (!accountId || !this.timer || !gaps.length) return;
+    const timer = setTimeout(() => {
+      this.rereads.delete(accountId);
+      this.readAccountRanges(accountId, gaps).catch(() => {});
+    }, REREAD_AFTER);
+    if (timer.unref) timer.unref();
+    this.rereads.set(accountId, timer);
+  }
+
+  async readAccountRanges(accountId, ranges) {
+    while (this.running) await this.running.catch(() => {});
+    const acc = this.calendars.list().find((a) => a.id === accountId);
+    if (!acc || !acc.calendars.length || !this.timer || !this.range) return;
+    const calendars = acc.calendars.map((c) => calendarKey(acc.id, c.id));
+    for (const r of ranges) {
+      const { events, failed } = await this.calendars.read({ start: r.start, end: r.end, calendars, maxAgeMs: 0 });
+      // If a periodic read ran concurrently, wait for it so its older snapshot cannot erase this fresher slice.
+      while (this.running) await this.running.catch(() => {});
+      if (!this.timer || !this.range) return;
+      if (failed.length) continue;
+      const ids = new Set(events.map((e) => e.id));
+      this.events = this.events.filter((e) => e.accountId !== accountId ||
+        (!ids.has(e.id) && (e.end <= r.start || e.start >= r.end)));
+      this.events = this.events.concat(events);
+    }
+  }
+
   reread(accountId) {
     if (!accountId || !this.timer) return;
     clearTimeout(this.rereads.get(accountId));
@@ -113,11 +169,13 @@ class ReminderRunner {
   }
 
   async readAccount(accountId) {
+    while (this.running) await this.running.catch(() => {});
     const acc = this.calendars.list().find((a) => a.id === accountId);
-    if (!acc || !acc.calendars.length || !this.range) return;
+    if (!acc || !acc.calendars.length || !this.timer || !this.range) return;
     const range = readRange({ to: this.now() + READ_EVERY, now: this.now() });
     const { events, failed } = await this.calendars.read({ start: range.start, end: range.end, calendars: acc.calendars.map((c) => calendarKey(acc.id, c.id)), maxAgeMs: 0 });
-    if (failed.length) return;
+    while (this.running) await this.running.catch(() => {});
+    if (!this.timer || !this.range || failed.length) return;
     this.events = [...this.events.filter((e) => e.accountId !== accountId), ...events];
   }
 

@@ -439,7 +439,7 @@ test('a paused outbox sends nothing while the quit question is open, and resumes
   clock.advance(60000);
   assert.deepEqual(sent, []);
   assert.equal(box.waiting(), 1);
-  assert.deepEqual(box.resume(5000), [{ id, ms: 5000 }]);
+  assert.deepEqual(box.resume(5000), [{ id, ms: 5000, until: clock.now() + 5000 }]);
   clock.advance(4999);
   assert.equal(box.undo(id) !== null, true);
   assert.equal(box.size, 0);
@@ -452,7 +452,7 @@ test('resume(0) gives an email back the time it had left, and emails on their wa
   const { id } = box.queue({ payload: {}, ms: 5000 });
   clock.advance(2000);
   box.pause();
-  assert.deepEqual(box.resume(0), [{ id, ms: 3000 }]);
+  assert.deepEqual(box.resume(0), [{ id, ms: 3000, until: clock.now() + 3000 }]);
   clock.advance(3000);
   await Promise.resolve();
   assert.equal(box.size, 1);
@@ -481,14 +481,17 @@ test("Don't quit leaves the clocks stopped until the main window's page can offe
   await settle();
   assert.deepEqual(log, []);
   assert.equal(box.waiting(), 1);
-  // Its page asks for the notices: the email gets at least the minimum, and a second ask shows none twice.
-  assert.deepEqual(box.resume(5000), [{ id, ms: 5000 }]);
+  // Its page asks for the notices: the email gets at least the minimum, and a second ask shows none twice. The notice
+  // counts down to until, the moment the email goes.
+  const [notice] = box.resume(5000);
+  assert.deepEqual(notice, { id, ms: 5000, until: clock.now() + 5000 });
   assert.deepEqual(box.resume(5000), []);
   clock.advance(4999);
   await settle();
   assert.deepEqual(log, []);
   clock.advance(1);
   await settle();
+  assert.equal(clock.now(), notice.until);
   assert.deepEqual(log, [['send', 'Held'], ['sent', 'Held', 'main']]);
 });
 

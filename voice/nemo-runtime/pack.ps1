@@ -6,8 +6,8 @@ Packs a built NeMo runtime folder into the release zip and writes the manifest t
 Checks the folder build.ps1 wrote against its runtime.json (every file present with its size and SHA-256, nothing
 else), zips it as <name>-win-x64.zip with the files at the top of the archive, and writes two files next to it:
 manifest.json, which is runtime.json plus the archive's download URL, size and SHA-256, and notes.md, the release notes
-with the source, flags, toolset, licenses and every hash. After the zip is published as the release asset, that
-manifest.json replaces voice/nemo-runtime/manifest.json (README.md, "Publishing").
+with the source, flags, toolset, licenses and every hash. See README.md for publishing the selected backend's archive
+and keeping its manifest separate from other backends.
 
 .PARAMETER Runtime
 The runtime folder build.ps1 wrote.
@@ -51,7 +51,7 @@ $pins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Raw 
 $runtimeJson = Join-Path $Runtime 'runtime.json'
 if (-not (Test-Path -LiteralPath $runtimeJson)) { throw "$Runtime has no runtime.json; build it with build.ps1" }
 $built = Get-Content -LiteralPath $runtimeJson -Raw | ConvertFrom-Json
-if ($built.name -ne $pins.name -or $built.commit -ne $pins.commit) {
+if ($built.name -notin @($pins.name, "$($pins.name)-vulkan") -or $built.commit -ne $pins.commit) {
   throw "$Runtime holds $($built.name) at $($built.commit), not $($pins.name) at $($pins.commit)"
 }
 
@@ -69,7 +69,7 @@ $extra = @($present | Where-Object { $paths -notcontains $_ })
 if ($extra.Count -gt 0) { throw "$Runtime also holds $($extra -join ', '), which runtime.json doesn't list" }
 
 New-Item -ItemType Directory -Force -Path $Out | Out-Null
-$zipName = "$($pins.name)-win-x64.zip"
+$zipName = "$($built.name)-win-x64.zip"
 $zipPath = Join-Path $Out $zipName
 if (Test-Path -LiteralPath $zipPath) { Remove-Item -LiteralPath $zipPath -Force }
 # Entry names use forward slashes, which every unzip tool reads; Compress-Archive in Windows PowerShell writes
@@ -85,7 +85,7 @@ $manifest = [ordered]@{}
 foreach ($property in $built.PSObject.Properties) {
   if ($property.Name -eq 'files') {
     $manifest['archive'] = [ordered]@{
-      url = "https://github.com/$Repository/releases/download/$($pins.name)/$zipName"
+      url = "https://github.com/$Repository/releases/download/$($built.name)/$zipName"
       size = (Get-Item -LiteralPath $zipPath).Length
       sha256 = Get-Sha256 $zipPath
     }
@@ -99,7 +99,7 @@ $json = ($manifest | ConvertTo-Json -Depth 6).Replace("`r`n", "`n")
 $short = $built.commit.Substring(0, 7)
 $flags = ($built.flags.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', '
 $notes = New-Object System.Text.StringBuilder
-[void]$notes.Append("The NeMo-Speech.cpp runtime that Rukoo Voice's speaker worker, ``rukoo-voice-speakers.exe``, loads from its ``nemo_speech\`` folder to label speakers with NVIDIA Nemotron 3 Diarization. It is not a release of Rukoo or Rukoo Voice; Voice's installer carries these files, and ``voice/nemo-runtime/manifest.json`` pins them.`n`n")
+[void]$notes.Append("Rukoo Voice's speaker worker loads this NeMo-Speech.cpp runtime from the ``nemo_speech\`` folder to label speakers with NVIDIA Nemotron 3 Diarization. The accompanying manifest pins the files in this archive.`n`n")
 [void]$notes.Append("- Source: [NVIDIA/NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) at [``$short``](https://github.com/NVIDIA/NeMo-Speech.cpp/commit/$($built.commit)), with ggml at ``$($built.submodules.ggml)`` and llama.cpp at ``$($built.submodules.'llama.cpp')``.`n")
 [void]$notes.Append("- Build: $($built.build). ggml flags: $flags.`n")
 $crtVersion = ($built.files | Where-Object { $_.path -eq 'msvcp140.dll' } | Select-Object -First 1).version

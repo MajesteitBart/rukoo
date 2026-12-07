@@ -6,7 +6,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError, Weak};
 use std::time::Instant;
 
 use serde_json::Value;
@@ -14,17 +14,18 @@ use voice_bridge::{
     BridgeServer, Clients, ControlError, EventLog, Handle, MediaOpenArgs, MeetingControl, Refused,
 };
 use voice_protocol::{
-    retry_reasons, MeetingId, MeetingState, MeetingSummary, Refusal, StartArgs, StartedBy, Status,
-    Track,
+    retry_reasons, sync_reasons, ErrorCode, MeetingId, MeetingState, MeetingSummary, Refusal,
+    StartArgs, StartedBy, Status, StatusDiarization, SyncSettings, Track,
 };
 use voice_screen_files::frames::FrameIndex;
 use voice_screen_files::media::{self, ClipCheck, MediaError};
 use voice_screen_files::{paths, policy};
+use voice_sync::{PullOrigin, SyncErrorKind};
 
 use super::controller::Controller;
 use super::screen::ScreenSupervisor;
 use super::split::SplitService;
-use crate::media::MediaService;
+use crate::media::{FrameFetch, MediaService};
 
 /// What Rukoo's commands do.
 pub struct Control {
@@ -36,12 +37,14 @@ pub struct Control {
     frames: Mutex<HashMap<String, (u64, Arc<FrameIndex>)>>,
     /// `media.open` and `media.read`.
     pub media: Arc<MediaService>,
-    /// `speakers.split`.
+    /// `speakers.split`, `speakers.diarize` and `speakers.status`.
     pub split: Arc<SplitService>,
     deleting: Mutex<()>,
     /// Starts a meeting's pipeline with the engine's options, for `meeting.retry`, or says why
     /// the Settings don't let Voice transcribe now. Set once the engine is built.
     retry: OnceLock<RetryHook>,
+    /// The engine, for the commands that change Settings: set once it exists.
+    engine: OnceLock<Weak<crate::engine::Core>>,
 }
 
 /// What `meeting.retry` calls once the meeting may be transcribed again.
@@ -65,8 +68,21 @@ impl Control {
             media,
             split,
             deleting: Mutex::new(()),
+            engine: OnceLock::new(),
             retry: OnceLock::new(),
         }
+    }
+
+    /// Lets `sync.settings.*` reach Settings once the engine exists.
+    pub(crate) fn set_engine(&self, core: Weak<crate::engine::Core>) {
+        let _ = self.engine.set(core);
+    }
+
+    fn engine(&self) -> Result<Arc<crate::engine::Core>, ControlError> {
+        self.engine
+            .get()
+            .and_then(Weak::upgrade)
+            .ok_or_else(|| ControlError::failed("Voice is starting or quitting."))
     }
 
     /// Lets `meeting.retry` start a pipeline. Only the first call counts.
@@ -133,7 +149,18 @@ impl Control {
         }
     }
 
-    fn delete_meeting(&self, id: &str) -> Result<(), ControlError> {
+    pub(crate) fn delete_meeting(&self, id: &str) -> Result<(), ControlError> {
+        self.delete_meeting_from(id, None)
+    }
+
+    /// Deletes the meeting. With `from`, the deletion is another computer's that a pull read, and
+    /// it counts only while sync still uses the bucket and key the pull read it from: bucket sync
+    /// checks that as it notes the deletion, before anything here goes.
+    pub(crate) fn delete_meeting_from(
+        &self,
+        id: &str,
+        from: Option<&PullOrigin<'_>>,
+    ) -> Result<(), ControlError> {
         let _deleting = self.deleting.lock().unwrap_or_else(PoisonError::into_inner);
         if MeetingId::parse(id).is_none() {
             return Err(ControlError::not_found("There is no meeting with that id."));
@@ -159,13 +186,33 @@ impl Control {
                 ));
             }
         }
+        let moved = || {
+            ControlError::new(
+                voice_protocol::ErrorCode::Busy,
+                "Bucket sync changed while the meeting was to be deleted.",
+            )
+        };
+        if from.is_some_and(|from| !from.holds()) {
+            return Err(moved());
+        }
         if !media::forget_meeting(&source, || self.media.forget_meeting(id))? {
             return Err(ControlError::new(voice_protocol::ErrorCode::Busy, "A video clip is still being prepared. Try deleting the meeting again when it finishes."));
         }
-        if let Some(sync) = self.media.bucket_sync() {
-            sync.mark_deleted(id)
-                .map_err(|e| ControlError::failed(e.message))?;
+        let noted = match (self.media.bucket_sync(), from) {
+            (Some(sync), from) => sync.mark_deleted(id, from).map_err(|e| match e.kind {
+                SyncErrorKind::Off if from.is_some() => moved(),
+                _ => ControlError::failed(e.message),
+            }),
+            (None, Some(_)) => Err(moved()),
+            (None, None) => Ok(()),
+        };
+        if let Err(e) = noted {
+            // The meeting stays: its media can be prepared and cut again.
+            media::keep_meeting(&source);
+            self.media.keep_meeting(id);
+            return Err(e);
         }
+        self.media.evict_meeting(id);
         if !pending.is_dir() {
             fs::rename(&source, &pending).map_err(|e| {
                 ControlError::failed(format!(
@@ -194,7 +241,15 @@ impl Control {
                 .and_then(|r| MeetingId::parse(&r.id)),
             dictating: self.dictating.load(Ordering::SeqCst),
             screen_default: Some(self.controller.screen_default()),
+            diarization: self.diarization(),
         }
+    }
+
+    /// `status.diarization`: the diarizer `speakers.diarize` would use now and whether it can
+    /// run. `None` only in the moment before the engine exists, as from a Voice without it.
+    pub fn diarization(&self) -> Option<StatusDiarization> {
+        let core = self.engine.get().and_then(Weak::upgrade)?;
+        Some(core.post_meeting().status())
     }
 
     fn meeting_dir(&self, id: &str) -> Result<PathBuf, ControlError> {
@@ -227,6 +282,24 @@ impl Control {
     }
 }
 
+/// A refusal of Settings as `sync.settings.*` answers it (voice/PROTOCOL.md).
+fn sync_settings_error(error: crate::api::ApiError) -> ControlError {
+    let (code, reason) = match error.code.as_str() {
+        "recording_screen" => (ErrorCode::Busy, Some(sync_reasons::SCREEN)),
+        "key_in_use" => (ErrorCode::Busy, Some(sync_reasons::KEY_IN_USE)),
+        "applying" => (ErrorCode::Busy, Some(sync_reasons::APPLYING)),
+        "settings" | "invalid_value" => (ErrorCode::Failed, Some(sync_reasons::SETTINGS)),
+        "test" => (ErrorCode::Failed, Some(sync_reasons::TEST)),
+        "secret" => (ErrorCode::Failed, Some(sync_reasons::SECRET)),
+        _ => (ErrorCode::Failed, None),
+    };
+    let refusal = ControlError::new(code, error.message);
+    match reason {
+        Some(reason) => refusal.with_reason(reason),
+        None => refusal,
+    }
+}
+
 fn media_error(error: MediaError) -> ControlError {
     match error {
         MediaError::NotFound(message) => ControlError::not_found(message),
@@ -242,6 +315,41 @@ impl MeetingControl for Control {
 
     fn retry(&self, id: &str) -> Result<(), ControlError> {
         self.retry_meeting(id)
+    }
+    fn pull_meetings(&self) {
+        if let Some(sync) = self.media.bucket_sync() {
+            sync.pull_now();
+        }
+    }
+    fn sync_settings(&self) -> Result<Option<SyncSettings>, ControlError> {
+        crate::settings::sync_settings_get(&self.engine()?).map_err(sync_settings_error)
+    }
+    fn use_sync_settings(&self, settings: &SyncSettings) -> Result<(), ControlError> {
+        crate::settings::sync_settings_set(&self.engine()?, settings).map_err(sync_settings_error)
+    }
+    /// Keeps what Rukoo owns of the meeting in its folder, where bucket sync takes it up for the
+    /// user's other computers, and gives it back as this computer's copy in the event log, so a
+    /// Rukoo whose profile is new gets it too.
+    fn set_data(&self, id: &str, data: &voice_protocol::Object) -> Result<(), ControlError> {
+        let dir = self.meeting_dir(id)?;
+        let text = serde_json::to_vec(data)
+            .map_err(|e| ControlError::failed(format!("Voice can't keep the data: {e}")))?;
+        let path = dir.join(voice_sync::pull::DATA_FILE);
+        let part = dir.join(format!("{}.part", voice_sync::pull::DATA_FILE));
+        fs::write(&part, &text)
+            .and_then(|()| fs::rename(&part, &path))
+            .map_err(|e| ControlError::failed(format!("Voice can't keep the data: {e}")))?;
+        if let Some(sync) = self.media.bucket_sync() {
+            sync.nudge();
+        }
+        self.log
+            .append(
+                voice_protocol::events::MEETING_DATA,
+                Some(id),
+                serde_json::json!({ "writer": "local", "data": data }),
+            )
+            .map_err(|e| ControlError::failed(e.to_string()))?;
+        Ok(())
     }
     fn start(&self, args: StartArgs) -> Result<String, ControlError> {
         self.controller.start(args, StartedBy::Rukoo)
@@ -288,7 +396,23 @@ impl MeetingControl for Control {
             ));
         }
         let index = self.frame_index(id, &dir)?;
-        media::frame_reply(&dir, frames, at, &index).map_err(media_error)
+        let mut reply = media::frame_reply(&dir, frames, at, &index).map_err(media_error)?;
+        if !reply["image"].is_null() {
+            if let Some(frame) = reply["frame"]["id"].as_str() {
+                self.media.frame_used(id, &paths::frame_file(frame));
+            }
+            return Ok(reply);
+        }
+        // Not on this computer: it may come back from the bucket (PROTOCOL.md, frame.get).
+        match self.media.fetch_frame(id, at) {
+            FrameFetch::Ready => {
+                reply = media::frame_reply(&dir, frames, at, &index).map_err(media_error)?;
+            }
+            FrameFetch::Pending => reply["pending"] = Value::Bool(true),
+            FrameFetch::Unreachable => reply["inBucket"] = Value::Bool(true),
+            FrameFetch::Gone => {}
+        }
+        Ok(reply)
     }
 
     fn clip(
@@ -372,6 +496,22 @@ impl MeetingControl for Control {
 
     fn split_speakers(&self, id: &str, track: Track) -> Result<Value, ControlError> {
         self.split.split(id, track)
+    }
+
+    fn diarize_speakers(&self, id: &str, track: Track, force: bool) -> Result<Value, ControlError> {
+        self.split.diarize(id, track, force)
+    }
+
+    fn speakers_status(&self, id: &str, track: Track) -> Result<Value, ControlError> {
+        self.split.status(id, track)
+    }
+
+    fn prefetch_frames(&self, id: &str) -> Result<Value, ControlError> {
+        self.media.cache().prefetch_frames(id)
+    }
+
+    fn keep_media(&self, id: &str, keep: Option<bool>) -> Result<Value, ControlError> {
+        self.media.cache().keep(id, keep)
     }
 }
 

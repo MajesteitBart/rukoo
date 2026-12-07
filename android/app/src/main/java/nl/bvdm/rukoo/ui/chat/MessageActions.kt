@@ -111,35 +111,42 @@ object MessageRules {
         PendingState.FAILED -> when (reason) {
             "quota" -> listOf(PendingAction.RETRY, PendingAction.DISCARD)
             "mentions" -> listOf(PendingAction.SEND_WITHOUT_MENTIONS, PendingAction.DISCARD)
-            "conflict", "archived" -> listOf(PendingAction.COPY, PendingAction.DISCARD)
+            "conflict", "archived", "root_removed" -> listOf(PendingAction.COPY, PendingAction.DISCARD)
             else -> listOf(PendingAction.DISCARD)
         }
         PendingState.QUEUED, PendingState.SENDING, PendingState.WAITING -> emptyList()
     }
 
     /**
-     * Whether [me] may remove [message] in [room] (§3.14): their own messages anywhere, open or closed, and any message
-     * in a channel they manage. Removed and unsent messages can't be.
+     * Whether [me] may remove [message] in [room] (§3.14): their own messages anywhere, open or closed, any message in
+     * a channel they manage, and the replies of an agent they made ([author]), also once it was removed. Removed and
+     * unsent messages can't be.
      */
-    fun canRemove(message: ChatTimeline.Message, me: String?, room: Room): Boolean {
+    fun canRemove(message: ChatTimeline.Message, me: String?, room: Room, author: Member? = null): Boolean {
         if (message.removed || message.pending != null || message.id == null || me == null) return false
+        if (author != null && author.isAgent && author.id == message.actor && author.agent?.sponsor == me) return true
         return message.actor == me || (room.kind == RoomKind.CHANNEL && room.role == "manager")
     }
 
-    /** Whether the message menu offers Reply in thread: outside a thread, for a message whose thread can be read. */
+    /**
+     * Whether the message menu offers Reply in thread: outside a thread, for a message whose thread can be read, also a
+     * removed one under which a reply of the person's waits or was refused (issue #376), so its Discard stays in reach.
+     */
     fun canReply(message: ChatTimeline.Message, inThread: Boolean): Boolean =
-        !inThread && message.pending == null && message.id != null && (!message.removed || message.root != null || (message.replies?.count ?: 0) > 0)
+        !inThread && message.pending == null && message.id != null &&
+            (!message.removed || message.root != null || (message.replies?.count ?: 0) > 0 || (message.replies?.unsent ?: 0) > 0)
 
     /** Whether the menu offers Copy text. */
     fun canCopy(message: ChatTimeline.Message): Boolean = !message.removed && !message.text.isNullOrEmpty()
 
     /**
      * Whether the menu offers Block {author} (contract §5.5, desktop chat-view.js): a full member ([myRole]) on a sent
-     * message by someone else who is an active full member and isn't blocked yet. Unblocking is the Blocked list's.
+     * message by someone else who is an active full member and isn't blocked yet. Unblocking is the Blocked list's. An
+     * agent is never blocked: a channel's manager or its sponsor removes it instead.
      */
     fun canBlock(message: ChatTimeline.Message, me: String?, myRole: String?, author: Member?, blocked: Set<String>): Boolean =
         message.pending == null && message.id != null && me != null && message.actor != me && ChatListModel.isFullMember(myRole) &&
-            author != null && author.state == "active" && ChatListModel.isFullMember(author.role) && message.actor !in blocked
+            author != null && author.state == "active" && !author.isAgent && ChatListModel.isFullMember(author.role) && message.actor !in blocked
 
     /**
      * The menu's items in their order: Reply in thread, Copy text, Block {author}, Remove message. Block and Remove are
@@ -158,7 +165,7 @@ object MessageRules {
         if (canReply(message, inThread)) add(MessageAction.REPLY)
         if (canCopy(message)) add(MessageAction.COPY)
         if (writable && canBlock(message, me, myRole, author, blocked)) add(MessageAction.BLOCK)
-        if (writable && canRemove(message, me, room)) add(MessageAction.REMOVE)
+        if (writable && canRemove(message, me, room, author)) add(MessageAction.REMOVE)
     }
 
     /** How many characters of a message's first line the menu's title and Remove's question quote. */

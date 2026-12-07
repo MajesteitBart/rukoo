@@ -1,11 +1,16 @@
 // Settings > Video meetings: Zoom, Microsoft Teams and Jitsi Meet, which give each booking its own meeting link. Main
 // keeps the connections (src/main/video/, videoState and the 'video' event); this page turns Jitsi on, signs in to Zoom
-// and Teams in the browser, and says plainly when a service has no OAuth client to sign in with. A connected service
-// shows up as a meeting type's location on the booking page (booking-settings.js).
+// and Teams in the browser, and says plainly when a service isn't available in this copy of Rukoo. Importing your own
+// sign-in setup for it (an OAuth client file) waits behind Advanced, with the guide that explains it. A connected
+// service shows up as a meeting type's location on the booking page (booking-settings.js).
 import { t, getLocale } from './i18n.js';
+import { icons } from './icons.js';
 import { api, esc, toast, confirmDialog } from './ui.js';
 
 export const VIDEO_VIEWS = ['video'];
+
+// The help center's guide to video services, which says what a Zoom or Teams sign-in setup needs.
+const GUIDE = 'https://help.rukoo.io/booking/video/';
 
 // 'Zoom and Jitsi Meet', in the interface language.
 export function listText(list) {
@@ -21,6 +26,8 @@ export function listText(list) {
 export function videoPages({ row, go, rerender, current, promptDialog }) {
   let state = null;
   let failed = null;
+  // The services whose Advanced is open, to import a sign-in setup of your own.
+  const advanced = new Set();
 
   const services = () => (state && Array.isArray(state.services) ? state.services : []);
   const service = (id) => services().find((s) => s.id === id) || null;
@@ -76,18 +83,28 @@ export function videoPages({ row, go, rerender, current, promptDialog }) {
       desc = t('settings.video.renewHelp');
       buttons = `<button class="btn sm secondary" data-a="video-disconnect:${id}">${esc(t('settings.video.disconnect'))}</button><button class="btn sm secondary" data-a="video-connect:${id}">${esc(t('settings.video.renew'))}</button>`;
     } else if (s.status === 'unavailable') {
+      const open = advanced.has(s.id);
       desc = t('settings.video.unavailable', { service: s.name });
-      buttons = `<button class="btn sm secondary" data-a="video-import:${id}">${esc(t('settings.video.addClient'))}</button>`;
+      buttons = `<button class="link-btn video-advanced-toggle" data-a="video-advanced:${id}" aria-expanded="${open}">${esc(t('settings.video.advanced'))}${icons.chevronDown}</button>`;
     } else {
       desc = help ? t(help) : '';
       buttons = `<button class="btn sm secondary" data-a="video-connect:${id}">${esc(t('settings.video.connect'))}</button>`;
     }
     const tone = pending ? 'busy' : s.status;
+    // Advanced, open: your own sign-in setup for the service, the guide that explains it and the import.
+    const own =
+      s.status === 'unavailable' && !pending && advanced.has(s.id)
+        ? `<div class="row static video-service video-advanced" data-video-advanced="${id}">
+        ${dot('spacer')}
+        <div class="text"><div class="desc">${esc(t('settings.video.ownSetup', { service: s.name }))}</div></div>
+        <div class="booking-item-actions"><button class="link-btn" data-a="video-guide">${esc(t('settings.video.guide'))}${icons.popOut}</button><button class="btn sm secondary" data-a="video-import:${id}">${esc(t('settings.video.addClient'))}</button></div>
+      </div>`
+        : '';
     return `<div class="row static video-service" data-video="${id}">
         ${dot(tone)}
         <div class="text"><div class="title">${esc(s.name)}</div><div class="desc${s.status === 'renew' && !pending ? ' booking-warn' : ''}">${esc(desc)}</div></div>
         <div class="booking-item-actions">${buttons}</div>
-      </div>`;
+      </div>${own}`;
   }
 
   function view() {
@@ -123,10 +140,21 @@ export function videoPages({ row, go, rerender, current, promptDialog }) {
       await api('videoCancel').catch(() => {});
       return true;
     }
+    if (a === 'video-guide') {
+      api('openExternal', GUIDE).catch(() => {});
+      return true;
+    }
     const [name, id] = a.split(':');
     const s = id ? service(id) : null;
     if (!s) return false;
     switch (name) {
+      case 'video-advanced':
+        if (advanced.has(id)) advanced.delete(id);
+        else advanced.add(id);
+        await rerender();
+        // The toggle is drawn again: its new copy keeps the focus.
+        document.querySelector(`[data-a="video-advanced:${id}"]`)?.focus();
+        return true;
       case 'video-room':
         await run(() => api('videoRoom', id, { on: s.status !== 'connected' }));
         return true;
@@ -148,7 +176,10 @@ export function videoPages({ row, go, rerender, current, promptDialog }) {
         const before = s.status;
         await run(() => api('videoImportClient', id));
         const after = service(id);
-        if (after && after.status !== before) toast(t('settings.video.clientAdded'));
+        if (after && after.status !== before) {
+          advanced.delete(id);
+          toast(t('settings.video.clientAdded'));
+        }
         return true;
       }
     }

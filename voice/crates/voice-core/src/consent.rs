@@ -7,15 +7,22 @@
 //! The mode is how the audio goes: recorded windows, or a continuous stream to a realtime model.
 //! An agreement covers one provider, one host and one mode, so agreeing to windows never covers
 //! streaming, and the other way round.
+//!
+//! Speaker labels from pyannoteAI need an agreement of their own, stored apart from the
+//! transcription one. Its mode is `stream`, for labels while the meeting records, or `batch`, for
+//! uploads after the meeting. Settings discloses both with a stream agreement, so it covers
+//! uploads too; a batch agreement never covers streaming.
 
 use serde::Serialize;
 
+use crate::providers::realtime::is_loopback;
 use crate::providers::stream;
 use crate::providers::{
     endpoint_host, is_local_host, normalize_provider, ProviderConfig, ProviderId,
 };
+use crate::speakers::pyannote::{DEFAULT_PYANNOTE_ENDPOINT, LABEL as PYANNOTE_LABEL};
 
-use crate::config::{Consent, ConsentMode};
+use crate::config::{Consent, ConsentMode, DiarizationConfig};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
@@ -97,7 +104,8 @@ pub fn disclosure(cfg: &ProviderConfig) -> Option<Disclosure> {
     let label = id.label();
     let keep_here = "Choose On this computer (Orukeet) in Settings > Meetings > Transcription to keep the audio here.";
     let (title, intro, sent, agree) = match mode {
-        ConsentMode::Windows => (
+        // Transcription never uploads in batch: that mode is diarization's.
+        ConsentMode::Windows | ConsentMode::Batch => (
             format!("Voice will send meeting audio to {label}"),
             format!(
                 "Voice transcribes a meeting while it records, with the provider you chose in Settings. The recorded tracks go to {label} in {CLOUD_WINDOW_NOTE}, over your own key. Pausing stops sending new audio. {keep_here}"
@@ -132,4 +140,46 @@ pub fn disclosure(cfg: &ProviderConfig) -> Option<Disclosure> {
                 .to_string(),
         agree,
     })
+}
+
+/// The pyannoteAI host diarization audio would go to; None when it stays on this computer:
+/// Nemotron, or a server on a loopback host.
+fn diarization_host(cfg: &DiarizationConfig) -> Option<String> {
+    if !cfg.is_cloud() {
+        return None;
+    }
+    let endpoint = match cfg.endpoint.trim() {
+        "" => DEFAULT_PYANNOTE_ENDPOINT,
+        endpoint => endpoint,
+    };
+    let host = endpoint_host(endpoint);
+    (!is_loopback(&host)).then_some(host)
+}
+
+/// Whether meeting audio may go to the diarization provider in `mode`: `stream` while the
+/// meeting records, `batch` for an upload after it. A stream agreement covers both.
+pub fn diarization_state(
+    cfg: &DiarizationConfig,
+    mode: ConsentMode,
+    consent: Option<&Consent>,
+) -> ConsentState {
+    let Some(host) = diarization_host(cfg) else {
+        return ConsentState::NotNeeded;
+    };
+    let covers = |stored: ConsentMode| {
+        stored == mode || (stored == ConsentMode::Stream && mode == ConsentMode::Batch)
+    };
+    match consent {
+        Some(consent)
+            if consent.provider == "pyannote" && consent.host == host && covers(consent.mode) =>
+        {
+            ConsentState::Granted
+        }
+        _ => ConsentState::Required {
+            provider: "pyannote".to_string(),
+            label: PYANNOTE_LABEL.to_string(),
+            host,
+            mode,
+        },
+    }
 }

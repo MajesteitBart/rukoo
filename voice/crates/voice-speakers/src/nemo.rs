@@ -196,8 +196,11 @@ fn add_dll_directory(dir: &Path) -> Result<(), Failure> {
 /// binds to that module without a search, so the runtime gets these copies even when its folder
 /// has a DLL of the same name. The handles are never freed, so the modules stay for the process.
 #[cfg(windows)]
-fn pin_system_imports() -> Result<(), Failure> {
-    for name in SYSTEM_IMPORTS {
+fn pin_system_imports(vulkan: bool) -> Result<(), Failure> {
+    for name in SYSTEM_IMPORTS
+        .into_iter()
+        .chain(vulkan.then_some("vulkan-1.dll"))
+    {
         let wide = wide(name.as_ref());
         unsafe { LoadLibraryExW(PCWSTR(wide.as_ptr()), None, LOAD_LIBRARY_SEARCH_SYSTEM32) }
             .map_err(|error| {
@@ -266,7 +269,7 @@ fn load_windows(dir: &Path, library: &Path, dll_dirs: &[PathBuf]) -> Result<Modu
     for extra in dll_dirs {
         add_dll_directory(extra)?;
     }
-    pin_system_imports()?;
+    pin_system_imports(dir.join("ggml-vulkan.dll").is_file())?;
     let wide = wide(library.as_os_str());
     // A damaged or foreign DLL must fail the load instead of opening an error box in a process
     // nobody sees.
@@ -415,10 +418,27 @@ fn text(pointer: *const c_char) -> Option<String> {
 }
 
 pub struct Model {
+    pub gpu: bool,
     rt: &'static Runtime,
     handle: *mut c_void,
     speakers: usize,
     seconds_per_frame: f64,
+}
+
+fn with_cpu_fallback<T>(
+    gpu: bool,
+    mut create: impl FnMut(bool) -> Result<T, Failure>,
+) -> Result<(T, bool), Failure> {
+    if gpu {
+        match create(true) {
+            Ok(model) => return Ok((model, true)),
+            Err(error) => crate::worker::log(&format!(
+                "GPU acceleration unavailable, using CPU: {}",
+                error.message
+            )),
+        }
+    }
+    create(false).map(|model| (model, false))
 }
 
 impl Model {
@@ -428,6 +448,7 @@ impl Model {
         preset: &str,
         chunk_frames: i32,
         right_context_frames: i32,
+        gpu: bool,
     ) -> Result<Model, Failure> {
         let model_failure = |message: String| Failure::new(ErrorKind::Model, message);
         if !gguf.is_file() {
@@ -447,12 +468,18 @@ impl Model {
             .map_err(|_| model_failure("The speaker model path contains a NUL.".into()))?;
         let preset = CString::new(preset)
             .map_err(|_| Failure::bad_request("preset must not contain a NUL."))?;
-        let config = DiarModelConfig::live(&path, &preset, chunk_frames, right_context_frames);
-        let mut handle = ptr::null_mut();
-        let status = unsafe { (rt.f.create)(&config, &mut handle) };
-        if status != OK || handle.is_null() {
-            return Err(rt.failure(ErrorKind::Model, "loading the model", status));
-        }
+        let mut config = DiarModelConfig::live(&path, &preset, chunk_frames, right_context_frames);
+        let create = |gpu| {
+            config.gpu = if gpu { 0 } else { -1 };
+            let mut handle = ptr::null_mut();
+            let status = unsafe { (rt.f.create)(&config, &mut handle) };
+            if status != OK || handle.is_null() {
+                Err(rt.failure(ErrorKind::Model, "loading the model", status))
+            } else {
+                Ok(handle)
+            }
+        };
+        let (handle, gpu) = with_cpu_fallback(gpu, create)?;
         let speakers = unsafe { (rt.f.num_speakers)(handle) };
         let seconds_per_frame = frame_seconds(unsafe { (rt.f.seconds_per_frame)(handle) });
         if speakers <= 0 || seconds_per_frame.is_nan() || seconds_per_frame <= 0.0 {
@@ -462,6 +489,7 @@ impl Model {
             )));
         }
         Ok(Model {
+            gpu,
             rt,
             handle,
             speakers: speakers as usize,
@@ -650,6 +678,28 @@ mod tests {
     use super::*;
 
     #[test]
+    fn gpu_failure_retries_once_on_cpu_and_reports_the_backend() {
+        for (requested, available, expected) in [
+            (false, true, vec![false]),
+            (true, true, vec![true]),
+            (true, false, vec![true, false]),
+        ] {
+            let mut attempts = Vec::new();
+            let (_, gpu) = with_cpu_fallback(requested, |gpu| {
+                attempts.push(gpu);
+                if gpu && !available {
+                    Err(runtime_failure("no GPU"))
+                } else {
+                    Ok(())
+                }
+            })
+            .unwrap();
+            assert_eq!(gpu, requested && available);
+            assert_eq!(attempts, expected);
+        }
+    }
+
+    #[test]
     fn the_config_matches_the_header_layout() {
         assert_eq!(std::mem::size_of::<DiarModelConfig>(), 56);
         assert_eq!(std::mem::offset_of!(DiarModelConfig, model_path), 8);
@@ -791,7 +841,7 @@ mod tests {
         let len = unsafe { GetSystemDirectoryW(Some(&mut buffer)) };
         let system32 = std::fs::canonicalize(path(&buffer, len)).unwrap();
 
-        assert_eq!(pin_system_imports(), Ok(()));
+        assert_eq!(pin_system_imports(false), Ok(()));
         for name in SYSTEM_IMPORTS {
             let wide = wide(name.as_ref());
             let module = unsafe { GetModuleHandleW(PCWSTR(wide.as_ptr())) }.unwrap();

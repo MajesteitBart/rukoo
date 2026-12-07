@@ -51,6 +51,7 @@ test('calendars carry their colour, Meet, default reminders and ownership, and t
   c = cals();
   assert.equal(c['me@example.com'].color, '#112233');
   assert.equal(c['me@example.com'].providerColor, '#9fe1e7');
+  assert.equal(c['me@example.com'].defaultColor, '#9fe1e7', 'Default in the menu still goes back to the own colour');
   assert.equal(c.Team.color, '#fa573c', 'a colour that is no #rrggbb is ignored');
   assert.deepEqual([c.Team.availability, c.Holidays.visible, c.Holidays.availability], [true, true, false], 'the eye toggle never changes availability');
   engine.calendarSettings({ colors: { 'g1\nme@example.com': null } });

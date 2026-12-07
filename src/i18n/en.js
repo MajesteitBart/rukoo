@@ -103,7 +103,11 @@
   },
   "invite.card.add": {
     "message": "Add to calendar",
-    "description": "Button: opens a menu of the user's calendars to put a copy of the event in. Invitation card above an email that carries a calendar invitation, and in the dialog for an .ics file. src/renderer/invite.js"
+    "description": "Button: opens a menu of the user's calendars to put a copy of the event in. Invitation card above an email that carries a calendar invitation, and in the dialog for an .ics file, where it is the filled button in the footer. src/renderer/invite.js"
+  },
+  "invite.addWithoutAnswer": {
+    "message": "Add without answering",
+    "description": "Quiet link beside the answers (Yes, Maybe, No) on an invitation the user can answer: opens a menu of the user's calendars to put a copy of the event in, without telling the organizer anything. Invitation card above an email that carries a calendar invitation, and in the dialog for an .ics file. src/renderer/invite.js"
   },
   "invite.card.added": {
     "message": "Added to {calendar}",
@@ -403,11 +407,47 @@
   },
   "agent.empty.setupBody": {
     "message": "Rukoo needs a few details before it can reach {name}.",
-    "description": "Chat panel empty state line when the agent is not set up; the setup link is below."
+    "description": "Chat panel empty state line when the agent is not set up; Set up {name} and Chat with buttons for ready agents are below it (renderEmpty in agent/panel.js)."
   },
   "agent.empty.setupTitle": {
     "message": "Set up {name} to start",
     "description": "Chat panel empty state heading when the agent is not set up or installed."
+  },
+  "agent.empty.setupBodyDraft": {
+    "message": "Rukoo needs a few details before it can reach {name}. Your message stays here until you set up {name} or pick another agent.",
+    "description": "Chat panel empty state line instead of agent.empty.setupBody when the person already wrote or attached something for this agent and it then stopped taking messages; the input is hidden meanwhile, and the message is not sent anywhere else. name: the agent's name (renderEmpty in agent/panel.js)."
+  },
+  "agent.empty.removedTitle": {
+    "message": "{name} was removed",
+    "description": "Chat panel empty state heading when the agent of the chat being written was removed in Settings > Agents (a custom agent). name: the agent's name (renderEmpty in agent/panel.js)."
+  },
+  "agent.empty.removedBody": {
+    "message": "{name} is no longer in Settings → Agents. Pick another agent for this chat. Anything you wrote stays here.",
+    "description": "Chat panel empty state line under agent.empty.removedTitle; Chat with buttons for ready agents are below it. name: the agent's name (renderEmpty in agent/panel.js)."
+  },
+  "agent.empty.chatWith": {
+    "message": "Chat with {name}",
+    "description": "Chat panel empty state: button on the card of an agent that isn't set up or can't be reached; it switches this new chat to another agent that is ready, as the agent menu under the input does. name: that agent's name, e.g. Claude (emptyActions in agent/panel.js)."
+  },
+  "agent.empty.offlineTitle": {
+    "message": "{name} can't be reached",
+    "description": "Chat panel empty state heading when Rukoo couldn't reach the agent's server or program the last time it checked. name: the agent's name (renderEmpty in agent/panel.js)."
+  },
+  "agent.empty.offlineBody": {
+    "message": "Rukoo couldn't reach {name} the last time it checked. The quick actions come back once it answers.",
+    "description": "Chat panel empty state line under agent.empty.offlineTitle; the quick action chips are hidden while the agent can't be reached. name: the agent's name (renderEmpty in agent/panel.js)."
+  },
+  "agent.empty.tryAgain": {
+    "message": "Try again",
+    "description": "Chat panel empty state: primary button on the card of an agent that can't be reached; Rukoo tests the connection again (checkAgain in agent/panel.js)."
+  },
+  "agent.empty.checking": {
+    "message": "Checking...",
+    "description": "Chat panel empty state: the Try again button while Rukoo tests the agent's connection (emptyActions in agent/panel.js)."
+  },
+  "agent.empty.checkSettings": {
+    "message": "Check settings",
+    "description": "Chat panel empty state: button on the card of an agent that can't be reached; it opens Settings > Agents at that agent's card (emptyActions in agent/panel.js)."
   },
   "agent.empty.title": {
     "message": "What should {name} do with this email?",
@@ -476,6 +516,10 @@
   "agent.errors.disabled": {
     "message": "{name} is turned off in Settings.",
     "description": "Chat panel error: the agent is switched off."
+  },
+  "agent.errors.removed": {
+    "message": "{name} is no longer in Settings, so your message wasn't sent. Pick another agent.",
+    "description": "Chat panel error: Rukoo refused to start a chat with an agent that was removed in Settings > Agents (a custom agent), instead of sending the message to another agent. The message stays in the input. name: the agent's name."
   },
   "agent.errors.not-configured": {
     "message": "{name} isn't set up yet.",
@@ -690,7 +734,7 @@
   },
   "agent.model.defaultButton": {
     "message": "Default model",
-    "description": "Chat panel input: text of the model button while the chat follows the agent's default and Settings name no model (refreshPickers in agent/panel.js)."
+    "description": "Chat panel input: text of the model button while the chat follows the agent's default and Settings name no model (refreshPickers in agent/panel.js). Keep it short: at the panel's usual 380px it shares the row with the agent, the effort dial and the permission level."
   },
   "agent.model.failed": {
     "message": "Could not load the models",
@@ -742,6 +786,14 @@
   "agent.panel.history": {
     "message": "Recent chats",
     "description": "Chat panel header: tooltip of the bell button that lists the chats, newest message first, while none has news (renderNews in agent/panel.js)."
+  },
+  "agent.panel.historyFrom": {
+    "message": "From \"{title}\"",
+    "description": "Chat panel, list of chats under the bell: heading above the chats about one email or meeting, which are listed by what you asked. title is the email subject or meeting title (chatItems in agent/panel.js)."
+  },
+  "agent.panel.historyOther": {
+    "message": "Other chats",
+    "description": "Chat panel, list of chats under the bell: heading above chats that are about no email or meeting (chatItems in agent/panel.js)."
   },
   "agent.panel.historyNews": {
     "message": "Recent chats, {count} new",
@@ -816,7 +868,7 @@
     "description": "Chat panel slash command menu: shown when no command matches what you typed."
   },
   "agent.panel.editShortcuts": {
-    "message": "Edit shortcuts",
+    "message": "Edit quick actions",
     "description": "Chat panel empty state: tooltip and accessible name of the round button after the quick action chips (suggestionEdit in agent/bui.js); it opens Settings > Agents > Shortcuts."
   },
   "agent.panel.skillsLoading": {
@@ -859,9 +911,25 @@
     "message": "Send",
     "description": "Chat panel input: label of the button that sends your chat message (not an email)."
   },
+  "agent.panel.leftOutFiles": {
+    "message": { "one": "New chat left out {count} file you added.", "other": "New chat left out {count} files you added." },
+    "description": "Chat panel, above the input after New chat: the files you had attached to the message you were writing did not come along. Put back attaches them again (newChat in agent/panel.js)."
+  },
+  "agent.panel.leftOutEmails": {
+    "message": { "one": "New chat left out {count} email you added.", "other": "New chat left out {count} emails you added." },
+    "description": "Chat panel, above the input after New chat: the emails you had added to the message you were writing did not come along. Put back adds them again (newChat in agent/panel.js)."
+  },
+  "agent.panel.leftOutBoth": {
+    "message": "New chat left out {count} files and emails you added.",
+    "description": "Chat panel, above the input after New chat: the files and emails you had added to the message you were writing did not come along. count is the total, 2 or more. Put back adds them again (newChat in agent/panel.js)."
+  },
+  "agent.panel.putBack": {
+    "message": "Put back",
+    "description": "Chat panel: button on the line above the input after New chat; it attaches the files and emails New chat left out again (newChat in agent/panel.js)."
+  },
   "agent.panel.setUp": {
     "message": "Set up {name}",
-    "description": "Chat panel: link-style button that opens Settings, Agents; name is the agent name."
+    "description": "Chat panel: link-style button above the disabled input and primary button on the empty state's card; it opens Settings, Agents at that agent's card. name is the agent name."
   },
   "agent.panel.show": {
     "message": "Show",
@@ -932,8 +1000,31 @@
     "description": "Chat panel: button under a waiting message that takes it out of the queue without sending it."
   },
   "agent.panel.toggle": {
-    "message": "Chat with an agent (Ctrl+J)",
-    "description": "Title bar button tooltip that opens or closes the chat panel."
+    "message": "Chat with {name} (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip that opens or closes the chat panel, while the agent has no news and isn't working. name is the agent the panel shows (setAgentPresence in app.js)."
+  },
+  "agent.panel.toggleWorking": {
+    "message": "{name} is working (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip while an agent works on an answer; the chip shows a spinning ring and the seconds. name is the agent (setAgentPresence in app.js)."
+  },
+  "agent.panel.toggleUnread": {
+    "message": "New answer from {name} (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip while the panel is closed and an answer came in that you haven't seen; the chip shows a blue dot. name is the agent that answered (setAgentPresence in app.js)."
+  },
+  "agent.panel.toggleWaiting": {
+    "message": "{name} is waiting for you (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip while the panel is closed and one chat waits for your approval; the chip shows an orange 1. name is the agent that waits (setAgentPresence in app.js)."
+  },
+  "agent.panel.toggleWaitingMany": {
+    "message": "{count} chats are waiting for you (Ctrl+J)",
+    "description": "Title bar: tooltip and accessible name of the agent chip while the panel is closed and several chats wait for your approval; the chip shows the orange count. count is 2 or more (setAgentPresence in app.js)."
+  },
+  "agent.panel.tooLong": {
+    "message": {
+      "one": "This message is {shown} character too long. Shorten it or send it in parts.",
+      "other": "This message is {shown} characters too long. Shorten it or send it in parts."
+    },
+    "description": "Chat panel notice when you press Send on a message longer than a chat takes (20,000 characters). Nothing is sent and the text stays in the input. count: how many characters too many; shown: that number, formatted (send in agent/panel.js)."
   },
   "agent.panel.transcript": {
     "message": "Conversation",
@@ -956,7 +1047,7 @@
     "description": "Chat panel permission menu: first row, the chat follows the permission level in Settings > Agents. The level it comes down to shows beside it (permissionItems in agent/panel.js)."
   },
   "agent.permission.ask": {
-    "message": "Ask",
+    "message": "Ask first",
     "description": "Name of the permission level where every action that changes something waits for your approval. Chat panel permission menu and button, Settings > Agents > Permission level. Keep it short: the button beside Send shows it."
   },
   "agent.permission.auto": {
@@ -1023,6 +1114,10 @@
     "message": "{name} isn't installed on this computer.",
     "description": "Chat panel, above the disabled input: the agent program was not found."
   },
+  "agent.setup.removed": {
+    "message": "{name} was removed in Settings.",
+    "description": "Chat panel, above the disabled input: the agent of the chat being written was removed in Settings > Agents; the agent menu beside it picks another. name: the agent's name (setupNote in agent/panel.js)."
+  },
   "agent.setup.unauthorized": {
     "message": "{name} didn't accept the API key.",
     "description": "Chat panel, above the disabled input: the agent rejected the key."
@@ -1046,6 +1141,10 @@
   "agent.status.ready": {
     "message": "Ready",
     "description": "Chat panel and Settings: agent status when it can take a message."
+  },
+  "agent.status.removed": {
+    "message": "Removed",
+    "description": "Chat panel: status of an agent that was removed in Settings > Agents (a custom agent), shown in the panel header for a chat being written for it or a chat with it."
   },
   "agent.status.starting": {
     "message": "Starting...",
@@ -1140,8 +1239,12 @@
     "description": "Chat transcript tool chip: the agent analysed an image."
   },
   "agent.tools.get_context": {
-    "message": "Looked at your screen",
-    "description": "Chat transcript tool chip: the agent read what Rukoo shows (open email, selection, draft)."
+    "message": "Read the open email",
+    "description": "Chat transcript tool chip in a chat about an email: the agent read the email and what goes with it in Rukoo (the thread, checked emails, the draft). Not a screenshot. Without an email: agent.tools.get_context_view."
+  },
+  "agent.tools.get_context_view": {
+    "message": "Looked at what's open",
+    "description": "Chat transcript tool chip in a chat about no email (a meeting, the calendar, a chat without an email): the agent read what Rukoo has open. Not a screenshot. With an email: agent.tools.get_context."
   },
   "agent.tools.get_draft": {
     "message": "Checked the draft",
@@ -1196,8 +1299,12 @@
     "description": "Chat transcript tool chip: the agent wrote into the composer."
   },
   "agent.tools.running.get_context": {
-    "message": "Looking at your screen...",
-    "description": "Chat transcript tool chip while it runs: the agent reads what is on screen. Present tense; the done form is agent.tools.get_context."
+    "message": "Reading the open email...",
+    "description": "Chat transcript tool chip while it runs, in a chat about an email: the agent reads the email and what goes with it. Present tense; the done form is agent.tools.get_context."
+  },
+  "agent.tools.running.get_context_view": {
+    "message": "Looking at what's open...",
+    "description": "Chat transcript tool chip while it runs, in a chat about no email: the agent reads what Rukoo has open. Present tense; the done form is agent.tools.get_context_view."
   },
   "agent.tools.running.get_draft": {
     "message": "Checking the draft...",
@@ -1714,6 +1821,18 @@
   "calendar.rsvp.declined": {
     "message": "No",
     "description": "Event card: answer that declines the invitation. src/renderer/calendar.js (popHtml)"
+  },
+  "calendar.rsvp.status.accepted": {
+    "message": "Going",
+    "description": "Green status pill after the user accepted an invitation, before the line that says where the answer went. Invitation card in the reader and in the dialog for an .ics file (src/renderer/invite.js), and the event card in the calendar (src/renderer/calendar-event.js)"
+  },
+  "calendar.rsvp.status.tentative": {
+    "message": "Maybe",
+    "description": "Orange status pill after the user answered Maybe to an invitation, before the line that says where the answer went. Invitation card in the reader and in the dialog for an .ics file (src/renderer/invite.js), and the event card in the calendar (src/renderer/calendar-event.js)"
+  },
+  "calendar.rsvp.status.declined": {
+    "message": "Not going",
+    "description": "Grey status pill after the user declined an invitation, before the line that says where the answer went. Invitation card in the reader and in the dialog for an .ics file (src/renderer/invite.js), and the event card in the calendar (src/renderer/calendar-event.js)"
   },
   "calendar.rsvp.sent.accepted": {
     "message": "Invitation accepted",
@@ -2631,6 +2750,14 @@
     "message": "none",
     "description": "common > values. Account signature value when no general signature is configured."
   },
+  "common.values.on": {
+    "message": "On",
+    "description": "A setting's value when it is turned on, at the end of its row, such as Rukoo for Android. src/renderer/settings.js"
+  },
+  "common.values.off": {
+    "message": "Off",
+    "description": "A setting's value when it is turned off, at the end of its row, such as Rukoo for Android. src/renderer/settings.js"
+  },
   "composer.actions.addBcc": {
     "message": "Add Bcc",
     "description": "composer > actions. src/renderer/composer.js (mountComposer)"
@@ -2670,6 +2797,10 @@
   "composer.actions.sendShortcut": {
     "message": "Send (Ctrl+Enter)",
     "description": "composer > actions. src/renderer/composer.js (template)"
+  },
+  "composer.actions.setUpEmail": {
+    "message": "Set up email",
+    "description": "Primary button in a compose window opened before any email account exists (composer.errors.noAccount): brings the main window forward on the page that adds an email account. The compose window stays open and becomes the editor once the account is there. src/renderer/compose.js (init)"
   },
   "composer.agent.drafted": {
     "message": "Drafted by {name}",
@@ -2780,8 +2911,12 @@
     "description": "composer > errors. src/renderer/composer.js (settleAttachments)"
   },
   "composer.errors.noAccount": {
-    "message": "Add an email account in Rukoo Mail before you write an email.",
-    "description": "composer > errors. Shown in a compose window opened before any account exists, by a mailto: link from another app or by New message in the tray. src/renderer/compose.js (init)"
+    "message": "Add an email account first",
+    "description": "Title of the empty state in a compose window opened before any email account exists, by a mailto: link from another app or by New message in the tray. The text under it is composer.errors.noAccountHelp; the buttons are Close and Set up email (composer.actions.setUpEmail). src/renderer/compose.js (init)"
+  },
+  "composer.errors.noAccountHelp": {
+    "message": "Rukoo needs an account to send this email from.",
+    "description": "Text under 'Add an email account first' in a compose window opened before any email account exists. src/renderer/compose.js (init)"
   },
   "composer.errors.noRecipients": {
     "message": "Add at least one recipient",
@@ -3052,16 +3187,20 @@
     "description": "composer > titles. src/renderer/app.js (messageMenu); src/renderer/composer.js"
   },
   "composer.undoSend.queued": {
-    "message": "Sending email…",
-    "description": "Notice in the main window right after Send while Undo send (Settings > General) holds the email, with an Undo button; it shows for the chosen number of seconds, then the email goes and 'Email sent' (composer.status.sent) follows. src/renderer/app.js (offerUndoSend)"
+    "message": "Email queued to send",
+    "description": "Notice in the main window right after Send while Undo send (Settings > Mail) holds the email, with the seconds left (composer.undoSend.secondsLeft) and an Undo button. The email hasn't left yet: Rukoo keeps it for the chosen number of seconds, then sends it and 'Email sent' (composer.status.sent) follows. src/renderer/app.js (offerUndoSend)"
+  },
+  "composer.undoSend.secondsLeft": {
+    "message": "{count} s",
+    "description": "In the 'Email queued to send' notice, between its text and Undo: the seconds left before the email goes, counting down each second. Keep it short, an abbreviation for seconds. count is a whole number. src/renderer/app.js (offerUndoSend)"
   },
   "composer.undoSend.undone": {
     "message": "Sending undone",
-    "description": "Notice after Undo in the 'Sending email…' notice: the email was not sent and its editor is open again. src/renderer/app.js (undoSend)"
+    "description": "Notice after Undo in the 'Email queued to send' notice: the email was not sent and its editor is open again. src/renderer/app.js (undoSend)"
   },
   "composer.undoSend.late": {
     "message": "Too late to undo: the email is already on its way",
-    "description": "Notice after Undo in the 'Sending email…' notice when the waiting time had just run out and the email was being sent or was sent. src/renderer/app.js (undoSend)"
+    "description": "Notice after Undo in the 'Email queued to send' notice when the waiting time had just run out and the email was being sent or was sent. src/renderer/app.js (undoSend)"
   },
   "composer.undoSend.quitUnsure": {
     "message": "Rukoo quit before it knew whether this email went. Check Sent before you send it again.",
@@ -3154,6 +3293,22 @@
   "errors.connection.yahooAppPassword": {
     "message": "Yahoo didn't accept this password. Yahoo Mail only works here with an app password, not your normal Yahoo password. Create one and try again.",
     "description": "errors > connection. Shown in the setup form and under Server settings when Yahoo turns down the password of an account. The setup form shows a Create app password link under it. src/main/imap.js (friendlyError, verifyError)"
+  },
+  "errors.delete.noUidExpunge": {
+    "message": "This mail server can't delete a single email for good.",
+    "description": "errors > delete. The IMAP server lacks UIDPLUS, so it has no UID EXPUNGE: its only expunge removes every email in the folder marked for deletion, also ones another mail app marked. Rukoo then sends nothing, the email stays without a deletion mark and its row comes back. Shown in a notice after Delete forever, Empty Trash or a draft discard, and after mailbox.outcome.stayed when several emails were deleted. src/main/imap.js (deleteMany)"
+  },
+  "errors.delete.refused": {
+    "message": "The mail server didn't delete the email.",
+    "description": "errors > delete. The IMAP server turned down deleting an email for good (in Trash, or on an account without one), or discarding a draft, and the email is still there without a deletion mark. The email stays and its row comes back. Shown in a notice, also when the editor closes after Delete draft, and after mailbox.outcome.stayed when several emails were deleted. src/main/imap.js (deleteMany); src/main/demo.js (refuse); src/renderer/composer.js (dropDraft)"
+  },
+  "errors.delete.stillMarked": {
+    "message": "The mail server didn't finish deleting the email. It's still marked for deletion.",
+    "description": "errors > delete. The IMAP server didn't finish deleting an email for good, and the email still carries the \\Deleted flag, so another mail app may still expunge it. Rukoo takes that flag off only when the server shows (CONDSTORE) that this delete set it and nothing changed the email since; another mail app may have set it. The email's row comes back. Shown in a notice, and after mailbox.outcome.stayed when several emails were deleted. src/main/imap.js (deleteMany, deleteOne)"
+  },
+  "errors.delete.unknown": {
+    "message": "Rukoo couldn't confirm whether the mail server deleted the email.",
+    "description": "errors > delete. The IMAP server didn't confirm deleting an email for good, and Rukoo couldn't read the email back to see whether it is gone, for example because the connection closed. The email's row comes back and the folder syncs, which shows what happened. Shown in a notice. src/main/imap.js (deleteMany)"
   },
   "errors.flags.refused": {
     "message": "The mail server didn't save the change.",
@@ -3511,6 +3666,22 @@
     "message": "Message not found on the server.",
     "description": "errors > message. src/main/imap.js"
   },
+  "errors.move.copied": {
+    "message": "The mail server copied the email but didn't confirm removing the original. Check both folders before trying again.",
+    "description": "errors > move. A server without the IMAP MOVE command copied the email but didn't confirm removing the original. Rukoo keeps the copy, so the email may be in both folders; both folders sync. Shown in a notice after Move, Archive, Delete or Undo. src/main/imap.js (moveTurn)"
+  },
+  "errors.move.noUidExpunge": {
+    "message": "This mail server can't move a single email on its own.",
+    "description": "errors > move. The IMAP server has neither MOVE nor UIDPLUS, so moving one email would mean a copy and an expunge that removes every email in the folder marked for deletion, also ones another mail app marked. Rukoo then sends nothing, the email stays where it was and its row comes back. Shown in a notice after Move, Archive, Delete to Trash, Mark as spam or Empty Spam, and after mailbox.outcome.stayed when several emails were moved. src/main/imap.js (moveTurn)"
+  },
+  "errors.move.refused": {
+    "message": "The mail server didn't move the email.",
+    "description": "errors > move. The IMAP server turned down moving an email to another folder: Move, Archive, Delete to Trash, Mark as spam, or Undo of one of those. Rukoo says this only after reading back that the email is still in its folder by its UID and the destination took nothing in, both in the folder generation (UIDVALIDITY) the move used. The email stays where it was and its row comes back; after a refused Undo the notice offers Undo again. Shown in a notice, and after mailbox.outcome.stayed when several emails were moved. src/main/imap.js (moveTurn); src/main/demo.js (refuse)"
+  },
+  "errors.move.unknown": {
+    "message": "Rukoo couldn't confirm whether the mail server moved the email. Check both folders before trying again.",
+    "description": "errors > move. The IMAP server didn't confirm moving an email, and Rukoo can't tell whether it did: the connection closed before the answer, or the server answered NO after it may have copied the email. The email's row comes back while both folders sync, which shows where it is, and Undo isn't offered. Shown in a notice after Move, Archive, Delete or Undo. src/main/imap.js (moveTurn)"
+  },
   "errors.network.privateHost": {
     "message": "{hostname} is not a public address",
     "description": "errors > network. src/main/net.js (publicLookup)"
@@ -3533,7 +3704,7 @@
   },
   "errors.undo.rebuilt": {
     "message": "This action can no longer be undone: the folder was rebuilt on the server.",
-    "description": "errors > undo. src/main/engine.js"
+    "description": "errors > undo. Undo after a move, archive or delete, when the folder the email went to was rebuilt on the server since (its UIDVALIDITY changed), so Rukoo can no longer say which email it is. Nothing is sent and the folder syncs. Shown in a notice; when several emails were undone, after mailbox.outcome.unsure, which counts this one. src/main/engine.js (undoAll); src/renderer/app.js (outcomes)"
   },
   "errors.unsubscribe.missing": {
     "message": "This email has no unsubscribe link.",
@@ -3688,21 +3859,29 @@
     "message": "No emails",
     "description": "mailbox > empty. src/renderer/app.js (listHtml)"
   },
-  "mailbox.empty.search": {
-    "message": "No results",
-    "description": "mailbox > empty. src/renderer/app.js (listHtml)"
+  "mailbox.empty.saved": {
+    "message": "Nothing saved yet",
+    "description": "Title of the empty Saved emails view in the message list. src/renderer/app.js (listHtml)"
   },
-  "mailbox.empty.searchAll": {
-    "message": "Try searching all folders.",
-    "description": "mailbox > empty. src/renderer/app.js (listHtml)"
+  "mailbox.empty.savedHint": {
+    "message": "Save an email from its More menu to keep a copy here.",
+    "description": "Line under mailbox.empty.saved in the empty Saved emails view, saying how emails get there: the email's More menu (reader.actions.more) has Save to Saved emails (mailbox.saved.save). src/renderer/app.js (listHtml)"
   },
   "mailbox.empty.searchAllAction": {
     "message": "Search all folders",
-    "description": "mailbox > empty. src/renderer/app.js (listHtml)"
+    "description": "Button under a search of one folder that found nothing: searches all folders for the same text. src/renderer/app.js (listHtml)"
   },
-  "mailbox.empty.searchOther": {
-    "message": "Try another search term.",
-    "description": "mailbox > empty. src/renderer/app.js (listHtml)"
+  "mailbox.empty.searchAnywhere": {
+    "message": "Nothing matches \"{query}\". Try another search term.",
+    "description": "Line under mailbox.empty.searchIn when a search of all folders, all accounts or one account found nothing. {query}: the text the user searched for. src/renderer/app.js (listHtml)"
+  },
+  "mailbox.empty.searchIn": {
+    "message": "No results in {folder}",
+    "description": "Title of the message list when a search found nothing. {folder}: the folder searched, such as Inbox, or the search scope in lower case: mailbox.search.allFolders, mailbox.search.allAccounts or mailbox.search.account. src/renderer/app.js (listHtml)"
+  },
+  "mailbox.empty.searchQuery": {
+    "message": "Nothing in {folder} matches \"{query}\".",
+    "description": "Line under mailbox.empty.searchIn when a search of one folder found nothing, above the Search all folders button. {folder}: the folder searched, such as Inbox; {query}: the text the user searched for. src/renderer/app.js (listHtml)"
   },
   "mailbox.empty.showAll": {
     "message": "Show all",
@@ -3996,6 +4175,72 @@
     "message": "Searching older mail on the server…",
     "description": "Message list, under search results or in place of an empty result: Rukoo is searching the server for older mail than it keeps. src/renderer/app.js (olderHtml, listHtml)"
   },
+  "mailbox.outcome.deleted": {
+    "message": {
+      "one": "{count} email deleted for good.",
+      "other": "{count} emails deleted for good."
+    },
+    "description": "One sentence of the notice after an action on several emails of which some went one way and some another, or some didn't go: the notice names each outcome that happened with its own count, then gives the mail server's reason for the ones that didn't go. {count}: emails deleted for good, from Trash, from an account without Trash, or by Empty Trash. src/renderer/app.js (outcomes, removeMessages, moveMessages, undoMoves, emptyCurrent)"
+  },
+  "mailbox.outcome.moved": {
+    "message": {
+      "one": "{count} email moved to {folder}.",
+      "other": "{count} emails moved to {folder}."
+    },
+    "description": "One sentence of the notice after an action on several emails of which some went one way and some another, or some didn't go: the notice names each outcome that happened with its own count, then gives the mail server's reason for the ones that didn't go. {count}: emails moved or archived, {folder}: the folder's name. Its Undo button (and Ctrl+Z) moves them back. src/renderer/app.js (outcomes, removeMessages, moveMessages, undoMoves, emptyCurrent)"
+  },
+  "mailbox.outcome.restored": {
+    "message": {
+      "one": "{count} email restored.",
+      "other": "{count} emails restored."
+    },
+    "description": "One sentence of the notice after an action on several emails of which some went one way and some another, or some didn't go: the notice names each outcome that happened with its own count, then gives the mail server's reason for the ones that didn't go. After Undo. {count}: emails moved back to where they were. The notice's Undo button (and Ctrl+Z) tries the others again. src/renderer/app.js (outcomes, removeMessages, moveMessages, undoMoves, emptyCurrent)"
+  },
+  "mailbox.outcome.stayed": {
+    "message": {
+      "one": "{count} email stayed where it was.",
+      "other": "{count} emails stayed where they were."
+    },
+    "description": "One sentence of the notice after an action on several emails of which some went one way and some another, or some didn't go: the notice names each outcome that happened with its own count, then gives the mail server's reason for the ones that didn't go. {count}: emails the mail server turned down, which are back in the list. src/renderer/app.js (outcomes, removeMessages, moveMessages, undoMoves, emptyCurrent)"
+  },
+  "mailbox.outcome.trashed": {
+    "message": {
+      "one": "{count} email moved to Trash.",
+      "other": "{count} emails moved to Trash."
+    },
+    "description": "One sentence of the notice after an action on several emails of which some went one way and some another, or some didn't go: the notice names each outcome that happened with its own count, then gives the mail server's reason for the ones that didn't go. {count}: emails moved to Trash by Delete or Empty Spam. After Delete, its Undo button (and Ctrl+Z) moves them back. src/renderer/app.js (outcomes, removeMessages, moveMessages, undoMoves, emptyCurrent)"
+  },
+  "mailbox.outcome.unsure": {
+    "message": {
+      "one": "Rukoo couldn't confirm what happened to {count} email. Check where it is before trying again.",
+      "other": "Rukoo couldn't confirm what happened to {count} emails. Check where they are before trying again."
+    },
+    "description": "One sentence of the notice after an action on several emails of which some went one way and some another, or some didn't go: the notice names each outcome that happened with its own count, then gives the mail server's reason for the ones that didn't go. {count}: emails whose result the mail server didn't confirm, for example because the connection closed, and emails whose Undo can't be done because the folder was rebuilt on the server. Rukoo syncs the folders involved, which shows where they are, and offers no Undo for them. The notice gives no reason for these, except errors.undo.rebuilt after this sentence for a rebuilt folder. src/renderer/app.js (outcomes, removeMessages, moveMessages, undoMoves, emptyCurrent)"
+  },
+  "mailbox.reader.backToResults": {
+    "message": "Back to results",
+    "description": "Button in the banner over an email that the message list on screen leaves out (mailbox.reader.outsideView): closes the email and returns to the list's search or filter results. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.cleared": {
+    "message": "No email open",
+    "description": "Title of the empty reading pane after a search, a quick filter or a change in the folder left the open email out of the message list, so the pane closed it. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.clearedText": {
+    "message": "The email you had open, \"{subject}\", isn't in these results.",
+    "description": "Line under mailbox.reader.cleared, above mailbox.reader.showAnyway. {subject}: the subject of the email the reading pane closed. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.outsideView": {
+    "message": "Not in these results.",
+    "description": "Bold start of the banner over an email that the message list on screen leaves out, such as one opened with mailbox.reader.showAnyway, a related email in another folder or category, an email the chat panel opened, or the open email after the user unstarred it in Starred or took its sender off the VIPs in the VIP view. Followed by mailbox.reader.outsideViewText. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.outsideViewText": {
+    "message": "Actions here apply to this email only.",
+    "description": "Second sentence of the banner after mailbox.reader.outsideView: the toolbar's Reply, Archive, Delete and the rest act on the email in the reading pane, not on the list. src/renderer/app.js (renderReader)"
+  },
+  "mailbox.reader.showAnyway": {
+    "message": "Show it anyway",
+    "description": "Link under mailbox.reader.clearedText: opens the email the reading pane closed, under the mailbox.reader.outsideView banner. src/renderer/app.js (renderReader)"
+  },
   "mailbox.saved.save": {
     "message": "Save to Saved emails",
     "description": "mailbox > saved. src/renderer/app.js (messageMenu)"
@@ -4119,15 +4364,15 @@
     "description": "mailbox > sort. src/renderer/app.js (chooseSort)"
   },
   "mailbox.spam.add": {
-    "message": "Add to spam addresses",
+    "message": "Add to spam senders",
     "description": "mailbox > spam. src/renderer/app.js (messageMenu)"
   },
   "mailbox.spam.added": {
-    "message": "Added to spam addresses",
+    "message": "Added to spam senders",
     "description": "mailbox > spam. src/renderer/app.js (messageMenu)"
   },
   "mailbox.spam.confirm": {
-    "message": "Add to spam addresses?",
+    "message": "Add to spam senders?",
     "description": "mailbox > spam. src/renderer/app.js (messageMenu)"
   },
   "mailbox.spam.confirmHelp": {
@@ -4247,6 +4492,42 @@
   "native.attachments.save": {
     "message": "Save...",
     "description": "Save action in native attachment file dialogs in src/main/main.js. This action is separate from the composer draft-saving progress status."
+  },
+  "native.agentRuns.thisAgent": {
+    "message": "this agent",
+    "description": "Native question about running a team chat agent on this computer: the agent's name when Rukoo doesn't know it yet. src/main/agent-runs.js"
+  },
+  "native.agentRuns.runTitle": {
+    "message": "Run {name} on this computer with {use}?",
+    "description": "Native question before Rukoo runs a team chat agent on this computer, or runs it again after its agent in Settings > Agents changed: the question. {name}: the team chat agent; {use}: the agent of Settings > Agents that answers for it (Claude Code, Codex, Hermes, OpenClaw or a custom agent). src/main/agent-runs.js (approvalQuestion)"
+  },
+  "native.agentRuns.runProgram": {
+    "message": "Rukoo starts this program for every mention {name} answers, and gives it what was written:\n{program}\n\nIt runs under your own {use} login on this computer, with its settings in {folder}.",
+    "description": "Native question before running a team chat agent with Claude Code or Codex: the detail. {name}: the team chat agent; {use}: Claude Code or Codex; {program}: the full path of the program; {folder}: the folder of its login and settings. src/main/agent-runs.js (approvalQuestion)"
+  },
+  "native.agentRuns.runServer": {
+    "message": "Rukoo sends every mention {name} answers, with what came before it in the channel, to this address:\n{address}\n\nThe key or token of {use} in Settings > Agents goes along. {use} keeps its own tools and can use them for anyone {name} answers.",
+    "description": "Native question before running a team chat agent with Hermes, OpenClaw or a custom agent on a server: the detail. {name}: the team chat agent; {use}: the agent of Settings > Agents; {address}: the address Rukoo sends to. src/main/agent-runs.js (approvalQuestion)"
+  },
+  "native.agentRuns.gatewayAgent": {
+    "message": "At that address, the gateway's agent {agent} answers.",
+    "description": "Native question before running a team chat agent with an OpenClaw gateway, which hosts several agents: the line under the address naming the one that answers. {agent}: its id at the gateway, such as openclaw/default. src/main/agent-runs.js (approvalQuestion)"
+  },
+  "native.agentRuns.run": {
+    "message": "Run on this computer",
+    "description": "Native question before running a team chat agent on this computer: the button that runs it. src/main/agent-runs.js (approvalQuestion)"
+  },
+  "native.agentRuns.exportTitle": {
+    "message": "Save the config with {name}'s key?",
+    "description": "Native question before Rukoo saves a team chat agent's runner config, with its key, to a file, to run it on another computer: the question. {name}: the agent. src/main/agent-runs.js (exportConfig)"
+  },
+  "native.agentRuns.exportBody": {
+    "message": "The config holds {name}'s key, which reads and posts in every channel {name} is in. Put it only on a computer you trust, and keep the file to yourself.",
+    "description": "Native question before exporting a team chat agent's runner config: the detail. {name}: the agent. src/main/agent-runs.js (exportConfig)"
+  },
+  "native.agentRuns.save": {
+    "message": "Save to a file…",
+    "description": "Native question before exporting a team chat agent's runner config: the button that opens a save dialog for it. src/main/agent-runs.js (exportConfig)"
   },
   "native.export.defaultName": {
     "message": "message",
@@ -4539,7 +4820,7 @@
     "description": "reader > unsubscribe. src/renderer/app.js (renderReader)"
   },
   "settings.about.description": {
-    "message": "An email client for Windows, macOS and Linux, built with Electron. Data is stored in:",
+    "message": "Mail, calendar, meetings, team chat and agents in one desktop app for Windows, macOS and Linux. Your data is stored in:",
     "description": "settings > about. src/renderer/settings.js (openSettings)"
   },
   "settings.about.help": {
@@ -4547,8 +4828,16 @@
     "description": "settings > about. src/renderer/settings.js (render)"
   },
   "settings.about.title": {
-    "message": "About Rukoo Mail",
+    "message": "About Rukoo",
     "description": "settings > about. src/renderer/settings.js (render)"
+  },
+  "settings.about.releaseNotes": {
+    "message": "What's new",
+    "description": "Settings > Updates & about: row that opens the release notes on rukoo.io in the browser. src/renderer/settings.js"
+  },
+  "settings.about.releaseNotesHelp": {
+    "message": "Release notes for Rukoo {version} on rukoo.io",
+    "description": "Settings > Updates & about: help under What's new; {version} is this copy's version. src/renderer/settings.js"
   },
   "settings.about.version": {
     "message": "Version {version}",
@@ -4635,8 +4924,8 @@
     "description": "settings > account. src/renderer/settings.js (render)"
   },
   "settings.accounts.add": {
-    "message": "Add account",
-    "description": "settings > accounts. src/renderer/app.js (accountMenu); src/renderer/settings.js (render)"
+    "message": "Add email account",
+    "description": "Settings > Accounts: row under the email accounts that opens the mail setup; also in the account menu. src/renderer/settings.js; src/renderer/app.js"
   },
   "settings.accounts.makeDefault": {
     "message": "Set as default",
@@ -4675,7 +4964,7 @@
     "description": "Settings, Agents page: row that sets which actions of agents wait for your approval, as the default for chats. Opens a choice of Ask, Auto and Full permission."
   },
   "settings.agents.permissionHelp": {
-    "message": "What agents may do without asking you first. A chat can pick its own level with the shield beside Send. Commands and file changes of Claude Code and Codex follow their own Access below.",
+    "message": "What agents may do without asking you first. A chat can pick its own level with the shield beside Send. Commands and file changes of Claude Code and Codex follow their own Access, under Connected agents.",
     "description": "Settings, Agents page: explanation under the Permission level row. Access is the existing per-agent setting of Claude Code and Codex further down the page (settings.agents.access)."
   },
   "settings.agents.permissionAskHint": {
@@ -4790,9 +5079,21 @@
     "message": "OpenClaw signs in with a token Rukoo makes from the gateway token above. Enter it first.",
     "description": "Settings, Agents page, OpenClaw card: note under the remote toggle when it is on but no gateway token is saved."
   },
-  "settings.phone.title": {
-    "message": "Phone",
-    "description": "Settings, Agents page: heading of the group that lets Rukoo on a phone use this computer."
+  "settings.phone.rowTitle": {
+    "message": "Rukoo for Android",
+    "description": "Settings > Agents & phone: row and page title for letting the Android app use this computer's agents; its value says off, on or how many phones are paired. src/renderer/settings.js"
+  },
+  "settings.phone.rowHelp": {
+    "message": "Your phone runs Claude Code and Codex chats on this computer",
+    "description": "Settings > Agents & phone: help under Rukoo for Android. src/renderer/settings.js"
+  },
+  "settings.phone.rowPaired": {
+    "message": { "one": "{count} phone", "other": "{count} phones" },
+    "description": "Settings > Agents & phone: value of Rukoo for Android while it is on; count is the number of paired phones. src/renderer/settings.js"
+  },
+  "settings.phone.intro": {
+    "message": "Rukoo for Android reaches Hermes and OpenClaw by itself. For Claude Code and Codex it uses this computer, over Tailscale.",
+    "description": "Settings > Agents & phone > Rukoo for Android: intro at the top of the page. src/renderer/settings.js"
   },
   "settings.phone.host": {
     "message": "Let my phone use this computer",
@@ -4908,7 +5209,15 @@
   },
   "settings.agents.default": {
     "message": "Default agent",
-    "description": "Settings, Agents page: which agent a new chat goes to."
+    "description": "Settings, Agents page: which agent a new chat goes to. While it can't take a message, a new chat starts on the first agent that is ready."
+  },
+  "settings.agents.defaultHelp": {
+    "message": "New chats start with this agent",
+    "description": "Settings > Agents & phone: help under Default agent. src/renderer/settings.js"
+  },
+  "settings.agents.defaultValue": {
+    "message": "{name} · {status}",
+    "description": "Settings, Agents page: value of the Default agent row, the agent and its status, e.g. \"Hermes · Not set up\", so you see why a new chat starts on another agent. status is one of the agent.status texts (defaultAgentText in settings.js)."
   },
   "settings.agents.enabled": {
     "message": "Use {name}",
@@ -4923,8 +5232,8 @@
     "description": "Settings, Agents page: placeholder of the program path field."
   },
   "settings.agents.help": {
-    "message": "Agents keep their own tools and memory. Rukoo only adds this chat and lets them read mail and write drafts here. The model you set here is where a new chat starts; under the chat input each chat can pick its own model and effort.",
-    "description": "Settings, Agents page: short explanation at the top; the chat input's model and effort menus are in agent/panel.js."
+    "message": "Agents keep their own tools and memory. Rukoo adds this chat and gives them tools for your mail, calendar and meetings. The model you set for an agent is where a new chat starts; under the chat input each chat can pick its own model and effort.",
+    "description": "Settings > Agents & phone > Connected agents: intro at the top of the page. src/renderer/settings.js"
   },
   "settings.agents.key": {
     "message": "API key",
@@ -5010,14 +5319,6 @@
     "message": "{name} signs in with the API key above. Enter it first.",
     "description": "Settings, Agents page: note under the remote access toggle when it is on but no Hermes API key is saved; name is the agent."
   },
-  "settings.agents.rowDesc": {
-    "message": "Default: {name} · {status}",
-    "description": "Settings overview row description: default agent and its status."
-  },
-  "settings.agents.rowTitle": {
-    "message": "{name}, Claude Code, Codex and OpenClaw",
-    "description": "Settings overview row that opens the agents page; name is the Hermes agent name."
-  },
   "settings.agents.saved": {
     "message": "Saved",
     "description": "Settings, Agents page: short toast after a field was saved."
@@ -5034,9 +5335,17 @@
     "message": "Testing...",
     "description": "Settings, Agents page: status line while a test runs."
   },
-  "settings.agents.title": {
-    "message": "Agents",
-    "description": "Settings: title of the page where you set up Hermes, Claude Code, Codex and OpenClaw."
+  "settings.agents.connected": {
+    "message": "Connected agents",
+    "description": "Settings > Agents & phone: row and page title for every agent's own settings (Hermes, Claude Code, Codex, OpenClaw and custom agents). src/renderer/settings.js"
+  },
+  "settings.agents.connectedOff": {
+    "message": "All agents are turned off",
+    "description": "Settings > Agents & phone: under Connected agents when every agent is turned off; otherwise the row lists the agents that are on. src/renderer/settings.js"
+  },
+  "settings.agents.connectedReady": {
+    "message": { "one": "{count} ready", "other": "{count} ready" },
+    "description": "Settings > Agents & phone: value of the Connected agents row; count is the number of agents that can take a message now. src/renderer/settings.js"
   },
   "settings.agents.unavailable": {
     "message": "Agents aren't available in this version.",
@@ -5047,23 +5356,23 @@
     "description": "Settings, Agents page: field for the Hermes API server address."
   },
   "settings.agents.shortcuts": {
-    "message": "Shortcuts",
-    "description": "Settings > Agents: row that opens the page where you manage the quick action chips of a new chat."
+    "message": "Quick actions",
+    "description": "Settings > Agents & phone: row that opens the quick actions a new chat offers. src/renderer/settings.js"
   },
   "settings.agents.shortcutsHelp": {
     "message": "What a new chat offers, with every agent",
     "description": "Settings > Agents: description under the Shortcuts row."
   },
   "settings.shortcuts.title": {
-    "message": "Shortcuts",
+    "message": "Quick actions",
     "description": "Settings > Agents > Shortcuts: page title."
   },
   "settings.shortcuts.help": {
-    "message": "A new chat shows these shortcuts under the agent's card, with every agent. Each one is a / command in the chat input too. A shortcut you turn off leaves new chats, but its command keeps working.",
+    "message": "A new chat shows these quick actions under the agent's card, with every agent. Each one is a / command in the chat input too. A quick action you turn off leaves new chats, but its command keeps working.",
     "description": "Settings > Agents > Shortcuts: intro text above the list."
   },
   "settings.shortcuts.add": {
-    "message": "Add a shortcut",
+    "message": "Add a quick action",
     "description": "Settings > Agents > Shortcuts: row under the list that opens the editor for a new shortcut of your own."
   },
   "settings.shortcuts.added": {
@@ -5071,19 +5380,19 @@
     "description": "Settings > Agents > Shortcuts: toast after you added a shortcut. name: its label."
   },
   "settings.shortcuts.reset": {
-    "message": "Restore Rukoo's shortcuts",
+    "message": "Restore Rukoo's quick actions",
     "description": "Settings > Agents > Shortcuts: row that puts back Rukoo's own shortcuts, as they came."
   },
   "settings.shortcuts.resetHelp": {
-    "message": "Removes your own shortcuts and your changes to Rukoo's",
+    "message": "Removes your own quick actions and your changes to Rukoo's",
     "description": "Settings > Agents > Shortcuts: description under the restore row."
   },
   "settings.shortcuts.resetTitle": {
-    "message": "Restore Rukoo's shortcuts?",
+    "message": "Restore Rukoo's quick actions?",
     "description": "Settings > Agents > Shortcuts: title of the dialog that confirms the restore."
   },
   "settings.shortcuts.resetConfirm": {
-    "message": "Your own shortcuts go, and Rukoo's get their own names, instructions and order back.",
+    "message": "Your own quick actions go, and Rukoo's get their own names, instructions and order back.",
     "description": "Settings > Agents > Shortcuts: text of the dialog that confirms the restore."
   },
   "settings.shortcuts.resetOk": {
@@ -5091,7 +5400,7 @@
     "description": "Settings > Agents > Shortcuts: confirm button of the restore dialog."
   },
   "settings.shortcuts.resetDone": {
-    "message": "Rukoo's shortcuts are back",
+    "message": "Rukoo's quick actions are back",
     "description": "Settings > Agents > Shortcuts: toast after the restore."
   },
   "settings.shortcuts.moveUp": {
@@ -5127,11 +5436,11 @@
     "description": "Settings > Agents > Shortcuts: in a row of one of Rukoo's shortcuts whose label or instructions you changed."
   },
   "settings.shortcuts.editTitle": {
-    "message": "Edit shortcut",
+    "message": "Edit quick action",
     "description": "Settings > Agents > Shortcuts: title of the editor dialog, and tooltip of a shortcut's row."
   },
   "settings.shortcuts.newTitle": {
-    "message": "New shortcut",
+    "message": "New quick action",
     "description": "Settings > Agents > Shortcuts: title of the editor dialog for a shortcut of your own."
   },
   "settings.shortcuts.label": {
@@ -5151,7 +5460,7 @@
     "description": "Settings > Agents > Shortcuts editor: help under the command field of your own shortcut."
   },
   "settings.shortcuts.commandFixed": {
-    "message": "Rukoo's shortcuts keep their command.",
+    "message": "Rukoo's quick actions keep their command.",
     "description": "Settings > Agents > Shortcuts editor: help under the disabled command field of one of Rukoo's shortcuts."
   },
   "settings.shortcuts.when": {
@@ -5175,11 +5484,11 @@
     "description": "Settings > Agents > Shortcuts editor: label of the text the agent gets when you pick the shortcut."
   },
   "settings.shortcuts.promptHelp": {
-    "message": "The agent gets this when you pick the shortcut, with the open email if there is one.",
+    "message": "The agent gets this when you pick the quick action, with the open email if there is one.",
     "description": "Settings > Agents > Shortcuts editor: help under the instructions of your own shortcut."
   },
   "settings.shortcuts.promptHelpBuiltin": {
-    "message": "The agent gets this when you pick the shortcut. Rukoo writes its own instructions in English, for the model.",
+    "message": "The agent gets this when you pick the quick action. Rukoo writes its own instructions in English, for the model.",
     "description": "Settings > Agents > Shortcuts editor: help under the instructions of one of Rukoo's shortcuts."
   },
   "settings.shortcuts.restore": {
@@ -5187,7 +5496,7 @@
     "description": "Settings > Agents > Shortcuts editor: button that gives one of Rukoo's shortcuts its own name and instructions back."
   },
   "settings.shortcuts.needLabel": {
-    "message": "Give the shortcut a name.",
+    "message": "Give the quick action a name.",
     "description": "Settings > Agents > Shortcuts editor: error when the name field is empty."
   },
   "settings.shortcuts.needPrompt": {
@@ -5203,7 +5512,7 @@
     "description": "Settings > Agents > Shortcuts editor: error when another shortcut, or Rukoo itself, has this command. name: the command without its slash."
   },
   "settings.shortcuts.tooMany": {
-    "message": "Rukoo keeps up to {count} shortcuts.",
+    "message": "Rukoo keeps up to {count} quick actions.",
     "description": "Settings > Agents > Shortcuts: toast when you try to add one more than the limit. count: the limit."
   },
   "settings.aliases.add": {
@@ -5329,7 +5638,7 @@
     "description": "settings > general. Settings > General: explanation below Close to the tray; Quit is the label of native.tray.quit. src/renderer/settings.js (render)"
   },
   "settings.general.darkEmails": {
-    "message": "Dark email display",
+    "message": "Dark mode for emails",
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.darkEmailsHelp": {
@@ -5337,15 +5646,15 @@
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.density": {
-    "message": "Message list",
-    "description": "settings > general. src/renderer/settings.js (render); src/renderer/settings.js (openSettings)"
+    "message": "List density",
+    "description": "Settings > Mail: row and choice title for how much of each email the list shows (Standard or Compact). src/renderer/settings.js"
   },
   "settings.general.stackSenders": {
-    "message": "Group mail from one sender",
+    "message": "Group read mail by sender",
     "description": "Settings > General: switch that folds a run of emails from one sender into one row of the message list, with a +N count. Off by default. src/renderer/settings.js (render)"
   },
   "settings.general.stackSendersHelp": {
-    "message": "Three or more read emails in a row from the same sender, on the same day, share a row in the list. Unread mail always gets its own row. Right arrow and Left arrow open and close a group.",
+    "message": "Three or more read emails in a row from one sender, on the same day, share one line in the list.",
     "description": "Settings > General: explanation under the switch that groups mail from one sender. src/renderer/settings.js (render)"
   },
   "settings.general.undoSend": {
@@ -5357,20 +5666,84 @@
     "description": "Settings > General: explanation under the Undo send row. src/renderer/settings.js (render)"
   },
   "settings.general.fit": {
-    "message": "Fit content to window",
+    "message": "Fit wide emails to the window",
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.fitHelp": {
-    "message": "Shrink wide email to fit the window, down to 80%. Anything still too wide scrolls sideways.",
+    "message": "Shrink wide emails down to 80% before they scroll sideways.",
     "description": "settings > general, help under the \"Fit content to window\" toggle. 80% is MIN_ZOOM in src/renderer/mailframe.js (fillFrame). src/renderer/settings.js (render)"
   },
   "settings.general.folders": {
-    "message": "Manage folders",
-    "description": "settings > general. src/renderer/settings.js (render)"
+    "message": "Folders",
+    "description": "Settings > Mail: row and page title for showing or hiding folders in the sidebar. src/renderer/settings.js"
   },
   "settings.general.foldersHelp": {
-    "message": "Show or hide email folders.",
+    "message": "Show or hide folders in the sidebar.",
     "description": "settings > general. src/renderer/settings.js (render)"
+  },
+  "settings.general.tabs": {
+    "message": "What Rukoo shows",
+    "description": "Settings > General: row and page title for turning the Mail, Calendar, Meet and Chat tabs on or off; the row's value lists the tabs that show. src/renderer/settings.js"
+  },
+  "settings.general.tabsHelp": {
+    "message": "Choose which tabs show in the title bar",
+    "description": "Settings > General > What Rukoo shows: help under the row. src/renderer/settings.js"
+  },
+  "settings.modes.show": {
+    "message": "Show in Rukoo",
+    "description": "Settings > General > Tabs: heading above the switches for Mail, Calendar, Meet and Chat. src/renderer/settings.js (render)"
+  },
+  "settings.modes.help": {
+    "message": "A tab you turn off leaves the title bar, and its shortcut, notifications, sounds and badges go with it. Your accounts, data and sync stay as they are, and agents keep their tools, so turning it back on picks up where you left off. At least one tab stays on.",
+    "description": "Settings > General > Tabs: text under the switches. Says what turning a mode off does and what it leaves alone (hiding is not disconnecting). src/renderer/settings.js (render)"
+  },
+  "settings.modes.lastOn": {
+    "message": "The only tab that shows, so it stays on.",
+    "description": "Settings > General > Tabs: help under the one switch that can't be turned off, because every other tab is off or unavailable. src/renderer/settings.js (render)"
+  },
+  "settings.modes.chatAway": {
+    "message": "Shows when team chat is available.",
+    "description": "Settings > General > Tabs: help under the Chat switch while the server of the user's Rukoo account has no team chat, or the user is signed out; the switch then only says whether Chat shows once it is there. src/renderer/settings.js (render)"
+  },
+  "settings.modes.turnOn": {
+    "message": "Turn on",
+    "description": "Button in the notice that a mode is turned off (settings.modes.off*): turns that mode back on in Settings > General > Tabs. Short. src/renderer/app.js (modeOffNotice)"
+  },
+  "settings.modes.offMail": {
+    "message": "Mail is turned off, so Rukoo didn't start a new email.",
+    "description": "Notice in the main window when an email link (mailto:) was opened with Rukoo while Mail is turned off in Settings > General > Tabs. Followed by a Turn on button, which turns Mail on and then starts the email. src/renderer/app.js (modeOffNotice), src/main/main.js (openMailto)"
+  },
+  "settings.modes.offMailOpen": {
+    "message": "Mail is turned off, so Rukoo can't open this email.",
+    "description": "Notice in the main window when the user opens an email or a draft from the chat panel or from the inbox sorting panel while Mail is turned off in Settings > General > Tabs. Followed by a Turn on button, which turns Mail on and then opens it. src/renderer/app.js (modeOffNotice)"
+  },
+  "settings.modes.goneMail": {
+    "message": "That email is no longer in Rukoo, so there is nothing to open.",
+    "description": "Notice in the main window after Turn on (settings.modes.turnOn) in the notice settings.modes.offMailOpen: Mail is on again, but the email or draft the user asked for while Mail was off was deleted or moved meanwhile, so nothing opens. src/renderer/app.js (offerMail), src/renderer/agent/panel.js (showDraftLater)"
+  },
+  "settings.modes.chatNeeded": {
+    "message": "Without a mail account, Chat is the tab you can use, so it stays on.",
+    "description": "Settings > General > Tabs: help under the Chat switch, which can't be turned off, for someone who uses Rukoo with a Rukoo account and no mail account. Mail, Calendar and Meet need a mail account. src/renderer/settings.js (render)"
+  },
+  "settings.modes.offCalendar": {
+    "message": "Calendar is turned off, so Rukoo can't show this.",
+    "description": "Notice in the main window when the user opens a calendar file or an event while Calendar is turned off in Settings > General > Tabs. Followed by a Turn on button, which turns Calendar on and then opens the file or the event. src/renderer/app.js (modeOffNotice)"
+  },
+  "settings.modes.offMeeting": {
+    "message": "Meet is turned off, so Rukoo can't show this meeting.",
+    "description": "Notice in the main window when the user opens a meeting, such as from a chat about it, while Meet is turned off in Settings > General > Tabs. Followed by a Turn on button, which turns Meet on and then opens that meeting. src/renderer/app.js (modeOffNotice)"
+  },
+  "settings.modes.offChat": {
+    "message": "Chat is turned off, so Rukoo can't open your invitation.",
+    "description": "Notice in the main window when a team chat invitation waits to be joined while Chat is turned off in Settings > General > Tabs. Followed by a Turn on button, after which the Join dialog opens. src/renderer/app.js (modeOffNotice)"
+  },
+  "setup.chatOnly.action": {
+    "message": "Use Chat only, without email",
+    "description": "Setup page, opened from the Mail, Calendar or Meet tab by someone who uses team chat without a mail account: link that turns Mail, Calendar and Meet off in Settings > General > Tabs and closes the page. src/renderer/setup.js (showGrid)"
+  },
+  "setup.chatOnly.done": {
+    "message": "Mail, Calendar and Meet are off. Settings > General > What Rukoo shows turns them back on.",
+    "description": "Notice after the user chose setup.chatOnly.action on the setup page. Names the place in Settings where the tabs come back. src/renderer/setup.js"
   },
   "settings.general.language": {
     "message": "Language",
@@ -5385,11 +5758,11 @@
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.logosHelp": {
-    "message": "Show logos for companies that email you. Rukoo Mail fetches each logo once from their website.",
+    "message": "Show logos of companies that email you. Rukoo fetches each logo once from their website.",
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.mailtoLinuxHelp": {
-    "message": "Open mailto: links from your browser and other apps in Rukoo Mail. Uses your desktop’s default email app setting.",
+    "message": "Open email links from your browser and other apps in Rukoo. Uses your desktop’s default email app setting.",
     "description": "Linux email-link integration in Settings > General. src/renderer/settings.js and src/main/main.js."
   },
   "settings.general.mailtoLinuxUnavailable": {
@@ -5401,8 +5774,8 @@
     "description": "Linux email-link integration in Settings > General. src/renderer/settings.js and src/main/main.js."
   },
   "settings.general.mailto": {
-    "message": "Email links",
-    "description": "settings > general, title of the row that makes Rukoo Mail the app for mailto: links. src/renderer/settings.js (mailtoRow)"
+    "message": "Default email app",
+    "description": "Settings > Mail: row for making Rukoo the app that opens email (mailto:) links from browsers and other apps. src/renderer/settings.js (mailtoRow)"
   },
   "settings.general.mailtoAppDescription": {
     "message": "Email, calendar and agent chat for Windows",
@@ -5413,7 +5786,7 @@
     "description": "settings > general, under Email links: the app that opens mailto: links now. {app} is its name from Windows, such as Firefox or Outlook. src/renderer/settings.js (mailtoRow)"
   },
   "settings.general.mailtoHelp": {
-    "message": "Open mailto: links from your browser and other apps in Rukoo Mail. Windows asks you to pick it under Default apps.",
+    "message": "Open email links from your browser and other apps in Rukoo. Windows asks you to pick Rukoo Mail under Default apps.",
     "description": "settings > general, help under Email links. \"Default apps\" is the Windows Settings page. src/renderer/settings.js (mailtoRow)"
   },
   "settings.general.mailtoNone": {
@@ -5440,9 +5813,45 @@
     "message": "Minimizing puts the window in the tray instead of on the taskbar.",
     "description": "settings > general. Settings > General: explanation below Minimize to the tray. src/renderer/settings.js (render)"
   },
+  "settings.general.openAtLogin": {
+    "message": "Open when you sign in",
+    "description": "settings > general. Settings > General on Windows and Linux: title of the switch that makes Rukoo start, hidden in the tray, when the person signs in to the computer. Off by default; it shows what the system has now. After Minimize to the tray. On Linux the row has no switch and says the desktop's own settings do this (openAtLoginLinux). src/renderer/settings.js (loginRow)"
+  },
+  "settings.general.openAtLoginHelp": {
+    "message": "Rukoo starts hidden in the tray when you sign in to the computer, so new mail and team chat notify you without opening Rukoo first.",
+    "description": "settings > general. Settings > General on Windows: explanation below Open when you sign in, saying what it is for. src/renderer/settings.js (loginRow)"
+  },
+  "settings.general.openAtLoginUnavailable": {
+    "message": "Only the installed app can open when you sign in.",
+    "description": "settings > general. Settings > General on Windows, below Open when you sign in, in the portable Windows app, an unpacked build or a run from source, which can't register themselves; the switch isn't there then. Also the error if the switch is used there. src/renderer/settings.js (loginRow), src/main/main.js (setOpenAtLogin)"
+  },
+  "settings.general.openAtLoginLinux": {
+    "message": "Your desktop's own startup settings can start Rukoo when you sign in.",
+    "description": "settings > general. Settings > General on Linux, below Open when you sign in, in place of the switch: Rukoo doesn't add itself to the startup programs there, and the desktop's own settings, such as GNOME Tweaks or KDE's Autostart, can. src/renderer/settings.js (loginRow)"
+  },
+  "settings.general.openAtLoginMac": {
+    "message": "Open at login",
+    "description": "settings > general. Settings > General on macOS: title of the switch that makes Rukoo a login item, so it starts in the background when the person logs in. Off by default. Matches the wording of macOS's Login Items. src/renderer/settings.js (loginRow)"
+  },
+  "settings.general.openAtLoginMacHelp": {
+    "message": "Rukoo starts in the background when you log in, so new mail and team chat notify you without opening Rukoo first.",
+    "description": "settings > general. Settings > General on macOS: explanation below Open at login, saying what it is for. src/renderer/settings.js (loginRow)"
+  },
+  "settings.general.openAtLoginMacUnavailable": {
+    "message": "Move Rukoo Mail to Applications and open it there first.",
+    "description": "settings > general. Settings > General on macOS, below Open at login, for a copy that runs from the disk image, Downloads or source, which may not register itself. src/renderer/settings.js (loginRow)"
+  },
+  "settings.general.openAtLoginMacApproval": {
+    "message": "Allow Rukoo Mail under System Settings › General › Login Items to finish, or turn this off to cancel.",
+    "description": "settings > general. Settings > General on macOS, below Open at login in place of its explanation, while macOS waits for the person to allow the login item: a new one, or one they turned off under Login Items. The switch shows on then, and turning it off removes the login item. Name the System Settings panes as macOS does in this language. src/renderer/settings.js (loginRow)"
+  },
+  "settings.general.openAtLoginFailed": {
+    "message": "Rukoo couldn't change this. Try again, or check the startup apps in your system's settings.",
+    "description": "settings > general. Toast after the Open when you sign in switch was used and the system kept its login item as it was. src/renderer/settings.js, src/main/main.js (setOpenAtLogin)"
+  },
   "settings.general.notifications": {
-    "message": "Notifications",
-    "description": "settings > general. src/renderer/settings.js (render)"
+    "message": "Email notifications",
+    "description": "Settings > Notifications: switch for notifications about new email, beside Team chat notifications. src/renderer/settings.js"
   },
   "settings.general.notificationsHelp": {
     "message": "Show a notification for new emails: on the desktop, or inside Rukoo while its window is in front.",
@@ -5492,6 +5901,10 @@
     "message": "Send a test notification",
     "description": "settings > general. Settings > General: title of the row that shows a desktop notification now, to check that notifications reach the user. src/renderer/settings.js (render)"
   },
+  "settings.general.testNotificationCue": {
+    "message": "Send test",
+    "description": "Settings > Notifications: drawn like a button at the end of the Send a test notification row, which sends one when clicked. src/renderer/settings.js"
+  },
   "settings.general.testNotificationFailed": {
     "message": "The system didn't show it. Check that your system allows notifications from Rukoo Mail.",
     "description": "settings > general. Settings > General: below Send a test notification when the system refused the notification without a reason. src/renderer/settings.js (noticesDesc)"
@@ -5517,11 +5930,11 @@
     "description": "settings > general. src/renderer/settings.js (render); src/renderer/settings.js (openSettings)"
   },
   "settings.general.spam": {
-    "message": "Spam addresses",
-    "description": "settings > general. src/renderer/settings.js (render)"
+    "message": "Spam senders",
+    "description": "Settings > Mail: row and page title for the addresses whose mail stays out of the Inbox. src/renderer/settings.js"
   },
   "settings.general.spamHelp": {
-    "message": "Edit your list of spam senders.",
+    "message": "Emails from these addresses no longer appear in your Inbox.",
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.swipe": {
@@ -5533,8 +5946,8 @@
     "description": "settings > general. src/renderer/settings.js (render)"
   },
   "settings.general.sync": {
-    "message": "Sync schedule",
-    "description": "settings > general. src/renderer/settings.js (render); src/renderer/settings.js (openSettings)"
+    "message": "Check for new mail",
+    "description": "Settings > Mail: row and choice title for how often Rukoo checks the mail servers (every minute to every hour, or by hand). src/renderer/settings.js"
   },
   "settings.general.theme": {
     "message": "Theme",
@@ -5572,13 +5985,49 @@
     "message": "Accounts",
     "description": "settings > groups. src/renderer/settings.js (render)"
   },
-  "settings.groups.agents": {
-    "message": "Agents",
-    "description": "Settings overview: heading of the group with the chat agents."
-  },
   "settings.groups.general": {
     "message": "General",
     "description": "settings > groups. src/renderer/settings.js (render)"
+  },
+  "settings.groups.workspace": {
+    "message": "Tabs and setup",
+    "description": "Settings > General: heading above What Rukoo shows and the setup wizard. src/renderer/settings.js"
+  },
+  "settings.groups.appearance": {
+    "message": "Appearance",
+    "description": "Settings > General: heading above language, theme and zoom. src/renderer/settings.js"
+  },
+  "settings.groups.desktop": {
+    "message": "Desktop & shortcuts",
+    "description": "Settings > General: heading above the tray or menu bar switches, opening at sign-in and keyboard shortcuts. src/renderer/settings.js"
+  },
+  "settings.groups.emailAccounts": {
+    "message": "Email accounts",
+    "description": "Settings > Accounts: heading above the email accounts and Add email account, under the Rukoo account. src/renderer/settings.js"
+  },
+  "settings.groups.reading": {
+    "message": "Inbox & reading",
+    "description": "Settings > Mail: heading above inbox categories, folders, list density and how emails show. src/renderer/settings.js"
+  },
+  "settings.groups.writing": {
+    "message": "Writing & sending",
+    "description": "Settings > Mail: heading above signatures, undo send and the default email app. src/renderer/settings.js"
+  },
+  "settings.groups.actions": {
+    "message": "Actions, filters & sync",
+    "description": "Settings > Mail: heading above swipe and quick actions, VIPs, spam senders and how often Rukoo checks for new mail. src/renderer/settings.js"
+  },
+  "settings.groups.updates": {
+    "message": "Updates",
+    "description": "Settings > Updates & about: heading above the update check and its channel. src/renderer/settings.js"
+  },
+  "settings.groups.chats": {
+    "message": "Chats",
+    "description": "Settings > Agents & phone: heading above the default agent, the permission level and quick actions, which every chat with an agent starts with. src/renderer/settings.js"
+  },
+  "settings.groups.connections": {
+    "message": "Connections",
+    "description": "Settings > Agents & phone: heading above Connected agents and Rukoo for Android. src/renderer/settings.js"
   },
   "settings.server.checking": {
     "message": "Checking...",
@@ -5641,7 +6090,7 @@
     "description": "Settings: the row in the Accounts card that opens the Signatures page, and that page's title. The page lists the general signature and each account's signature. src/renderer/settings.js (render)"
   },
   "settings.signatures.rowHelp": {
-    "message": "General and per account",
+    "message": "General and per email account",
     "description": "Settings: help under the Signatures row in the Accounts card. src/renderer/settings.js (render)"
   },
   "settings.signatures.general": {
@@ -5671,6 +6120,10 @@
   "calendar.free.range": {
     "message": "Period",
     "description": "Availability panel and the composer's free-times dialog: label of the choice of period to look in. src/renderer/calendar-free.js, src/renderer/composer.js"
+  },
+  "calendar.free.range7": {
+    "message": "Next 7 days",
+    "description": "Period option: from now to the end of the sixth day after today, so today and the six days after it. The default in the composer's free-times dialog. src/renderer/calendar-free.js, src/renderer/composer.js"
   },
   "calendar.free.rangeThisWeek": {
     "message": "This week",
@@ -5707,6 +6160,14 @@
   "calendar.free.zoneHere": {
     "message": "{zone} (this computer)",
     "description": "Time zone list: the zone this computer is set to, listed first; zone is an IANA name such as Europe/Amsterdam. src/renderer/calendar-shared.js (zoneOptions)"
+  },
+  "calendar.free.zoneHelpHere": {
+    "message": "This computer's time zone",
+    "description": "Availability panel: line under the time zone field when it shows the zone this computer is set to; the field shows only the zone's name. src/renderer/calendar-free.js"
+  },
+  "calendar.free.zoneHelpOther": {
+    "message": "This computer is on {zone}",
+    "description": "Availability panel: line under the time zone field when another zone is chosen; zone is the IANA name of this computer's zone, such as Europe/Amsterdam. src/renderer/calendar-free.js"
   },
   "calendar.free.checked": {
     "message": { "one": "Checked: {count} calendar", "other": "Checked: {count} calendars" },
@@ -5840,10 +6301,6 @@
     "message": "Want to meet with me? Pick a time, or share this link with your agent: {url}",
     "description": "Default text of the booking link under the signature, in the booking page's language, read by the mail's recipient; url becomes the link, with the address as its text. \"Agent\" means an AI assistant. src/renderer/composer.js (bookingFooterHtml)"
   },
-  "settings.groups.calendar": {
-    "message": "Calendar",
-    "description": "Settings overview: heading of the group with the Calendar and Booking page rows. src/renderer/settings.js (render)"
-  },
   "settings.calendar.title": {
     "message": "Calendar",
     "description": "Title of Settings > Calendar and of its row on the Settings overview. src/renderer/calendar-settings.js"
@@ -5909,8 +6366,8 @@
     "description": "Settings > Video meetings: line under Zoom or Teams when its stored sign-in was refused or expired. src/renderer/video-settings.js"
   },
   "settings.video.unavailable": {
-    "message": "This copy of Rukoo has no {service} app to sign in with. Add a client file, as the booking page guide explains.",
-    "description": "Settings > Video meetings: line under Zoom or Teams when no OAuth client is configured. service is Zoom or Microsoft Teams. src/renderer/video-settings.js"
+    "message": "{service} isn't available in this copy of Rukoo.",
+    "description": "Settings > Video meetings: line under Zoom or Teams when this copy of Rukoo has no sign-in setup (OAuth client) for it. Advanced beside it offers your own. service is Zoom or Microsoft Teams. src/renderer/video-settings.js"
   },
   "settings.video.pending": {
     "message": "Finish signing in to {service} in your browser.",
@@ -5929,12 +6386,12 @@
     "description": "Settings > Video meetings: button that forgets the sign-in to Zoom or Teams on this computer. src/renderer/video-settings.js"
   },
   "settings.video.addClient": {
-    "message": "Add client file…",
-    "description": "Settings > Video meetings: button that opens a file picker for a Zoom or Microsoft OAuth client file (JSON). src/renderer/video-settings.js"
+    "message": "Import sign-in file…",
+    "description": "Settings > Video meetings, under Advanced: button that opens a file picker for your own Zoom or Microsoft sign-in setup (an OAuth client JSON file). src/renderer/video-settings.js"
   },
   "settings.video.importTitle": {
-    "message": "Choose the {service} client file",
-    "description": "Title of the file picker for a video service's OAuth client file. service is Zoom or Microsoft Teams. src/main/main.js (videoImportClient)"
+    "message": "Choose the {service} sign-in file",
+    "description": "Title of the file picker for a video service's sign-in file (an OAuth client JSON file), opened by Import sign-in file… in Settings > Video meetings. service is Zoom or Microsoft Teams. src/main/main.js (videoImportClient)"
   },
   "settings.video.connected": {
     "message": "{service} connected",
@@ -5945,8 +6402,8 @@
     "description": "Toast after disconnecting a video service. service is Zoom or Microsoft Teams. src/renderer/video-settings.js"
   },
   "settings.video.clientAdded": {
-    "message": "Client file added",
-    "description": "Toast after a video service's OAuth client file was chosen and stored. src/renderer/video-settings.js"
+    "message": "Sign-in file added",
+    "description": "Settings > Video meetings: notice after a sign-in file (OAuth client) for Zoom or Teams was imported. src/renderer/video-settings.js"
   },
   "settings.video.disconnectTitle": {
     "message": "Disconnect {service}?",
@@ -6298,7 +6755,15 @@
   },
   "settings.booking.doneTitle": {
     "message": "Your booking page is on",
-    "description": "Booking page: card right after turning it on, with Copy link, Preview page and Add to signature. src/renderer/booking-settings.js"
+    "description": "Booking page: title of the card right after turning it on, above the Your link card; the card offers Add to signature. src/renderer/booking-settings.js"
+  },
+  "settings.booking.doneText": {
+    "message": "Share the link below, or put it in your signature.",
+    "description": "Booking page: line under Your booking page is on, pointing to the Your link card below it, next to the Add to signature button. src/renderer/booking-settings.js"
+  },
+  "settings.booking.doneTextSigned": {
+    "message": "Share the link below.",
+    "description": "Booking page: line under Your booking page is on once the booking link is in the signature, which the In your signature mark beside it already says; points to the Your link card below it. src/renderer/booking-settings.js"
   },
   "settings.booking.copyLink": {
     "message": "Copy link",
@@ -6893,8 +7358,12 @@
     "description": "settings > spam. src/renderer/settings.js (openSettings)"
   },
   "settings.spam.empty": {
-    "message": "No spam addresses",
-    "description": "settings > spam. src/renderer/settings.js (render)"
+    "message": "No spam senders yet. Add one here, or choose Add to spam senders from the More actions menu in an email.",
+    "description": "Settings > Mail > Spam senders: shown under the Add row while the list is empty. src/renderer/settings.js"
+  },
+  "settings.spam.count": {
+    "message": { "one": "{count} address", "other": "{count} addresses" },
+    "description": "Settings > Mail: value of the Spam senders row; count is the number of addresses on the list. src/renderer/settings.js"
   },
   "settings.sync.fifteenMinutes": {
     "message": "Every 15 minutes",
@@ -6941,8 +7410,44 @@
     "description": "settings > theme. src/renderer/settings.js"
   },
   "settings.title": {
-    "message": "Email settings",
-    "description": "settings. src/renderer/settings.js (render)"
+    "message": "Settings",
+    "description": "Settings: the overview's title, above the rail of sections. src/renderer/settings.js (render)"
+  },
+  "settings.sections.general": {
+    "message": "General",
+    "description": "Settings overview: the first section in the rail and its heading: tabs, setup, appearance, the tray and keyboard shortcuts. src/renderer/settings.js"
+  },
+  "settings.sections.accounts": {
+    "message": "Accounts",
+    "description": "Settings overview: section in the rail and its heading, with the Rukoo account and the email accounts. src/renderer/settings.js"
+  },
+  "settings.sections.mail": {
+    "message": "Mail",
+    "description": "Settings overview: section in the rail and its heading, with reading, writing and filtering mail. src/renderer/settings.js"
+  },
+  "settings.sections.calendar": {
+    "message": "Calendar & booking",
+    "description": "Settings overview: section in the rail and its heading, with the calendar's settings, the booking page and video meetings. src/renderer/settings.js"
+  },
+  "settings.sections.meetings": {
+    "message": "Meetings & Voice",
+    "description": "Settings overview: section in the rail and its heading, with Rukoo Voice's connection and what Rukoo does during a meeting. src/renderer/meeting-settings.js"
+  },
+  "settings.sections.agents": {
+    "message": "Agents & phone",
+    "description": "Settings overview: section in the rail and its heading, with the default agent, permissions, quick actions, the connected agents and Rukoo for Android. src/renderer/settings.js"
+  },
+  "settings.sections.notifications": {
+    "message": "Notifications",
+    "description": "Settings overview: section in the rail and its heading, with every notification, sound and badge setting. src/renderer/settings.js"
+  },
+  "settings.sections.about": {
+    "message": "Updates & about",
+    "description": "Settings overview: last section in the rail and its heading, with the update check, About Rukoo, the release notes and the setup wizard. src/renderer/settings.js"
+  },
+  "settings.sections.attention": {
+    "message": "Needs attention",
+    "description": "Settings overview: what the red dot on Accounts in the rail means, for screen readers and as its tooltip, when an email account has an error. src/renderer/settings.js"
   },
   "settings.title.short": {
     "message": "Settings",
@@ -6955,6 +7460,10 @@
   "settings.vip.empty": {
     "message": "No VIPs yet. Add a sender from the More actions menu in an email.",
     "description": "settings > vip. src/renderer/settings.js (render)"
+  },
+  "settings.vip.count": {
+    "message": { "one": "{count} sender", "other": "{count} senders" },
+    "description": "Settings > Mail: value of the VIPs row; count is the number of VIP senders. src/renderer/settings.js"
   },
   "setup.account.added": {
     "message": "{email} has been added",
@@ -7097,8 +7606,8 @@
     "description": "setup > google. src/renderer/setup.js (showGoogle)"
   },
   "setup.google.import": {
-    "message": "Import Google OAuth client",
-    "description": "setup > google. src/renderer/setup.js (showGrid); src/main/main.js"
+    "message": "Import sign-in file…",
+    "description": "Google password form, inside Advanced: button that opens a file picker for your own Google sign-in setup (an OAuth client JSON file); also the file picker's title. src/renderer/setup.js (googleAdvanced); src/main/main.js (googleImportClient)"
   },
   "setup.google.invalidRequest": {
     "message": "Invalid request. Start sign-in again from Rukoo Mail.",
@@ -7129,8 +7638,8 @@
     "description": "setup > google. src/renderer/setup.js (showGoogle)"
   },
   "setup.google.unavailable": {
-    "message": "Browser sign-in isn't available: this copy of Rukoo has no Google OAuth client.",
-    "description": "Google password form when Rukoo has no Google OAuth client: says why it shows the password form instead of browser sign-in. Followed by the Import Google OAuth client button. src/renderer/setup.js (showLogin)"
+    "message": "Google sign-in through your browser isn't set up in this copy of Rukoo, so it asks for an app password.",
+    "description": "Google password form, inside Advanced (setup.google.advanced): why the form asks for an app password instead of opening the browser. src/renderer/setup.js (googleAdvanced)"
   },
   "setup.google.wait": {
     "message": "Waiting for sign-in in your browser...",
@@ -7161,12 +7670,12 @@
     "description": "setup > providers > office365. src/main/providers.js"
   },
   "setup.providers.other.label": {
-    "message": "Other",
-    "description": "setup > providers > other. src/main/providers.js"
+    "message": "Other server",
+    "description": "Setup page and the wizard's Email step: the tile for any other mail server, set up with IMAP and SMTP. src/main/providers.js"
   },
   "setup.providers.other.note": {
-    "message": "We suggest servers based on your domain. Adjust them if needed.",
-    "description": "setup > providers > other. src/main/providers.js"
+    "message": "Rukoo fills in the servers from your address. Check them under Manual setup.",
+    "description": "Sign-in form under the Other server tile: note under the password field. Manual setup is the link that shows the server fields (setup.manual.action). src/main/providers.js"
   },
   "setup.providers.outlook.note": {
     "message": "Only works if your account allows IMAP with a password or app password.",
@@ -7193,7 +7702,7 @@
     "description": "src/main/secrets.js: account or agent credential save error when Linux has no secure system keyring. No parameters."
   },
   "settings.general.mailtoMacHelp": {
-    "message": "Open mailto: links from your browser and other apps in Rukoo Mail. macOS may ask you to confirm the change.",
+    "message": "Open email links from your browser and other apps in Rukoo. macOS may ask you to confirm the change.",
     "description": "macOS email-link integration in Settings > General. src/renderer/settings.js and src/main/main.js."
   },
   "settings.general.mailtoMacUnavailable": {
@@ -7250,7 +7759,787 @@
   },
   "setup.title": {
     "message": "Set up email",
-    "description": "setup. src/renderer/setup.js (showGrid)"
+    "description": "Plain setup page (Add account, and the first-run page where the wizard is off): title over the provider tiles. src/renderer/setup.js (showGrid)"
+  },
+  "setup.wizard.calendar.accountNone": {
+    "message": "This email account brings no calendar by itself. Choose A CalDAV calendar to add its calendar server.",
+    "description": "First-run setup wizard, Calendar step: help under From your email account when the account added signs in with a password and has no calendar server, so it gives no calendar. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavNeeded": {
+    "message": "Enter the calendar server's address, or choose From your email account.",
+    "description": "First-run setup wizard, Calendar step: error after Continue with A CalDAV calendar chosen and no address. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.noCalendar": {
+    "message": "No calendar server yet",
+    "description": "First-run setup wizard, Ready step: value of the Calendar row when the email account added has no calendar of its own and no CalDAV server. src/renderer/setup.js"
+  },
+  "setup.signIn.otherTitle": {
+    "message": "Connect your mail server",
+    "description": "Setup page and the wizard's Email step: title of the sign-in form under the Other server tile, which names no company. src/renderer/setup.js (loginTitle)"
+  },
+  "setup.appPassword.refused": {
+    "message": "{provider} turned down this password.",
+    "description": "Setup form for Google and Yahoo: error after the provider refused the password. The note above the field already says to use an app password and links to the page, so this line stays short. {provider}: Google or Yahoo. src/renderer/setup.js (submit)"
+  },
+  "setup.google.advanced": {
+    "message": "Advanced: use your own Google sign-in setup",
+    "description": "Google password form when this copy of Rukoo has no Google OAuth client: the collapsed row under the form that opens the import. src/renderer/setup.js (googleAdvanced)"
+  },
+  "setup.google.importHelp": {
+    "message": "Have your own Google sign-in setup? Import its file, and Rukoo signs in through your browser.",
+    "description": "Google password form, inside Advanced: what the import button does. The file is a Google OAuth client (JSON). src/renderer/setup.js (googleAdvanced)"
+  },
+  "setup.google.guide": {
+    "message": "Setup guide",
+    "description": "Google password form, inside Advanced: link to the help center page that explains how to set up your own Google sign-in. Opens in the browser. src/renderer/setup.js (googleAdvanced)"
+  },
+  "settings.video.advanced": {
+    "message": "Advanced",
+    "description": "Settings > Video meetings: toggle on the row of Zoom or Teams when this copy of Rukoo has no sign-in setup for it; opens a row with the import. src/renderer/video-settings.js"
+  },
+  "settings.video.ownSetup": {
+    "message": "Have your own {service} sign-in setup? Import its file. The guide says what it needs.",
+    "description": "Settings > Video meetings: text of the row Advanced opens under Zoom or Teams. The file is an OAuth client file (JSON) from whoever registered Rukoo with the service. service is Zoom or Microsoft Teams. src/renderer/video-settings.js"
+  },
+  "settings.video.guide": {
+    "message": "Setup guide",
+    "description": "Settings > Video meetings: link beside the import under Advanced; opens the help center page on video services in the browser. src/renderer/video-settings.js"
+  },
+  "setup.wizard.title": {
+    "message": "Set up Rukoo",
+    "description": "First-run setup wizard: accessible name of the step list on the left. src/renderer/setup.js (startWizard)"
+  },
+  "setup.wizard.stepOf": {
+    "message": "Step {step} of {count}",
+    "description": "First-run setup wizard: progress line over the step in a narrow window, where the step list is hidden, followed by the step's name. src/renderer/setup.js (render)"
+  },
+  "setup.wizard.next": {
+    "message": "Continue",
+    "description": "First-run setup wizard: the footer's primary button that goes to the next step. src/renderer/setup.js (render)"
+  },
+  "setup.wizard.skip": {
+    "message": "Skip for now",
+    "description": "First-run setup wizard: quiet footer button on the Email, Calendar, Rukoo account and Agent steps: goes on without setting this up. src/renderer/setup.js (render)"
+  },
+  "setup.wizard.steps.welcome": {
+    "message": "Welcome",
+    "description": "First-run setup wizard: name of the first step in the step list. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.modules": {
+    "message": "What you'll use",
+    "description": "First-run setup wizard: name of the step where you pick Mail, Calendar, Meetings, Team chat and Agent chat. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.mail": {
+    "message": "Email",
+    "description": "First-run setup wizard: name of the step that connects an email account. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.calendar": {
+    "message": "Calendar",
+    "description": "First-run setup wizard: name of the step about the calendar and the booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.account": {
+    "message": "Rukoo account",
+    "description": "First-run setup wizard: name of the step about the Rukoo account (team chat, booking page, sync). src/renderer/setup.js"
+  },
+  "setup.wizard.steps.agent": {
+    "message": "Agent",
+    "description": "First-run setup wizard: name of the step that picks the agent for the chat panel. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.voice": {
+    "message": "Rukoo Voice",
+    "description": "First-run setup wizard: name of the step that installs Rukoo Voice, the companion app for meetings and dictation. src/renderer/setup.js"
+  },
+  "setup.wizard.steps.ready": {
+    "message": "Ready",
+    "description": "First-run setup wizard: name of the last step, the recap with Open Rukoo. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.title": {
+    "message": "Welcome to Rukoo",
+    "description": "First-run setup wizard, Welcome step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.lead": {
+    "message": "Mail, calendar, meetings and team chat in one window, with your own agent beside them. Set up only what you use; the rest stays out of sight.",
+    "description": "First-run setup wizard, Welcome step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.themeSystem": {
+    "message": "System",
+    "description": "First-run setup wizard, Welcome step: theme choice that follows the computer's light or dark setting, beside Dark and Light. Short: it sits in a segmented control. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.start": {
+    "message": "Get started",
+    "description": "First-run setup wizard, Welcome step: the primary button. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.demo": {
+    "message": "Try it with sample data",
+    "description": "First-run setup wizard, Welcome step: quiet button that adds the demo account and opens Rukoo at once, skipping the rest. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.signIn": {
+    "message": "I have a Rukoo account",
+    "description": "First-run setup wizard, Welcome step: quiet button that goes straight to the Rukoo account step to sign in. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.openSource": {
+    "message": "Open source",
+    "description": "First-run setup wizard, Welcome step: first of three short facts at the bottom. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.noAccount": {
+    "message": "Mail works without a Rukoo account",
+    "description": "First-run setup wizard, Welcome step: second short fact at the bottom. src/renderer/setup.js"
+  },
+  "setup.wizard.welcome.later": {
+    "message": "Change anything later in Settings",
+    "description": "First-run setup wizard, Welcome step: third short fact at the bottom. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.title": {
+    "message": "What will you use Rukoo for?",
+    "description": "First-run setup wizard, What you'll use step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.lead": {
+    "message": "Your choices decide which tabs the title bar shows. Leave out what you don't need.",
+    "description": "First-run setup wizard, What you'll use step: text under the title. The choices are saved as the tabs in Settings > General > Tabs. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.mail.title": {
+    "message": "Mail",
+    "description": "First-run setup wizard, What you'll use step: title of the Mail card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.mail.desc": {
+    "message": "Gmail, Outlook.com, Microsoft 365, Yahoo, Exchange or any IMAP account.",
+    "description": "First-run setup wizard, What you'll use step: text of the Mail card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.calendar.title": {
+    "message": "Calendar and booking",
+    "description": "First-run setup wizard, What you'll use step: title of the Calendar card, which also covers the booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.calendar.desc": {
+    "message": "Your schedule and invitations, with a booking page if people should pick a time with you.",
+    "description": "First-run setup wizard, What you'll use step: text of the Calendar card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.meeting.title": {
+    "message": "Meetings and dictation",
+    "description": "First-run setup wizard, What you'll use step: title of the Meetings card (the Meet tab, recorded by Rukoo Voice). src/renderer/setup.js"
+  },
+  "setup.wizard.modules.meeting.desc": {
+    "message": "Live transcripts with speaker names, screen capture and push-to-talk dictation in any app.",
+    "description": "First-run setup wizard, What you'll use step: text of the Meetings card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.meeting.needs": {
+    "message": "Needs Rukoo Voice",
+    "description": "First-run setup wizard, What you'll use step: small label on the Meetings card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.chat.title": {
+    "message": "Team chat",
+    "description": "First-run setup wizard, What you'll use step: title of the Team chat card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.chat.desc": {
+    "message": "Workspaces and channels with your team, on desktop, phone and the web. A workspace's host can read its messages.",
+    "description": "First-run setup wizard, What you'll use step: text of the Team chat card. Says plainly that team chat isn't end-to-end encrypted against the workspace's host. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.chat.needs": {
+    "message": "Needs a Rukoo account",
+    "description": "First-run setup wizard, What you'll use step: small label on the Team chat card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.chat.missing": {
+    "message": "Not on your Rukoo server",
+    "description": "First-run setup wizard, What you'll use step: small label on the Team chat card when the account server has no team chat; the card can't be picked then. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.agent.title": {
+    "message": "Agent chat",
+    "description": "First-run setup wizard, What you'll use step: title of the Agent chat card (the chat panel). src/renderer/setup.js"
+  },
+  "setup.wizard.modules.agent.desc": {
+    "message": "Claude Code, Codex, Hermes or OpenClaw beside your mail, calendar and meetings. You choose what it may do on its own.",
+    "description": "First-run setup wizard, What you'll use step: text of the Agent chat card. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.preview": {
+    "message": "Your title bar",
+    "description": "First-run setup wizard, What you'll use step: caption of the preview of the title bar under the cards. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.previewSub": {
+    "message": "Changes as you choose",
+    "description": "First-run setup wizard, What you'll use step: right side of the preview's caption. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.search": {
+    "message": "Search",
+    "description": "First-run setup wizard, What you'll use step: the search field drawn in the title bar preview. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.hint": {
+    "message": "Anything you leave out, you can turn on later in Settings.",
+    "description": "First-run setup wizard, What you'll use step: line under the preview. src/renderer/setup.js"
+  },
+  "setup.wizard.modules.none": {
+    "message": "Pick at least one to continue.",
+    "description": "First-run setup wizard, What you'll use step: line under the preview when nothing is picked; Continue is off then. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.title": {
+    "message": "Connect your email",
+    "description": "First-run setup wizard, Email step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.lead": {
+    "message": "Pick where your mail lives. You sign in on the next screen.",
+    "description": "First-run setup wizard, Email step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.leadNoTab": {
+    "message": "Calendar and meetings run on an email account. Pick where yours lives; the Mail tab stays hidden.",
+    "description": "First-run setup wizard, Email step: text under the title when Mail wasn't picked but Calendar or Meetings was. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.provider": {
+    "message": "Where your mail lives",
+    "description": "First-run setup wizard, Email step: accessible name of the six provider tiles. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.pickFirst": {
+    "message": "Pick where your mail lives, or skip this step.",
+    "description": "First-run setup wizard, Email step: error after Continue with no provider tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.google": {
+    "message": "Google's sign-in page opens in your browser.",
+    "description": "First-run setup wizard, Email step: note under the address with the Google tile picked, when this copy of Rukoo can sign in to Google through the browser. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.googlePassword": {
+    "message": "Gmail takes an app password here. Rukoo links to the page where you make one.",
+    "description": "First-run setup wizard, Email step: note under the address with the Google tile picked, when this copy of Rukoo has no Google browser sign-in. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.office365": {
+    "message": "Your administrator must allow IMAP and SMTP for your mailbox.",
+    "description": "First-run setup wizard, Email step: note under the address with the Microsoft 365 tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.outlook": {
+    "message": "Works when your account allows IMAP with a password or an app password.",
+    "description": "First-run setup wizard, Email step: note under the address with the Outlook.com tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.yahoo": {
+    "message": "Yahoo only takes an app password. Rukoo links to the page where you make one.",
+    "description": "First-run setup wizard, Email step: note under the address with the Yahoo tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.exchange": {
+    "message": "You enter your IMAP and SMTP servers on the next screen.",
+    "description": "First-run setup wizard, Email step: note under the address with the Exchange tile picked. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.notes.other": {
+    "message": "Rukoo fills in the servers from your address. You can check them under Manual setup.",
+    "description": "First-run setup wizard, Email step: note under the address with the Other server tile picked. Manual setup is the link on the next screen (setup.manual.action). src/renderer/setup.js"
+  },
+  "setup.wizard.mail.connected": {
+    "message": "Connected: {email}",
+    "description": "First-run setup wizard, Email step: the account added, when you come back to the step. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.inbox": {
+    "message": "Your inbox",
+    "description": "First-run setup wizard, Email step: heading of the choice between one inbox and inbox categories. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.classic": {
+    "message": "One inbox",
+    "description": "First-run setup wizard, Email step: inbox choice without categories; also the recap's value for it. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.classicHint": {
+    "message": "Everything in one list, newest first.",
+    "description": "First-run setup wizard, Email step: help under One inbox. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.categoriesHint": {
+    "message": "{names} under Inbox. Rukoo never moves or labels your mail.",
+    "description": "First-run setup wizard, Email step: help under Inbox categories. {names}: the five category names, as a list. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.sorting": {
+    "message": "How Rukoo sorts",
+    "description": "First-run setup wizard, Email step: accessible name of the choice between rules only and rules with Jev. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.rulesHint": {
+    "message": "Sorts by sender and headers. Nothing leaves this computer.",
+    "description": "First-run setup wizard, Email step: help under Rules only. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.jev": {
+    "message": "Rules and Jev",
+    "description": "First-run setup wizard, Email step: sorting choice that adds Jev, TypeSafe's sorting model, for mail the rules aren't sure about. src/renderer/setup.js"
+  },
+  "setup.wizard.mail.jevHint": {
+    "message": "Jev, TypeSafe's sorting model, reads the mail Rukoo isn't sure about. Needs your TypeSafe key; TypeSafe charges for what you use.",
+    "description": "First-run setup wizard, Email step: help under Rules and Jev. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.title": {
+    "message": "Calendar and booking",
+    "description": "First-run setup wizard, Calendar step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.lead": {
+    "message": "Choose where your calendar comes from, and whether people can book time with you.",
+    "description": "First-run setup wizard, Calendar step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.source": {
+    "message": "Calendar",
+    "description": "First-run setup wizard, Calendar step: heading of the choice of where the calendar comes from. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.account": {
+    "message": "From your email account",
+    "description": "First-run setup wizard, Calendar step: calendar source choice; also the recap's value for it. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.accountHint": {
+    "message": "Rukoo shows the calendars of the account you connect.",
+    "description": "First-run setup wizard, Calendar step: help under From your email account. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldav": {
+    "message": "A CalDAV calendar",
+    "description": "First-run setup wizard, Calendar step: calendar source choice with a server address field. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavHint": {
+    "message": "iCloud, Fastmail, Nextcloud or another CalDAV server. Rukoo signs in with your email account's username and password.",
+    "description": "First-run setup wizard, Calendar step: help under A CalDAV calendar, with an email account that signs in with a password. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavNoAccount": {
+    "message": "Connect an email account with a password first; Rukoo signs in to the calendar with it.",
+    "description": "First-run setup wizard, Calendar step: help under A CalDAV calendar when no email account was connected, or it has no password; the choice is off then. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavGoogle": {
+    "message": "Not for a Google account: its calendar comes with Google sign-in.",
+    "description": "First-run setup wizard, Calendar step: help under A CalDAV calendar when the connected account is Google's; the choice is off then. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.caldavPlaceholder": {
+    "message": "For example caldav.example.com",
+    "description": "First-run setup wizard, Calendar step: placeholder of the calendar server field. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.bookingOff": {
+    "message": "Calendar only",
+    "description": "First-run setup wizard, Calendar step: choice without a booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.bookingOffHint": {
+    "message": "Your schedule and invitations.",
+    "description": "First-run setup wizard, Calendar step: help under Calendar only. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.bookingOn": {
+    "message": "Calendar and booking page",
+    "description": "First-run setup wizard, Calendar step: choice with a booking page; it adds the Rukoo account step. src/renderer/setup.js"
+  },
+  "setup.wizard.calendar.bookingOnHint": {
+    "message": "People pick a free time on your page. Needs a Rukoo account.",
+    "description": "First-run setup wizard, Calendar step: help under Calendar and booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.account.title": {
+    "message": "Your Rukoo account",
+    "description": "First-run setup wizard, Rukoo account step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.account.lead": {
+    "message": "Team chat and your booking page run on a Rukoo account. Mail never needs one.",
+    "description": "First-run setup wizard, Rukoo account step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.account.needs": {
+    "message": "Needed for: {list}",
+    "description": "First-run setup wizard, Rukoo account step: line under the lead that says what the account is for. {list}: Team chat, Booking page and Same categories on every device, as far as chosen, joined as a list. src/renderer/setup.js"
+  },
+  "setup.wizard.account.needChat": {
+    "message": "Team chat",
+    "description": "First-run setup wizard, Rukoo account step: small label after \"Needed for\". src/renderer/setup.js"
+  },
+  "setup.wizard.account.needBooking": {
+    "message": "Booking page",
+    "description": "First-run setup wizard, Rukoo account step: small label after \"Needed for\". src/renderer/setup.js"
+  },
+  "setup.wizard.account.needSync": {
+    "message": "Same categories on every device",
+    "description": "First-run setup wizard, Rukoo account step: small label after \"Needed for\", with inbox categories picked. src/renderer/setup.js"
+  },
+  "setup.wizard.account.e2eText": {
+    "message": "Rukoo encrypts your account data on this device with a key only your devices have. The server never sees your mail, senders or category names.",
+    "description": "First-run setup wizard, Rukoo account step: privacy note after \"End-to-end encrypted.\" (whatsNew.account.e2e). src/renderer/setup.js"
+  },
+  "setup.wizard.account.chatTitle": {
+    "message": "Team chat works differently:",
+    "description": "First-run setup wizard, Rukoo account step: start of the privacy note on team chat, in bold, followed by setup.wizard.account.chatText. src/renderer/setup.js"
+  },
+  "setup.wizard.account.chatText": {
+    "message": "the host of a workspace can read its messages, and agents in a channel pass what they read on to the system that runs them.",
+    "description": "First-run setup wizard, Rukoo account step: rest of the privacy note on team chat, after setup.wizard.account.chatTitle. Starts lowercase. src/renderer/setup.js"
+  },
+  "setup.wizard.account.bookingTitle": {
+    "message": "Your booking page is public:",
+    "description": "First-run setup wizard, Rukoo account step: start of the privacy note on the booking page, in bold, followed by setup.wizard.account.bookingText. src/renderer/setup.js"
+  },
+  "setup.wizard.account.bookingText": {
+    "message": "the server keeps your name, meeting types and busy times, without titles, so people can book while your computers are off.",
+    "description": "First-run setup wizard, Rukoo account step: rest of the privacy note on the booking page, after setup.wizard.account.bookingTitle. Starts lowercase. See docs/booking.md, What the server sees and keeps. src/renderer/setup.js"
+  },
+  "setup.wizard.account.link": {
+    "message": "Join with an invitation link",
+    "description": "First-run setup wizard, Rukoo account step: choice for someone with a team chat invitation link. src/renderer/setup.js"
+  },
+  "setup.wizard.account.linkHint": {
+    "message": "Paste the link a colleague sent you. You make your account or sign in after it.",
+    "description": "First-run setup wizard, Rukoo account step: help under Join with an invitation link. src/renderer/setup.js"
+  },
+  "setup.wizard.account.createHint": {
+    "message": "Free. If you forget your password, only your recovery key gets you back in.",
+    "description": "First-run setup wizard, Rukoo account step: help under Create a Rukoo account on a server that takes new accounts without an invite code. src/renderer/setup.js"
+  },
+  "setup.wizard.account.local": {
+    "message": "Not now",
+    "description": "First-run setup wizard, Rukoo account step: choice to go on without a Rukoo account. src/renderer/setup.js"
+  },
+  "setup.wizard.account.localHint": {
+    "message": "Team chat and the booking page stay off. You can add an account later in Settings.",
+    "description": "First-run setup wizard, Rukoo account step: help under Not now. src/renderer/setup.js"
+  },
+  "setup.wizard.account.signedInHelp": {
+    "message": "Team chat, your booking page and your categories use this account.",
+    "description": "First-run setup wizard, Rukoo account step: line under \"Signed in as\" once signed in. src/renderer/setup.js"
+  },
+  "setup.wizard.account.joined": {
+    "message": "Rukoo opens the workspace your link invites you to.",
+    "description": "First-run setup wizard, Rukoo account step and Ready step: line under \"Signed in as\" after an invitation link came along. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.title": {
+    "message": "Connect your agent",
+    "description": "First-run setup wizard, Agent step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.lead": {
+    "message": "Rukoo doesn't come with an agent of its own. Connect one you use, and it works beside your mail, calendar and meetings.",
+    "description": "First-run setup wizard, Agent step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.here": {
+    "message": "On this computer",
+    "description": "First-run setup wizard, Agent step: heading over Claude Code and Codex. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.server": {
+    "message": "On a server",
+    "description": "First-run setup wizard, Agent step: heading over Hermes and OpenClaw. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.found": {
+    "message": "Found",
+    "description": "First-run setup wizard, Agent step: pill beside Claude Code or Codex when Rukoo found the program on this computer. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.notFound": {
+    "message": "Not found",
+    "description": "First-run setup wizard, Agent step: pill beside Claude Code or Codex when Rukoo didn't find the program on this computer. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.local": {
+    "message": "Rukoo runs it in the background, with Rukoo's tools.",
+    "description": "First-run setup wizard, Agent step: help under Claude Code and Codex. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.install": {
+    "message": "Install it first; Rukoo finds it by itself afterwards.",
+    "description": "First-run setup wizard, Agent step: help under Claude Code or Codex when it isn't on this computer. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.serverHint": {
+    "message": "You add the server's address and a token in Settings.",
+    "description": "First-run setup wizard, Agent step: help under Hermes and OpenClaw. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.later": {
+    "message": "Set up later",
+    "description": "First-run setup wizard, Agent step: choice to pick no agent now; also the recap's value for it. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.laterHint": {
+    "message": "The chat panel shows how to connect one.",
+    "description": "First-run setup wizard, Agent step: help under Set up later. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.autonomy": {
+    "message": "What may it do on its own?",
+    "description": "First-run setup wizard, Agent step: heading of the permission level choice. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.ask": {
+    "message": "Ask before every action",
+    "description": "First-run setup wizard, Agent step: permission level Ask. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.askHint": {
+    "message": "It asks you before each change it makes.",
+    "description": "First-run setup wizard, Agent step: help under Ask before every action. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.recommended": {
+    "message": "Recommended",
+    "description": "First-run setup wizard, Agent step: pill beside Ask before every action. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.auto": {
+    "message": "Ask before sending or deleting",
+    "description": "First-run setup wizard, Agent step: permission level Auto (src/main/agents/permission.js). src/renderer/setup.js"
+  },
+  "setup.wizard.agent.autoHint": {
+    "message": "Archives, moves, marks and stars mail and adds events without guests to your calendar on its own. Asks before deleting anything and before anything other people see.",
+    "description": "First-run setup wizard, Agent step: help under Ask before sending or deleting, which is the Auto level of permission.js. src/renderer/setup.js"
+  },
+  "setup.wizard.agent.full": {
+    "message": "Full permission, which never asks, is only in Settings.",
+    "description": "First-run setup wizard, Agent step: line under the permission choice. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.title": {
+    "message": "Install Rukoo Voice",
+    "description": "First-run setup wizard, Rukoo Voice step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.lead": {
+    "message": "Meetings and dictation run in Rukoo Voice, a small companion app. Install it once; Rukoo finds it on its own.",
+    "description": "First-run setup wizard, Rukoo Voice step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.keepsTitle": {
+    "message": "Keeps recording",
+    "description": "First-run setup wizard, Rukoo Voice step: first of four reasons Voice is a separate app. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.keepsText": {
+    "message": "A separate recorder writes to disk as it goes, so a crash or closing Rukoo never costs the meeting.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the first reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.localTitle": {
+    "message": "Transcribes here if you want",
+    "description": "First-run setup wizard, Rukoo Voice step: second reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.localText": {
+    "message": "Use a local speech model, or a provider with your own key.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the second reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.pttTitle": {
+    "message": "Push-to-talk in every app",
+    "description": "First-run setup wizard, Rukoo Voice step: third reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.pttText": {
+    "message": "Hold a key, speak and let go. The text lands where your cursor is.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the third reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.connectsTitle": {
+    "message": "Connects by itself",
+    "description": "First-run setup wizard, Rukoo Voice step: fourth reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.why.connectsText": {
+    "message": "Voice leaves its address in a file only your account can read. Rukoo picks it up.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the fourth reason. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.osLabel": {
+    "message": "Instructions for",
+    "description": "First-run setup wizard, Rukoo Voice step: accessible name of the choice between Windows, macOS and Linux. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.thisComputer": {
+    "message": "This computer: {os}",
+    "description": "First-run setup wizard, Rukoo Voice step: the system Rukoo runs on, beside the system choice. {os}: Windows, macOS or Linux. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win1Title": {
+    "message": "Download and run the installer.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: step 1, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win1Text": {
+    "message": "If Windows shows \"Windows protected your PC\", choose More info, then Run anyway.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: step 1 after the bold part. Quotes Windows SmartScreen; use the labels Windows shows in this language. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win2Title": {
+    "message": "Open Rukoo Voice and allow the microphone.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: step 2, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win2Text": {
+    "message": "It lives in the tray.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: step 2 after the bold part. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win3Title": {
+    "message": "Rukoo connects by itself.",
+    "description": "First-run setup wizard, Rukoo Voice step: last install step, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.win3Text": {
+    "message": "The card below turns green.",
+    "description": "First-run setup wizard, Rukoo Voice step: last install step after the bold part. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac1Title": {
+    "message": "Open the disk image and drag Rukoo Voice to Applications.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 1, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac1Text": {
+    "message": "It runs from there.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 1 after the bold part. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac2Title": {
+    "message": "Open it.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 2, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac2Text": {
+    "message": "macOS says it can't check the app: open System Settings > Privacy & Security, choose Open Anyway, then open Rukoo Voice again.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 2 after the bold part (Gatekeeper). Use the labels macOS shows in this language. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac3Title": {
+    "message": "Allow what it asks for:",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 3, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac3Text": {
+    "message": "Microphone, System Audio Recording Only, Accessibility for dictation and Screen & System Audio Recording for screen capture.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 3 after the bold part: the four macOS permissions (voice/README.md). Use the names macOS shows in this language. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac4Title": {
+    "message": "Rukoo connects by itself.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 4, in bold. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.mac4Text": {
+    "message": "The card below turns green.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: step 4 after the bold part. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.downloadWindows": {
+    "message": "Download for Windows",
+    "description": "First-run setup wizard, Rukoo Voice step: button that opens rukoo.io/download/voice-installer in the browser. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.downloadMac": {
+    "message": "Download for Mac",
+    "description": "First-run setup wizard, Rukoo Voice step: button that opens rukoo.io/download/voice-mac-dmg in the browser. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.zipWindows": {
+    "message": "Or get the portable zip",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: link to the portable version (rukoo.io/download/voice-portable). src/renderer/setup.js"
+  },
+  "setup.wizard.voice.zipMac": {
+    "message": "Or get the zip",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: link to the zip (rukoo.io/download/voice-mac-zip). src/renderer/setup.js"
+  },
+  "setup.wizard.voice.macRequires": {
+    "message": "Needs an Apple silicon Mac with macOS 15 or later.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: line in the download card. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.ownkey": {
+    "message": "Coming from Ownkey? Voice takes over its settings and the speech models it already downloaded.",
+    "description": "First-run setup wizard, Rukoo Voice step, Windows: note in the download card for people who used Ownkey for Windows. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.macPermissions": {
+    "message": "After a Voice update, macOS can drop these permissions. Remove the old entry in Privacy & Security and add Rukoo Voice again.",
+    "description": "First-run setup wizard, Rukoo Voice step, macOS: note in the download card. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.linuxTitle": {
+    "message": "Rukoo Voice records on Windows and on Apple silicon Macs for now.",
+    "description": "First-run setup wizard, Rukoo Voice step, Linux: first line of the notice. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.linuxText": {
+    "message": "Meetings and dictation stay off on this computer. The rest of Rukoo works as usual.",
+    "description": "First-run setup wizard, Rukoo Voice step, Linux: second line of the notice. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.waitTitle": {
+    "message": "Waiting for Rukoo Voice",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card while Voice isn't running. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.waitText": {
+    "message": "Open Rukoo Voice after you install it. This card changes by itself.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the connection card while Voice isn't running. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.checkAgain": {
+    "message": "Check again",
+    "description": "First-run setup wizard, Rukoo Voice step: button on the connection card that asks for Voice's state again. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.connectingTitle": {
+    "message": "Connecting to Rukoo Voice",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card while Rukoo connects. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.connectingText": {
+    "message": "Rukoo found Voice and is connecting.",
+    "description": "First-run setup wizard, Rukoo Voice step: text of the connection card while Rukoo connects. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.connectedTitle": {
+    "message": "Rukoo Voice is connected",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card once Voice is connected; the privacy switches follow. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.updateRukooTitle": {
+    "message": "Rukoo needs an update",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card when this Rukoo Voice is newer than Rukoo. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.updateVoiceTitle": {
+    "message": "Rukoo Voice needs an update",
+    "description": "First-run setup wizard, Rukoo Voice step: title of the connection card when this Rukoo Voice is older than Rukoo. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.updateVoice": {
+    "message": "Download the latest Rukoo Voice",
+    "description": "First-run setup wizard, Rukoo Voice step: button on the connection card when Voice is older than Rukoo; opens the download in the browser. src/renderer/setup.js"
+  },
+  "setup.wizard.voice.later": {
+    "message": "Install later",
+    "description": "First-run setup wizard, Rukoo Voice step: quiet footer button that goes on without Voice. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.title": {
+    "message": "You're ready",
+    "description": "First-run setup wizard, Ready step: title. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.lead": {
+    "message": "Here's what you set up. Settings has all of it.",
+    "description": "First-run setup wizard, Ready step: text under the title. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.tabs": {
+    "message": "Tabs",
+    "description": "First-run setup wizard, Ready step: recap row with the tabs the title bar shows. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.noTabs": {
+    "message": "Mail, since Rukoo always shows one tab",
+    "description": "First-run setup wizard, Ready step: value of the Tabs row when no tab was picked (Agent chat alone): Mail stays on. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.email": {
+    "message": "Email",
+    "description": "First-run setup wizard, Ready step: recap row for the email account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.notConnected": {
+    "message": "Not connected yet",
+    "description": "First-run setup wizard, Ready step: value of the Email row when no account was added. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.categoriesRules": {
+    "message": "Inbox categories, rules only",
+    "description": "First-run setup wizard, Ready step: line under the email account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.categoriesJev": {
+    "message": "Inbox categories with Jev",
+    "description": "First-run setup wizard, Ready step: line under the email account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.calendar": {
+    "message": "Calendar",
+    "description": "First-run setup wizard, Ready step: recap row for the calendar. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.caldav": {
+    "message": "CalDAV at {host}",
+    "description": "First-run setup wizard, Ready step: value of the Calendar row with a CalDAV server. {host}: the server's host name. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.bookingOn": {
+    "message": "Booking page: you make it in Settings",
+    "description": "First-run setup wizard, Ready step: line under the calendar when a booking page was picked. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.bookingOff": {
+    "message": "No booking page",
+    "description": "First-run setup wizard, Ready step: line under the calendar without a booking page. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.account": {
+    "message": "Rukoo account",
+    "description": "First-run setup wizard, Ready step: recap row for the Rukoo account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.accountNone": {
+    "message": "Not now: team chat and the booking page stay off",
+    "description": "First-run setup wizard, Ready step: value of the Rukoo account row without an account. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.agent": {
+    "message": "Agent",
+    "description": "First-run setup wizard, Ready step: recap row for the agent. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.agentAsk": {
+    "message": "Asks before every action.",
+    "description": "First-run setup wizard, Ready step: line under the agent with the Ask level. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.agentAuto": {
+    "message": "Asks before sending or deleting.",
+    "description": "First-run setup wizard, Ready step: line under the agent with the Auto level. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.agentServer": {
+    "message": "Add its server's address in Settings.",
+    "description": "First-run setup wizard, Ready step: added to the line under Hermes or OpenClaw. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voice": {
+    "message": "Rukoo Voice",
+    "description": "First-run setup wizard, Ready step: recap row for Rukoo Voice. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voiceWaiting": {
+    "message": "Not connected yet",
+    "description": "First-run setup wizard, Ready step: Voice pill while Voice isn't connected. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voiceLater": {
+    "message": "Install later",
+    "description": "First-run setup wizard, Ready step: Voice pill after Install later. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voiceLaterHelp": {
+    "message": "Rukoo connects by itself once Voice runs.",
+    "description": "First-run setup wizard, Ready step: line under Rukoo Voice after Install later. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.voiceLinux": {
+    "message": "Not available on Linux yet",
+    "description": "First-run setup wizard, Ready step: Voice pill on Linux. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.open": {
+    "message": "Open Rukoo",
+    "description": "First-run setup wizard, Ready step: the primary button that closes the wizard. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.noAccount": {
+    "message": "Rukoo opens with an email account or team chat. Connect your email, or look around with sample data first.",
+    "description": "First-run setup wizard, Ready step: line over the buttons when no email account was added and team chat can't open the window. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.sample": {
+    "message": "Open with sample data",
+    "description": "First-run setup wizard, Ready step: button that adds the demo account and opens Rukoo, when no email account was added. src/renderer/setup.js"
+  },
+  "setup.wizard.ready.connectEmail": {
+    "message": "Connect email",
+    "description": "First-run setup wizard, Ready step: button that goes back to the Email step, when no email account was added. src/renderer/setup.js"
   },
   "account.errors.invalid": {
     "message": "The server didn't accept the request. Update Rukoo and try again.",
@@ -7864,17 +9153,13 @@
     "message": { "one": "and {count} more", "other": "and {count} more" },
     "description": "Last line of a combined desktop reminder when more events are due than it lists. count is how many more. src/main/calendar/reminder-runner.js."
   },
-  "settings.groups.sync": {
-    "message": "Sync",
-    "description": "Settings overview: group title above the Rukoo account row. src/renderer/settings.js (render)."
-  },
   "settings.rukoo.title": {
     "message": "Rukoo account",
     "description": "Settings > Rukoo account: page title and the row on the Settings overview. src/renderer/settings.js."
   },
   "settings.rukoo.rowSignedOut": {
-    "message": "Keep your categories the same on all your devices",
-    "description": "Settings > Rukoo account: description of the Rukoo account row on the Settings overview while signed out. src/renderer/settings.js."
+    "message": "Team chat, your booking page and the same categories on every device",
+    "description": "Settings > Accounts: under Sign in or create an account, what a Rukoo account brings. src/renderer/rukoo-account.js (rowHtml)"
   },
   "settings.rukoo.webRowSignedOut": {
     "message": "Sign in to use team chat",
@@ -7884,8 +9169,20 @@
     "message": "Signed in as {email}",
     "description": "Settings > Rukoo account: description of the Rukoo account row while signed in. {email}: the account email address. src/renderer/settings.js."
   },
+  "settings.rukoo.rowSignIn": {
+    "message": "Sign in or create an account",
+    "description": "Settings > Accounts: the Rukoo account row while signed out; it opens the Rukoo account page. src/renderer/rukoo-account.js (rowHtml)"
+  },
+  "settings.rukoo.rowSignedInHelp": {
+    "message": "Team chat, your booking page and synced categories",
+    "description": "Settings > Accounts: under the signed-in address in the Rukoo account row, what the account does on this computer. src/renderer/rukoo-account.js (rowHtml)"
+  },
+  "settings.rukoo.webRowSignedInHelp": {
+    "message": "Team chat in this browser",
+    "description": "Rukoo in the browser, Settings: under the signed-in address in the Rukoo account row. src/renderer/rukoo-account.js (rowHtml), src/renderer/web-shell.js"
+  },
   "settings.rukoo.intro": {
-    "message": "A Rukoo account keeps Rukoo's own data the same on your phone and computers: your inbox categories, the category each email got and your corrections. Rukoo encrypts it on this device before it leaves, and only your devices have the key. Your mail and your mail passwords never go to the account.",
+    "message": "A Rukoo account signs you in to team chat, publishes your booking page and keeps Rukoo's own data the same on your phone and computers: your inbox categories, the category each email got and your corrections. Rukoo encrypts that data on this device before it leaves, and only your devices have the key. Your mail and your mail passwords never go to the account.",
     "description": "Settings > Rukoo account: explanation at the top of the page while signed out. src/renderer/settings.js."
   },
   "settings.rukoo.webIntro": {
@@ -8153,7 +9450,7 @@
     "description": "Settings > Rukoo account: toast after a manual sync. src/renderer/settings.js."
   },
   "settings.rukoo.pending": {
-    "message": {"one": "{count} change waiting to sync", "other": "{count} changes waiting to sync"},
+    "message": { "one": "{count} change waiting to sync", "other": "{count} changes waiting to sync" },
     "description": "Settings > Rukoo account: sync status when local changes have not reached the server yet. {count}: number of changes. src/renderer/settings.js."
   },
   "settings.rukoo.devices": {
@@ -8265,7 +9562,7 @@
     "description": "Settings > Rukoo account: row that signs this computer out. src/renderer/settings.js."
   },
   "settings.rukoo.signOutHelp": {
-    "message": "This computer stops syncing and keeps its own copy of your categories.",
+    "message": "This computer stops syncing. Team chat and your booking page stop here until you sign in again. Your categories stay on this computer.",
     "description": "Settings > Rukoo account: description of the sign out row. src/renderer/settings.js."
   },
   "settings.rukoo.webSignOutHelp": {
@@ -8289,7 +9586,7 @@
     "description": "Settings > Rukoo account: row and dialog title to delete the account. src/renderer/settings.js."
   },
   "settings.rukoo.deleteHelp": {
-    "message": "Deletes your account and everything in it from the server. Your devices keep their own copies and stop syncing. This cannot be undone.",
+    "message": "Turns your booking page off and deletes its bookings, takes you out of every team chat workspace, then deletes your account and everything in it from the server. Your devices keep their own copy of your categories. This can't be undone.",
     "description": "Settings > Rukoo account: description of the delete row and text of its confirmation. src/renderer/settings.js."
   },
   "settings.rukoo.deleteChatNote": {
@@ -8317,15 +9614,15 @@
     "description": "Settings > Rukoo account: privacy page: note under the stored counts. src/renderer/settings.js."
   },
   "settings.rukoo.count.category": {
-    "message": {"one": "{count} category", "other": "{count} categories"},
+    "message": { "one": "{count} category", "other": "{count} categories" },
     "description": "Settings > Rukoo account: privacy page: number of inbox categories stored. src/renderer/settings.js."
   },
   "settings.rukoo.count.classification": {
-    "message": {"one": "{count} sorted email", "other": "{count} sorted emails"},
+    "message": { "one": "{count} sorted email", "other": "{count} sorted emails" },
     "description": "Settings > Rukoo account: privacy page: number of emails with a stored category. src/renderer/settings.js."
   },
   "settings.rukoo.count.correction": {
-    "message": {"one": "{count} correction", "other": "{count} corrections"},
+    "message": { "one": "{count} correction", "other": "{count} corrections" },
     "description": "Settings > Rukoo account: privacy page: number of corrections the user made. src/renderer/settings.js."
   },
   "settings.rukoo.serverUsage": {
@@ -8509,7 +9806,7 @@
     "description": "Inbox categories in the main window: empty inbox list when a category tab has no mail. {name}: the category. src/renderer/app.js."
   },
   "mailbox.categories.unreadCount": {
-    "message": {"one": "{count} unread", "other": "{count} unread"},
+    "message": { "one": "{count} unread", "other": "{count} unread" },
     "description": "Inbox categories in the main window: accessible name of the unread count on a category tab. src/renderer/app.js."
   },
   "mailbox.categories.hidden": {
@@ -8609,7 +9906,7 @@
     "description": "Settings > Inbox categories: help under the notifications switch in the category dialog. The choice isn't synced, so a phone can differ. src/renderer/categories-settings.js."
   },
   "settings.categories.notifyBlocked": {
-    "message": "Notifications are off for all new mail, so this category stays quiet too. Turn on Notifications in Settings first.",
+    "message": "Notifications are off for all new mail, so this category stays quiet too. Turn on Email notifications in Settings > Notifications first.",
     "description": "Settings > Inbox categories: help under the disabled notifications switch in the category dialog while notifications are off for all mail (settings.general.notifications, whose label is the Notifications named here). src/renderer/categories-settings.js."
   },
   "settings.categories.notifyOff": {
@@ -8693,7 +9990,7 @@
     "description": "Settings > Inbox categories: description of the sort again row. src/renderer/categories-settings.js."
   },
   "settings.categories.againDone": {
-    "message": {"one": "Sorted {count} email", "other": "Sorted {count} emails"},
+    "message": { "one": "Sorted {count} email", "other": "Sorted {count} emails" },
     "description": "Settings > Inbox categories: toast after sorting again. {count}: emails sorted. src/renderer/categories-settings.js."
   },
   "settings.categories.senders": {
@@ -8729,7 +10026,7 @@
     "description": "Settings > Rukoo account > What's stored and shared: what TypeSafe handles when Jev is on. src/renderer/rukoo-account.js (privacyPage)."
   },
   "whatsNew.welcome.title": {
-    "message": "What's new in Rukoo 2.1",
+    "message": "Set up inbox categories",
     "description": "\"What's new in Rukoo 2.1\" guide: title of the first step. src/renderer/whats-new.js."
   },
   "whatsNew.welcome.lead": {
@@ -8793,7 +10090,7 @@
     "description": "\"What's new in Rukoo 2.1\" guide: introduction on the categories step for someone without categories yet. src/renderer/whats-new.js."
   },
   "whatsNew.categories.leadExisting": {
-    "message": "These are your categories. Change them in Settings > Inbox categories.",
+    "message": "These are your categories. Change them in Settings > Mail > Inbox categories.",
     "description": "\"What's new in Rukoo 2.1\" guide: introduction on the categories step for someone who already has categories. src/renderer/whats-new.js."
   },
   "whatsNew.categories.unsureHelp": {
@@ -8921,7 +10218,7 @@
     "description": "\"What's new in Rukoo 2.1\" guide: introduction on the last step when categories were already on. src/renderer/whats-new.js."
   },
   "whatsNew.done.categories": {
-    "message": {"one": "{count} category", "other": "{count} categories"},
+    "message": { "one": "{count} category", "other": "{count} categories" },
     "description": "\"What's new\" guide, last step: how many categories. {count}: the number. src/renderer/whats-new.js."
   },
   "whatsNew.done.synced": {
@@ -8961,11 +10258,11 @@
     "description": "\"What's new in Rukoo 2.1\" guide: button that closes the guide when categories were already on. src/renderer/whats-new.js."
   },
   "whatsNew.settingsRow": {
-    "message": "What's new in Rukoo 2.1",
-    "description": "Settings > About: the row that opens the \"What's new\" guide again. src/renderer/settings.js."
+    "message": "Set up inbox categories",
+    "description": "Settings > General: row that opens the inbox categories guide again (src/renderer/whats-new.js), titled the same. The first-run setup wizard (src/renderer/setup.js) is something else. src/renderer/settings.js"
   },
   "whatsNew.settingsHelp": {
-    "message": "Inbox categories, the Rukoo account and Jev, step by step",
+    "message": "Step by step, with the Rukoo account and Jev",
     "description": "Settings > About: description of the \"What's new\" row. src/renderer/settings.js."
   },
   "updates.button.label": {
@@ -8977,16 +10274,24 @@
     "description": "Sidebar: tooltip of the update button. {version}: e.g. 2.1.0. src/renderer/app.js (updateButton)."
   },
   "settings.updates.title": {
-    "message": "Check for updates",
-    "description": "Settings > About: switch for the update check. src/renderer/settings.js."
+    "message": "Automatic update checks",
+    "description": "Settings > Updates & about: switch for checking GitHub for new releases every few hours. src/renderer/settings.js"
   },
-  "settings.updates.help": {
-    "message": "Rukoo asks GitHub for new releases every few hours. On Windows and in the AppImage it downloads them too. GitHub sees your IP address.",
-    "description": "Settings > About: description of the update check switch. src/renderer/settings.js."
+  "settings.updates.helpDownloads": {
+    "message": "Rukoo asks GitHub for new releases every few hours and downloads them. GitHub sees your IP address.",
+    "description": "Settings > Updates & about: help under Automatic update checks on installs that can update themselves (the Windows installer and the Linux AppImage). src/renderer/settings.js"
+  },
+  "settings.updates.helpNotify": {
+    "message": "Rukoo asks GitHub for new releases every few hours and tells you when one is out. GitHub sees your IP address.",
+    "description": "Settings > Updates & about: help under Automatic update checks on installs that can't update themselves (macOS, the portable Windows app, the .deb package and a checkout). src/renderer/settings.js"
   },
   "settings.updates.checkNow": {
+    "message": "Check for updates",
+    "description": "Settings > Updates & about: row that checks for a new release now; its value says what the last check found. src/renderer/settings.js"
+  },
+  "settings.updates.checkNowCue": {
     "message": "Check now",
-    "description": "Settings > About: row that checks for a newer Rukoo right away. src/renderer/settings.js."
+    "description": "Settings > Updates & about: drawn like a button at the end of the Check for updates row, which checks when clicked. src/renderer/settings.js"
   },
   "settings.updates.available": {
     "message": "Rukoo {version} is available",
@@ -9229,7 +10534,7 @@
     "description": "Sidebar, sorting status and its panel: line above the sync status while Jev sorts, followed by a count such as 12/48. src/renderer/sort-activity.js."
   },
   "categories.activity.sorted": {
-    "message": {"one": "Sorted {count} email", "other": "Sorted {count} emails"},
+    "message": { "one": "Sorted {count} email", "other": "Sorted {count} emails" },
     "description": "Sidebar, sorting status and its panel: line above the sync status, and in the panel, after a sort someone asked for. {count}: emails sorted. src/renderer/sort-activity.js."
   },
   "categories.activity.nothing": {
@@ -9273,7 +10578,7 @@
     "description": "Sidebar, sorting status and its panel: panel, after the progress while sorting. src/renderer/sort-activity.js."
   },
   "categories.activity.minutesLeft": {
-    "message": {"one": "about {count} minute left", "other": "about {count} minutes left"},
+    "message": { "one": "about {count} minute left", "other": "about {count} minutes left" },
     "description": "Sidebar, sorting status and its panel: panel, after the progress while sorting. {count}: minutes. src/renderer/sort-activity.js."
   },
   "categories.activity.busy": {
@@ -9293,7 +10598,7 @@
     "description": "Sidebar, sorting status and its panel: panel text when TypeSafe refused the API key. src/renderer/sort-activity.js."
   },
   "categories.activity.waitingCount": {
-    "message": {"one": "{count} email waits for Jev.", "other": "{count} emails wait for Jev."},
+    "message": { "one": "{count} email waits for Jev.", "other": "{count} emails wait for Jev." },
     "description": "Sidebar, sorting status and its panel: panel text while Jev waits. {count}: emails. src/renderer/sort-activity.js."
   },
   "categories.activity.newMailJev": {
@@ -9401,8 +10706,8 @@
     "description": "Meeting view and Settings > Meetings: the discovery file of Rukoo Voice is readable by other users, so Rukoo refuses it. src/renderer/meeting.js (notReadyText), src/renderer/meeting-settings.js"
   },
   "meeting.voice.absent": {
-    "message": "Start Rukoo Voice to record meetings.",
-    "description": "Meeting view toast and tooltip of Record while Rukoo Voice is not running. Rukoo cannot start it itself. src/renderer/meeting.js (notReadyText)"
+    "message": "Open Rukoo Voice to record meetings.",
+    "description": "Meeting view toast, for example after Record on a calendar event's card, while Rukoo Voice is not running. Rukoo cannot start it itself. src/renderer/meeting.js (notReadyText)"
   },
   "meeting.voice.recording": {
     "message": "Recording",
@@ -9422,19 +10727,59 @@
   },
   "meeting.voice.offShort": {
     "message": "Voice not running",
-    "description": "Sidebar status line in meeting mode while Rukoo is not connected to Rukoo Voice. Short: it shares the sidebar foot with two buttons. src/renderer/meeting.js (footStatus)"
+    "description": "Sidebar status line in meeting mode while Rukoo Voice is not running. Short: it shares the sidebar foot with two buttons. src/renderer/meeting.js (footStatus)"
+  },
+  "meeting.voice.updateShort": {
+    "message": "Update needed",
+    "description": "Sidebar status line in meeting mode while Rukoo Voice runs a bridge version this Rukoo can't talk to: Rukoo or Voice needs an update (the tooltip says which). Short: it shares the sidebar foot with two buttons. src/renderer/meeting.js (footStatus)"
+  },
+  "meeting.voice.notConnectedShort": {
+    "message": "Not connected",
+    "description": "Sidebar status line in meeting mode when Rukoo refused Rukoo Voice's connection file because other accounts on this computer can read it (the tooltip says so). Short: it shares the sidebar foot with two buttons. src/renderer/meeting.js (footStatus)"
+  },
+  "meeting.voice.get": {
+    "message": "Get Rukoo Voice",
+    "description": "Button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings & Voice while Rukoo Voice is not running: opens the Rukoo Voice download for this computer's system on rukoo.io in the browser. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
+  },
+  "meeting.voice.checkAgain": {
+    "message": "Check again",
+    "description": "Button in the meeting view's empty state and in Settings > Meetings & Voice while Rukoo can't use Rukoo Voice: has Rukoo look for Rukoo Voice right away and for a few seconds more, and says so when nothing changed. src/renderer/meeting.js (stepsHtml), src/renderer/meeting-settings.js"
+  },
+  "meeting.voice.checking": {
+    "message": "Checking…",
+    "description": "Label of the Check again button while Rukoo looks for Rukoo Voice. src/renderer/meeting.js (stepsHtml), src/renderer/meeting-settings.js"
+  },
+  "meeting.voice.stillAbsent": {
+    "message": "Rukoo Voice still isn't running. Rukoo connects by itself once you open it.",
+    "description": "Toast after Check again when Rukoo Voice is still not running. src/renderer/meeting-settings.js (stillText)"
+  },
+  "meeting.voice.checkUpdates": {
+    "message": "Check for updates",
+    "description": "Primary button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings & Voice when Rukoo Voice is newer than this Rukoo: runs the same update check as Settings > Updates & about. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
+  },
+  "meeting.voice.updateVoiceAction": {
+    "message": "Update Rukoo Voice",
+    "description": "Button in the meeting view's empty state, link under Record in the sidebar, and button in Settings > Meetings & Voice when Rukoo Voice is older than this Rukoo: opens the Rukoo Voice download for this system on rukoo.io. src/renderer/meeting.js (stepsHtml, sidebarHtml), src/renderer/meeting-settings.js"
   },
   "meeting.empty.title": {
     "message": "Record a meeting",
     "description": "Meeting view empty state heading while Rukoo Voice is connected and no meeting is on screen. src/renderer/meeting.js (emptyHtml)"
   },
-  "meeting.empty.startVoice": {
-    "message": "Start Rukoo Voice to record meetings",
-    "description": "Meeting view empty state heading while Rukoo Voice is not running. Rukoo cannot start it itself. src/renderer/meeting.js (emptyHtml)"
+  "meeting.empty.absent": {
+    "message": "Rukoo Voice isn't running",
+    "description": "Meeting view empty state heading while Rukoo Voice is not running or not installed. Rukoo cannot start it itself. src/renderer/meeting.js (emptyHtml)"
   },
   "meeting.empty.cantConnect": {
     "message": "Rukoo can't connect to Rukoo Voice",
-    "description": "Meeting view empty state heading when Rukoo Voice runs but Rukoo refuses or cannot use the connection (an update is needed, or the connection file is not private). src/renderer/meeting.js (emptyHtml)"
+    "description": "Meeting view empty state heading when Rukoo Voice runs but Rukoo refuses its connection file because it is not private. src/renderer/meeting.js (emptyHtml)"
+  },
+  "meeting.empty.updateRukoo": {
+    "message": "Rukoo needs an update",
+    "description": "Meeting view empty state heading when Rukoo Voice is newer than this Rukoo, so they can't talk until Rukoo is updated. src/renderer/meeting.js (emptyHtml)"
+  },
+  "meeting.empty.updateVoice": {
+    "message": "Rukoo Voice needs an update",
+    "description": "Meeting view empty state heading when Rukoo Voice is older than this Rukoo, so they can't talk until Voice is updated. src/renderer/meeting.js (emptyHtml)"
   },
   "meeting.empty.body": {
     "message": "Rukoo Voice records your microphone and the call. The transcript shows here as people speak, next to your agent.",
@@ -9444,13 +10789,37 @@
     "message": "You can also record an event from its card in the calendar.",
     "description": "Meeting view empty state: hint under the Record a meeting button. src/renderer/meeting.js (emptyHtml)"
   },
-  "meeting.empty.voiceHint": {
-    "message": "Rukoo can't open Rukoo Voice for you. The meetings it records show here.",
-    "description": "Meeting view empty state while Rukoo Voice is not running: Rukoo cannot launch it. src/renderer/meeting.js (emptyHtml)"
+  "meeting.empty.openWindows": {
+    "message": "Open it from the Start menu, or install it first.",
+    "description": "Meeting view empty state on Windows while Rukoo Voice is not running, after meeting.empty.body: where to start Rukoo Voice. Rukoo cannot launch it. src/renderer/meeting.js (emptyHtml), src/renderer/voice-links.js"
+  },
+  "meeting.empty.openMac": {
+    "message": "Open it from Applications, or install it first.",
+    "description": "Meeting view empty state on macOS while Rukoo Voice is not running, after meeting.empty.body: where to start Rukoo Voice. Applications is the Finder folder. src/renderer/meeting.js (emptyHtml), src/renderer/voice-links.js"
+  },
+  "meeting.empty.openOther": {
+    "message": "Rukoo Voice runs on Windows and on Macs with Apple silicon.",
+    "description": "Meeting view empty state on Linux and other systems while Rukoo Voice is not running, after meeting.empty.body: Voice has no build for this system, so there is no download. src/renderer/meeting.js (emptyHtml), src/renderer/voice-links.js"
   },
   "meeting.actions.record": {
     "message": "Record a meeting",
     "description": "Meeting view: sidebar button and empty state button that start a recording in Rukoo Voice. src/renderer/meeting.js (sidebarHtml, emptyHtml)"
+  },
+  "meeting.record.whyAbsent": {
+    "message": "Open Rukoo Voice to record.",
+    "description": "Meeting view sidebar: line under the disabled Record a meeting button, and its tooltip, while Rukoo Voice is not running. src/renderer/meeting.js (recordWhy)"
+  },
+  "meeting.record.whyUpdateRukoo": {
+    "message": "Update Rukoo to record.",
+    "description": "Meeting view sidebar: line under the disabled Record a meeting button, and its tooltip, when Rukoo Voice is newer than this Rukoo. src/renderer/meeting.js (recordWhy)"
+  },
+  "meeting.record.whyUpdateVoice": {
+    "message": "Update Rukoo Voice to record.",
+    "description": "Meeting view sidebar: line under the disabled Record a meeting button, and its tooltip, when Rukoo Voice is older than this Rukoo. src/renderer/meeting.js (recordWhy)"
+  },
+  "meeting.record.whyInsecure": {
+    "message": "Start Rukoo Voice again to record.",
+    "description": "Meeting view sidebar: line under the disabled Record a meeting button, and its tooltip, when Rukoo refused Rukoo Voice's connection file because it isn't private; starting Voice again writes a new one. src/renderer/meeting.js (recordWhy)"
   },
   "meeting.actions.mark": {
     "message": "Mark",
@@ -9497,8 +10866,8 @@
     "description": "Meeting view toast after Mark; time is the meeting time, such as 12:03. src/renderer/meeting.js (onClick)"
   },
   "meeting.actions.screen": {
-    "message": "Screen",
-    "description": "Meeting view header button while a meeting records the screen: opens the list of monitors to record. src/renderer/meeting.js (renderHead)"
+    "message": "Screen recording",
+    "description": "Meeting view header button while a meeting records: opens the menu of what Rukoo Voice records of the screen and on which monitor. Not the transcript's Frames switch (meeting.frame.visibility). src/renderer/meeting.js (renderHead)"
   },
   "meeting.screen.menu": {
     "message": "Screen recording",
@@ -9752,6 +11121,10 @@
     "message": "Your microphone's voices",
     "description": "Meeting view people list: tooltip on the user's row after a split, which opens a menu to show the microphone as one voice again. src/renderer/meeting.js (personHtml)"
   },
+  "meeting.speakers.noAudioHelp": {
+    "message": "If you have a backup copy, put it back in the meeting's folder in Rukoo Voice's data folder, then restart Rukoo Voice.",
+    "description": "Meeting view people list: second line under The call's recording is no longer on this computer, or the same for the microphone, in place of a Try again that would fail the same way: how to make the recording available again. Restarting Voice brings back Identify speakers and Split into voices. src/renderer/meeting.js (diarizeCallHtml, splitHtml)"
+  },
   "meeting.clip.hearEach": {
     "message": "Hear each voice",
     "description": "Meeting view people card header: button that opens the player on the first voice without a name and plays a clip of it. src/renderer/meeting.js (hearEachHtml)"
@@ -9816,6 +11189,14 @@
     "message": "When someone next to you spoke too",
     "description": "Meeting view people list: second line of Split into voices, saying when to use it. src/renderer/meeting.js (splitHtml)"
   },
+  "meeting.split.hintSends": {
+    "message": "When someone next to you spoke too. Sends microphone audio to {model}.",
+    "description": "Meeting view people list: second line of Split into voices when the speaker label service chosen in Rukoo Voice's Settings runs in the cloud, so splitting uploads the user's microphone recording to it. model: the service and model, such as pyannoteAI · precision-3; a product name, not translated. src/renderer/meeting.js (splitHtml)"
+  },
+  "meeting.split.sends": {
+    "message": "Sends microphone audio to {model}",
+    "description": "Meeting view people list: second line beside Try again after a split of the microphone failed, when the speaker label service runs in the cloud: trying again uploads the microphone recording. model: the service and model, such as pyannoteAI · precision-3. src/renderer/meeting.js (splitHtml)"
+  },
   "meeting.split.later": {
     "message": "Once the meeting has ended",
     "description": "Meeting view people list: second line of Split into voices while the meeting still records or Voice still transcribes it. src/renderer/meeting.js (splitHtml)"
@@ -9827,6 +11208,30 @@
   "meeting.split.running": {
     "message": "Telling the voices apart… {percent}%",
     "description": "Meeting view people list: progress of splitting the microphone into voices. percent: how much of the microphone audio Voice has labelled. src/renderer/meeting.js (splitHtml)"
+  },
+  "meeting.split.stage.uploading": {
+    "message": "Uploading microphone audio to {provider}…",
+    "description": "Meeting view people list: progress of a split of the microphone while Rukoo Voice uploads the microphone recording to the cloud speaker label service. No percentage, because the service doesn't report one. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.uploadingPlain": {
+    "message": "Uploading microphone audio…",
+    "description": "Meeting view people list: the same upload progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.queued": {
+    "message": "Waiting for {provider}…",
+    "description": "Meeting view people list: progress of a split of the microphone while the uploaded recording waits in the cloud speaker label service's queue. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.queuedPlain": {
+    "message": "Waiting for the speaker label service…",
+    "description": "Meeting view people list: the same waiting progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.running": {
+    "message": "Splitting voices on {provider}…",
+    "description": "Meeting view people list: progress of a split of the microphone while the cloud speaker label service works on the recording. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.split.stage.runningPlain": {
+    "message": "Splitting voices…",
+    "description": "Meeting view people list: the same progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
   },
   "meeting.split.one": {
     "message": "Rukoo Voice heard only you at your microphone.",
@@ -9857,8 +11262,8 @@
     "description": "Meeting view people list: Voice's speaker model, runtime or processor support is missing. Voice's Settings, Speaker labels, says which. src/renderer/meeting.js (splitError)"
   },
   "meeting.split.noAudio": {
-    "message": "The audio of your microphone is no longer on this computer.",
-    "description": "Meeting view people list: Voice can't split the microphone because the meeting's audio was removed. src/renderer/meeting.js (splitError)"
+    "message": "Your microphone's recording is no longer on this computer, so Rukoo Voice can't split it into voices.",
+    "description": "Meeting view people list: Voice can't split the microphone because its recording was removed from this computer. Shown without Try again; meeting.speakers.noAudioHelp follows. src/renderer/meeting.js (splitHtml)"
   },
   "meeting.split.offline": {
     "message": "Rukoo lost Rukoo Voice while it split your microphone.",
@@ -9868,7 +11273,139 @@
     "message": "Rukoo Voice couldn't split your microphone.",
     "description": "Meeting view people list: Voice's speaker worker failed during a split. src/renderer/meeting.js (splitError)"
   },
-  "meeting.frame.visibility": {"message":"Screen","description":"Meeting transcript toggle in meeting.js. Shows or hides screen frames; remembered on this device."},
+  "meeting.diarize.action": {
+    "message": "Identify speakers",
+    "description": "Meeting view people list, under the heading On the call: button that asks Rukoo Voice to tell apart the voices on the call of a finished meeting that has no speaker labels yet. Also shown, disabled, while the meeting records. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.hint": {
+    "message": "Tell apart the voices on the call",
+    "description": "Meeting view people list: second line of Identify speakers when Rukoo Voice didn't say which speaker label model it uses. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.uses": {
+    "message": "Uses {model}",
+    "description": "Meeting view people list: second line of Identify speakers. model: the speaker label service and model chosen in Rukoo Voice's Settings, such as pyannoteAI · precision-3 or Nemotron; a product name, not translated. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.sends": {
+    "message": "Sends call audio to {model}",
+    "description": "Meeting view people list: second line of Identify speakers, and beside Run again and Try again, when the speaker label service chosen in Rukoo Voice's Settings runs in the cloud, so the action uploads the call recording to it. model: the service and model, such as pyannoteAI · precision-3; a product name, not translated. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.setUp": {
+    "message": "Set up {model} in Rukoo Voice's Settings first",
+    "description": "Meeting view people list: second line of Identify speakers or Re-identify speakers when Rukoo Voice says the chosen speaker label service isn't ready, for example without an API key. model: the service and model, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.setUpSends": {
+    "message": "Sends call audio to {model}. Set it up in Rukoo Voice's Settings first.",
+    "description": "Meeting view people list: second line of Identify speakers or Re-identify speakers when the cloud speaker label service isn't ready yet, for example without an API key: says where the audio will go and where to set it up. model: the service and model, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.later": {
+    "message": "Available once the meeting finishes",
+    "description": "Meeting view people list: second line of the disabled Identify speakers while the meeting still records or Rukoo Voice still transcribes it. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.starting": {
+    "message": "Identifying speakers…",
+    "description": "Meeting view people list, under the call's voices: Rukoo Voice started telling apart the voices on the call. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.running": {
+    "message": "Identifying speakers… {percent}%",
+    "description": "Meeting view people list, under the call's voices: progress of telling apart the voices on the call. percent: how much of the call audio Voice has labelled. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.stage.uploading": {
+    "message": "Uploading call audio to {provider}…",
+    "description": "Meeting view people list, under the call's voices: progress while Rukoo Voice uploads the call recording to the cloud speaker label service. No percentage, because the service doesn't report one. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.uploadingPlain": {
+    "message": "Uploading call audio…",
+    "description": "Meeting view people list: the same upload progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.queued": {
+    "message": "Waiting for {provider}…",
+    "description": "Meeting view people list, under the call's voices: progress while the uploaded call recording waits in the cloud speaker label service's queue. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.queuedPlain": {
+    "message": "Waiting for the speaker label service…",
+    "description": "Meeting view people list: the same waiting progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.running": {
+    "message": "Identifying speakers on {provider}…",
+    "description": "Meeting view people list, under the call's voices: progress while the cloud speaker label service works on the call recording. provider: the service, such as pyannoteAI. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.stage.runningPlain": {
+    "message": "Identifying speakers…",
+    "description": "Meeting view people list: the same progress when Rukoo Voice didn't say which speaker label service it uses. src/renderer/meeting.js (progressText)"
+  },
+  "meeting.diarize.reidentify": {
+    "message": "Re-identify speakers",
+    "description": "Meeting view people list, under the call's voices: button that asks Rukoo Voice to tell apart the voices on the call again, replacing the speakers it has, for example after choosing another speaker label model in Voice's Settings. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.reidentifySends": {
+    "message": "Sends call audio to {model}. Speaker labels may change; your notes and edits stay.",
+    "description": "Meeting view people list: second line of Re-identify speakers with a cloud speaker label service: the call recording is uploaded, the voices are numbered anew so a named voice can go, and the user's notes and transcript corrections are kept. model: the service and model, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.reidentifyUses": {
+    "message": "Uses {model}. Speaker labels may change; your notes and edits stay.",
+    "description": "Meeting view people list: second line of Re-identify speakers with a speaker label model that runs on this computer, such as Nemotron: the voices are numbered anew so a named voice can go, and the user's notes and transcript corrections are kept. model: the service, such as Nemotron. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.reidentifyHint": {
+    "message": "Speaker labels may change; your notes and edits stay.",
+    "description": "Meeting view people list: second line of Re-identify speakers when Rukoo Voice didn't say which speaker label model it uses. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.againWith": {
+    "message": "Run again with {model}",
+    "description": "Meeting view people list: second line of Re-identify speakers, and tooltip of Run again. model: the speaker label service and model chosen in Rukoo Voice's Settings, such as pyannoteAI · precision-3. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.one": {
+    "message": "Only one voice heard on the call",
+    "description": "Meeting view people list, under the call's voices: identifying speakers found a single voice on the call. Followed by Run again. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.runAgain": {
+    "message": "Run again",
+    "description": "Meeting view people list: small button after Only one voice heard on the call; identifies the speakers again, for example with another model chosen in Rukoo Voice's Settings. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.again": {
+    "message": "Try again",
+    "description": "Meeting view people list: button after identifying the speakers on the call failed. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.update": {
+    "message": "Update Rukoo Voice to identify the speakers on the call.",
+    "description": "Meeting view people list: this Rukoo Voice doesn't know how to identify speakers after a meeting. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.busy": {
+    "message": "Rukoo Voice is still busy with this meeting.",
+    "description": "Meeting view people list: Voice refused to identify speakers because it still records, transcribes or labels this meeting. The row clears once the meeting's state changes. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.notFound": {
+    "message": "Rukoo Voice doesn't have this meeting any more.",
+    "description": "Meeting view people list: Voice can't identify speakers because it no longer has the meeting. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.noAudio": {
+    "message": "The call's recording is no longer on this computer, so Rukoo Voice can't identify the speakers.",
+    "description": "Meeting view people list: Voice can't identify the speakers on the call because the call's recording was removed from this computer. Shown without Try again; meeting.speakers.noAudioHelp follows. src/renderer/meeting.js (diarizeCallHtml)"
+  },
+  "meeting.diarize.cantRun": {
+    "message": "Speaker labels can't run on this computer, so Rukoo Voice can't identify the speakers on the call.",
+    "description": "Meeting view people list: Voice's speaker model, runtime or processor support is missing. Voice's Settings, Speaker labels, says which. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.needsKey": {
+    "message": "Add the API key for speaker labels in Rukoo Voice's Settings.",
+    "description": "Meeting view people list: the online speaker label service chosen in Rukoo Voice's Settings, such as pyannoteAI, has no API key. Shown after Identify speakers and after Split into voices. src/renderer/meeting.js (diarizeError, splitError)"
+  },
+  "meeting.diarize.needsConsent": {
+    "message": "Allow Rukoo Voice to send audio for speaker labels in its Settings.",
+    "description": "Meeting view people list: the online speaker label service chosen in Rukoo Voice's Settings needs the user's permission to send it the meeting's audio. Shown after Identify speakers and after Split into voices. src/renderer/meeting.js (diarizeError, splitError)"
+  },
+  "meeting.diarize.needsConfig": {
+    "message": "Check the speaker label settings in Rukoo Voice.",
+    "description": "Meeting view people list: the speaker label service chosen in Rukoo Voice's Settings isn't set up in a way that works. Shown after Identify speakers and after Split into voices. src/renderer/meeting.js (diarizeError, splitError)"
+  },
+  "meeting.diarize.offline": {
+    "message": "Rukoo lost Rukoo Voice while it identified the speakers.",
+    "description": "Meeting view people list: the connection to Voice dropped or timed out while it identified the speakers on the call. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.diarize.failed": {
+    "message": "Rukoo Voice couldn't identify the speakers on the call.",
+    "description": "Meeting view people list: Voice's speaker worker or the speaker label service failed while identifying the speakers on the call. src/renderer/meeting.js (diarizeError)"
+  },
+  "meeting.frame.visibility": {"message":"Frames","description":"Meeting transcript switch in meeting.js (framesSwitchHtml): shows or hides the screen frames between the transcript's lines; remembered on this device. Not the header's Screen recording menu (meeting.actions.screen)."},
   "meeting.frame.group": {"message":"Show {count} more screen frames","description":"Meeting transcript button opening the folded frame strip; count is the number of additional frames."},
   "meeting.notes.heading": {"message":"Heading","description":"Meeting notes toolbar action applying a level two heading with the shared editor."},
   "meeting.notes.title": {
@@ -9894,6 +11431,38 @@
   "meeting.notes.tooLong": {
     "message": "Not saved: shorten the notes",
     "description": "Meeting notes status when serialized Markdown exceeds the storage limit. Saved notes remain unchanged; the pending editor text stays in memory so the user can shorten it. src/renderer/meeting.js (fillNotes, drainNotes)"
+  },
+  "meeting.notes.otherTheirs": {
+    "message": "These notes also changed on {device}, {time}. That version is kept here.",
+    "description": "Meeting view, bar above the notes: the notes changed on another of the user's computers at the same time as on this one; the notes shown are the newer, the other text waits in this bar. {device}: that computer's name, or meeting.notes.otherDevice. {time}: when it changed, such as \"Nov 25, 2026, 3:38 PM\". src/renderer/meeting.js (renderNotesOther)"
+  },
+  "meeting.notes.otherMine": {
+    "message": "Newer notes came from another computer. What you wrote here, {time}, is kept.",
+    "description": "Meeting view, bar above the notes: another computer's newer notes replaced what the user wrote on this computer at the same time; their own text waits in this bar. {time}: when they wrote it, such as \"Nov 25, 2026, 3:38 PM\". src/renderer/meeting.js (renderNotesOther)"
+  },
+  "meeting.notes.otherReplaced": {
+    "message": "The notes you replaced ({time}) are kept here.",
+    "description": "Meeting view, bar above the notes: after the user chose another computer's version with meeting.notes.otherUse, the notes it replaced wait in this bar, so the same button takes them back. {time}: when the replaced notes were written, such as \"Nov 25, 2026, 3:38 PM\". src/renderer/meeting.js (renderNotesOther)"
+  },
+  "meeting.notes.otherDevice": {
+    "message": "another computer",
+    "description": "Meeting view, notes bar: stands in for {device} in meeting.notes.otherTheirs when the other computer has no name. src/renderer/meeting.js (renderNotesOther)"
+  },
+  "meeting.notes.otherShow": {
+    "message": "Show it",
+    "description": "Meeting view, notes bar: button that shows the other version of the notes below the bar. src/renderer/meeting.js (renderNotesOther)"
+  },
+  "meeting.notes.otherHide": {
+    "message": "Hide it",
+    "description": "Meeting view, notes bar: button that hides the other version of the notes again. src/renderer/meeting.js (renderNotesOther)"
+  },
+  "meeting.notes.otherUse": {
+    "message": "Use it instead",
+    "description": "Meeting view, notes bar: button that makes the other version the notes. The text shown now takes its place in the bar, so pressing it again switches back. src/renderer/meeting.js (renderNotesOther)"
+  },
+  "meeting.notes.otherDismiss": {
+    "message": "Dismiss",
+    "description": "Meeting view, notes bar: button that keeps the notes as shown and lets the other version go. src/renderer/meeting.js (renderNotesOther)"
   },
   "meeting.state.recording": {
     "message": "Recording",
@@ -9936,7 +11505,7 @@
     "description": "Meeting view header while a meeting records the screen and Rukoo isn't hidden from screen capture: Rukoo can appear in the meeting's frames. src/renderer/meeting.js (renderHead)"
   },
   "meeting.head.visibleHelp": {
-    "message": "Rukoo isn't hidden from screen recordings (Settings > Meetings), so this meeting's frames can show Rukoo.",
+    "message": "Rukoo isn't hidden from screen recordings (Settings > Meetings & Voice), so this meeting's frames can show Rukoo.",
     "description": "Meeting view header: tooltip of Visible in screen recordings; names the setting that hides Rukoo. src/renderer/meeting.js (renderHead)"
   },
   "meeting.frame.alt": {
@@ -9955,6 +11524,42 @@
     "message": "The image shows while Rukoo Voice runs.",
     "description": "Meeting view transcript: beside a screen frame whose image Rukoo can't get because Rukoo Voice isn't connected; Voice keeps the images. src/renderer/meeting.js (frameHtml)"
   },
+  "meeting.frame.loading": {
+    "message": "Loading from your bucket…",
+    "description": "Meeting view transcript: beside a screen frame whose image Rukoo Voice is fetching back from the user's bucket now; the thumbnail shows a spinner. src/renderer/meeting.js (frameHtml)"
+  },
+  "meeting.frame.inBucket": {
+    "message": "The image shows once Rukoo Voice can reach your bucket.",
+    "description": "Meeting view transcript: beside a screen frame whose image is only in the user's synced bucket while Rukoo Voice isn't running or can't reach the bucket. The frame's text still shows. src/renderer/meeting.js (frameNote)"
+  },
+  "meeting.clip.inBucket": {
+    "message": "The audio is in your bucket. Clips play once Rukoo Voice can reach the bucket.",
+    "description": "Meeting view voice player of a meeting whose audio is only in the user's synced bucket, while Rukoo Voice isn't running or can't reach the bucket. src/renderer/meeting.js (playerHtml, playClip)"
+  },
+  "meeting.actions.keep": {
+    "message": "Keep on this computer",
+    "description": "Meeting menu (header and sidebar right-click), a checkable item: Rukoo Voice downloads all of the meeting's audio, screen frames and video from the user's bucket and keeps them, for offline use. src/renderer/meeting.js (meetingMenu)"
+  },
+  "meeting.actions.keepSub": {
+    "message": "For use without a connection",
+    "description": "Meeting menu: second line under Keep on this computer, saying what it is for: Rukoo Voice downloads the meeting's media so it works offline. src/renderer/meeting.js (meetingMenu)"
+  },
+  "meeting.keep.progress": {
+    "message": "Downloading {have} of {total}",
+    "description": "Meeting view header while a meeting kept on this computer comes down from the user's bucket; have and total are sizes such as 48.2 MB. src/renderer/meeting.js (keepHtml)"
+  },
+  "meeting.keep.waiting": {
+    "message": "Download waits for your bucket",
+    "description": "Meeting view header: a meeting kept on this computer still misses media, and Rukoo Voice can't reach the bucket now or isn't running. src/renderer/meeting.js (keepHtml)"
+  },
+  "meeting.keep.label": {
+    "message": "Downloaded for offline use",
+    "description": "Accessible name of the progress bar in the meeting view header while a kept meeting's media comes down. src/renderer/meeting.js (keepHtml)"
+  },
+  "meeting.keep.unavailable": {
+    "message": "Rukoo Voice can keep a meeting on this computer once bucket sync is on, in an up-to-date Voice.",
+    "description": "Toast after Keep on this computer when Rukoo Voice can't: it is older, or bucket sync is off. src/renderer/meeting.js (refreshMedia)"
+  },
   "meeting.frame.gone": {
     "message": "Rukoo Voice no longer has this image.",
     "description": "Meeting view transcript: beside a screen frame whose image Rukoo Voice removed, with the meeting's audio, under its retention setting. src/renderer/meeting.js (frameHtml)"
@@ -9969,7 +11574,11 @@
   },
   "meeting.notice.failed": {
     "message": "Rukoo Voice couldn't transcribe all of this meeting. The audio is still on your computer.",
-    "description": "Meeting view: line under the header when the transcript failed. src/renderer/meeting.js (renderNotice)"
+    "description": "Meeting view: line under the header when the transcript failed and Rukoo Voice gave no reason. src/renderer/meeting.js (renderNotice)"
+  },
+  "meeting.notice.failedReason": {
+    "message": "Part of this meeting wasn't transcribed: {reason} The audio is still on your computer.",
+    "description": "Meeting view: line under the header when the transcript failed. reason is Rukoo Voice's own sentence, ending in a full stop and usually in English, such as \"The speech recognizer failed.\" src/renderer/meeting.js (renderNotice, failReason)"
   },
   "meeting.live.waiting": {
     "message": "Listening. The transcript follows as people speak.",
@@ -10180,7 +11789,7 @@
     "description": "Chat panel empty state line under the heading with a meeting on screen."
   },
   "agent.empty.bodyMeetingOff": {
-    "message": "Agents can't read meetings now. Turn it on in Settings > Meetings.",
+    "message": "Agents can't read meetings now. Turn it on in Settings > Meetings & Voice.",
     "description": "Chat panel empty state line with a meeting on screen while Settings > Meetings > Agents can read meetings is off."
   },
   "agent.meetingActions.catchup.label": {
@@ -10215,49 +11824,53 @@
     "message": "To everyone in the meeting, as a draft",
     "description": "Chat panel slash command menu: one-line description of the Draft the follow-up email meeting action."
   },
-  "settings.groups.meetings": {
-    "message": "Meetings",
-    "description": "Settings overview: group heading above the Meetings row. src/renderer/settings.js"
-  },
-  "settings.meetings.title": {
-    "message": "Meetings",
-    "description": "Settings: title of the Meetings page and of its row on the overview. src/renderer/meeting-settings.js"
-  },
-  "settings.meetings.voice": {
-    "message": "Rukoo Voice",
-    "description": "Settings > Meetings: group heading above the status of Rukoo Voice. src/renderer/meeting-settings.js"
-  },
   "settings.meetings.voiceHelp": {
-    "message": "Rukoo Voice is a separate app that records meetings on this computer. Rukoo shows its meetings in the Meetings view and can't start Rukoo Voice for you.",
-    "description": "Settings > Meetings: text under the Rukoo Voice status. src/renderer/meeting-settings.js"
+    "message": "Rukoo Voice is a separate app that records meetings on this computer. Rukoo shows them in the {tab} tab.",
+    "description": "Settings > Meetings & Voice: line under the Rukoo Voice card. {tab}: the Meet tab's name in the title bar (meeting.mode.label). src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusAbsent": {
-    "message": "Not running",
-    "description": "Settings > Meetings: status pill, and the Meetings row on the overview, while Rukoo Voice is not running. src/renderer/meeting-settings.js"
+    "message": "Rukoo Voice isn't running",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when Rukoo finds no Rukoo Voice, above Get Rukoo Voice and Check again. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusAbsentHelp": {
-    "message": "Start Rukoo Voice to record meetings.",
-    "description": "Settings > Meetings: line under Rukoo Voice while it is not running. src/renderer/meeting-settings.js"
+    "message": "Open it from the Start menu, or get it to record meetings in the {tab} tab.",
+    "description": "Settings > Meetings & Voice: help under Rukoo Voice isn't running, on Windows. {tab}: the Meet tab's name. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.statusAbsentHelpMac": {
+    "message": "Open it from Applications, or get it to record meetings in the {tab} tab.",
+    "description": "Settings > Meetings & Voice: help under Rukoo Voice isn't running, on macOS. {tab}: the Meet tab's name. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.statusAbsentHelpLinux": {
+    "message": "Rukoo Voice runs on Windows and on Macs with Apple silicon, so this computer can't record meetings with it.",
+    "description": "Settings > Meetings & Voice: help under Rukoo Voice isn't running, on Linux, where Voice has no build and Get Rukoo Voice doesn't show. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnected": {
     "message": "Connected",
-    "description": "Settings > Meetings: status pill while Rukoo is connected to Rukoo Voice. src/renderer/meeting-settings.js"
+    "description": "Setup wizard, Rukoo Voice step and recap: short status pill while Rukoo is connected to Rukoo Voice. src/renderer/setup.js"
+  },
+  "settings.meetings.headlineConnected": {
+    "message": "Connected to Rukoo Voice",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when it is connected and didn't say its version. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnectedVersion": {
     "message": "Connected, version {version}",
-    "description": "Settings > Meetings: status pill while connected; version is the version of Rukoo Voice, such as 0.1.0. src/renderer/meeting-settings.js"
+    "description": "Setup wizard, Rukoo Voice step and recap: short status pill while connected; version is the version of Rukoo Voice, such as 0.1.0. src/renderer/setup.js"
+  },
+  "settings.meetings.headlineConnectedVersion": {
+    "message": "Connected to Rukoo Voice {version}",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when it is connected; {version} is Rukoo Voice's version. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnectedHelp": {
-    "message": "You can record a meeting from Rukoo or from Rukoo Voice.",
-    "description": "Settings > Meetings: line under Rukoo Voice while connected and nothing records. src/renderer/meeting-settings.js"
+    "message": "Record a meeting from the {tab} tab or from Rukoo Voice.",
+    "description": "Settings > Meetings & Voice: help under the headline while Rukoo Voice is connected and not recording. {tab}: the Meet tab's name. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusRecording": {
     "message": "A meeting is recording now.",
     "description": "Settings > Meetings: line under Rukoo Voice while it records a meeting. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnecting": {
-    "message": "Connecting",
-    "description": "Settings > Meetings: status pill while Rukoo connects to Rukoo Voice. src/renderer/meeting-settings.js"
+    "message": "Connecting to Rukoo Voice",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card while Rukoo connects to it. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusConnectingHelp": {
     "message": "Rukoo found Rukoo Voice and is connecting to it.",
@@ -10265,11 +11878,19 @@
   },
   "settings.meetings.statusIncompatible": {
     "message": "Needs an update",
-    "description": "Settings > Meetings: status pill when Rukoo and Rukoo Voice speak different bridge versions; the line under it says which to update. src/renderer/meeting-settings.js"
+    "description": "Setup wizard, Rukoo Voice step and recap: short status pill when Rukoo and Rukoo Voice speak different bridge versions; the step says which to update. src/renderer/setup.js"
+  },
+  "settings.meetings.headlineIncompatible": {
+    "message": "Update needed",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when Rukoo and Rukoo Voice speak different versions of their protocol; the help under it says which to update. src/renderer/meeting-settings.js"
   },
   "settings.meetings.statusInsecure": {
     "message": "Not connected",
-    "description": "Settings > Meetings: status pill when Rukoo refused the connection file of Rukoo Voice. src/renderer/meeting-settings.js"
+    "description": "Setup wizard, Rukoo Voice step: heading when Rukoo refused the connection file of Rukoo Voice. src/renderer/setup.js"
+  },
+  "settings.meetings.headlineInsecure": {
+    "message": "Rukoo Voice isn't connected",
+    "description": "Settings > Meetings & Voice: headline of the Rukoo Voice card when Rukoo refused to connect, because other accounts can read Voice's connection file. src/renderer/meeting-settings.js"
   },
   "settings.meetings.privacy": {
     "message": "During a meeting",
@@ -10307,9 +11928,101 @@
     "message": "Your agents read transcripts and your meeting notes through Rukoo's meeting tools, marked as text from other people. Turned off, they get nothing from your meetings.",
     "description": "Settings > Meetings: what the Agents can read meetings switch does. src/renderer/meeting-settings.js"
   },
-  "settings.meetings.connection": {
-    "message": "Connection",
-    "description": "Settings > Meetings: title of the row with the connection status of Rukoo Voice; the status pill is on its right. src/renderer/meeting-settings.js"
+  "settings.meetings.others": {
+    "message": "Your other computers",
+    "description": "Settings > Meetings: group heading above sharing Rukoo Voice's bucket with the user's other computers through the Rukoo account. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.noAccount": {
+    "message": "To sync meetings to the same bucket on another computer, open Rukoo Voice's Settings > Storage there, fill in the bucket's details and its secret, and paste the encryption key from this computer.",
+    "description": "Settings > Meetings > Your other computers, without a Rukoo account: how another computer gets the bucket by hand. 'Settings > Storage' and 'encryption key' are the names Rukoo Voice's own Settings use. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.noVoice": {
+    "message": "Start Rukoo Voice to use its bucket on your other computers.",
+    "description": "Settings > Meetings > Your other computers, signed in while Rukoo Voice isn't connected. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.oldVoice": {
+    "message": "Update Rukoo Voice to share its bucket with your other computers through your Rukoo account.",
+    "description": "Settings > Meetings > Your other computers, when the connected Rukoo Voice is too old to share its bucket settings. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.offer": {
+    "message": "Your other computer syncs meetings to a bucket",
+    "description": "Settings > Meetings > Your other computers: title of the row offering the bucket another computer shares through the account, while Rukoo Voice here syncs nowhere or to another bucket. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.offerHelp": {
+    "message": "{device} syncs to the bucket {bucket}. Rukoo Voice here can sync to it too, with the same encryption key, so the meetings of both computers are in one place.",
+    "description": "Settings > Meetings > Your other computers: line under the offer. device: the other computer's name; bucket: the bucket's name. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.offerHelpNoName": {
+    "message": "Another computer syncs to the bucket {bucket}. Rukoo Voice here can sync to it too, with the same encryption key, so the meetings of both computers are in one place.",
+    "description": "Settings > Meetings > Your other computers: line under the offer when the other computer has no name. bucket: the bucket's name. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.offerReplaces": {
+    "message": "Rukoo Voice here then stops syncing to its current bucket.",
+    "description": "Settings > Meetings > Your other computers: sentence after the offer's line while Rukoo Voice here already syncs to another bucket, which Use it here too replaces. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.use": {
+    "message": "Use it here too",
+    "description": "Settings > Meetings > Your other computers: button on the offer; Rukoo Voice here then syncs to the other computer's bucket. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.using": {
+    "message": "Connecting…",
+    "description": "Settings > Meetings > Your other computers: the offer's button while Rukoo Voice tests the bucket and turns sync on. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.share": {
+    "message": "Use this bucket on my other computers",
+    "description": "Settings > Meetings > Your other computers: switch, off by default, that keeps Rukoo Voice's bucket in the Rukoo account for the user's other computers. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.shareHelp": {
+    "message": "Your Rukoo account keeps the bucket's details, its secret and the encryption key, encrypted on this computer so the account's server can't read them. Your other computers signed in to this account can then sync to it with one click.",
+    "description": "Settings > Meetings > Your other computers: what the share switch does and what the account keeps. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.syncOff": {
+    "message": "Rukoo Voice doesn't sync to a bucket on this computer. Turn it on in Rukoo Voice's Settings > Storage to share the bucket with your other computers.",
+    "description": "Settings > Meetings > Your other computers, signed in and connected, while Rukoo Voice here has bucket sync off and no other computer shares one. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.following": {
+    "message": "Rukoo Voice here uses the bucket your other computer shares. When its details change there, Rukoo changes them here too.",
+    "description": "Settings > Meetings > Your other computers: line after the user chose Use it here too once; later changes then apply by themselves. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorScreen": {
+    "message": "Stop the meeting's screen recording first, then try again.",
+    "description": "Settings > Meetings > Your other computers: error while a meeting records the screen; Rukoo Voice doesn't hand over or take its keys then. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorApplying": {
+    "message": "Rukoo Voice is still switching to a bucket. Try again in a moment.",
+    "description": "Settings > Meetings > Your other computers: error of the share switch while Rukoo Voice is busy taking or putting back a bucket's settings, so it doesn't hand them over yet. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorKeyInUse": {
+    "message": "Rukoo Voice on this computer already uploaded meetings with its own encryption key. It keeps that key, so it can't use this bucket.",
+    "description": "Settings > Meetings > Your other computers: error of Use it here too when this computer's Rukoo Voice keeps its own key. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorTest": {
+    "message": "Rukoo Voice couldn't connect to the bucket from this computer. Check on your other computer that the bucket and its access key still work.",
+    "description": "Settings > Meetings > Your other computers: error of Use it here too when the bucket's connection test failed here; nothing changed in Rukoo Voice. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorSecret": {
+    "message": "Rukoo Voice couldn't keep the bucket's secret on this computer.",
+    "description": "Settings > Meetings > Your other computers: error of Use it here too when Rukoo Voice couldn't store the secret; nothing changed. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorOld": {
+    "message": "Update Rukoo Voice to use a bucket from your other computers.",
+    "description": "Settings > Meetings > Your other computers: error when the connected Rukoo Voice doesn't know the command. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorNoAnswer": {
+    "message": "Rukoo Voice didn't answer. Check that it runs, then try again.",
+    "description": "Settings > Meetings > Your other computers: error when Rukoo Voice went away or didn't answer in time. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorSyncOff": {
+    "message": "Turn on sync in Rukoo Voice's Settings > Storage first.",
+    "description": "Settings > Meetings > Your other computers: error of the share switch when Rukoo Voice syncs to no bucket. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorShare": {
+    "message": "Rukoo couldn't read the bucket's details from Rukoo Voice. Try again.",
+    "description": "Settings > Meetings > Your other computers: other error of the share switch. src/renderer/meeting-settings.js"
+  },
+  "settings.meetings.others.errorUse": {
+    "message": "Rukoo Voice couldn't use the bucket. Try again, or fill it in by hand in Rukoo Voice's Settings > Storage.",
+    "description": "Settings > Meetings > Your other computers: other error of Use it here too; nothing changed in Rukoo Voice. src/renderer/meeting-settings.js"
   },
   "settings.agents.removedAgent": {
     "message": "Removed agent",
@@ -10535,6 +12248,10 @@
     "message": "Members",
     "description": "Workspace menu item that opens the list of the workspace's members. src/renderer/chat.js"
   },
+  "chat.workspace.agents": {
+    "message": "Agents",
+    "description": "Workspace menu: item that opens the Agents dialog, for full members of a workspace whose server has agents in channels. src/renderer/chat-dialogs.js (workspaceItems)"
+  },
   "chat.workspace.yourName": {
     "message": "Change your name",
     "description": "Workspace menu item that opens the dialog for the user's name in this workspace. src/renderer/chat.js"
@@ -10567,6 +12284,10 @@
     "message": "Guest",
     "description": "Workspace role in the switcher's second line, member lists and Invite people; also the tag beside a guest's name in the message list. src/renderer/chat.js, src/renderer/chat-view.js, src/renderer/chat-dialogs.js"
   },
+  "chat.roles.agent": {
+    "message": "Agent",
+    "description": "Tag beside an agent's name: a message author, the mention list and channel members. Workspace members and Add people show agents under the Agents heading instead. An agent is a bot account a member made, which answers mentions in channels. src/renderer/chat-model.js (memberTag), src/renderer/chat-input.js, src/renderer/chat-dialogs.js"
+  },
   "chat.roles.manager": {
     "message": "Manager",
     "description": "Channel role: pill beside a channel manager in the channel's member list. src/renderer/chat-dialogs.js"
@@ -10586,6 +12307,10 @@
   "chat.roles.guests": {
     "message": "Guests",
     "description": "Workspace members dialog: group heading over the guests. src/renderer/chat-dialogs.js"
+  },
+  "chat.roles.agents": {
+    "message": "Agents",
+    "description": "Workspace members dialog and Add people: group heading over the agents. src/renderer/chat-dialogs.js"
   },
   "chat.status.connected": {
     "message": "Connected",
@@ -10763,6 +12488,10 @@
     "message": { "one": "{count} member", "other": "{count} members" },
     "description": "Conversation header: member count; also in the channel rows of Browse channels. {count}: members. src/renderer/chat-view.js, src/renderer/chat-dialogs.js"
   },
+  "chat.head.agents": {
+    "message": { "one": "{count} agent", "other": "{count} agents" },
+    "description": "Conversation header of a channel: how many agents are in it, after the member count (\"3 members · 1 agent\"). Shown only when there is one. {count}: agents. src/renderer/chat-view.js"
+  },
   "chat.head.private": {
     "message": "Private",
     "description": "Conversation header: marker after the member count of a private channel. src/renderer/chat-view.js"
@@ -10863,6 +12592,18 @@
     "message": "Only people who are added, and {host}, which hosts this workspace, can read it.",
     "description": "Message list: intro line of a private channel, which also says the host can read it. {host}: who runs the server (the operator's name, else the server's host name). src/renderer/chat-view.js"
   },
+  "chat.log.startArchived": {
+    "message": "#{name} is archived",
+    "description": "Message list: intro at the top of an archived channel, in place of \"This is the start of #{name}\", beside an archive icon. {name}: the channel name, after #. src/renderer/chat-view.js"
+  },
+  "chat.log.startArchivedRead": {
+    "message": "Its members can still read it.",
+    "description": "Message list: intro line of an archived channel the whole workspace could see, after \"{name} made it on {date}.\" Nobody can post or join any more. src/renderer/chat-view.js"
+  },
+  "chat.log.startArchivedPrivate": {
+    "message": "Its members, and {host}, which hosts this workspace, can still read it.",
+    "description": "Message list: intro line of an archived private channel, after \"{name} made it on {date}.\" Nobody can post any more; it also says the host can read it. {host}: who runs the server (the operator's name, else the server's host name). src/renderer/chat-view.js"
+  },
   "chat.log.startDirect": {
     "message": "This is the start of your conversation with {names}.",
     "description": "Message list: intro of a direct message. {names}: the other people, joined with the locale's list format. src/renderer/chat-view.js"
@@ -10899,17 +12640,29 @@
     "message": "Last reply {time}",
     "description": "Message list: text beside the reply count. {time}: when the newest reply came. src/renderer/chat-view.js"
   },
-  "chat.log.replyTo": {
-    "message": "replied to {name}: {text}",
-    "description": "Message list: context line above a reply in the main timeline; a click opens its thread. {name}: the author of the thread's first message; {text}: the start of that message. src/renderer/chat-view.js"
+  "chat.log.threadNew": {
+    "message": { "one": "{count} new reply in a thread", "other": "{count} new replies in a thread" },
+    "description": "Message list: pill at the top of a conversation when one thread whose first message is out of view has replies that came since you last read it; a click opens that thread. Replies show only in their thread. {count}: the new replies. src/renderer/chat-view.js"
   },
-  "chat.log.replyToRemoved": {
-    "message": "replied to a removed message",
-    "description": "Message list: context line above a reply whose thread's first message was removed. src/renderer/chat-view.js"
+  "chat.log.threadsNew": {
+    "message": { "one": "{count} new reply in {threads} threads", "other": "{count} new replies in {threads} threads" },
+    "description": "Message list: the same pill when two or more threads out of view have new replies; a click opens the thread with the oldest of them. {count}: the new replies, always 2 or more; {threads}: the threads. src/renderer/chat-view.js"
   },
-  "chat.log.replyInThread": {
-    "message": "replied in a thread",
-    "description": "Message list: context line above a reply whose thread's first message isn't on this computer. src/renderer/chat-view.js"
+  "chat.log.repliesUnsent": {
+    "message": { "one": "{count} reply not sent", "other": "{count} replies not sent" },
+    "description": "Message list: part of the reply line under a thread's first message while replies of yours wait to go out or were refused; a click opens the thread, where they show with Retry and Discard. {count}: those replies. src/renderer/chat-view.js"
+  },
+  "chat.log.rootGone": {
+    "message": "This message is no longer kept",
+    "description": "Message list: row where the first message of a thread was, after the server stopped keeping it (retention) while it still keeps replies; the reply line under it opens the thread. src/renderer/chat-view.js"
+  },
+  "chat.log.rootEarlier": {
+    "message": "Reply to an earlier message",
+    "description": "Message list: row for replies of yours that weren't sent yet, to a message further up that isn't loaded; the reply line under it opens the thread. src/renderer/chat-view.js"
+  },
+  "chat.log.threadNewOpen": {
+    "message": "open the thread",
+    "description": "Message list: end of the accessible name of the new replies pill, after its text and a comma, as in \"2 new replies in a thread, open the thread\". src/renderer/chat-view.js"
   },
   "chat.sys.created": {
     "message": "{actor} made #{name}",
@@ -11415,6 +13168,50 @@
     "message": "Send (Enter)",
     "description": "Chat composer: tooltip and accessible name of the Send button, with its key. src/renderer/chat-input.js"
   },
+  "chat.input.keyTitle": {
+    "message": "Send an agent's key?",
+    "description": "Chat composer: title of the question that opens when the person sends a message, or a text file attached to it, with an agent's key in it (rka_ and 66 characters). src/renderer/chat-input.js (askAboutKey, keyDialog)"
+  },
+  "chat.input.keyInText": {
+    "message": "This message holds an agent's key.",
+    "description": "Chat composer, agent key question: where the key is, when it is in the message's text only. src/renderer/chat-input.js (askAboutKey, keyDialog)"
+  },
+  "chat.input.keyInFiles": {
+    "message": { "one": "The file {files} holds an agent's key.", "other": "The files {files} hold an agent's key." },
+    "description": "Chat composer, agent key question: where the key is, when it is in attached text files only. {files}: their names, quoted and separated by commas. {count}: how many files. src/renderer/chat-input.js (askAboutKey, keyDialog)"
+  },
+  "chat.input.keyInBoth": {
+    "message": { "one": "This message and the file {files} hold an agent's key.", "other": "This message and the files {files} hold an agent's key." },
+    "description": "Chat composer, agent key question: where the key is, when it is in the message's text and in attached text files. {files}: their names, quoted and separated by commas. {count}: how many files. src/renderer/chat-input.js (askAboutKey, keyDialog)"
+  },
+  "chat.input.keyBody": {
+    "message": "Anyone who reads this conversation could use the key to read every channel the agent is in and write there as the agent. An agent's key belongs in its runner, never in a message.",
+    "description": "Chat composer, agent key question: why it asks, under where the key is. src/renderer/chat-input.js (askAboutKey, keyDialog)"
+  },
+  "chat.input.keyRemove": {
+    "message": "Take the key out",
+    "description": "Chat composer, agent key question: the primary button. It puts [agent key removed] in place of each key in the message, has each attached file uploaded again without the key, and then sends the message. src/renderer/chat-input.js (askAboutKey, keyDialog)"
+  },
+  "chat.input.keySendAnyway": {
+    "message": "Send anyway",
+    "description": "Chat composer, agent key question: the button that sends the message with the key in it. src/renderer/chat-input.js (askAboutKey, keyDialog)"
+  },
+  "chat.input.keyOutWaiting": {
+    "message": "The key is out of the file. The message goes once the file has uploaded again, unless you change the message first.",
+    "description": "Chat composer: toast after Take the key out for a file, while the copy without the key uploads; the message goes by itself once it is ready, unless the person changes its text or files first (chat.input.keyOutStopped). src/renderer/chat-input.js (askAboutKey, keyDialog)"
+  },
+  "chat.input.keyOutStopped": {
+    "message": "You changed the message, so it won't go by itself. Press Send when it's ready.",
+    "description": "Chat composer: toast when the person changes the text or the attached files while the copy of a file without its agent key uploads after Take the key out. The message then waits for Send (chat.input.send) instead of going by itself. src/renderer/chat-input.js (keepOrDropSend)"
+  },
+  "chat.input.keyFileGone": {
+    "message": "Rukoo can't take the key out of {file}: it no longer has the copy that was uploaded. Remove the file and attach it again.",
+    "description": "Chat composer: toast after Take the key out (chat.input.keyRemove) for an attached file whose uploaded bytes Rukoo can't read any more: a file of a saved draft after Rukoo restarted, or a picked file that was moved or deleted. Nothing is sent, and Send asks about the key again. {file}: the file's name in quotes. src/renderer/chat-input.js (askAboutKey)"
+  },
+  "chat.input.keyFileChanged": {
+    "message": "{file} changed after it was attached, so Rukoo can't take the key out of the copy that was uploaded. Remove the file and attach it again.",
+    "description": "Chat composer: toast after Take the key out (chat.input.keyRemove) for a file that was edited on disk after it uploaded with the key. Nothing is sent, and Send asks about the key again. {file}: the file's name in quotes. src/renderer/chat-input.js (askAboutKey)"
+  },
   "chat.input.tooLong": {
     "message": "This message is too long to send. Split it in two.",
     "description": "Chat composer: note while the message is over 16 KB, when Send is disabled. src/renderer/chat-input.js"
@@ -11521,19 +13318,23 @@
   },
   "chat.host.line": {
     "message": "Hosted by {operator} on {host}. Data stored in {location}.",
-    "description": "Make a workspace, Join and Workspace settings: who hosts the workspace. {operator}: who runs the server; {host}: its host name; {location}: where data is stored. src/renderer/chat-dialogs.js"
+    "description": "Make a workspace, Join and Workspace settings: who hosts the workspace, in the quieter line under who can read it. {operator}: who runs the server; {host}: its host name; {location}: where data is stored. src/renderer/chat-dialogs.js"
   },
   "chat.host.lineNoLocation": {
     "message": "Hosted by {operator} on {host}.",
-    "description": "Make a workspace, Join and Workspace settings: who hosts the workspace, when the storage location is unknown. {operator}: who runs the server; {host}: its host name. src/renderer/chat-dialogs.js"
+    "description": "Make a workspace, Join and Workspace settings: who hosts the workspace, when the storage location is unknown, in the quieter line under who can read it. {operator}: who runs the server; {host}: its host name. src/renderer/chat-dialogs.js"
   },
   "chat.host.retention": {
     "message": { "one": "Messages are kept for {count} day.", "other": "Messages are kept for {count} days." },
-    "description": "Make a workspace, Join and Workspace settings: how long messages are kept. {count}: days. src/renderer/chat-dialogs.js"
+    "description": "Make a workspace, Join and Workspace settings: how long messages are kept, after who hosts the workspace in the quieter line. {count}: days. src/renderer/chat.js (hostNote)"
   },
   "chat.host.reads": {
     "message": "The host can read messages in this workspace.",
-    "description": "Make a workspace, Join and Workspace settings: line saying the host can read the messages. src/renderer/chat-dialogs.js"
+    "description": "Make a workspace, Join and Workspace settings: first sentence of the host note, in bold, saying the host can read the messages. src/renderer/chat.js (hostNote)"
+  },
+  "chat.host.agents": {
+    "message": "Agents in a channel pass what they read there on to the system that runs them.",
+    "description": "Make a workspace, Join and Workspace settings: line after \"The host can read messages\", shown when the server has agents in channels; also under the Agents heading of Add people. An agent is run by software its maker chose, outside the host's control. src/renderer/chat.js (hostNote)"
   },
   "chat.make.title": {
     "message": "Make a workspace",
@@ -11608,8 +13409,8 @@
     "description": "Join a workspace dialog: button that opens the workspace the user is already in. src/renderer/chat-dialogs.js"
   },
   "chat.join.badLink": {
-    "message": "This isn't a Rukoo invitation link.",
-    "description": "Join a workspace dialog: error under the field when the text isn't a Rukoo invitation link. src/renderer/chat-dialogs.js"
+    "message": "This isn't a Rukoo invitation link. Copy the whole link, or ask for a new one.",
+    "description": "Join a workspace dialog and the setup page's team chat step: error under the field when the text isn't a Rukoo invitation link, with what to do next. src/renderer/chat-dialogs.js; src/renderer/setup.js"
   },
   "chat.invite.title": {
     "message": "Invite people to {workspace}",
@@ -11807,6 +13608,22 @@
     "message": "You're the last one here, so leaving archives #{name}.",
     "description": "Leave a channel: confirmation text when the user is its last member. {name}: the channel name, after #. src/renderer/chat-dialogs.js"
   },
+  "chat.channel.leaveAgent": {
+    "message": "Your agent {name} leaves with you.",
+    "description": "Leave a private channel, leave any channel as its last person, or hand a private channel over and leave: second paragraph when one agent the user made is in it, since a private channel keeps someone's agents only while they are in it and the last person's leaving archives the channel and takes every agent out. {name}: the agent's name. Android chat_channel_leave_agent. src/renderer/chat-model.js (leavingAgentsText)"
+  },
+  "chat.channel.leaveAgents": {
+    "message": "Your agents {names} leave with you.",
+    "description": "The same as chat.channel.leaveAgent, for two or three agents. {names}: their names as the language lists them (\"Clark and Bee\"). Android chat_channel_leave_agents. src/renderer/chat-model.js (leavingAgentsText)"
+  },
+  "chat.channel.leaveAgentsMany": {
+    "message": { "one": "Your {count} agent in this channel leaves with you.", "other": "Your {count} agents in this channel leave with you." },
+    "description": "The same as chat.channel.leaveAgents, for more than three agents. {count}: how many. Android chat_channel_leave_agents_many. src/renderer/chat-model.js (leavingAgentsText)"
+  },
+  "chat.channel.leaveAgentsUnknown": {
+    "message": "Any agents of yours in this channel leave with you.",
+    "description": "The same as chat.channel.leaveAgent, when the channel's members couldn't be loaded, so the user's agents in it can't be named. It must be true whether or not any are in it. Android chat_channel_leave_agents_unknown. src/renderer/chat-model.js (leavingAgentsText)"
+  },
   "chat.channel.leave": {
     "message": "Leave",
     "description": "Leave a channel: confirmation button. src/renderer/chat-dialogs.js"
@@ -11837,7 +13654,7 @@
   },
   "chat.channel.joined": {
     "message": "Joined",
-    "description": "Browse channels dialog: pill on a channel the user is in. src/renderer/chat-dialogs.js"
+    "description": "Browse channels dialog: status after a green check on a channel the user is in, where other channels have a Join button. src/renderer/chat-dialogs.js"
   },
   "chat.channel.archivedSection": {
     "message": { "one": "Archived ({count})", "other": "Archived ({count})" },
@@ -11887,9 +13704,21 @@
     "message": "Only an owner or admin can add a guest.",
     "description": "Channel members dialog: note on a guest the user can't add, and the error when the server asks for an owner or admin. src/renderer/chat-dialogs.js, src/renderer/chat.js (chatErrorText)"
   },
+  "chat.channel.addAgents": {
+    "message": "Add agents",
+    "description": "Room menu and channel members dialog: item and button that open the picker for someone who doesn't manage the channel but made agents they may add to it. They can't add people, so the label says agents. Android chat_channel_add_agents. src/renderer/chat.js (roomItems), src/renderer/chat-dialogs.js (channelMembers)"
+  },
+  "chat.channel.addAgentsTitle": {
+    "message": "Add agents to #{name}",
+    "description": "Channel members dialog: title of the picker for someone who may add only their own agents to the channel. {name}: the channel name, after #. Android chat_channel_add_agents_title. src/renderer/chat-dialogs.js (channelMembers)"
+  },
   "chat.channel.addEveryone": {
     "message": "Everyone in {workspace} is already in #{name}",
     "description": "Add people picker of a channel: line when every other workspace member is in the channel already; owners and admins get an Invite people button beside it. {workspace}: the workspace name. {name}: the channel name, after #. Android chat_channel_add_everyone. src/renderer/chat-dialogs.js"
+  },
+  "chat.channel.peopleGroup": {
+    "message": "People",
+    "description": "Add people picker of a channel: group heading over the people, shown when agents can be added too (their group is headed Agents). src/renderer/chat-dialogs.js"
   },
   "chat.channel.addFailed": {
     "message": "Couldn't add {names}.",
@@ -11978,6 +13807,538 @@
   "chat.members.blocked": {
     "message": "Blocked",
     "description": "Workspace members dialog: tag after the name of someone the user blocked. src/renderer/chat-dialogs.js"
+  },
+  "chat.agents.title": {
+    "message": "Agents in {workspace}",
+    "description": "Agents dialog: title. {workspace}: the workspace name. src/renderer/chat-dialogs.js (agentsDialog)"
+  },
+  "chat.agents.intro": {
+    "message": "An agent answers when someone mentions it in a channel it was added to. It runs outside Rukoo, on a computer or server you choose, and connects with a key.",
+    "description": "Agents dialog: line above the list that explains what an agent is. src/renderer/chat-dialogs.js (agentsDialog)"
+  },
+  "chat.agents.add": {
+    "message": "Add an agent",
+    "description": "Agents dialog: button above the list that opens the Add an agent form. src/renderer/chat-dialogs.js (agentsDialog)"
+  },
+  "chat.agents.none": {
+    "message": "No agents yet.",
+    "description": "Agents dialog: line in place of the list when the workspace has no agents. src/renderer/chat-dialogs.js (agentsDialog)"
+  },
+  "chat.agents.madeBy": {
+    "message": "Made by {name}",
+    "description": "Part of the line under an agent in the Agents dialog, Workspace members and a channel's members: who made it (its sponsor). Left out when the app doesn't know that member. {name}: that member. Android chat_agents_made_by. src/renderer/chat-model.js (agentNote)"
+  },
+  "chat.agents.answersEveryone": {
+    "message": "Answers everyone",
+    "description": "Who an agent answers, in the Agents dialog, Add people and the mention list: everyone who can post in its channels. src/renderer/chat-model.js (agentAnswersText)"
+  },
+  "chat.agents.answersOnly": {
+    "message": "Answers only {names}",
+    "description": "Who an agent answers, in the Agents dialog, Add people and the mention list (where it shows only to someone it won't answer). {names}: one to three names joined by the list format, the person who made it first (\"Olga\", \"Olga, Bart and Sanne\"). src/renderer/chat-model.js (agentAnswersText)"
+  },
+  "chat.agents.answersMore": {
+    "message": { "one": "Answers only {names} and {count} other", "other": "Answers only {names} and {count} others" },
+    "description": "Who an agent answers, when it answers more than three people. {names}: the first two names with a comma between (\"Olga, Bart\"); {count}: how many more. src/renderer/chat-model.js (agentAnswersText)"
+  },
+  "chat.agents.answersSponsorGone": {
+    "message": "Answers only the person who made it",
+    "description": "Who an agent answers, when the app doesn't know who made it, such as for a guest whose channels don't include that person. Android chat_agents_answers_sponsor_gone. src/renderer/chat-model.js (agentAnswersText)"
+  },
+  "chat.agents.answersAgents": {
+    "message": "Answers other agents",
+    "description": "Part of the line under an agent in the Agents dialog, Workspace members and a channel's members, when it answers mentions by other agents. src/renderer/chat-model.js (agentNote)"
+  },
+  "chat.agents.lastActive": {
+    "message": "Last active {date}",
+    "description": "Part of an agent's line in the Agents dialog, a channel's Members, Workspace members and the mention list: when its runner last reached the server. {date}: how long ago, from the browser's relative time format (\"5 minutes ago\", \"yesterday\"), or after a week a day and month (\"12 Nov\"). src/renderer/chat-agents.js (agentSeenText)"
+  },
+  "chat.agents.neverActive": {
+    "message": "Not connected yet",
+    "description": "Part of an agent's line in the Agents dialog, a channel's Members, Workspace members and the mention list, when its runner never reached the server: a mention gets no answer yet. src/renderer/chat-agents.js (agentSeenText)"
+  },
+  "chat.agents.edit": {
+    "message": "Edit agent",
+    "description": "Agents dialog and Workspace members: menu item that opens the agent's form. src/renderer/chat-dialogs.js"
+  },
+  "chat.agents.newKey": {
+    "message": "New key",
+    "description": "Agents dialog and Workspace members: menu item that replaces the agent's key. Only the person who made the agent sees it. src/renderer/chat-dialogs.js (agentMenu)"
+  },
+  "chat.agents.remove": {
+    "message": "Remove agent",
+    "description": "Agents dialog and Workspace members: menu item that removes the agent from the workspace. src/renderer/chat-dialogs.js"
+  },
+  "chat.agents.newKeyTitle": {
+    "message": "Make a new key for {name}?",
+    "description": "Confirmation before New key: title. {name}: the agent. src/renderer/chat-dialogs.js (newAgentKey)"
+  },
+  "chat.agents.newKeyBody": {
+    "message": "The current key stops working at once, and a runner that uses it disconnects. You'll see the new key only once.",
+    "description": "Confirmation before New key: body. {name}: the agent (not used in English). A runner is the program that connects an agent to the workspace. src/renderer/chat-dialogs.js (newAgentKey)"
+  },
+  "chat.agents.newKeyConfirm": {
+    "message": "Make new key",
+    "description": "Confirmation before New key: the button. src/renderer/chat-dialogs.js (newAgentKey)"
+  },
+  "chat.agents.removeTitle": {
+    "message": "Remove {name}?",
+    "description": "Confirmation before removing an agent: title. {name}: the agent. src/renderer/chat-dialogs.js (removeAgent)"
+  },
+  "chat.agents.removeBody": {
+    "message": "{name} leaves every channel and its key stops working. Its messages stay.",
+    "description": "Confirmation before removing an agent: body. {name}: the agent. src/renderer/chat-dialogs.js (removeAgent)"
+  },
+  "chat.agents.removeConfirm": {
+    "message": "Remove",
+    "description": "Confirmation before removing an agent: the button. src/renderer/chat-dialogs.js (removeAgent)"
+  },
+  "chat.agents.removed": {
+    "message": "{name} was removed.",
+    "description": "Toast after an agent was removed. {name}: the agent. src/renderer/chat-dialogs.js (removeAgent)"
+  },
+  "chat.agents.copyLabel": {
+    "message": "Copy an agent",
+    "description": "Add an agent on the computer: label of the list of agents this computer runs in other workspaces, which the form can start from. Shown only when there is one. src/renderer/chat-dialogs.js (agentForm, copyFrom)"
+  },
+  "chat.agents.copyNone": {
+    "message": "Don't copy",
+    "description": "Add an agent, Copy an agent: the first choice, which starts from an empty form. src/renderer/chat-dialogs.js (agentForm, copyFrom)"
+  },
+  "chat.agents.copyOption": {
+    "message": "{name}, in {workspace}",
+    "description": "Add an agent, Copy an agent: one agent this computer runs in another workspace. {name}: the agent. {workspace}: that workspace's name. src/renderer/chat-dialogs.js (agentForm, copyFrom)"
+  },
+  "chat.agents.copyHelp": {
+    "message": "Takes the name, whom it answers, whether it answers other agents and what answers for it from an agent this computer runs in another workspace. The new agent gets a key of its own.",
+    "description": "Add an agent: the line under Copy an agent. 'What answers for it' is the agent of Settings > Agents that the key step then picks. src/renderer/chat-dialogs.js (agentForm, copyFrom)"
+  },
+  "chat.agents.copyChosen": {
+    "message": "{name} answers chosen people in {workspace}. They are members of that workspace, so the new agent starts on Only me here.",
+    "description": "Add an agent, under Copy an agent: the copied agent answers Chosen people, which don't carry over to another workspace. Only me is chat.agents.answersMeOption. {name}: the agent. {workspace}: its workspace. src/renderer/chat-dialogs.js (agentForm, copyFrom)"
+  },
+  "chat.agents.copyLoading": {
+    "message": "Reading the settings of {name} in {workspace}…",
+    "description": "Add an agent, under Copy an agent: while the picked agent's settings load from its workspace. Add agent (chat.agents.make) stays off until they are in. {name}: the agent. {workspace}: its workspace. src/renderer/chat-dialogs.js (agentForm, copyFrom)"
+  },
+  "chat.agents.copyUnread": {
+    "message": "Rukoo couldn't read the settings of {name} in {workspace}, so the new agent starts on Only me. What answers for it carries over.",
+    "description": "Add an agent, under Copy an agent: the copied agent's settings couldn't be loaded from its workspace (offline, or it was removed). {name}: the agent. {workspace}: its workspace. src/renderer/chat-dialogs.js (agentForm, copyFrom)"
+  },
+  "chat.agents.addTitle": {
+    "message": "Add an agent",
+    "description": "Add an agent form: title. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.editTitle": {
+    "message": "Edit {name}",
+    "description": "Edit agent form: title. {name}: the agent. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.make": {
+    "message": "Add agent",
+    "description": "Add an agent form: the button that makes the agent and shows its key. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.name": {
+    "message": "Name",
+    "description": "Add an agent and Edit agent: label of the name field; people mention the agent by this name. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.namePlaceholder": {
+    "message": "Assistant",
+    "description": "Add an agent: placeholder of the name field, an example name for an agent. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answers": {
+    "message": "Who it answers",
+    "description": "Add an agent and Edit agent: heading over the three choices of whose mentions the agent answers. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersEveryoneOption": {
+    "message": "Everyone",
+    "description": "Add an agent and Edit agent: the choice that the agent answers everyone. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersEveryoneHelp": {
+    "message": "Anyone who can post in a channel it's in.",
+    "description": "Add an agent and Edit agent: help under Everyone. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersMeOption": {
+    "message": "Only me",
+    "description": "Add an agent and Edit agent: the choice that the agent answers only the person who made it, when that is the user. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersSponsorOption": {
+    "message": "Only {name}",
+    "description": "Edit agent, for an owner or admin editing someone else's agent: the choice that it answers only the person who made it. {name}: that person. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersOnlyHelp": {
+    "message": "It doesn't answer anyone else, but it still reads every message in its channels.",
+    "description": "Add an agent and Edit agent: help under Only me and Only {name}. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersChosenOption": {
+    "message": "Chosen people",
+    "description": "Add an agent and Edit agent: the choice that the agent answers its maker and the people picked below it; also the accessible name of that list. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersChosenHelp": {
+    "message": "You and the people you pick.",
+    "description": "Add an agent and Edit agent: help under Chosen people, when the user made the agent. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersChosenSponsorHelp": {
+    "message": "{name} and the people you pick.",
+    "description": "Edit agent, for someone else's agent: help under Chosen people. {name}: who made the agent. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.chosenCount": {
+    "message": { "one": "{count} person picked", "other": "{count} people picked" },
+    "description": "Add an agent and Edit agent: line under the people list of Chosen people. {count}: how many are picked (at most 50). src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.chosenNone": {
+    "message": "Pick at least one person.",
+    "description": "Add an agent and Edit agent: line under the people list of Chosen people while nobody is picked, shown as a warning; the Make agent or Save button stays off until someone is picked. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.allIn": {
+    "message": "All your agents are in #{name} already",
+    "description": "Add agents picker: line when every agent the user made is in the channel already. {name}: the channel name, after #. Android chat_agents_all_in. src/renderer/chat-dialogs.js (channelMembers)"
+  },
+  "chat.agents.nobodyToPick": {
+    "message": "Nobody else is in this workspace yet.",
+    "description": "Add an agent and Edit agent: line in place of the people list of Chosen people when there is nobody to pick. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersAgentsOption": {
+    "message": "Answers other agents",
+    "description": "Add an agent and Edit agent: checkbox that lets the agent answer mentions by other agents. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersAgentsHelp": {
+    "message": { "one": "When another agent mentions it. A chain of agents answering each other stops after {count} reply.", "other": "When another agent mentions it. A chain of agents answering each other stops after {count} replies." },
+    "description": "Add an agent and Edit agent: help under Answers other agents. {count}: the server's depth limit, 3 by default. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.answersAgentsHelpPlain": {
+    "message": "When another agent mentions it. A chain of agents answering each other stops after a few replies.",
+    "description": "Add an agent and Edit agent: help under Answers other agents, when the server doesn't say its depth limit. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.runsNote": {
+    "message": "Next you choose who answers for it and copy a config for the runner, the program that connects the two.",
+    "description": "Add an agent, in the browser app, where the key step has Copy config: note above the buttons about the next step. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.runsNoteSave": {
+    "message": "Next you choose who answers for it and save a config for the runner, the program that connects the two.",
+    "description": "Add an agent, on the computer where Rukoo can't run agents itself and the key step has Save config: note above the buttons about the next step. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.keyTitle": {
+    "message": "Connect {name}",
+    "description": "Key step after Add an agent and New key: title. {name}: the agent. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.keyOnce": {
+    "message": "It holds {name}'s key, which you'll see only once. Keep it private, like a password.",
+    "description": "Key step: line under the runner config. {name}: the agent. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.useMine": {
+    "message": "Answers with",
+    "description": "Key step, step 1: label of the list of agents the runner can hand mentions to. On desktop the user's agents from Settings → Agents (Hermes, OpenClaw, Claude Code, Codex, a custom agent), ready ones first; in the browser Claude Code and Codex. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.config": {
+    "message": "Runner config",
+    "description": "Key step, step 2: label of the read-only JSON config for the reference runner (integrations/agent-runner), with Copy config beside it. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.keyEnv": {
+    "message": "Set {name} to that agent's key or token before you start the runner.",
+    "description": "Key step: line under Answers with when the agent picked needs a secret, which the config names as an environment variable. {name}: the variable, such as HERMES_API_KEY. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.copyConfig": {
+    "message": "Copy config",
+    "description": "Key step: the filled button that copies the runner config, until something was copied. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.saveConfig": {
+    "message": "Save config",
+    "description": "Key step on the computer, where only Rukoo's main process has the agent's key: the button that, after a native question, saves the runner config with the key to a file. It takes the place of Copy config there. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.configCopied": {
+    "message": "Config copied",
+    "description": "Toast after Copy config. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.configRun": {
+    "message": "On the computer that should answer, with Node.js 22 or newer: get the runner, save the config next to runner.js as agent.json, and run:",
+    "description": "Key step, step 3: line before the command that starts the runner. Keep Node.js 22, runner.js and agent.json. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.closeTitle": {
+    "message": "Close without copying the config?",
+    "description": "Question when the key step closes before the config was copied, in the browser app, where the button is Copy config: title. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.closeBody": {
+    "message": "You won't see this key again. Without it the agent can't connect, and you'd need a new key.",
+    "description": "Question when the key step closes before the config was copied, in the browser app: body. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.closeSaveTitle": {
+    "message": "Close without saving the config?",
+    "description": "Question when the key step closes before the config was saved, on the computer where Rukoo can't run the agent itself and the button is Save config: title. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.closeSaveBody": {
+    "message": "Rukoo lets go of this key when you close. Without it the agent can't connect, and you'd need a new key.",
+    "description": "Question when the key step closes before the agent runs on this computer or its config was saved, on the computer: body, under chat.agents.closeSaveTitle or chat.agents.closeRunTitle. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.useOwn": {
+    "message": "A program of my own",
+    "description": "Key step: the last choice of Answers with, which leaves a placeholder command in the config for the user's own program. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.ownHelp": {
+    "message": "Put your program in place of {command} in the config. It gets the question on stdin and answers on stdout.",
+    "description": "Key step: line under Answers with while A program of my own is picked. {command}: the placeholder in the config, my-agent. Keep stdin and stdout. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.runTitle": {
+    "message": "Start the runner",
+    "description": "Key step, step 3: heading over how to start the runner. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.getRunner": {
+    "message": "Get the runner on GitHub",
+    "description": "Key step, step 3: link that opens the runner's README on GitHub, which says how to download it. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.joinChannel": {
+    "message": "Add {name} to #{channel}",
+    "description": "Key step after Add an agent: checkbox, on by default, that adds the new agent to the channel on screen when the person chooses Done (chat.invite.done) with it checked. Closing the step another way adds it nowhere. {name}: the agent; {channel}: the channel name, after #. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.noneUsable": {
+    "message": "None of your agents in Settings → Agents can answer: each is off, not set up or not installed.",
+    "description": "Key step, desktop: first sentence of the line under Answers with when no agent of Settings → Agents can answer, so A program of my own is the only choice. Followed by chat.agents.ownHelp. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.joinRetry": {
+    "message": "Choose Done to try again, or clear the box and add {name} later with Add agents in the channel's menu.",
+    "description": "Key step: after the error when the server refused to add the new agent to the channel, under the Add to #channel box. {name}: the agent. Done and Add agents are chat.invite.done and chat.channel.addAgents. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.keyLost": {
+    "message": "The key for {name} wasn't saved. New key in the Agents dialog makes another.",
+    "description": "Toast when the key step closed on its own before the config was copied, because the person signed out (also in another window or tab), left the workspace, was removed from it or it was deleted. The key can't be shown again. {name}: the agent. New key is chat.agents.newKey. src/renderer/chat-dialogs.js (keyLost)"
+  },
+  "chat.agents.notConnectedSent": {
+    "message": "{name} isn't connected yet, so it won't answer until its runner starts.",
+    "description": "Toast after sending a message that mentions an agent whose runner never reached the server. {name}: the agent. src/renderer/chat-view.js (noteSilentAgents)"
+  },
+  "chat.agents.introHere": {
+    "message": "An agent answers when someone mentions it in a channel it was added to. Rukoo can run it on this computer, or you run it on a computer or server you choose, where it connects with a key.",
+    "description": "Agents dialog: line above the list on the computer, where Rukoo can run an agent itself (src/main/agent-runs.js). src/renderer/chat-dialogs.js (agentsDialog)"
+  },
+  "chat.agents.runsNoteHere": {
+    "message": "Next you choose who answers for it, and Rukoo runs it on this computer.",
+    "description": "Add an agent, on the computer where Rukoo can run agents: note above the buttons about the next step. src/renderer/chat-dialogs.js (agentForm)"
+  },
+  "chat.agents.runHere": {
+    "message": "Run on this computer",
+    "description": "Key step: the filled button that starts the agent on this computer, with the agent picked under Answers with; also the menu item of an agent that isn't set up here, which makes a new key first. src/renderer/chat-dialogs.js (showAgentKey, runItems)"
+  },
+  "chat.agents.runHereHelp": {
+    "message": "Rukoo runs {name} while it's open, also from the tray, and keeps its key encrypted on this computer. While this computer sleeps or Rukoo is closed, {name} doesn't answer.",
+    "description": "Key step: line under Run on this computer. {name}: the agent. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.runOwnHelp": {
+    "message": "Rukoo can run only the agents of Settings > Agents. For a program of your own, start the runner yourself with the config below.",
+    "description": "Key step: line under Answers with while A program of my own is picked, where Run on this computer is off. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.elsewhere": {
+    "message": "Run it on another computer instead",
+    "description": "Key step: the closed section with the runner's config, to run the agent somewhere else than this computer. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.noKeyring": {
+    "message": "To run agents on this computer, Rukoo needs a keyring to keep their keys, such as GNOME Keyring or KWallet.",
+    "description": "Key step on a computer that can't keep a key encrypted (Linux without a keyring): line under the steps, where Run on this computer isn't offered; also the error of a refused start. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.keyGone": {
+    "message": "Rukoo no longer holds this key. Make a new key for {name} to connect it.",
+    "description": "Key step: line under the config when Rukoo no longer holds the key: the step stayed open longer than 10 minutes, or the window reloaded. Also the error of a start without a key. {name}: the agent. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.closeRunTitle": {
+    "message": "Close without connecting {name}?",
+    "description": "Question when the key step closes before the agent runs on this computer or its config was saved: title. {name}: the agent. The body is chat.agents.closeSaveBody. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.newKeyBodyHere": {
+    "message": "The current key stops working at once, so a runner elsewhere that uses it disconnects. {name} keeps running on this computer with the new key.",
+    "description": "Confirmation before New key for an agent set up on this computer: body. {name}: the agent. src/renderer/chat-dialogs.js (newAgentKey)"
+  },
+  "chat.agents.runHereTitle": {
+    "message": "Run {name} on this computer?",
+    "description": "Confirmation before Run on this computer for an agent that isn't set up here, which needs a new key: title. {name}: the agent. src/renderer/chat-dialogs.js (newAgentKey)"
+  },
+  "chat.agents.runHereBody": {
+    "message": "Rukoo makes a new key for {name} and keeps it on this computer. The current key stops working at once, so a runner elsewhere that uses it disconnects.",
+    "description": "Confirmation before Run on this computer for an agent that isn't set up here: body. {name}: the agent. src/renderer/chat-dialogs.js (newAgentKey)"
+  },
+  "chat.agents.runHereConfirm": {
+    "message": "Make a new key",
+    "description": "Confirmation before Run on this computer for an agent that isn't set up here: the button, which makes the key and opens the key step. src/renderer/chat-dialogs.js (newAgentKey)"
+  },
+  "chat.agents.startHere": {
+    "message": "Start on this computer",
+    "description": "Agents dialog and Workspace members: menu item of an agent set up on this computer and stopped there. src/renderer/chat-dialogs.js (runItems)"
+  },
+  "chat.agents.stopHere": {
+    "message": "Stop on this computer",
+    "description": "Agents dialog and Workspace members: menu item of an agent that runs on this computer. Its key stays, so Start runs it again. src/renderer/chat-dialogs.js (runItems)"
+  },
+  "chat.agents.forgetHere": {
+    "message": "Remove from this computer",
+    "description": "Agents dialog and Workspace members: menu item that stops an agent on this computer and deletes its key there; the agent stays in the workspace. src/renderer/chat-dialogs.js (runItems)"
+  },
+  "chat.agents.forgetHereTitle": {
+    "message": "Remove {name} from this computer?",
+    "description": "Confirmation before Remove from this computer: title. {name}: the agent. src/renderer/chat-dialogs.js (forgetHere)"
+  },
+  "chat.agents.forgetHereBody": {
+    "message": "Rukoo stops {name} here and deletes its key from this computer. {name} stays in the workspace. To run it here again, make a new key.",
+    "description": "Confirmation before Remove from this computer: body. {name}: the agent. src/renderer/chat-dialogs.js (forgetHere)"
+  },
+  "chat.agents.forgetHereConfirm": {
+    "message": "Remove",
+    "description": "Confirmation before Remove from this computer: the button. src/renderer/chat-dialogs.js (forgetHere)"
+  },
+  "chat.agents.elsewhereTitle": {
+    "message": "Is {name} running somewhere else?",
+    "description": "Question before Start on this computer when the agent's key was used elsewhere after it stopped here: title. {name}: the agent. src/renderer/chat-dialogs.js (startHere)"
+  },
+  "chat.agents.elsewhereBody": {
+    "message": "Its key was used {date}, after {name} stopped on this computer. If it runs in two places, both answer its mentions. Stop the other one first, or make a new key so only this computer has it.",
+    "description": "Question before Start on this computer when the agent's key was used elsewhere: body. {name}: the agent; {date}: how long ago, from the relative time format (\"2 minutes ago\"). src/renderer/chat-dialogs.js (startHere)"
+  },
+  "chat.agents.startAnyway": {
+    "message": "Start anyway",
+    "description": "Question before Start on this computer when the key ran elsewhere: the button that starts it here too. src/renderer/chat-dialogs.js (startHere)"
+  },
+  "chat.agents.runFailed": {
+    "message": "Couldn't start {name} on this computer.",
+    "description": "Error when Run on this computer or Start fails for a reason without its own line. {name}: the agent. src/renderer/chat-dialogs.js (runErrorText)"
+  },
+  "chat.agents.saveFailed": {
+    "message": "Rukoo couldn't save that on this computer.",
+    "description": "Key step or Agents dialog on the computer: the setups file or the exported config couldn't be written. src/renderer/chat-dialogs.js (runErrorText)"
+  },
+  "chat.agents.newKeyUnsaved": {
+    "message": "Rukoo couldn't keep the new key for {name} on this computer, so {name} doesn't run here now. Run on this computer tries again, and Save config saves the key to a file.",
+    "description": "Key step after New key for an agent set up on this computer: the new key could not be encrypted or written, so the setup here has none that works; main holds the new key for this window. {name}: the agent. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.stoppedHereSent": {
+    "message": "{name} is stopped on this computer, so it won't answer unless it runs somewhere else.",
+    "description": "Toast after sending a message that mentions an agent set up on this computer and stopped there. {name}: the agent. src/renderer/chat-view.js (noteSilentAgents)"
+  },
+  "chat.agents.refusedHereSent": {
+    "message": "{name}'s key no longer works on this computer, so it won't answer until you make a new key.",
+    "description": "Toast after sending a message that mentions an agent set up on this computer whose key stopped working. {name}: the agent. src/renderer/chat-view.js (noteSilentAgents)"
+  },
+  "chat.agents.run.starting": {
+    "message": "Starting on this computer…",
+    "description": "What an agent does on this computer, in the Agents dialog and the key step: its runner is starting. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.running": {
+    "message": "Running on this computer",
+    "description": "What an agent does on this computer: its runner is connected and answers mentions. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.noChannel": {
+    "message": "Running on this computer, in no channel yet",
+    "description": "What an agent does on this computer: connected, but in no channel, so no mention reaches it. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.offline": {
+    "message": "Running on this computer, but it can't reach the server",
+    "description": "What an agent does on this computer: its runner can't reach the account server now and tries again. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.failed": {
+    "message": "Running on this computer. The last mention got no answer from {use}.",
+    "description": "What an agent does on this computer: the agent it answers with failed on the last mention, for a reason without a line of its own. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.missing": {
+    "message": "Can't answer: {use} isn't installed on this computer",
+    "description": "What an agent does on this computer: the program it answers with (Claude Code, Codex) is not installed. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.unreachable": {
+    "message": "Can't answer: nothing answers at {use}'s address. Check it in Settings > Agents.",
+    "description": "What an agent does on this computer: the server of the agent it answers with (Hermes, OpenClaw, a custom agent) does not answer. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.backendKey": {
+    "message": "Can't answer: {use} refused its key or token. Check it in Settings > Agents.",
+    "description": "What an agent does on this computer: the server of the agent it answers with refused the key from Settings, Agents. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.problem": {
+    "message": "Can't answer: {use} isn't ready. Check it in Settings > Agents.",
+    "description": "What an agent does on this computer: the agent it answers with has a problem without a line of its own. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.waiting": {
+    "message": "Stopped unexpectedly. Starting again {time}",
+    "description": "What an agent does on this computer: its runner ended by itself and starts again after a pause. {time}: when, from the relative time format (\"in 30 seconds\"). src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.stopped": {
+    "message": "Stopped on this computer",
+    "description": "What an agent does on this computer: stopped with Stop on this computer. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.refused": {
+    "message": "Stopped: its key was replaced or the agent was removed. Make a new key to run it here.",
+    "description": "What an agent does on this computer: the server refused its key. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.unknownUse": {
+    "message": "Can't start: the agent it answers with isn't in Settings > Agents any more.",
+    "description": "What an agent does on this computer: the agent of Settings, Agents it answers with was removed or lost its address. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.keyUnreadable": {
+    "message": "Can't start: its key can't be read on this computer. Make a new key to run it here.",
+    "description": "What an agent does on this computer: the stored key can't be decrypted, as after a profile was copied from another computer or user. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.cantStart": {
+    "message": "Couldn't start on this computer",
+    "description": "What an agent does on this computer: its runner couldn't start. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.unresolved": {
+    "message": "Can't start: Rukoo needs the full path of {use}'s program, an .exe on Windows, and of its settings folder. Set them in Settings > Agents.",
+    "description": "What an agent does on this computer, or why Run on this computer was refused: the program of Claude Code or Codex, or its settings folder, isn't given in full (a relative path, or a program found on PATH through a relative folder), or on Windows the program isn't an .exe. {use}: Claude Code or Codex. src/renderer/chat-agents.js (runStateText), src/renderer/chat-dialogs.js (runErrorText)"
+  },
+  "chat.agents.run.plainHttp": {
+    "message": "Can't start: Rukoo sends {use}'s key over plain http only to this computer or your own network. Use an https address in Settings > Agents.",
+    "description": "What an agent does on this computer, or why Run on this computer was refused: the agent of Settings > Agents it answers with has a key and an http address outside loopback, private and tailnet addresses. {use}: that agent. src/renderer/chat-agents.js (runStateText), src/renderer/chat-dialogs.js (runErrorText)"
+  },
+  "chat.agents.run.startingOffline": {
+    "message": "Starting on this computer, but it can't reach the server yet",
+    "description": "What an agent does on this computer: its runner is starting and can't reach the account server; it keeps trying. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.stale": {
+    "message": "Running on this computer. Checking again after sleep…",
+    "description": "What an agent does on this computer: the computer woke from sleep and the runner hasn't checked the workspace since. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.failedHttp": {
+    "message": "Running on this computer. The last mention got no answer: {use} answered with an error (HTTP {status}).",
+    "description": "What an agent does on this computer: the server of the agent it answers with answered the last mention with an HTTP error. {use}: that agent; {status}: the HTTP status. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.failedTimeout": {
+    "message": "Running on this computer. The last mention got no answer: {use} took too long.",
+    "description": "What an agent does on this computer: the agent it answers with didn't answer the last mention in time. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.failedExit": {
+    "message": "Running on this computer. The last mention got no answer: {use} stopped with an error.",
+    "description": "What an agent does on this computer: the program it answers with (Claude Code, Codex) ended with an error on the last mention. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.failedEmpty": {
+    "message": "Running on this computer. The last mention got no answer: {use} answered nothing.",
+    "description": "What an agent does on this computer: the agent it answers with gave an empty answer to the last mention. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.failedOffline": {
+    "message": "Running on this computer. The last mention got no answer: {use} couldn't be reached.",
+    "description": "What an agent does on this computer: the server of the agent it answers with couldn't be reached for the last mention. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.changed": {
+    "message": "Stopped: {use} changed in Settings > Agents. Run it again on this computer to approve it as it is now.",
+    "description": "What an agent does on this computer: the program or address of the agent it answers with changed in Settings > Agents since it was approved, so it stopped. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.run.gone": {
+    "message": "Stopped: {use} is off or no longer in Settings > Agents.",
+    "description": "What an agent does on this computer: the agent it answers with was turned off or removed in Settings > Agents, so it stopped. {use}: that agent. src/renderer/chat-agents.js (runStateText)"
+  },
+  "chat.agents.runAgainHere": {
+    "message": "Run again on this computer",
+    "description": "Agents dialog: menu item of an agent set up on this computer whose agent in Settings > Agents changed; it asks for approval again. src/renderer/chat-dialogs.js (runItems)"
+  },
+  "chat.agents.keyHidden": {
+    "message": "Rukoo keeps the key out of this window, so nothing shown here can read it. Save config asks you first, then saves the config with the key to a file.",
+    "description": "Key step on the computer: line under the config, whose key is hidden. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.keyKeptHere": {
+    "message": "Rukoo keeps this key for {name} on this computer now. To run {name} somewhere else instead, remove it from this computer and make a new key.",
+    "description": "Key step on the computer, once the agent runs here: line under the config, whose key now lives encrypted on this computer only. {name}: the agent. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.configSaved": {
+    "message": "Config saved",
+    "description": "Toast after the key step's config was saved to a file. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.toolsWarning": {
+    "message": "{use} keeps its own tools and can use them for anyone {name} answers in a channel.",
+    "description": "Key step: line under Answers with when the agent picked keeps tools of its own (Hermes, OpenClaw, a custom agent). {use}: that agent; {name}: the team chat agent. src/renderer/chat-dialogs.js (showAgentKey)"
+  },
+  "chat.agents.runChanged": {
+    "message": "Settings > Agents changed while Rukoo asked. Run {name} again to approve it as it is now.",
+    "description": "Error when Run on this computer finds that the agent it answers with changed in Settings while the approval question was open. {name}: the agent. src/renderer/chat-dialogs.js (runErrorText)"
   },
   "chat.new.title": {
     "message": "New message",
@@ -12109,7 +14470,7 @@
   },
   "chat.leave.onlyOwnerHint": {
     "message": "Make someone else an owner first.",
-    "description": "Workspace menu and Workspace settings: quiet line under Leave workspace while the user is the workspace's only owner, who can't leave yet. Android chat_leave_only_owner_hint. src/renderer/chat-dialogs.js"
+    "description": "Workspace menu and Workspace settings: quiet line under the Leave workspace item, and beside the Leave workspace button, while the user is the workspace's only owner, who can't leave yet. Android chat_leave_only_owner_hint. src/renderer/chat-dialogs.js"
   },
   "chat.leave.lastOwner": {
     "message": "You're the only owner. Make someone else an owner first.",
@@ -12131,9 +14492,13 @@
     "message": "Delete workspace",
     "description": "Delete a workspace: confirmation button. src/renderer/chat-dialogs.js"
   },
+  "chat.delete.onlyMember": {
+    "message": "You can delete a workspace when you're its only member.",
+    "description": "Workspace settings dialog: note beside the disabled Delete workspace button while Rukoo doesn't know yet who else is in the workspace (its member list hasn't loaded). States only the rule, without saying others are in it. src/renderer/chat-dialogs.js"
+  },
   "chat.delete.onlyYou": {
     "message": "You can delete a workspace when you're its only member. Remove everyone else first.",
-    "description": "Workspace settings dialog: note under the disabled Delete workspace button while other members are left. src/renderer/chat-dialogs.js"
+    "description": "Workspace settings dialog: note beside the disabled Delete workspace button while other members are left. src/renderer/chat-dialogs.js"
   },
   "chat.delete.done": {
     "message": "Deleted {workspace}",
@@ -12170,6 +14535,14 @@
   "chat.notify.body": {
     "message": "{name}: {text}",
     "description": "Team chat notification: body line. {name}: the author; {text}: the first 120 characters of the message, with mentions as @Name. src/main/workspaces/notify.js"
+  },
+  "chat.notify.reply": {
+    "message": "{name} replied: {text}",
+    "description": "Team chat notification: body line for a reply in a thread, which shows only in its thread; a click opens the thread at it. {name}: the author; {text}: the first 120 characters of the reply, with mentions as @Name. src/main/workspaces/notify.js"
+  },
+  "chat.notify.open": {
+    "message": "Open",
+    "description": "Team chat toast: button on an alert shown while Rukoo's window has focus; it opens the conversation at the message, and a reply in its thread, as a click on the notification does. src/renderer/app.js, src/renderer/web-shell.js"
   },
   "chat.notify.summaryTitle": {
     "message": "Team chat",
@@ -12259,6 +14632,30 @@
     "message": "You can't start a conversation with these people.",
     "description": "Team chat error, shown in the New message dialog: the server refused a direct message with these people (403 dm_unavailable). src/renderer/chat.js (chatErrorText)"
   },
+  "chat.errors.agentLimit": {
+    "message": "{workspace} has as many agents as it can have. Remove one first.",
+    "description": "Team chat error in the Add an agent dialog: the workspace reached its limit of agents (409 agent_limit). {workspace}: the workspace name. src/renderer/chat.js (chatErrorText)"
+  },
+  "chat.errors.agentInDm": {
+    "message": "Agents can't be in direct messages.",
+    "description": "Team chat error: the server refused a direct message with an agent in it (400 agent_in_dm). src/renderer/chat.js (chatErrorText)"
+  },
+  "chat.errors.agentNotManager": {
+    "message": "An agent can't manage a channel.",
+    "description": "Team chat error: the server refused to make an agent a channel manager or successor (400 agent_not_manager). src/renderer/chat.js (chatErrorText)"
+  },
+  "chat.errors.agentBlock": {
+    "message": "You can't block an agent. The person who made it, or an admin, can remove it.",
+    "description": "Team chat error: the server refused to block an agent (400 agent_block). src/renderer/chat.js (chatErrorText)"
+  },
+  "chat.errors.agentRole": {
+    "message": "An agent's role can't change.",
+    "description": "Team chat error: the server refused a workspace role change for an agent (400 agent_role). src/renderer/chat.js (chatErrorText)"
+  },
+  "chat.errors.agentSponsorNotInChannel": {
+    "message": "An agent can be in a private channel only while the person who made it is in it.",
+    "description": "Team chat error: the server refused to add an agent to a private channel its sponsor isn't in (409 sponsor_not_in_channel). Shown after Couldn't add {names}. in Add people. src/renderer/chat.js (chatErrorText)"
+  },
   "chat.errors.dailyDms": {
     "message": "You started 20 conversations today. Try again later.",
     "description": "Team chat error, shown in the New message dialog: the user started the most direct messages allowed per day (429 with limit dailyDms). src/renderer/chat.js (chatErrorText)"
@@ -12323,6 +14720,10 @@
     "message": "Someone you mentioned isn't in this conversation any more.",
     "description": "Team chat error, shown under an unsent message: the server refused it because someone it mentions left the conversation. src/renderer/chat.js (chatErrorText)"
   },
+  "chat.errors.rootRemoved": {
+    "message": "The message you replied to is no longer available.",
+    "description": "Team chat error, shown under an unsent reply in a thread: the server refused it because the thread's first message was removed meanwhile. src/renderer/chat-view.js (reasonText)"
+  },
   "chat.errors.reactionLimit": {
     "message": "This message has 20 different reactions, the most it can hold.",
     "description": "Team chat error, in a toast: a 21st different emoji on a message (409 reaction_limit). src/renderer/chat.js (chatErrorText)"
@@ -12362,6 +14763,14 @@
   "chat.errors.fileUnreadable": {
     "message": "Rukoo couldn't read this file.",
     "description": "Team chat error, in a toast or under an attached file: Rukoo couldn't read a file on this computer to upload it (code unreadable). src/renderer/chat.js (chatErrorText); src/main/workspaces/wire.js"
+  },
+  "chat.errors.fileGone": {
+    "message": "Rukoo no longer has the copy of this file that was uploaded. Remove it and attach it again.",
+    "description": "Team chat error: taking an agent key out of an attached file needs the bytes that uploaded, which Rukoo can't read any more: a saved draft's file after a restart, or a picked file that was moved or deleted (code file_gone). The composer says chat.input.keyFileGone with the file's name instead. src/renderer/chat.js (chatErrorText); src/main/workspaces/wire.js"
+  },
+  "chat.errors.fileChanged": {
+    "message": "This file changed after it was attached. Remove it and attach it again.",
+    "description": "Team chat error: an attached file was edited on disk after it uploaded, so the agent key can't be taken out of the bytes that uploaded (code file_changed). The composer says chat.input.keyFileChanged with the file's name instead. src/renderer/chat.js (chatErrorText); src/main/workspaces/wire.js"
   },
   "chat.errors.webFileUnreadable": {
     "message": "Rukoo can't read this file any more. Remove it and attach it again.",

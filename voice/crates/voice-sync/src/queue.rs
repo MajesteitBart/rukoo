@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS restored (
   used_at     INTEGER NOT NULL,
   PRIMARY KEY (meeting, path)
 );
+CREATE TABLE IF NOT EXISTS kept (meeting TEXT PRIMARY KEY, kept_at INTEGER NOT NULL);
 CREATE TABLE IF NOT EXISTS errors (at INTEGER NOT NULL, code TEXT NOT NULL, message TEXT NOT NULL);
 "#;
 
@@ -246,6 +247,9 @@ pub(crate) struct Import<'a> {
     /// the key id the files were read with: the rows describe objects there.
     pub(crate) target: &'a str,
     pub(crate) kid: &'a str,
+    /// A newer version of a meeting this computer has: its phase stays, so a meeting recorded here
+    /// still counts as synced from here.
+    pub(crate) update: bool,
 }
 
 impl Queue {
@@ -521,7 +525,8 @@ impl Queue {
             tx.execute("DELETE FROM parts WHERE file = ?1", [file])?;
             tx.execute(
                 "UPDATE meetings SET manifest_dirty = 1 WHERE id = \
-                   (SELECT meeting FROM files WHERE id = ?1 AND kind NOT IN ('manifest', 'index'))",
+                   (SELECT meeting FROM files WHERE id = ?1 \
+                     AND kind NOT IN ('manifest', 'index', 'data'))",
                 [file],
             )?;
             tx.execute(
@@ -566,6 +571,7 @@ impl Queue {
     ///               or has_media and the meeting has no meetings row yet
     ///               or has_media and the meeting is live or still uploading (phase live or after) ) )
     /// or a restored row of the meeting was used in the last 24 hours
+    /// or the user keeps the meeting on this computer
     /// ```
     ///
     /// The phase line covers files the scan hasn't reached yet: a meeting counts as synced only once
@@ -580,7 +586,8 @@ impl Queue {
         self.with(|c| {
             let recent = now.saturating_sub(RESTORED_HOLD_MS);
             let restored: bool = c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM restored WHERE meeting = ?1 AND used_at > ?2)",
+                "SELECT EXISTS (SELECT 1 FROM restored WHERE meeting = ?1 AND used_at > ?2) \
+                 OR EXISTS (SELECT 1 FROM kept WHERE meeting = ?1)",
                 params![meeting, to_i64(recent)],
                 |r| r.get(0),
             )?;
@@ -747,6 +754,98 @@ impl Queue {
         })
     }
 
+    /// Every restored file, least recently used first: (meeting, path, used_at), for the cache
+    /// limit. Files of meetings the user keeps on this computer aren't listed.
+    pub(crate) fn restored_files(&self) -> Result<Vec<(String, String, u64)>, SyncError> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT meeting, path, used_at FROM restored \
+                 WHERE meeting NOT IN (SELECT meeting FROM kept) ORDER BY used_at, meeting, path",
+            )?;
+            let rows = stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?, to_u64(r.get(2)?))))?;
+            rows.collect()
+        })
+    }
+
+    /// When a restored file was used last, or `None` without its row.
+    pub(crate) fn restored_used_at(
+        &self,
+        meeting: &str,
+        path: &str,
+    ) -> Result<Option<u64>, SyncError> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT used_at FROM restored WHERE meeting = ?1 AND path = ?2",
+                params![meeting, path],
+                |r| r.get::<_, i64>(0),
+            )
+            .optional()
+            .map(|at| at.map(to_u64))
+        })
+    }
+
+    /// Whether the user keeps the meeting on this computer.
+    pub(crate) fn is_kept(&self, meeting: &str) -> Result<bool, SyncError> {
+        self.with(|c| {
+            c.query_row(
+                "SELECT EXISTS (SELECT 1 FROM kept WHERE meeting = ?1)",
+                [meeting],
+                |r| r.get(0),
+            )
+        })
+    }
+
+    /// Forgets a restored file the cache limit removed.
+    pub(crate) fn forget_restored(&self, meeting: &str, path: &str) -> Result<(), SyncError> {
+        self.with(|c| {
+            c.execute(
+                "DELETE FROM restored WHERE meeting = ?1 AND path = ?2",
+                params![meeting, path],
+            )
+            .map(drop)
+        })
+    }
+
+    /// The meeting's audio, frames and video in the bucket: each path's newest finished row and
+    /// its size, in path order.
+    pub(crate) fn media_in_bucket(&self, meeting: &str) -> Result<Vec<(String, u64)>, SyncError> {
+        self.with(|c| {
+            let mut stmt = c.prepare(
+                "SELECT path, size FROM files f WHERE meeting = ?1 AND state = 'done' \
+                   AND kind IN ('audio', 'frame', 'video') \
+                   AND id = (SELECT MAX(id) FROM files g WHERE g.meeting = f.meeting \
+                     AND g.path = f.path AND g.state = 'done') \
+                 ORDER BY path",
+            )?;
+            let rows = stmt.query_map([meeting], |r| Ok((r.get(0)?, to_u64(r.get(1)?))))?;
+            rows.collect()
+        })
+    }
+
+    /// Keeps the meeting's media on this computer, or lets the cache limit apply to it again.
+    pub(crate) fn set_kept(&self, meeting: &str, keep: bool, now: u64) -> Result<(), SyncError> {
+        self.with(|c| {
+            if keep {
+                c.execute(
+                    "INSERT OR IGNORE INTO kept (meeting, kept_at) VALUES (?1, ?2)",
+                    params![meeting, to_i64(now)],
+                )
+            } else {
+                c.execute("DELETE FROM kept WHERE meeting = ?1", [meeting])
+            }
+            .map(drop)
+        })
+    }
+
+    /// The meetings the user keeps on this computer, oldest choice first.
+    pub(crate) fn kept(&self) -> Result<Vec<String>, SyncError> {
+        self.with(|c| {
+            let mut stmt = c.prepare("SELECT meeting FROM kept ORDER BY kept_at, meeting")?;
+            let rows = stmt.query_map([], |r| r.get(0))?;
+            rows.collect()
+        })
+    }
+
     /// Whether this computer uploaded anything with this kid (D5): a finished or removed object, or
     /// a part of one, here or in a bucket it synced with before. Rows a restore imported (no
     /// header) were uploaded by another computer.
@@ -787,8 +886,63 @@ impl Queue {
         })
     }
 
+    /// Writes what the queue committed into its database file and flushes it, so a power cut can't
+    /// take it back.
+    pub(crate) fn checkpoint(&self) -> Result<(), SyncError> {
+        self.with(|c| c.query_row("PRAGMA wal_checkpoint(FULL)", [], |_| Ok(())))
+    }
+
     pub(crate) fn meta_u64(&self, key: &str) -> Result<Option<u64>, SyncError> {
         Ok(self.meta(key)?.and_then(|v| v.parse().ok()))
+    }
+
+    /// The content digest ([`crate::digest`]) of the version of a meeting's `transcript.db` whose
+    /// file has `sha256`, when this computer read it.
+    pub(crate) fn transcript_digest(
+        &self,
+        meeting: &str,
+        sha256: &str,
+    ) -> Result<Option<String>, SyncError> {
+        self.meta(&digest_key(meeting, sha256))
+    }
+
+    /// SHA-256 of the manifest of the version of a meeting this computer has: the one it published,
+    /// or the one it took from the bucket. Two computers that published the same generation tell
+    /// their versions apart by it.
+    pub(crate) fn manifest_id(&self, meeting: &str) -> Result<Option<String>, SyncError> {
+        self.meta(&format!("mid:{meeting}"))
+    }
+
+    pub(crate) fn set_manifest_id(&self, meeting: &str, id: &str) -> Result<(), SyncError> {
+        self.set_meta(&format!("mid:{meeting}"), Some(id))
+    }
+
+    /// The SHA-256 of another data folder's copy of what Rukoo owns of a meeting, as its index gave it
+    /// when this computer last took that copy ([`crate::pull`]). `writer` is its index name.
+    pub(crate) fn data_seen(
+        &self,
+        meeting: &str,
+        writer: &str,
+    ) -> Result<Option<String>, SyncError> {
+        self.meta(&format!("data:{meeting}:{writer}"))
+    }
+
+    pub(crate) fn set_data_seen(
+        &self,
+        meeting: &str,
+        writer: &str,
+        sha256: &str,
+    ) -> Result<(), SyncError> {
+        self.set_meta(&format!("data:{meeting}:{writer}"), Some(sha256))
+    }
+
+    pub(crate) fn set_transcript_digest(
+        &self,
+        meeting: &str,
+        sha256: &str,
+        digest: &str,
+    ) -> Result<(), SyncError> {
+        self.set_meta(&digest_key(meeting, sha256), Some(digest))
     }
 
     /// The rows were made with `kid`. With another key every row is useless: object names and
@@ -804,7 +958,11 @@ impl Queue {
             }
             let reset = old.is_some();
             if reset {
-                tx.execute_batch("DELETE FROM parts; DELETE FROM files; DELETE FROM meetings;")?;
+                tx.execute_batch(
+                    "DELETE FROM parts; DELETE FROM files; DELETE FROM meetings; \
+                     DELETE FROM meta WHERE key LIKE 'digest:%' OR key LIKE 'mid:%' \
+                       OR key LIKE 'data:%';",
+                )?;
             }
             tx.execute(
                 "INSERT OR REPLACE INTO meta (key, value) VALUES ('kid', ?1)",
@@ -888,7 +1046,8 @@ impl Queue {
                  UPDATE meetings SET uploaded_gen = 0, media_removed_at = NULL, \
                    manifest_dirty = CASE WHEN phase = 'forgotten' THEN 0 ELSE 1 END, \
                    phase = CASE WHEN phase IN ('synced', 'restored') THEN 'after' ELSE phase END; \
-                 DELETE FROM meta WHERE key IN ('index_due', 'pruned_at');",
+                 DELETE FROM meta WHERE key IN ('index_due', 'pruned_at') OR key LIKE 'mid:%' \
+                   OR key LIKE 'data:%';",
             )?;
             tx.commit()?;
             Ok(Some(open))
@@ -993,7 +1152,7 @@ impl Queue {
     ) -> Result<bool, SyncError> {
         self.with(|c| {
             c.query_row(
-                "SELECT EXISTS (SELECT 1 FROM files WHERE meeting = ?1 \
+                "SELECT EXISTS (SELECT 1 FROM files WHERE meeting = ?1 AND kind != 'data' \
                    AND (?2 OR kind != 'manifest') AND state IN ('waiting', 'uploading'))",
                 params![meeting, with_manifest],
                 |r| r.get(0),
@@ -1007,7 +1166,7 @@ impl Queue {
         self.with(|c| {
             let mut stmt = c.prepare(
                 "SELECT path, kind, object, size, sha256, track, seq, t, samples FROM files f \
-                 WHERE meeting = ?1 AND state = 'done' AND kind NOT IN ('manifest', 'index') \
+                 WHERE meeting = ?1 AND state = 'done' AND kind NOT IN ('manifest', 'index', 'data') \
                    AND id = (SELECT MAX(id) FROM files g WHERE g.meeting = f.meeting \
                      AND g.path = f.path AND g.state = 'done') \
                  ORDER BY id",
@@ -1106,7 +1265,7 @@ impl Queue {
     /// The meeting's finished rows, manifests left out.
     pub(crate) fn done_rows(&self, meeting: &str) -> Result<Vec<Row>, SyncError> {
         self.rows_where(
-            "f.meeting = ?1 AND f.state = 'done' AND f.kind NOT IN ('manifest', 'index')",
+            "f.meeting = ?1 AND f.state = 'done' AND f.kind NOT IN ('manifest', 'index', 'data')",
             meeting,
         )
     }
@@ -1262,7 +1421,8 @@ impl Queue {
                 "INSERT INTO meetings (id, mhash, phase, title, created_at, duration_ms, \
                    manifest_gen, media_removed_at, state, uploaded_gen) \
                  VALUES (?1, ?2, 'restored', ?3, ?4, ?5, ?6, ?7, ?8, ?6) \
-                 ON CONFLICT (id) DO UPDATE SET mhash = excluded.mhash, phase = 'restored', \
+                 ON CONFLICT (id) DO UPDATE SET mhash = excluded.mhash, \
+                   phase = CASE WHEN ?9 THEN phase ELSE 'restored' END, \
                    title = excluded.title, created_at = excluded.created_at, \
                    duration_ms = excluded.duration_ms, \
                    manifest_gen = MAX(manifest_gen, excluded.manifest_gen), \
@@ -1277,8 +1437,34 @@ impl Queue {
                     to_i64(m.gen),
                     m.media_removed_at.map(to_i64),
                     m.state,
+                    m.update,
                 ],
             )?;
+            if m.update {
+                // A newer version without some of the meeting's media: another computer removed
+                // it from the bucket. Its rows here say so, so no manifest from here lists it again.
+                let listed: std::collections::HashSet<&str> =
+                    m.files.iter().map(|f| f.path.as_str()).collect();
+                let gone: Vec<i64> = {
+                    let mut stmt = tx.prepare(
+                        "SELECT id, path FROM files WHERE meeting = ?1 AND state = 'done' \
+                           AND kind NOT IN ('manifest', 'index', 'data')",
+                    )?;
+                    let rows = stmt
+                        .query_map([m.meeting], |r| {
+                            Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?))
+                        })?
+                        .collect::<rusqlite::Result<Vec<_>>>()?;
+                    rows.into_iter()
+                        .filter(|(_, path)| !listed.contains(path.as_str()))
+                        .map(|(id, _)| id)
+                        .collect()
+                };
+                for id in gone {
+                    tx.execute("UPDATE files SET state = 'removed' WHERE id = ?1", [id])?;
+                    tx.execute("DELETE FROM parts WHERE file = ?1", [id])?;
+                }
+            }
             for f in m.files {
                 tx.execute(
                     "INSERT OR IGNORE INTO files (meeting, path, kind, lane, size, sha256, object, \
@@ -1319,9 +1505,13 @@ impl Queue {
         })
     }
 
-    /// Forgets a meeting's rows. With `tombstone` its `meetings` row stays as `forgotten`, so the
-    /// next index marks it deleted.
-    pub(crate) fn drop_meeting(&self, meeting: &str, tombstone: bool) -> Result<(), SyncError> {
+    /// Forgets a meeting's rows. With `tombstone`, the time now, its `meetings` row stays as
+    /// `forgotten` and the next index, due from then, marks it deleted.
+    pub(crate) fn drop_meeting(
+        &self,
+        meeting: &str,
+        tombstone: Option<u64>,
+    ) -> Result<(), SyncError> {
         self.with(|c| {
             let tx = c.transaction_with_behavior(TransactionBehavior::Immediate)?;
             tx.execute(
@@ -1330,10 +1520,25 @@ impl Queue {
             )?;
             tx.execute("DELETE FROM files WHERE meeting = ?1", [meeting])?;
             tx.execute("DELETE FROM restored WHERE meeting = ?1", [meeting])?;
-            if tombstone {
+            tx.execute("DELETE FROM kept WHERE meeting = ?1", [meeting])?;
+            tx.execute(
+                "DELETE FROM meta WHERE key LIKE ?1 OR key = ?2 OR key LIKE ?3",
+                [
+                    format!("{}%", digest_key(meeting, "")),
+                    format!("mid:{meeting}"),
+                    format!("data:{meeting}:%"),
+                ],
+            )?;
+            if let Some(now) = tombstone {
                 tx.execute(
                     "UPDATE meetings SET phase = 'forgotten', manifest_dirty = 0 WHERE id = ?1",
                     [meeting],
+                )?;
+                // In the same transaction: a tombstone the next index doesn't carry would stay
+                // forgotten here and never reach the other computers.
+                tx.execute(
+                    "INSERT OR REPLACE INTO meta (key, value) VALUES ('index_due', ?1)",
+                    [now.to_string()],
                 )?;
             } else {
                 tx.execute("DELETE FROM meetings WHERE id = ?1", [meeting])?;
@@ -1400,6 +1605,11 @@ fn db(e: rusqlite::Error) -> SyncError {
 
 fn local(what: &str, e: &std::io::Error) -> SyncError {
     SyncError::new(SyncErrorKind::Local, format!("{what}: {e}"))
+}
+
+/// `digest:<meeting>:<sha256>` in `meta`.
+fn digest_key(meeting: &str, sha256: &str) -> String {
+    format!("digest:{meeting}:{sha256}")
 }
 
 /// `bytes` random bytes as lowercase hex.

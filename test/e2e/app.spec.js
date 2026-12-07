@@ -6,6 +6,8 @@ const path = require('path');
 const { tempDir, removeDir } = require('../tmp');
 const { closeApp } = require('./close');
 const { titlebar, clearance, edges } = require('./titlebar');
+const { seed } = require('../../src/main/demo');
+const { titleBar } = require('../../src/main/desktop');
 
 let app;
 let win;
@@ -16,6 +18,9 @@ test.beforeEach(async () => {
   // Keep the existing Dutch interaction suite as coverage for the supported Dutch locale.
   fs.mkdirSync(path.join(dataDir, 'data'));
   fs.writeFileSync(path.join(dataDir, 'data', 'settings.json'), JSON.stringify({ language: 'nl' }));
+  // A demo account made in Dutch gets Dutch sample mail. These tests name the English sample mail, so the profile
+  // starts with it, like a profile made in English and then switched to Dutch.
+  fs.writeFileSync(path.join(dataDir, 'data', 'demo-server.json'), JSON.stringify(seed(Date.now(), 'en')));
   const env = { ...process.env, SEM_DATA_DIR: dataDir, SEM_HIDDEN: '1' };
   delete env.ELECTRON_RUN_AS_NODE;
   app = await electron.launch({ args: ['.'], cwd: path.join(__dirname, '..', '..'), env });
@@ -75,12 +80,57 @@ test('the title bar keeps its actions clear of window buttons on the right', asy
   expect(await clearance(win)).toEqual({ icon: 22, actions: 12 });
 });
 
+// A dialog dims the whole window, the title bar included: its tabs and actions lie under the scrim, which takes their
+// clicks, and the native window buttons take the colors they have under the scrim (titleBar in desktop.js), once
+// more for a confirmation over the dialog.
+test('an open dialog dims the title bar and the native window buttons', async () => {
+  test.skip(process.platform === 'darwin', 'macOS has traffic lights, without a window controls overlay');
+  const dark = await app.evaluate(({ BrowserWindow, nativeTheme }) => {
+    global.__bars = [];
+    const own = BrowserWindow.prototype.setTitleBarOverlay;
+    BrowserWindow.prototype.setTitleBarOverlay = function (bar) {
+      global.__bars.push(bar.color);
+      return own.call(this, bar);
+    };
+    return nativeTheme.shouldUseDarkColors;
+  });
+  const color = (scrims) => titleBar(dark, 100, { scrims }).color;
+  const bars = () => app.evaluate(() => global.__bars);
+  // What lies on top in the middle of the Calendar tab.
+  const onTab = () =>
+    win.evaluate(() => {
+      const r = document.querySelector('.titlebar-modes [data-mode="calendar"]').getBoundingClientRect();
+      return document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2).closest('.scrim, .titlebar')?.className;
+    });
+  expect(await onTab()).toBe('titlebar');
+  await win.click('[data-action="new-folder"]');
+  await expect(win.locator('.scrim .form-input')).toBeVisible();
+  expect(await onTab()).toBe('scrim');
+  await expect.poll(bars).toEqual([color(1)]);
+  // Not awaited: the confirmation answers only when it closes.
+  await win.evaluate(() => {
+    import('./ui.js').then((ui) => ui.confirmDialog('Sure?', 'A confirmation over the dialog.'));
+  });
+  await expect(win.locator('.scrim')).toHaveCount(2);
+  await expect.poll(bars).toEqual([color(1), color(2)]);
+  await win.keyboard.press('Escape');
+  await win.keyboard.press('Escape');
+  await expect(win.locator('.scrim')).toHaveCount(0);
+  await expect.poll(bars).toEqual([color(1), color(2), color(1), color(0)]);
+  expect(await onTab()).toBe('titlebar');
+  // A page reloaded with a dialog open starts with the buttons undimmed.
+  await win.click('[data-action="new-folder"]');
+  await expect.poll(bars).toHaveLength(5);
+  await win.reload();
+  await expect.poll(bars).toEqual([color(1), color(2), color(1), color(0), color(1), color(0)]);
+});
+
 // Mail, Calendar and Meet are tabs in the title bar, beside the icon, with one highlight behind the chosen tab. They
 // stay where they are when the sidebar folds, show icons in a narrow window and go behind Settings with the search.
 test('the modes are tabs in the title bar, with a highlight on the chosen one', async () => {
   const tabs = win.locator('.titlebar-modes .mode-tabs');
   const tab = (mode) => tabs.locator(`[data-mode="${mode}"]`);
-  await expect(tabs.locator('.mode-label')).toHaveText(['E-mail', 'Agenda', 'Meet']);
+  await expect(tabs.locator('.mode-label')).toHaveText(['E-mail', 'Agenda', 'Meetings']);
   await expect(win.locator('.sidebar [data-mode]')).toHaveCount(0);
   // How far the highlight's sides are from the chosen tab's, in pixels.
   const off = () =>
@@ -258,7 +308,8 @@ test('every email has its own row until stacks are turned on, and then unread ma
   await expect(win.locator('.stack-btn')).toHaveCount(0);
 
   await win.click('[data-action="settings"]');
-  await expect(win.locator('[data-a="toggle:stackSenders"] .title')).toHaveText('Mail van één afzender groeperen');
+  await win.click('[data-section="mail"]');
+  await expect(win.locator('[data-a="toggle:stackSenders"] .title')).toHaveText('Gelezen mail per afzender groeperen');
   await win.click('[data-a="toggle:stackSenders"]');
   await expect(win.locator('[data-a="toggle:stackSenders"] .switch')).toHaveClass(/on/);
   await win.click('[data-a="back"]');
@@ -969,9 +1020,9 @@ test('the shared editor formats text and inserts links inline and in a compose w
   const format = async (page, text, command, href) => {
     const editor = page.locator('.composer .editor');
     await editor.fill(text);
-    await editor.press('Control+a');
+    await editor.press('ControlOrMeta+a');
     await page.locator(`.float-bar [data-cmd="${command}"]`).click();
-    await editor.press('Control+k');
+    await editor.press('ControlOrMeta+k');
     await page.locator('.link-pop [data-f="url"]').fill(href);
     await page.locator('.link-pop [data-a="apply"]').click();
     await expect(editor.locator('a')).toHaveAttribute('href', href);
@@ -1126,6 +1177,7 @@ test('a reopened draft keeps its attachment', async () => {
 
 test('send as: add an alias, make it default, compose and send from it', async () => {
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await win.click('.row:has-text("demo@example.com")');
   await expect(win.locator('[data-a="acc-from"] .title')).toHaveText('Verzenden als');
   await expect(win.locator('[data-a="acc-from"] .value')).toHaveText('demo@example.com');
@@ -1194,6 +1246,7 @@ test('the account menu shows each display name with the address underneath, or t
 
   // The display name set in Settings is the one the menu shows, as text even when it looks like markup.
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await win.click('.settings [data-a="account:w1"]');
   await win.click('[data-a="acc-name"]');
   await win.fill('.scrim .form-input', '<b>Werk</b>');
@@ -1271,12 +1324,13 @@ test('a tall account menu stays inside a short window at 200 percent and scrolls
   await expect(last).toBeFocused();
   await expect(last).toBeInViewport({ ratio: 1 });
   await win.keyboard.press('Enter');
-  await expect(win.locator('.settings h1')).toHaveText('E-mailinstellingen');
+  await expect(win.locator('.settings h1')).toHaveText('Instellingen');
 });
 
 test('Settings shows the default account and makes another one the default in place; new mail then starts there', async () => {
   await addAccount();
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   const accountRow = (address) => win.locator('.settings .acc-row', { hasText: address });
   const makeDefault = (address) => accountRow(address).locator('[data-a^="acc-make-default:"]');
   await expect(accountRow('demo@example.com').locator('.default-badge')).toHaveText('Standaard');
@@ -1316,6 +1370,7 @@ test('Settings shows the default account and makes another one the default in pl
 
   // The other account's page offers it first, above the display name.
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await accountRow('demo@example.com').locator('.acc-main').click();
   await expect(firstRow()).toHaveAttribute('data-a', 'acc-default');
   await expect(firstRow()).toContainText('Instellen als standaardaccount');
@@ -1355,6 +1410,7 @@ test('a new message from another account offers Use as default account beside Fr
 
   // Settings, in front of the open message, shows the change. Changing the default back there reaches the link.
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await expect(settingsBadge('werk@example.com')).toHaveText('Standaard');
   await win.locator('.settings .acc-row', { hasText: 'demo@example.com' }).locator('[data-a^="acc-make-default:"]').click();
   await expect(settingsBadge('demo@example.com')).toHaveText('Standaard');
@@ -1385,6 +1441,7 @@ test('the compose window offers Use as default account too, without touching the
   // Nothing in the message changed, so it still closes without asking.
   await expect(popup.locator('.composer')).toHaveAttribute('data-dirty', 'false');
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="accounts"]');
   await expect(settingsBadge('werk@example.com')).toHaveText('Standaard');
 
   // Made the default again in the main window: back in the compose window, the link returns.
@@ -1731,13 +1788,14 @@ test('Escape in a menu whose button a sync removed goes to the toolbar that held
 
 test('settings: theme switch and account page', async () => {
   await win.click('[data-action="settings"]');
-  await expect(win.locator('.settings h1')).toHaveText('E-mailinstellingen');
+  await expect(win.locator('.settings h1')).toHaveText('Instellingen');
   await win.click('[data-a="theme"]');
   await win.click('.radio-row:has-text("Licht")');
   await expect(win.locator('html')).toHaveClass(/light/);
   await win.click('[data-a="theme"]');
   await win.click('.radio-row:has-text("Donker")');
   await expect(win.locator('html')).not.toHaveClass(/light/);
+  await win.click('[data-section="accounts"]');
   await win.click('.row:has-text("demo@example.com")');
   await expect(win.locator('.settings h1')).toHaveText('demo@example.com');
   await win.click('[data-a="back"]');
@@ -2149,8 +2207,9 @@ test('wide mail shrinks to no less than 80% and scrolls sideways, also with fitt
   await expect.poll(async () => (await look())?.width).toBeLessThan(570);
   await expect.poll(scrollRight).toBeGreaterThan(200);
 
-  // With "Fit content to window" off the mail keeps its size, and still nothing is cut off.
+  // With "Fit wide emails to the window" off the mail keeps its size, and still nothing is cut off.
   await win.click('[data-action="settings"]');
+  await win.click('[data-section="mail"]');
   await win.click('[data-a="toggle:fitContent"]');
   await win.click('[data-a="back"]');
   await expect.poll(look).toMatchObject({ zoom: 1, wide: true, sideways: true, cutOff: false });

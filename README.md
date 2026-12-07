@@ -4,7 +4,7 @@
 
 Rukoo Mail is an open-source email client for Windows and Linux. A macOS build and an Android app are experimental. Mail, calendar and agent chat share one window. You connect your own mail accounts and your own agent: Hermes Agent, Claude Code, Codex, OpenClaw, or one of your own on Booper or another framework.
 
-The latest release is [2.4.0](https://github.com/MajesteitBart/rukoo/releases/tag/v2.4.0). It adds team chat: workspaces with channels, direct messages and threads, with reactions, files and link cards, on rukoo.io or on a server you run yourself. Android 0.6.0 has the same workspaces and conversations, without reactions, files and link cards for now. It also adds your own agents on Booper, the Runs API or an OpenAI-compatible server, holds an email after Send so you can undo it, and works with Rukoo Voice 0.2.0. [2.3.0](https://github.com/MajesteitBart/rukoo/releases/tag/v2.3.0) added formatted meeting notes stored as Markdown and folded repeated screen frames. [2.2.0](https://github.com/MajesteitBart/rukoo/releases/tag/v2.2.0) showed meetings recorded with Rukoo Voice live next to your agent and gave each agent chat a permission level.
+The latest release is [2.4.1](https://github.com/MajesteitBart/rukoo/releases/tag/v2.4.1). It adds a first-run setup wizard, an eight-section Settings layout, a title-bar agent chip, channel agents you can run from Rukoo, and options to hide tabs or open hidden at login. It also syncs finished meetings, notes, speaker names and bucket settings across your computers, gives each calendar its own palette color, improves Meet's Voice recovery and screen controls, and fixes mail reader, composer, team chat, contrast and Dutch issues. Android 0.6.1 adds channel agents, verified sign-ups and background team chat fixes. [2.4.0](https://github.com/MajesteitBart/rukoo/releases/tag/v2.4.0) added team chat on desktop, web and Android, custom agents on Booper and OpenAI-compatible servers, Undo send and Rukoo Voice 0.2.0 support. [2.3.0](https://github.com/MajesteitBart/rukoo/releases/tag/v2.3.0) added formatted meeting notes stored as Markdown and folded repeated screen frames.
 
 ## Install
 
@@ -28,7 +28,7 @@ The builds aren't signed yet, so Windows SmartScreen warns before the first star
 
 No mail account at hand? Pick the demo account during setup. It has sample mail and a sample calendar.
 
-Few people have used Rukoo on a real Mac so far, and Mac builds are only notarized when the release notes say so. If you try it, please tell us what works and what breaks in [issue #74](https://github.com/MajesteitBart/rukoo/issues/74). Notifications may not appear on an ad-hoc signed Mac build; Settings → General → Send a test notification shows whether they do. [Platforms](docs/platforms.md) covers the tray, email links, notifications and profile folders on each system.
+Few people have used Rukoo on a real Mac so far, and Mac builds are only notarized when the release notes say so. If you try it, please tell us what works and what breaks in [issue #74](https://github.com/MajesteitBart/rukoo/issues/74). Notifications may not appear on an ad-hoc signed Mac build; Settings → Notifications → Send a test notification shows whether they do. [Platforms](docs/platforms.md) covers the tray, email links, notifications and profile folders on each system.
 
 ## What it does
 
@@ -40,6 +40,7 @@ Few people have used Rukoo on a real Mac so far, and Mac builds are only notariz
 - Every email has its own row, and the reading pane lists its related emails, such as your answer in Sent. Newsletters get an Unsubscribe button.
 - You write in the reading pane or in a separate window. Drafts save to the server while you type, and each account can have its own formatted signature.
 - You can undo a delete, archive or move with `Ctrl+Z`, and take an email back for a few seconds after Send. The keyboard shortcuts can follow Gmail, Outlook, Apple Mail or Thunderbird, and on a touch screen you choose what a swipe does.
+- New mail and team chat notify you while Rukoo runs, also with its window closed to the tray. On Windows and macOS, Settings → General → Open when you sign in starts the installed app hidden when you sign in to the computer, so nothing waits until you open it. It's off until you turn it on.
 
 More in [Mail](docs/mail.md) and [Inbox categories](docs/categories.md).
 
@@ -74,7 +75,8 @@ More in [Meetings](docs/meetings.md) and [Rukoo Voice](voice/README.md).
 
 - Team chat (`Ctrl+4`) gives your team a workspace on the server of your Rukoo account, with channels anyone in the workspace can join, private channels and direct messages with up to seven others. Messages arrive live, with threads, mentions, unread counts, notifications and mute.
 - You invite colleagues with a link that works once, as a member or as a guest who sees only the channels you pick. Someone without a Rukoo account can sign up with that link.
-- Whoever runs the server can read team chat, unlike your account's own records. Rukoo names the host before you join and in every direct message. Your personal agents don't see team chat.
+- Whoever runs the server can read team chat, unlike your account's own records. Rukoo names the host before you join and in every direct message. The agents in your chat panel don't see team chat.
+- An agent can join channels as an account of its own. A member makes it, picks whom it answers and runs it with the reference runner in `integrations/agent-runner/`. It answers when someone mentions it, and passes what it reads in its channels to the runtime its sponsor chose.
 - Rukoo for Android has Chat too, with the same workspaces and rules.
 - Chat shows only when your account's server has team chat turned on, as rukoo.io has.
 
@@ -87,7 +89,9 @@ More in [Team chat](docs/chat.md).
 
 The interface is in English and Dutch. You choose during setup or in Settings → General → Language.
 
-Every six hours Rukoo asks GitHub whether a newer release exists. That request shows GitHub your IP address. The Windows installer and the Linux AppImage download the new version, check it against the SHA-512 hash in the release's `latest.yml` and install it when you quit Rukoo; the Restart to update button does that right away. The portable Windows app, the `.deb` package and the Mac app show an Update button that opens the release page. Settings → About turns the check off and picks the update channel: Stable gets releases, Nightly also gets the daily builds of `main` (pre-releases on GitHub). Switching from Nightly back to Stable keeps the installed build until the next release.
+A new profile starts in a [setup wizard](docs/setup.md) that asks what you'll use and sets up only that, including Rukoo Voice for meetings. Use only what you need: Settings → General → What Rukoo shows turns Mail, Calendar, Meet and Chat on or off. A tab you turn off takes its shortcut, notifications, sounds and badges with it, while its accounts, data, sync and agent tools stay as they are. See [Tabs](docs/tabs.md).
+
+Every six hours Rukoo asks GitHub whether a newer release exists. That request shows GitHub your IP address. The Windows installer and the Linux AppImage download the new version, check it against the SHA-512 hash in the release's `latest.yml` and install it when you quit Rukoo; the Restart to update button does that right away. The portable Windows app, the `.deb` package and the Mac app show an Update button that opens the release page. Settings → Updates & about turns the check off and picks the update channel: Stable gets releases, Nightly also gets the daily builds of `main` (pre-releases on GitHub). Switching from Nightly back to Stable keeps the installed build until the next release.
 
 ## Screenshots
 

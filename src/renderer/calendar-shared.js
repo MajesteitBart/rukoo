@@ -222,17 +222,22 @@ export const colorOf = (id) => {
 
 const HEX = /^#[0-9a-f]{6}$/i;
 
-// A calendar's colour: the one picked in its sidebar menu, else its own (Google's or the CalDAV server's), else its
-// account's. Main resolves the same into cal.color; the pick is read here too, so it shows before main answers.
+// A calendar's colour: the one picked in its sidebar menu, else the one it has without a pick (ownColor()). Main
+// resolves the same into cal.color; the pick is read here, so a new pick or Default shows before main answers.
 export function calendarColor(accountId, cal) {
   const picked = cal ? calSettings().colors[key(accountId, cal.id)] : null;
   if (HEX.test(picked || '')) return picked;
-  if (cal && HEX.test(cal.color || '')) return cal.color;
-  return colorOf(accountId);
+  return ownColor(accountId, cal);
 }
 export const eventColor = (e) => calendarColor(e.accountId, calendarOf(e));
-// The colour a calendar goes back to without a pick: its own, else its account's.
-export const ownColor = (accountId, cal) => (cal && HEX.test(cal.providerColor || '') ? cal.providerColor : colorOf(accountId));
+// The colour a calendar goes back to without a pick: its own (Google's or the CalDAV server's), else the one main
+// steps to in Rukoo's palette, from the account's colour for the primary calendar on (cal.defaultColor), else its
+// account's.
+export function ownColor(accountId, cal) {
+  if (cal && HEX.test(cal.defaultColor || '')) return cal.defaultColor;
+  if (cal && HEX.test(cal.providerColor || '')) return cal.providerColor;
+  return colorOf(accountId);
+}
 
 // Shown or hidden by the eye toggle: Settings keeps it (contracts d). Before it did, this computer kept it in
 // localStorage; those choices are read for one more release, for calendars Settings doesn't know yet.
@@ -339,7 +344,7 @@ export function fromNow(ms) {
 // Free time, for the availability panel (calendar-free.js) and the composer's free times (composer.js, which runs in
 // the compose window too, where there is no calendar view): the lengths and periods to choose from, and time zones.
 export const FREE_LENGTHS = [15, 30, 45, 60, 90];
-export const FREE_RANGES = ['week', 'next', 'days14'];
+export const FREE_RANGES = ['days7', 'week', 'next', 'days14'];
 export const pcZone = () => {
   try {
     return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
@@ -348,8 +353,9 @@ export const pcZone = () => {
   }
 };
 
-// The period a free-time choice means, from now: the rest of this week, next week, or the next 14 days. calendar:
-// settings.calendar, for the week's first day (the language's when it chose none).
+// The period a free-time choice means, from now: the next 7 days (today and the six after it), the rest of this week,
+// next week, or the next 14 days. calendar: settings.calendar, for the week's first day (the language's when it chose
+// none).
 export function freeRange(kind, calendar, now = Date.now()) {
   let first = calendar && [0, 1, 6].includes(calendar.weekStart) ? calendar.weekStart : null;
   if (first === null) {
@@ -364,13 +370,15 @@ export function freeRange(kind, calendar, now = Date.now()) {
   const today = startOfDay(now);
   const week = addDays(today, -((new Date(today).getDay() - first + 7) % 7));
   if (kind === 'next') return { start: addDays(week, 7), end: addDays(week, 14) };
+  if (kind === 'days7') return { start: now, end: addDays(today, 7) };
   if (kind === 'days14') return { start: now, end: addDays(today, 14) };
   return { start: now, end: addDays(week, 7) };
 }
 
 // The time zones to pick from, as <option>s: this computer's first, then any extra ones (such as the booking page's),
 // then every zone the system knows.
-export function zoneOptions(selected, extra = []) {
+// plain leaves "(this computer)" off this computer's zone, for a field that says so in a line under it instead.
+export function zoneOptions(selected, extra = [], { plain = false } = {}) {
   let all = [];
   try {
     all = Intl.supportedValuesOf('timeZone');
@@ -381,6 +389,6 @@ export function zoneOptions(selected, extra = []) {
   const first = [here, ...extra.filter((z) => z && z !== here)];
   const rest = all.filter((z) => !first.includes(z));
   if (selected && !first.includes(selected) && !rest.includes(selected)) first.push(selected);
-  const option = (z) => `<option value="${esc(z)}"${z === selected ? ' selected' : ''}>${esc(z === here ? t('calendar.free.zoneHere', { zone: z }) : z.replace(/_/g, ' '))}</option>`;
+  const option = (z) => `<option value="${esc(z)}"${z === selected ? ' selected' : ''}>${esc(z === here && !plain ? t('calendar.free.zoneHere', { zone: z }) : z.replace(/_/g, ' '))}</option>`;
   return `${first.map(option).join('')}<option disabled>──────────</option>${rest.map(option).join('')}`;
 }

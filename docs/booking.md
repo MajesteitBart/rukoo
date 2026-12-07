@@ -27,7 +27,7 @@ The setup is one screen:
 | Check these calendars for conflicts | Busy time in these calendars is never offered | The calendars that count toward availability |
 | Add bookings to | The calendar that gets the events and sends the invitations. "Guests see invitations from …" names the address. | Your default account's main calendar |
 
-Turn on publishes the page, and the screen that follows has Copy link, Preview page and Add to signature. The page starts with one meeting type, "30 minute meeting", with Google Meet when the calendar allows it.
+Turn on publishes the page. The screen that follows says the page is on and offers Add to signature, with your link, Copy link and Preview page in the Your link card under it. The page starts with one meeting type, "30 minute meeting", with Google Meet when the calendar allows it.
 
 After that, Settings → Booking page shows your link, the requests and upcoming bookings, the meeting types, the hours and the page's own settings: introduction, contact line (shown when no times are open), page language (also the language of the footer text and of the booked events' titles), time zone, link and bookings per day.
 
@@ -91,10 +91,10 @@ Rukoo signs in to Zoom and Microsoft in your browser, with OAuth 2.0 and PKCE, a
 
 ### Zoom and Teams clients
 
-Zoom and Microsoft only let a registered app sign in. Like the client for [Google sign-in](mail.md#google-sign-in), none is in this repository or its builds. Without one, Settings → Video meetings says so and offers Add client file…, instead of a Connect button. Rukoo looks for a client in this order:
+Zoom and Microsoft only let a registered app sign in. Like the client for [Google sign-in](mail.md#google-sign-in), none is in this repository or its builds. Without one, Settings → Video meetings says the service isn't available in this copy of Rukoo, instead of a Connect button, and keeps Import sign-in file… behind Advanced, beside a link to the help center's guide. Rukoo looks for a client in this order:
 
 - environment variables: `SEM_ZOOM_CLIENT_ID`, and `SEM_ZOOM_CLIENT_SECRET` for a Zoom app with a secret; `SEM_TEAMS_CLIENT_ID`, and `SEM_TEAMS_TENANT` for a single-tenant Microsoft app;
-- a file next to `google-oauth.json` in the profile (`%APPDATA%\Rukoo Mail` on Windows): `zoom-oauth.json` as `{"client_id": "...", "client_secret": "..."}`, or `teams-oauth.json` as `{"client_id": "...", "tenant": "..."}`. The secret and the tenant are optional. Add client file… writes this file for you.
+- a file next to `google-oauth.json` in the profile (`%APPDATA%\Rukoo Mail` on Windows): `zoom-oauth.json` as `{"client_id": "...", "client_secret": "..."}`, or `teams-oauth.json` as `{"client_id": "...", "tenant": "..."}`. The secret and the tenant are optional. Import sign-in file… writes this file for you.
 
 For Zoom, create a General app (user-managed) in the Zoom App Marketplace:
 
@@ -161,7 +161,7 @@ The guest cancels or picks another time with the links in the invitation, from t
 
 Settings → Signatures → Booking link under signature adds a line with your link after your signature. The default text, in the page's language, is "Want to meet with me? Pick a time, or share this link with your agent:" followed by the link. You can write your own text; keep `{url}` where the link goes. The link shows as its address, so it also works in the plain-text part of the mail. Each account's settings can follow the general choice, turn the line on or off, or give it its own text. Add to signature, after turning the page on, switches it on.
 
-In the composer, the calendar button has Insert booking link and Insert my free times…. The second opens a dialog with the length, period, hours and time zone, and a preview of the list it inserts. With "Add my booking link", the times follow the page's hours and the chosen type's default duration and minimum notice, and the link goes under them. The page may still offer fewer times, because free time around meetings and the limits per day only count there. Both work in the reading pane and in a separate compose window.
+In the composer, the calendar button has Insert booking link and Insert my free times…. The second opens a dialog with the length, period, hours and time zone, and a preview of the list it inserts. The period is the next 7 days until you pick another. With "Add my booking link", the times follow the page's hours and the chosen type's default duration and minimum notice, and the link goes under them. The page may still offer fewer times, because free time around meetings and the limits per day only count there. Both work in the reading pane and in a separate compose window.
 
 ## Notifications
 

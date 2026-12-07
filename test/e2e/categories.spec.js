@@ -43,6 +43,8 @@ const inboxRow = () => win.locator('.nav-item[data-view="inbox"]:not(.nav-sub)')
 
 async function turnOn() {
   await win.click('[data-action="settings"]');
+  // Settings opens on General; Inbox categories is in the Mail section.
+  await settings().locator('[data-section="mail"]').click();
   await expect(settings().locator('[data-a="categories"] .value')).toHaveText('Off');
   await settings().locator('[data-a="categories"]').click();
   await expect(settings().locator('h1')).toHaveText('Inbox categories');
@@ -70,7 +72,7 @@ test('turning categories on puts them under Inbox, and each shows its mail', asy
   await expect(promotions.filter({ hasText: 'Sanne de Vries' })).toHaveCount(0);
 
   // A selection stays with its category: switching clears it, so no action reaches emails out of sight.
-  await win.locator('.list-scroll .item', { hasText: 'Forward Future' }).click({ modifiers: ['Control'] });
+  await win.locator('.list-scroll .item', { hasText: 'Forward Future' }).click({ modifiers: ['ControlOrMeta'] });
   await expect(win.locator('.list-tools.selecting')).toBeVisible();
   await win.locator('.nav-item.nav-sub', { hasText: 'To read' }).click();
   await expect(win.locator('.list-tools.selecting')).toHaveCount(0);
@@ -182,7 +184,7 @@ test('an email moves to another category, and its sender follows on request', as
 
   // Several selected and moved away: the selection doesn't keep them out of sight.
   await win.locator('.nav-item.nav-sub', { hasText: 'Promotions' }).click();
-  await win.locator('.list-scroll .item', { hasText: 'Forward Future' }).click({ modifiers: ['Control'] });
+  await win.locator('.list-scroll .item', { hasText: 'Forward Future' }).click({ modifiers: ['ControlOrMeta'] });
   await win.locator('[data-bulk="more"]').click();
   await win.locator('.menu button', { hasText: 'Move to category' }).click();
   await win.locator('.scrim .radio-row', { hasText: 'Updates' }).click();
@@ -191,6 +193,7 @@ test('an email moves to another category, and its sender follows on request', as
   await win.locator('.nav-item.nav-sub', { hasText: 'To read' }).click();
 
   await win.click('[data-action="settings"]');
+  await settings().locator('[data-section="mail"]').click();
   await settings().locator('[data-a="categories"]').click();
   const rule = settings().locator('.row', { hasText: 'newsletter@anwb.nl' });
   await expect(rule).toContainText('Goes to To read');
@@ -203,8 +206,8 @@ test('moving a selection to another category clears it from the reader too', asy
   await turnOn();
   await closeSettings();
   await win.locator('.nav-item.nav-sub', { hasText: 'Promotions' }).click();
-  await win.locator('.list-scroll .item', { hasText: 'ANWB Newsletter' }).click({ modifiers: ['Control'] });
-  await win.locator('.list-scroll .item', { hasText: 'Forward Future' }).click({ modifiers: ['Control'] });
+  await win.locator('.list-scroll .item', { hasText: 'ANWB Newsletter' }).click({ modifiers: ['ControlOrMeta'] });
+  await win.locator('.list-scroll .item', { hasText: 'Forward Future' }).click({ modifiers: ['ControlOrMeta'] });
   await expect(win.locator('.reader .multi')).toBeVisible();
   await win.locator('[data-bulk="more"]').click();
   await win.locator('.menu button', { hasText: 'Move to category' }).click();
@@ -274,6 +277,7 @@ test("a category's notifications turn off on this computer and stay off after a 
   await launch();
   await expect(win.locator('.item').first()).toBeVisible({ timeout: 15000 });
   await win.click('[data-action="settings"]');
+  await settings().locator('[data-section="mail"]').click();
   await settings().locator('[data-a="categories"]').click();
   await expect(settings().locator('.cat-muted')).toHaveCount(2);
   await settings().locator('[data-a="cat-edit:promotions"]').click();
@@ -303,7 +307,7 @@ test('with notifications off for all mail, the category switch stays as it is an
   await settings().locator('[data-a="cat-edit:promotions"]').click();
   await expect(notify()).toBeDisabled();
   await expect(notify()).toHaveAttribute('aria-checked', 'true');
-  await expect(dialog().locator('#cat-notify-help')).toHaveText('Notifications are off for all new mail, so this category stays quiet too. Turn on Notifications in Settings first.');
+  await expect(dialog().locator('#cat-notify-help')).toHaveText('Notifications are off for all new mail, so this category stays quiet too. Turn on Email notifications in Settings > Notifications first.');
   await notify().click({ force: true });
   await expect(notify()).toHaveAttribute('aria-checked', 'true');
   await dialog().locator('.buttons button', { hasText: 'Cancel' }).click();
@@ -434,6 +438,8 @@ test('Jev needs a key and says what it shares', async () => {
 
   // The account's privacy page names TypeSafe while Jev is on.
   await settings().locator('[data-a="back"]').click();
+  // Back shows Mail, the section of Inbox categories; the Rukoo account is under Accounts.
+  await settings().locator('[data-section="accounts"]').click();
   await settings().locator('[data-a="rukoo"]').click();
   await settings().locator('[data-a="rukoo-go:rukoo-privacy"]').click();
   await expect(settings().locator('.row', { hasText: 'TypeSafe, Inc.' })).toContainText('Sorts your inbox with Jev');
@@ -463,6 +469,7 @@ test('a category kept out of Inbox leaves Inbox and its counts, keeps its own ma
 
   // The switch is in the category's dialog, on until it is turned off.
   await win.click('[data-action="settings"]');
+  await settings().locator('[data-section="mail"]').click();
   await settings().locator('[data-a="categories"]').click();
   await settings().locator('[data-a="cat-edit:promotions"]').click();
   const dialog = () => win.locator('.scrim .dialog');
@@ -574,6 +581,7 @@ test('a category kept out of Inbox leaves Inbox and its counts, keeps its own ma
   await expect(items().filter({ hasText: 'Sanne de Vries' })).toHaveCount(1);
   await expect(items().filter({ hasText: 'ANWB Newsletter' })).toHaveCount(0);
   await win.click('[data-action="settings"]');
+  await settings().locator('[data-section="mail"]').click();
   await settings().locator('[data-a="categories"]').click();
   await settings().locator('[data-a="cat-edit:promotions"]').click();
   await expect(sw()).toHaveAttribute('aria-checked', 'false');
@@ -597,7 +605,7 @@ test('an email open in the reading pane leaves it when Inbox stops listing it, b
   // Open and checked: its row, the selection and the reading pane all let it go.
   await row('ANWB Newsletter').click();
   await expect(reader()).toBeVisible();
-  await row('ANWB Newsletter').click({ modifiers: ['Control'] });
+  await row('ANWB Newsletter').click({ modifiers: ['ControlOrMeta'] });
   await expect(win.locator('.list-tools.selecting')).toBeVisible();
   await showInInbox('promotions', false);
   await expect(items().filter({ hasText: 'ANWB Newsletter' })).toHaveCount(0);

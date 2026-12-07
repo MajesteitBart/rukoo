@@ -120,8 +120,8 @@ impl PushToTalk {
         self.recording.take().is_some()
     }
 
-    /// Settings changed the hotkeys. The poller keeps running, because it
-    /// polls every offered key and the new config applies from the next event.
+    /// Settings changed the hotkeys. The poller keeps running, and applies
+    /// the new bindings on its next sample.
     pub fn set_config(&mut self, config: HotkeyConfig) {
         self.live = config;
         // A hold that never started a recording may no longer match any

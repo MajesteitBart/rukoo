@@ -183,7 +183,11 @@ class ChatStringsTest {
     fun chatStringsInSharedFilesAreInBothLanguages() {
         val wanted = mapOf(
             "strings_common.xml" to listOf("notification_channel_chat", "notification_channel_chat_description"),
-            "strings_settings.xml" to listOf("settings_general_chat_notifications", "settings_general_chat_notifications_help"),
+            "strings_settings.xml" to listOf(
+                "settings_general_chat_notifications", "settings_general_chat_notifications_help",
+                "settings_notifications_chat_battery_help", "settings_notifications_chat_battery_help_phone_tools",
+                "settings_notifications_chat_battery_help_off",
+            ),
             "strings_account.xml" to listOf("settings_rukoo_invite_chat_help", "settings_rukoo_delete_chat_note", "settings_rukoo_unsent_chat"),
         )
         val problems = mutableListOf<String>()
@@ -201,6 +205,29 @@ class ChatStringsTest {
             }
             val unsent = english.plurals["settings_rukoo_unsent_chat"]
             if (file == "strings_account.xml" && unsent?.keys != setOf("one", "other")) problems += "settings_rukoo_unsent_chat quantities: ${unsent?.keys}"
+        }
+        assertNoProblems(problems)
+    }
+
+    // Android can hold network access back while the phone dozes, Phone tools or not, and the window can be closed with
+    // Phone tools running: the Battery row's lines promise no seconds and no connection that may not be there.
+    @Test
+    fun teamChatBatteryLinesPromiseNoSecondsAndNoStandingConnection() {
+        val names = listOf(
+            "settings_notifications_chat_battery_help",
+            "settings_notifications_chat_battery_help_phone_tools",
+            "settings_notifications_chat_battery_help_off",
+        )
+        val promises = Regex("""second|seconde|stays connected|remains connected|blijft[^.]*verbonden|always|altijd|instantly|direct""", RegexOption.IGNORE_CASE)
+        val problems = mutableListOf<String>()
+        for (dir in listOf("values", "values-nl")) {
+            val catalog = Catalog(dir, "strings_settings.xml")
+            for (name in names) {
+                val text = catalog.strings[name] ?: continue
+                promises.find(text)?.let { problems += "$dir/$name promises \"${it.value}\": $text" }
+            }
+            val phoneTools = catalog.strings["settings_notifications_chat_battery_help_phone_tools"].orEmpty()
+            if (!Regex("Android", RegexOption.IGNORE_CASE).containsMatchIn(phoneTools)) problems += "$dir: the Phone tools line doesn't say Android can hold messages back"
         }
         assertNoProblems(problems)
     }
@@ -291,6 +318,39 @@ class ChatStringsTest {
         assertEquals("New channel", en.strings["chat_invite_new_channel"])
         assertEquals("%1\$s +%2\$d", en.strings["chat_invite_names_more"])
         assertTrue("chat_invite_ready" !in en.names)
+    }
+
+    @Test
+    fun `agents say whom they answer, that a key shows once, and that what they read goes on`() {
+        // The desktop's chat.roles.agent, chat.agents.* and chat.host.agents, mapped by the file's rule.
+        assertEquals("Agent", en.strings["chat_roles_agent"])
+        assertEquals("Answers only %1\$s", en.strings["chat_agents_answers_only"])
+        assertEquals("Antwoordt alleen %1\$s", nl.strings["chat_agents_answers_only"])
+        assertEquals("Answers only %1\$s and %2\$d others", en.plurals["chat_agents_answers_more"]?.get("other"))
+        assertEquals("Only me", en.strings["chat_agents_answers_me_option"])
+        assertEquals("Alleen mij", nl.strings["chat_agents_answers_me_option"])
+        assertEquals("Agents in a channel pass what they read there on to the system that runs them.", en.strings["chat_host_agents"])
+        assertEquals("It holds %1\$s's key, which you'll see only once. Keep it private, like a password.", unescape(en.strings["chat_agents_key_once"]))
+        // The key step leads with what to do: what answers, the config with the key in it, and how to start the runner,
+        // which needs Node.js 22 and the runner from GitHub. No field repeats the key, the server or the workspace.
+        assertEquals("Connect %1\$s", en.strings["chat_agents_key_title"])
+        assertEquals("A program of my own", en.strings["chat_agents_use_own"])
+        assertEquals(
+            "On the computer that should answer, with Node.js 22 or newer: get the runner, save the config next to runner.js as agent.json, and run:",
+            en.strings["chat_agents_config_run"],
+        )
+        assertEquals("Op de computer die moet antwoorden, met Node.js 22 of nieuwer: haal de runner op, sla de config naast runner.js op als agent.json en voer uit:", nl.strings["chat_agents_config_run"])
+        assertEquals("Get the runner on GitHub", en.strings["chat_agents_get_runner"])
+        for (gone in listOf("chat_agents_key", "chat_agents_copy_key", "chat_agents_key_copied", "chat_agents_server", "chat_agents_workspace_id", "chat_agents_config_backend", "chat_agents_config_private")) {
+            assertTrue(gone, gone !in en.names && gone !in nl.names)
+        }
+        assertEquals(setOf("one", "other"), en.plurals["chat_agents_answers_agents_help"]?.keys)
+        // Phone wording without a desktop key sits in the Android-only part.
+        assertEquals("Add agents", en.strings["chat_channel_add_agents"])
+        // Every refusal of an agent route a person can get has its words, in both languages.
+        for (code in listOf("agent_limit", "agent_in_dm", "agent_not_manager", "agent_block", "agent_role")) {
+            assertTrue(code, "chat_errors_$code" in en.strings && "chat_errors_$code" in nl.strings)
+        }
     }
 
     /** Android's escaped apostrophe, as the screen shows it. */
