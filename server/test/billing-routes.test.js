@@ -141,13 +141,12 @@ describe('POST /billing/checkout', () => {
     expect(res.status, res.text).toBe(200);
     expect(res.body.url).toMatch(/^https:\/\/checkout\.stripe-fake\.test\/c\/pay\/cs_test_/);
     // The seat price is checked first. The workspace gets a customer of its own, with nothing on it but its ID, and
-    // its pages are looked for before a new one is made, which carries the ID of its attempt.
-    const [price, customer, list, session] = stripeFake.log.slice(before);
+    // creates the session carrying the ID of its attempt and the configured price ID.
+    const [price, customer, session] = stripeFake.log.slice(before);
     expect(price).toMatchObject({ method: 'GET', path: `/v1/prices/${FAKE_STRIPE.priceId}` });
     expect(customer).toMatchObject({ method: 'POST', path: '/v1/customers', params: { metadata: { workspace: ws.id } } });
     expect(Object.keys(customer.params)).toEqual(['metadata']);
     const row = await billingRow(ws.id);
-    expect(list).toMatchObject({ method: 'GET', path: '/v1/checkout/sessions', params: { customer: row.customer, limit: '100' } });
     expect(row.checkoutAttempt).toMatch(/^[A-Za-z0-9_-]{16}$/);
     expect(session.path).toBe('/v1/checkout/sessions');
     expect(session.params).toEqual({
@@ -156,7 +155,7 @@ describe('POST /billing/checkout', () => {
       customer_update: { name: 'auto', address: 'auto' },
       client_reference_id: ws.id,
       line_items: [{ price: FAKE_STRIPE.priceId, quantity: '4', tax_rates: [FAKE_STRIPE.taxRate] }],
-      metadata: { workspace: ws.id, attempt: row.checkoutAttempt },
+      metadata: { workspace: ws.id, attempt: row.checkoutAttempt, price: FAKE_STRIPE.priceId },
       subscription_data: { metadata: { workspace: ws.id } },
       billing_address_collection: 'required',
       tax_id_collection: { enabled: 'true' },
@@ -194,6 +193,50 @@ describe('POST /billing/checkout', () => {
     expect(third.body.url).not.toBe(second.body.url);
     expect(almost.status).toBe('expired');
     expect([...stripeFake.sessions.values()].filter((s) => s.client_reference_id === ws.id && s.status === 'open')).toHaveLength(1);
+  });
+
+  it('expires an open page when STRIPE_PRICE_ID changes instead of handing out the old price', async () => {
+    const ws = await newWorkspace();
+    const first = await checkout(ws.person, ws.id);
+    const old = stripeFake.lastSession();
+    // Simulate a page created under an earlier STRIPE_PRICE_ID before the operator switched prices.
+    old.metadata.price = 'price_rukoo_previous';
+    const second = await checkout(ws.person, ws.id);
+    expect(second.status, second.text).toBe(200);
+    expect(second.body.url).not.toBe(first.body.url);
+    expect(old.status).toBe('expired');
+    expect(stripeFake.lastSession().metadata.price).toBe(FAKE_STRIPE.priceId);
+  });
+
+  it('reuses an open page even if a delayed event from an ended old-price subscription arrives', async () => {
+    const ws = await newWorkspace();
+    const { subscription } = await subscribe(ws);
+    const sub = stripeFake.subscriptions.get(subscription.id);
+    sub.status = 'canceled';
+    sub.items.data[0].price = { ...sub.items.data[0].price, id: 'price_rukoo_old', unit_amount: 1200 };
+    await deliver(stripeFake.event('customer.subscription.deleted', sub, { created: now() + 1 }));
+    const first = await checkout(ws.person, ws.id);
+    expect(first.status, first.text).toBe(200);
+    // A late event/read for the ended subscription must not overwrite the open Checkout page's price snapshot.
+    await deliver(stripeFake.event('customer.subscription.updated', sub, { created: now() + 2 }));
+    const second = await checkout(ws.person, ws.id);
+    expect(second.status, second.text).toBe(200);
+    expect(second.body.url).toBe(first.body.url);
+  });
+
+  it('deletes a workspace whose subscription already ended even while Stripe is unreachable', async () => {
+    const ws = await newWorkspace();
+    const { subscription } = await subscribe(ws);
+    const sub = stripeFake.subscriptions.get(subscription.id);
+    sub.status = 'canceled';
+    await deliver(stripeFake.event('customer.subscription.deleted', sub, { created: now() + 1 }));
+    stripeFake.fail(10, 503);
+    try {
+      const res = await api('DELETE', `/v1/workspaces/${ws.id}`, { token: ws.person.token, body: { confirm: ws.name } });
+      expect(res.status, res.text).toBe(204);
+    } finally {
+      stripeFake.failures = [];
+    }
   });
 
   it('takes the subscription of a page that was paid before its event came, and opens no other', async () => {

@@ -93,6 +93,9 @@ test('the price comes from the server: another amount, a price without VAT and a
   const plain = billingModel({ ...ACTIVE, seats: 1, price: { amount: 2000, currency: 'usd', interval: 'month', taxBehavior: 'unspecified' } }, { role: 'owner', locale: 'en-US', t: en });
   assert.equal(values(plain)['Monthly total'], '$20.00 a month');
   assert.equal(money(1950, 'jpy', 'en-US'), '¥1,950');
+  // Stripe encodes ISK and UGX with two decimal places even though Intl formats them with zero.
+  assert.equal(money(500, 'isk', 'en-US'), 'ISK\u00a05');
+  assert.equal(money(500, 'ugx', 'en-US'), 'UGX\u00a05');
   // Ten seats of 19.50 in whole cents: no rounding on the way.
   assert.equal(values(billingModel({ ...ACTIVE, seats: 10 }, { role: 'owner', locale: 'en-GB', t: en }))['Monthly total'], '€195.00 a month, VAT included');
 });

@@ -42,6 +42,8 @@ class BillingLineTest {
         assertEquals("€58.50", BillingLine.money(5850, "eur", Locale.UK))
         assertEquals("€ 58,50", BillingLine.money(5850, "eur", Locale.forLanguageTag("nl-NL")).replace('\u00a0', ' '))
         assertEquals("¥1,950", BillingLine.money(1950, "jpy", Locale.US).replace("JP¥", "¥"))
+        assertEquals("ISK 5", BillingLine.money(500, "isk", Locale.US).replace('\u00a0', ' ').replace("ISK5", "ISK 5"))
+        assertEquals("UGX 5", BillingLine.money(500, "ugx", Locale.US).replace('\u00a0', ' ').replace("UGX5", "UGX 5"))
         assertEquals(1612L * 2, BillingLine.totalCents(active.copy(seats = 2, price = BillingPrice(amount = 1612, taxBehavior = "exclusive"))))
     }
 

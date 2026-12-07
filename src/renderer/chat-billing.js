@@ -21,6 +21,9 @@ const STATUS = {
   canceled: ['canceled', 'muted']
 };
 
+// Currencies Stripe encodes with two decimal places even though Intl formats them with zero.
+const STRIPE_TWO_DECIMAL = new Set(['ISK', 'UGX']);
+
 // amount in the currency's smallest unit (cents for euros), as Stripe counts it.
 export function money(amount, currency, locale) {
   const code = String(currency || 'eur').toUpperCase();
@@ -30,7 +33,7 @@ export function money(amount, currency, locale) {
   } catch (_) {
     format = new Intl.NumberFormat(locale, { style: 'currency', currency: 'EUR' });
   }
-  const digits = format.resolvedOptions().maximumFractionDigits;
+  const digits = STRIPE_TWO_DECIMAL.has(code) ? 2 : format.resolvedOptions().maximumFractionDigits;
   return format.format(amount / 10 ** digits);
 }
 

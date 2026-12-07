@@ -47,8 +47,9 @@ object BillingLine {
         val code = runCatching { Currency.getInstance(currency.uppercase(Locale.ROOT)) }.getOrDefault(Currency.getInstance("EUR"))
         val format = NumberFormat.getCurrencyInstance(locale).apply { this.currency = code }
         val digits = code.defaultFractionDigits.coerceAtLeast(0)
+        val divisor = if (code.currencyCode == "ISK" || code.currencyCode == "UGX") 2 else digits
         format.minimumFractionDigits = digits
         format.maximumFractionDigits = digits
-        return format.format(cents.toDouble() / Math.pow(10.0, digits.toDouble()))
+        return format.format(cents.toDouble() / Math.pow(10.0, divisor.toDouble()))
     }
 }

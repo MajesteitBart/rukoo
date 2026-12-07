@@ -2515,7 +2515,7 @@ export class Workspace extends DurableObject {
     const item =
       items.find((i) => b.item && i?.id === b.item) ?? items.find((i) => i?.price?.id === String(this.env.STRIPE_PRICE_ID || '').trim()) ?? items[0] ?? null;
     const end = Number.isSafeInteger(sub.current_period_end) ? sub.current_period_end : Number.isSafeInteger(item?.current_period_end) ? item.current_period_end : null;
-    const price = priceOut(item?.price);
+    const price = !billingLive(status) && (b.checkoutPending || b.checkoutId) ? null : priceOut(item?.price);
     this.sql.exec(
       `UPDATE billing SET item = ?, status = ?, seats = ?, periodEnd = ?, cancelAtPeriodEnd = ?, stateAt = ?,
          price = COALESCE(?, price) WHERE id = 1`,
@@ -2698,12 +2698,14 @@ export class Workspace extends DurableObject {
   async #openCheckout({ origin, locale }) {
     const api = stripe(this.env);
     try {
+      const priceId = String(this.env.STRIPE_PRICE_ID).trim();
       const price = await this.#checkPrice(api);
       this.#mayCheckout();
-      const seats = Math.max(1, this.#paidMembers());
       const open = await this.#openSession(api);
       this.#mayCheckout();
-      if (open && open.seats === seats && open.until > Date.now() + CHECKOUT_LEFT) return open.url;
+      const seats = Math.max(1, this.#paidMembers());
+      const priceJson = price ? JSON.stringify(price) : null;
+      if (open && open.seats === seats && open.priceId === priceId && open.price === priceJson && open.until > Date.now() + CHECKOUT_LEFT) return open.url;
       const customer = await this.#customer(api);
       this.#mayCheckout();
       // No other page of the workspace stays payable: the one kept, and any an answer that got lost left behind.
@@ -2722,7 +2724,7 @@ export class Workspace extends DurableObject {
           'UPDATE billing SET checkoutPending = 1, checkoutAttempt = ?, checkoutUntil = ?, price = ? WHERE id = 1',
           attempt,
           Date.now() + CHECKOUT_LIFE + CHECKOUT_GRACE,
-          price ? JSON.stringify(price) : null
+          priceJson
         );
       });
       const session = await api.post('/v1/checkout/sessions', {
@@ -2730,9 +2732,9 @@ export class Workspace extends DurableObject {
         customer,
         customer_update: { name: 'auto', address: 'auto' },
         client_reference_id: this.wid,
-        line_items: [{ price: String(this.env.STRIPE_PRICE_ID).trim(), quantity, tax_rates: tax?.rate ? [tax.rate] : undefined }],
+        line_items: [{ price: priceId, quantity, tax_rates: tax?.rate ? [tax.rate] : undefined }],
         automatic_tax: tax?.automatic ? { enabled: true } : undefined,
-        metadata: { workspace: this.wid, attempt },
+        metadata: { workspace: this.wid, attempt, price: priceId },
         subscription_data: { metadata: { workspace: this.wid } },
         billing_address_collection: 'required',
         tax_id_collection: { enabled: true },
@@ -2795,7 +2797,7 @@ export class Workspace extends DurableObject {
       return null;
     }
     const until = Number.isSafeInteger(session.expires_at) ? session.expires_at * 1000 : 0;
-    return { id: row.checkoutId, url: row.checkoutUrl, seats: row.checkoutSeats, until };
+    return { id: row.checkoutId, url: row.checkoutUrl, seats: row.checkoutSeats, until, priceId: session.metadata?.price ?? null, price: row.price ?? null };
   }
 
   // A page that was paid before its event came: the workspace takes its subscription, and the caller hears so. A page
@@ -2820,7 +2822,7 @@ export class Workspace extends DurableObject {
   async #closeCheckout() {
     if (!stripeOn(this.env)) return;
     const b = this.#billing();
-    if (!b?.checkoutId && !b?.customer) return;
+    if (!b?.checkoutId && !b?.checkoutPending) return;
     const api = stripe(this.env);
     const kept = b.checkoutId;
     const attempt = b.checkoutAttempt;
