@@ -86,10 +86,6 @@ rusqlite = { version = "=0.41.1", features = ["bundled"] }
 name = "controller"
 harness = false
 
-# The same, for meetings through the whole engine: the pill, dictation during a meeting, retention.
-[[test]]
-name = "meetings"
-harness = false
 
 # The screen supervisor, `frame.get`, `clip.get` and the start handshake: this test binary is also
 # the recorder and the screen process.

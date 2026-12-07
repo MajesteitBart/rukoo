@@ -2,7 +2,7 @@
 // that deploys this server gets one that names it; read it through and change what doesn't fit your setup before
 // people sign up. Set PRIVACY_URL to use a statement of your own elsewhere instead.
 
-import { escape, link } from './page.js';
+import { contactLink, escape, link, plainPage } from './page.js';
 
 // When the text below last changed in a way that matters to the people it describes.
 export const UPDATED = '2026-11-23';
@@ -100,25 +100,17 @@ const TEXT = {
     chatText: (days, signups, previews, files, agents) => [
       'Team chat lets people with an account on this server make workspaces and talk there in channels and in direct messages. For each workspace you are in, this server keeps the name you use there, your role, when you joined and left, the channels and direct messages you are in, how far you have read in each, how often you marked a message unread there, and the messages you write, with the people you mention and, for a reply in a thread, the message it answers. When you react to a message, it keeps which emoji you used and when. It also keeps the people you block, the invitations you make, an ID your device gives each message so a retry isn’t posted twice, and when you started direct messages, to limit how many you start; those times become due for deletion after a day.',
       'Team chat isn’t encrypted end to end, unlike your records. Messages are stored as they were written, so we can read and change them, in channels and direct messages alike, and so can Cloudflare. We also see who is in which conversation. We handle team chat to give you the workspaces you make or join (the agreement with you, article 6(1)(b) GDPR).',
-      ...(previews
-        ? [
-            `When a message holds web addresses, this server fetches up to three of those pages and adds a link preview of each to the message, with the page’s title, a short description and the site’s name${files ? ', and the page’s image, which it keeps as a file of the message' : ''}. The site sees a request from this server, not your IP address. A preview is kept with its message, and its details also go into the conversation’s history in a separate event: the address, title, description and site name, whether the page is a video${files ? ', and its image’s file ID, name, type, size and dimensions' : ''}. Removing the message removes its previews from both. When the message’s author removes a preview, it is hidden${files ? ' and its image deleted' : ''}, but its details can stay in the history. Preview details in the history can also outlast their message, until those events are deleted with the rest.`
-          ]
-        : []),
-      ...(files
-        ? [
-            files.s3
-              ? `Files you send in team chat are kept in private storage at ${files.s3.at}, with their name, type and size. This server also keeps their name, type, size and a hash of their content, and for an image its width and height. ${files.s3.keeps} Like messages, they aren’t encrypted end to end, so we can open them, and so can ${files.s3.who}. A file can be up to ${files.max}, and all files in a workspace up to ${files.total} together. Your devices upload and download them through this server, which runs on Cloudflare, so they pass through Cloudflare readable on their way. Only people who can read the message get a download link, and it works for 60 seconds. A file is deleted from storage, usually within a minute, when someone removes its message or the message itself is deleted. A file that isn’t sent becomes due for deletion an hour after its upload began. Deleting a workspace deletes its files too.`
-              : `Files you send in team chat are kept in private storage at Cloudflare R2, with their name, type, size and a hash of their content, and for an image its width and height. Like messages, they aren’t encrypted end to end, so we can open them, and so can Cloudflare. A file can be up to ${files.max}, and all files in a workspace up to ${files.total} together. Your devices upload and download them through this server. Only people who can read the message get a download link, and it works for 60 seconds. A file is deleted from storage, usually within a minute, when someone removes its message or the message itself is deleted. A file that isn’t sent becomes due for deletion an hour after its upload began. Deleting a workspace deletes its files too.`
-          ]
-        : []),
+      previews &&
+        `When a message holds web addresses, this server fetches up to three of those pages and adds a link preview of each to the message, with the page’s title, a short description and the site’s name${files ? ', and the page’s image, which it keeps as a file of the message' : ''}. The site sees a request from this server, not your IP address. A preview is kept with its message, and its details also go into the conversation’s history in a separate event: the address, title, description and site name, whether the page is a video${files ? ', and its image’s file ID, name, type, size and dimensions' : ''}. Removing the message removes its previews from both. When the message’s author removes a preview, it is hidden${files ? ' and its image deleted' : ''}, but its details can stay in the history. Preview details in the history can also outlast their message, until those events are deleted with the rest.`,
+      files &&
+        (files.s3
+          ? `Files you send in team chat are kept in private storage at ${files.s3.at}, with their name, type and size. This server also keeps their name, type, size and a hash of their content, and for an image its width and height. ${files.s3.keeps} Like messages, they aren’t encrypted end to end, so we can open them, and so can ${files.s3.who}. A file can be up to ${files.max}, and all files in a workspace up to ${files.total} together. Your devices upload and download them through this server, which runs on Cloudflare, so they pass through Cloudflare readable on their way. Only people who can read the message get a download link, and it works for 60 seconds. A file is deleted from storage, usually within a minute, when someone removes its message or the message itself is deleted. A file that isn’t sent becomes due for deletion an hour after its upload began. Deleting a workspace deletes its files too.`
+          : `Files you send in team chat are kept in private storage at Cloudflare R2, with their name, type, size and a hash of their content, and for an image its width and height. Like messages, they aren’t encrypted end to end, so we can open them, and so can Cloudflare. A file can be up to ${files.max}, and all files in a workspace up to ${files.total} together. Your devices upload and download them through this server. Only people who can read the message get a download link, and it works for 60 seconds. A file is deleted from storage, usually within a minute, when someone removes its message or the message itself is deleted. A file that isn’t sent becomes due for deletion an hour after its upload began. Deleting a workspace deletes its files too.`),
       'Inside a workspace, owners, admins and members see the name and role of everyone in it and of people who left. Guests see the people in the channels they are in. Members can find and join any channel open to the whole workspace, and whoever joins a channel can read its earlier messages too. Guests see only the channels they were added to. Only the people in a private channel see its name and messages, and only the people in a direct message see that conversation. Owners and admins see the invitations that are still open. Someone you block isn’t told, but may notice that a direct message with you closed or that they can’t start one.',
-      ...(agents
-        ? [
-            'Owners, admins and members can make agents: accounts in the workspace that a program answers for, such as an AI assistant. Whoever makes one is its sponsor and picks that program, which runs outside this server: on the sponsor’s own computer, for example, or at a service the sponsor chose. An agent is listed in the workspace like a person, marked as an agent. A channel’s managers can add it to their channel, and its sponsor can add it to a channel open to the whole workspace that the sponsor is in. It can be in a private channel only while its sponsor is in it, and it leaves that channel when its sponsor does. In each channel it is in, it can read what a person there can: the messages, earlier ones included, their files and who is in the channel. It passes what it reads on to that program, which may send it on to the provider of an AI model. This server can’t see or control that program, and what happens there with what the agent reads is up to the sponsor and whoever runs the program, not us. An agent posts only to answer a message that mentions it, and for each reply this server checks that the agent may answer whoever wrote that message or, when another agent wrote it, the person who started that exchange.',
-            'For each agent, this server keeps its name, its sponsor, whom it answers, whether it answers other agents, when it was made, when it last used the server, a hash of its key and, with each reply, the message it answers. Owners, admins and members see when each agent last used the server. An agent’s key is a secret like a password: whoever has it can read the agent’s channels and post there as the agent. Only its sponsor can make a new key, which stops the old one at once. Its sponsor, an owner or an admin can remove the agent, and its sponsor can remove what it wrote. An agent is also removed when its sponsor leaves the workspace, is removed from it, becomes a guest or deletes their account. Removing an agent deletes the hash of its key. Its name and settings stay in the workspace, like a former member’s, and what it wrote stays until it is deleted with the rest.'
-          ]
-        : []),
+      agents &&
+        'Owners, admins and members can make agents: accounts in the workspace that a program answers for, such as an AI assistant. Whoever makes one is its sponsor and picks that program, which runs outside this server: on the sponsor’s own computer, for example, or at a service the sponsor chose. An agent is listed in the workspace like a person, marked as an agent. A channel’s managers can add it to their channel, and its sponsor can add it to a channel open to the whole workspace that the sponsor is in. It can be in a private channel only while its sponsor is in it, and it leaves that channel when its sponsor does. In each channel it is in, it can read what a person there can: the messages, earlier ones included, their files and who is in the channel. It passes what it reads on to that program, which may send it on to the provider of an AI model. This server can’t see or control that program, and what happens there with what the agent reads is up to the sponsor and whoever runs the program, not us. An agent posts only to answer a message that mentions it, and for each reply this server checks that the agent may answer whoever wrote that message or, when another agent wrote it, the person who started that exchange.',
+      agents &&
+        'For each agent, this server keeps its name, its sponsor, whom it answers, whether it answers other agents, when it was made, when it last used the server, a hash of its key and, with each reply, the message it answers. Owners, admins and members see when each agent last used the server. An agent’s key is a secret like a password: whoever has it can read the agent’s channels and post there as the agent. Only its sponsor can make a new key, which stops the old one at once. Its sponsor, an owner or an admin can remove the agent, and its sponsor can remove what it wrote. An agent is also removed when its sponsor leaves the workspace, is removed from it, becomes a guest or deletes their account. Removing an agent deletes the hash of its key. Its name and settings stay in the workspace, like a former member’s, and what it wrote stays until it is deleted with the rest.',
       `An invitation is a link with a secret in it. Whoever has the link can use it once, for as long as it works: a day, unless its maker picks up to seven. Send it only to the person it is for. In the workspace, this server keeps a hash of the secret, who made the invitation, the role and channels it gives, when it expires and who used it. That record becomes due for deletion 30 days after the invitation expires. An invitation stops working when it is withdrawn, or when its maker leaves or can no longer invite.${signups ? ` On this server an invitation also works as an invite code: someone without an account can make one with it, one account per invitation.${signups === 'checked' ? ' They still confirm their email address first, with a code we send there.' : ''} For that, the server keeps a separate record of each invitation someone signed up with, or tried to: a hash of its secret and how many accounts it made. That record has no end date and stays even if the sign-up failed or the account is deleted later, so an invitation can’t make a second account.` : ''}`,
       `Messages become due for deletion ${days === 1 ? 'a day' : `${days} days`} after they were written, together with the other events in each conversation, such as who joined or reacted. A cleanup runs at least once a day and deletes what has become due; a cleanup that fails is tried again later. A message someone removes loses its text and its reactions at once, and removing it also clears who reacted to it with which emoji. An archived channel or a closed direct message goes once nothing is left in it. The server remembers which messages were removed and who lost access to which conversation, so devices that were away can catch up; that record becomes due for deletion after 14 days. An owner who is the only member of a workspace can delete it, which deletes everything in it at once. The 30 days of backups under How long apply here too: for that time, removed messages can be brought back.`,
       'When you leave a workspace or are removed from it, you lose access to its channels and direct messages, your direct messages there close and your open invitations stop working. What you wrote stays, under your name, until it is deleted with the rest. Your account keeps a list of the workspaces you are in or were in, so each of them hears when you delete your account. Deleting it makes you leave every workspace you are still in, takes your name off what you wrote, so it shows as written by a deleted member, and deletes every block you made or received. The messages themselves stay until their workspace deletes them. A workspace where you are the only member stays on the server with nobody in it. Its messages go when they are deleted with the rest, but its name stays, so delete it in Rukoo first if you want it gone at once. Until each workspace has heard of the deletion, the server keeps only that workspace’s ID and a random ID of your account, without your email address, credentials or records. Each workspace then keeps that random ID until it becomes due for deletion after 30 days, so nothing still on its way in under it gets through.',
@@ -229,25 +221,17 @@ const TEXT = {
     chatText: (days, signups, previews, files, agents) => [
       'Met teamchat maken mensen met een account op deze server werkruimtes, waarin ze praten in kanalen en directe berichten. Voor elke werkruimte waarin je zit, bewaart deze server de naam die je daar gebruikt, je rol, wanneer je erbij kwam en wegging, de kanalen en directe berichten waarin je zit, hoe ver je in elk ervan hebt gelezen, hoe vaak je daar een bericht als ongelezen hebt gemarkeerd, en de berichten die je schrijft, met de mensen die je erin noemt en, bij een antwoord in een thread, het bericht waarop het antwoordt. Reageer je met een emoji op een bericht, dan bewaart hij welke emoji je gebruikte en wanneer. Ook bewaart hij wie je blokkeert, de uitnodigingen die je maakt, een ID dat je apparaat aan elk bericht geeft, zodat een nieuwe poging het niet twee keer plaatst, en wanneer je directe berichten begon, om te beperken hoeveel je er begint; die tijden zijn na een dag aan de beurt voor verwijdering.',
       'Teamchat is niet end-to-end versleuteld, anders dan je records. Berichten worden opgeslagen zoals ze zijn geschreven. Wij kunnen ze dus lezen en wijzigen, in kanalen en in directe berichten, en Cloudflare ook. We zien ook wie in welk gesprek zit. We verwerken teamchat om je de werkruimtes te geven die je maakt of waaraan je deelneemt (de overeenkomst met jou, artikel 6 lid 1 onder b AVG).',
-      ...(previews
-        ? [
-            `Staan er webadressen in een bericht, dan haalt deze server tot drie van die pagina’s op en voegt hij van elk een linkvoorbeeld aan het bericht toe, met de titel van de pagina, een korte beschrijving en de naam van de site${files ? ', en de afbeelding van de pagina, die hij als bestand bij het bericht bewaart' : ''}. De site ziet een verzoek van deze server, niet jouw IP-adres. Een voorbeeld blijft bij zijn bericht, en de gegevens ervan komen ook in een aparte gebeurtenis in de geschiedenis van het gesprek: het adres, de titel, de beschrijving en de naam van de site, of de pagina een video is${files ? ', en de bestands-ID, de naam, het type, de grootte en de afmetingen van de afbeelding' : ''}. Verwijdert iemand het bericht, dan verdwijnen de voorbeelden uit beide. Haalt de schrijver van het bericht een voorbeeld weg, dan is het niet meer te zien${files ? ' en wordt de afbeelding ervan verwijderd' : ''}, maar de gegevens ervan kunnen in de geschiedenis blijven staan. Gegevens van voorbeelden in de geschiedenis kunnen ook langer blijven dan hun bericht, tot die gebeurtenissen met de rest worden verwijderd.`
-          ]
-        : []),
-      ...(files
-        ? [
-            files.s3
-              ? `Bestanden die je in teamchat verstuurt, staan in niet-openbare opslag bij ${files.s3.at}, met hun naam, type en grootte. Deze server bewaart ook hun naam, type, grootte en een hash van de inhoud, en bij een afbeelding de breedte en hoogte. ${files.s3.keeps} Net als berichten zijn ze niet end-to-end versleuteld. Wij kunnen ze dus openen, en ${files.s3.who} ook. Een bestand mag tot ${files.max} groot zijn, en alle bestanden in een werkruimte samen tot ${files.total}. Je apparaten uploaden en downloaden ze via deze server, die op Cloudflare draait, dus onderweg gaan ze leesbaar door Cloudflare. Alleen wie het bericht kan lezen, krijgt een downloadlink, en die werkt 60 seconden. Een bestand wordt uit de opslag verwijderd, meestal binnen een minuut, als iemand het bericht verwijdert of als het bericht zelf wordt verwijderd. Een bestand dat niet wordt verstuurd, is een uur nadat het uploaden begon aan de beurt voor verwijdering. Wordt een werkruimte verwijderd, dan verdwijnen ook de bestanden erin.`
-              : `Bestanden die je in teamchat verstuurt, staan in niet-openbare opslag bij Cloudflare R2, met hun naam, type, grootte en een hash van de inhoud, en bij een afbeelding de breedte en hoogte. Net als berichten zijn ze niet end-to-end versleuteld. Wij kunnen ze dus openen, en Cloudflare ook. Een bestand mag tot ${files.max} groot zijn, en alle bestanden in een werkruimte samen tot ${files.total}. Je apparaten uploaden en downloaden ze via deze server. Alleen wie het bericht kan lezen, krijgt een downloadlink, en die werkt 60 seconden. Een bestand wordt uit de opslag verwijderd, meestal binnen een minuut, als iemand het bericht verwijdert of als het bericht zelf wordt verwijderd. Een bestand dat niet wordt verstuurd, is een uur nadat het uploaden begon aan de beurt voor verwijdering. Wordt een werkruimte verwijderd, dan verdwijnen ook de bestanden erin.`
-          ]
-        : []),
+      previews &&
+        `Staan er webadressen in een bericht, dan haalt deze server tot drie van die pagina’s op en voegt hij van elk een linkvoorbeeld aan het bericht toe, met de titel van de pagina, een korte beschrijving en de naam van de site${files ? ', en de afbeelding van de pagina, die hij als bestand bij het bericht bewaart' : ''}. De site ziet een verzoek van deze server, niet jouw IP-adres. Een voorbeeld blijft bij zijn bericht, en de gegevens ervan komen ook in een aparte gebeurtenis in de geschiedenis van het gesprek: het adres, de titel, de beschrijving en de naam van de site, of de pagina een video is${files ? ', en de bestands-ID, de naam, het type, de grootte en de afmetingen van de afbeelding' : ''}. Verwijdert iemand het bericht, dan verdwijnen de voorbeelden uit beide. Haalt de schrijver van het bericht een voorbeeld weg, dan is het niet meer te zien${files ? ' en wordt de afbeelding ervan verwijderd' : ''}, maar de gegevens ervan kunnen in de geschiedenis blijven staan. Gegevens van voorbeelden in de geschiedenis kunnen ook langer blijven dan hun bericht, tot die gebeurtenissen met de rest worden verwijderd.`,
+      files &&
+        (files.s3
+          ? `Bestanden die je in teamchat verstuurt, staan in niet-openbare opslag bij ${files.s3.at}, met hun naam, type en grootte. Deze server bewaart ook hun naam, type, grootte en een hash van de inhoud, en bij een afbeelding de breedte en hoogte. ${files.s3.keeps} Net als berichten zijn ze niet end-to-end versleuteld. Wij kunnen ze dus openen, en ${files.s3.who} ook. Een bestand mag tot ${files.max} groot zijn, en alle bestanden in een werkruimte samen tot ${files.total}. Je apparaten uploaden en downloaden ze via deze server, die op Cloudflare draait, dus onderweg gaan ze leesbaar door Cloudflare. Alleen wie het bericht kan lezen, krijgt een downloadlink, en die werkt 60 seconden. Een bestand wordt uit de opslag verwijderd, meestal binnen een minuut, als iemand het bericht verwijdert of als het bericht zelf wordt verwijderd. Een bestand dat niet wordt verstuurd, is een uur nadat het uploaden begon aan de beurt voor verwijdering. Wordt een werkruimte verwijderd, dan verdwijnen ook de bestanden erin.`
+          : `Bestanden die je in teamchat verstuurt, staan in niet-openbare opslag bij Cloudflare R2, met hun naam, type, grootte en een hash van de inhoud, en bij een afbeelding de breedte en hoogte. Net als berichten zijn ze niet end-to-end versleuteld. Wij kunnen ze dus openen, en Cloudflare ook. Een bestand mag tot ${files.max} groot zijn, en alle bestanden in een werkruimte samen tot ${files.total}. Je apparaten uploaden en downloaden ze via deze server. Alleen wie het bericht kan lezen, krijgt een downloadlink, en die werkt 60 seconden. Een bestand wordt uit de opslag verwijderd, meestal binnen een minuut, als iemand het bericht verwijdert of als het bericht zelf wordt verwijderd. Een bestand dat niet wordt verstuurd, is een uur nadat het uploaden begon aan de beurt voor verwijdering. Wordt een werkruimte verwijderd, dan verdwijnen ook de bestanden erin.`),
       'Binnen een werkruimte zien eigenaren, beheerders en leden de naam en rol van iedereen erin en van mensen die zijn vertrokken. Gasten zien de mensen in de kanalen waarin ze zitten. Leden kunnen elk kanaal vinden dat voor de hele werkruimte zichtbaar is en eraan deelnemen, en wie aan een kanaal deelneemt, kan ook de eerdere berichten lezen. Gasten zien alleen de kanalen waaraan ze zijn toegevoegd. Alleen de mensen in een privékanaal zien de naam en de berichten ervan, en alleen de mensen in een direct bericht zien dat gesprek. Eigenaren en beheerders zien de uitnodigingen die nog openstaan. Wie je blokkeert, krijgt dat niet te horen, maar kan wel merken dat een direct bericht met jou is gesloten of dat een nieuw niet lukt.',
-      ...(agents
-        ? [
-            'Eigenaren, beheerders en leden kunnen agents maken: accounts in de werkruimte waar een programma voor antwoordt, zoals een AI-assistent. Wie er een maakt, is de sponsor ervan en kiest dat programma, dat buiten deze server draait: bijvoorbeeld op de eigen computer van de sponsor, of bij een dienst die de sponsor koos. Een agent staat in de werkruimte zoals een persoon, aangeduid als agent. Kanaalbeheerders kunnen hem aan hun kanaal toevoegen, en zijn sponsor kan hem toevoegen aan een kanaal dat voor de hele werkruimte zichtbaar is en waarin de sponsor zelf zit. In een privékanaal kan hij alleen zitten zolang zijn sponsor erin zit, en hij verlaat dat kanaal als zijn sponsor dat doet. In elk kanaal waarin hij zit, kan hij lezen wat een persoon daar kan lezen: de berichten, ook de eerdere, hun bestanden en wie er in het kanaal zitten. Wat hij leest, geeft hij door aan dat programma, dat het weer kan doorsturen naar de aanbieder van een AI-model. Deze server kan dat programma niet zien of sturen, en wat er daar gebeurt met wat de agent leest, bepalen de sponsor en wie het programma draait, niet wij. Een agent plaatst alleen een bericht als antwoord op een bericht waarin hij wordt genoemd, en bij elk antwoord controleert deze server of de agent de schrijver van dat bericht mag antwoorden, of, als een andere agent het schreef, de persoon die dat gesprek begon.',
-            'Van elke agent bewaart deze server de naam, de sponsor, wie hij antwoordt, of hij andere agents antwoordt, wanneer hij is gemaakt, wanneer hij de server voor het laatst gebruikte, een hash van zijn sleutel en, bij elk antwoord, het bericht waarop het antwoordt. Eigenaren, beheerders en leden zien wanneer elke agent de server voor het laatst gebruikte. De sleutel van een agent is geheim, net als een wachtwoord: wie hem heeft, kan de kanalen van de agent lezen en er als de agent in schrijven. Alleen de sponsor kan een nieuwe sleutel maken, waarmee de oude meteen niet meer werkt. De sponsor, een eigenaar of een beheerder kan de agent verwijderen, en de sponsor kan verwijderen wat de agent schreef. Een agent wordt ook verwijderd als zijn sponsor de werkruimte verlaat, eruit wordt verwijderd, gast wordt of het eigen account verwijdert. Bij het verwijderen van een agent verdwijnt de hash van zijn sleutel. Zijn naam en instellingen blijven in de werkruimte staan, zoals bij een vertrokken lid, en wat hij schreef, blijft staan tot het met de rest wordt verwijderd.'
-          ]
-        : []),
+      agents &&
+        'Eigenaren, beheerders en leden kunnen agents maken: accounts in de werkruimte waar een programma voor antwoordt, zoals een AI-assistent. Wie er een maakt, is de sponsor ervan en kiest dat programma, dat buiten deze server draait: bijvoorbeeld op de eigen computer van de sponsor, of bij een dienst die de sponsor koos. Een agent staat in de werkruimte zoals een persoon, aangeduid als agent. Kanaalbeheerders kunnen hem aan hun kanaal toevoegen, en zijn sponsor kan hem toevoegen aan een kanaal dat voor de hele werkruimte zichtbaar is en waarin de sponsor zelf zit. In een privékanaal kan hij alleen zitten zolang zijn sponsor erin zit, en hij verlaat dat kanaal als zijn sponsor dat doet. In elk kanaal waarin hij zit, kan hij lezen wat een persoon daar kan lezen: de berichten, ook de eerdere, hun bestanden en wie er in het kanaal zitten. Wat hij leest, geeft hij door aan dat programma, dat het weer kan doorsturen naar de aanbieder van een AI-model. Deze server kan dat programma niet zien of sturen, en wat er daar gebeurt met wat de agent leest, bepalen de sponsor en wie het programma draait, niet wij. Een agent plaatst alleen een bericht als antwoord op een bericht waarin hij wordt genoemd, en bij elk antwoord controleert deze server of de agent de schrijver van dat bericht mag antwoorden, of, als een andere agent het schreef, de persoon die dat gesprek begon.',
+      agents &&
+        'Van elke agent bewaart deze server de naam, de sponsor, wie hij antwoordt, of hij andere agents antwoordt, wanneer hij is gemaakt, wanneer hij de server voor het laatst gebruikte, een hash van zijn sleutel en, bij elk antwoord, het bericht waarop het antwoordt. Eigenaren, beheerders en leden zien wanneer elke agent de server voor het laatst gebruikte. De sleutel van een agent is geheim, net als een wachtwoord: wie hem heeft, kan de kanalen van de agent lezen en er als de agent in schrijven. Alleen de sponsor kan een nieuwe sleutel maken, waarmee de oude meteen niet meer werkt. De sponsor, een eigenaar of een beheerder kan de agent verwijderen, en de sponsor kan verwijderen wat de agent schreef. Een agent wordt ook verwijderd als zijn sponsor de werkruimte verlaat, eruit wordt verwijderd, gast wordt of het eigen account verwijdert. Bij het verwijderen van een agent verdwijnt de hash van zijn sleutel. Zijn naam en instellingen blijven in de werkruimte staan, zoals bij een vertrokken lid, en wat hij schreef, blijft staan tot het met de rest wordt verwijderd.',
       `Een uitnodiging is een link met een geheim erin. Wie de link heeft, kan hem één keer gebruiken, zolang hij werkt: een dag, tenzij de maker tot zeven dagen kiest. Stuur hem dus alleen naar degene voor wie hij bedoeld is. In de werkruimte bewaart deze server een hash van het geheim, wie de uitnodiging maakte, de rol en kanalen die ze geeft, wanneer ze verloopt en wie haar gebruikte. Die gegevens zijn 30 dagen na het verlopen van de uitnodiging aan de beurt voor verwijdering. Een uitnodiging werkt niet meer als ze is ingetrokken, of als de maker vertrekt of niet meer mag uitnodigen.${signups ? ` Op deze server werkt een uitnodiging ook als uitnodigingscode: iemand zonder account kan er een account mee maken, één per uitnodiging.${signups === 'checked' ? ' Wel bevestigt die eerst het e-mailadres, met een code die we ernaartoe sturen.' : ''} Daarvoor houdt de server apart bij met welke uitnodigingen iemand een account maakte of probeerde te maken: een hash van het geheim en hoeveel accounts ermee zijn gemaakt. Dat bewaart hij zonder einddatum, ook als het aanmaken mislukte of het account later wordt verwijderd, zodat een uitnodiging geen tweede account maakt.` : ''}`,
       `Berichten zijn aan de beurt voor verwijdering ${days === 1 ? 'een dag' : `${days} dagen`} nadat ze zijn geschreven, samen met de andere gebeurtenissen in elk gesprek, zoals wie erbij kwam of reageerde. Een opruimronde draait minstens één keer per dag en verwijdert wat aan de beurt is; een ronde die mislukt, wordt later opnieuw geprobeerd. Een bericht dat iemand verwijdert, verliest meteen zijn tekst en reacties, en daarbij worden ook de gegevens gewist over wie er met welke emoji op reageerde. Een gearchiveerd kanaal of een gesloten direct bericht verdwijnt zodra er niets meer in staat. De server onthoudt welke berichten zijn verwijderd en wie de toegang tot welk gesprek verloor, zodat apparaten die weg waren kunnen bijwerken; dat is na veertien dagen aan de beurt voor verwijdering. Een eigenaar die als enige in een werkruimte zit, kan die verwijderen; dan verdwijnt alles erin in één keer. De back-ups van 30 dagen onder Hoe lang gelden hier ook: zo lang kunnen verwijderde berichten worden teruggehaald.`,
       'Verlaat je een werkruimte of word je eruit verwijderd, dan verlies je de toegang tot de kanalen en directe berichten erin, sluiten je directe berichten daar en werken je openstaande uitnodigingen niet meer. Wat je schreef, blijft staan onder je naam, tot het met de rest wordt verwijderd. Je account houdt een lijst bij van de werkruimtes waarin je zit of zat, zodat elk ervan hoort wanneer je je account verwijdert. Verwijder je het, dan verlaat je elke werkruimte waarin je nog zit, verdwijnt je naam van wat je schreef, dat daarna op naam van een verwijderd lid staat, en worden alle blokkades verwijderd die je maakte of kreeg. De berichten zelf blijven staan tot hun werkruimte ze verwijdert. Een werkruimte waarin je als enige zit, blijft zonder iemand erin op de server staan. De berichten verdwijnen als ze met de rest worden verwijderd, maar de naam blijft. Verwijder hem dus eerst in Rukoo als je hem meteen weg wilt hebben. Tot elke werkruimte van het verwijderen heeft gehoord, bewaart de server alleen de ID van die werkruimte en een willekeurige ID van je account, zonder je e-mailadres, inloggegevens of records. Elke werkruimte bewaart die willekeurige ID daarna tot hij na 30 dagen aan de beurt is voor verwijdering, zodat niets wat nog onderweg was er alsnog mee binnenkomt.',
@@ -289,11 +273,6 @@ export function language(asked, acceptLanguage) {
   return 'en';
 }
 
-function contactLink(value) {
-  if (!value) return '';
-  return /^[^\s@]+@[^\s@]+$/.test(value) ? `<a href="mailto:${escape(value)}">${escape(value)}</a>` : link(value, value);
-}
-
 // A number of bytes as the limits are written in the docs, such as 25 MiB or 5 GiB.
 function bytesText(bytes, lang) {
   for (const [unit, size] of [
@@ -308,17 +287,16 @@ function bytesText(bytes, lang) {
 
 // chat: null while team chat is off, else { retentionDays, inviteSignups, previews, files, agents } (index.js), files
 // null without a files bucket and else { store, maxBytes, workspaceBytes }, with provider and place when store is 's3'
-// (config.js, filesStorage). agents is whether members can add agents (config.js, agentsOn); it counts as on unless it
-// is false, as agents are on wherever team chat is unless WORKSPACE_AGENTS turns them off. The statement mentions team
-// chat only on a server that runs it, and link previews, files and agents only where the server has them. web: Rukoo in the browser runs on this server's website (WEB_APP,
-// with team chat on), which the statement then covers too. codes: what the server sends codes by email for (codes.js,
-// codePurposes). With none, the statement says the server sends no mail. expireDays: EXPIRE_UNUSED_DAYS, after which
+// (config.js, filesStorage). agents (config.js, agentsOn) counts as on unless it is false, as agents are on wherever
+// team chat is unless WORKSPACE_AGENTS turns them off. The statement mentions team chat, link previews, files and
+// agents only where the server has them. web: Rukoo in the browser runs on this server's website (WEB_APP, with team
+// chat on), which the statement then covers too. codes: what the server sends codes by email for (codes.js,
+// codePurposes); with none, the statement says the server sends no mail. expireDays: EXPIRE_UNUSED_DAYS, after which
 // accounts that are never used are deleted, which the statement says while it is set; 0 when it isn't.
 export function privacy({ operator, jurisdiction, chat = null, web = false, codes = [], expireDays = 0 }, lang = 'en') {
   const T = TEXT[lang] || TEXT.en;
   const who = operator.name ? T.whoText(link(operator.url, operator.name)) : escape(T.unnamed);
   const contact = operator.contact ? T.contact(contactLink(operator.contact)) : '';
-  const place = T.places[jurisdiction] || T.places.any;
   const mailed = codes.length > 0;
   const signupCodes = codes.includes('signup');
   // The address is the first item and the sign-in lock the seventh.
@@ -334,38 +312,22 @@ export function privacy({ operator, jurisdiction, chat = null, web = false, code
       }
     : null;
   const agents = Boolean(chat) && chat.agents !== false;
-  const where = [T.whereText(place), ...(mailed ? [T.whereCodes] : []), ...(chat ? [T.whereChat(files, agents)] : [])].join(' ');
-  const emailCodes = mailed
-    ? `<h2 id="email-codes">${escape(T.codes)}</h2>\n${T.codesText(signupCodes)
-        .map((p) => `<p>${escape(p)}</p>`)
-        .join('\n')}\n\n`
-    : '';
-  const teamChat = chat
-    ? `<h2 id="team-chat">${escape(T.chat)}</h2>\n${T.chatText(chat.retentionDays, chat.inviteSignups && signupCodes ? 'checked' : chat.inviteSignups, chat.previews, files, agents)
-        .map((p) => `<p>${escape(p)}</p>`)
-        .join('\n')}\n\n`
-    : '';
   const inBrowser = chat && web;
-  const browser = inBrowser
-    ? `<h2 id="in-a-browser">${escape(T.web)}</h2>\n${T.webText(Boolean(files))
-        .map((p) => `<p>${escape(p)}</p>`)
-        .join('\n')}\n\n`
-    : '';
-  return `<!doctype html>
-<html lang="${lang}">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
-<title>${escape(T.title)}</title>
-<style>
-body { font: 16px/1.55 system-ui, sans-serif; max-width: 40rem; margin: 2.5rem auto; padding: 0 1.25rem; color: #1f2328; }
-h1 { font-size: 1.5rem; } h2 { font-size: 1.1rem; margin-top: 2rem; } a { color: #0b62c4; } li { margin: 0.35rem 0; }
-@media (prefers-color-scheme: dark) { body { background: #16181c; color: #e6e8eb; } a { color: #6cb0ff; } }
-</style>
-</head>
-<body>
-<h1>${escape(T.title)}</h1>
-<p>${escape(T.updated(UPDATED))} ${T.other}</p>
+  const place = T.places[jurisdiction] || T.places.any;
+  const where = [T.whereText(place), mailed && T.whereCodes, chat && T.whereChat(files, agents)].filter(Boolean);
+  const signups = chat?.inviteSignups && signupCodes ? 'checked' : chat?.inviteSignups;
+  // The sections other pages link to, in paragraphs; the parts this server doesn't have are left out.
+  const section = (id, title, paragraphs) =>
+    `<h2 id="${id}">${escape(title)}</h2>\n${paragraphs.filter(Boolean).map((p) => `<p>${escape(p)}</p>`).join('\n')}\n\n`;
+  const sections = [
+    mailed && section('email-codes', T.codes, T.codesText(signupCodes)),
+    section('booking-pages', T.booking, T.bookingText),
+    chat && section('team-chat', T.chat, T.chatText(chat.retentionDays, signups, chat.previews, files, agents)),
+    inBrowser && section('in-a-browser', T.web, T.webText(Boolean(files)))
+  ];
+  return plainPage(
+    { lang, title: T.title, width: '40rem', extra: ' li { margin: 0.35rem 0; }' },
+    `<p>${escape(T.updated(UPDATED))} ${T.other}</p>
 
 <h2>${escape(T.who)}</h2>
 <p>${who}${contact}</p>
@@ -383,7 +345,7 @@ ${dataItems.map((item) => `<li>${escape(item)}</li>`).join('\n')}
 <p>${escape(T.whyText)}</p>
 
 <h2>${escape(T.where)}</h2>
-<p>${escape(where)}</p>
+<p>${escape(where.join(' '))}</p>
 
 <h2>${escape(T.keep)}</h2>
 <p>${escape(T.keepText(expireDays))}</p>
@@ -391,15 +353,10 @@ ${dataItems.map((item) => `<li>${escape(item)}</li>`).join('\n')}
 <h2>${escape(T.rights)}</h2>
 <p>${escape(chat ? `${T.rightsText} ${T.rightsChat}` : T.rightsText)}</p>
 
-${emailCodes}<h2 id="booking-pages">${escape(T.booking)}</h2>
-${T.bookingText.map((p) => `<p>${escape(p)}</p>`).join('\n')}
-
-${teamChat}${browser}<h2>${escape(T.security)}</h2>
+${sections.filter(Boolean).join('')}<h2>${escape(T.security)}</h2>
 <p>${T.securityText(link(PROTOCOL_URL, T.protocol))}${inBrowser ? ` ${escape(T.webSecurity)}` : ''}</p>
 
 <h2>${escape(T.changes)}</h2>
-<p>${escape(T.changesText)}</p>
-</body>
-</html>
-`;
+<p>${escape(T.changesText)}</p>`
+  );
 }

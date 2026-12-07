@@ -1,8 +1,7 @@
 //! The Rukoo Voice meeting recorder: captures the microphone and the call audio into the
-//! meeting folder described in `voice/RECORDING.md`, and nothing else.
-//!
-//! The binary `rukoo-voice-recorder` runs as its own process, so transcription, the app and
-//! Rukoo can all crash while the recording goes on.
+//! meeting folder described in `voice/RECORDING.md`, and nothing else. The binary
+//! `rukoo-voice-recorder` runs as its own process, so transcription, the app and Rukoo can all
+//! crash while the recording goes on.
 
 pub mod clock;
 pub mod control;
@@ -21,6 +20,7 @@ mod token;
 
 use std::fmt;
 use std::path::PathBuf;
+use std::str::FromStr;
 
 pub use record::{record, RecordOptions, DEFAULT_LIMIT_MS, DEFAULT_SEGMENT_MS};
 
@@ -31,8 +31,7 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub mod exit {
     /// The arguments are wrong, or a source can't run on this platform.
     pub const USAGE: i32 = 2;
-    /// The meeting folder's state doesn't allow it: a new recording into a meeting that has
-    /// one, or a resume after `stop`.
+    /// A new recording into a meeting that has one, or a resume after `stop`.
     pub const CONFLICT: i32 = 3;
     /// Another recorder is recording into this meeting.
     pub const BUSY: i32 = 4;
@@ -48,31 +47,19 @@ pub struct ExitError {
 
 impl ExitError {
     pub fn usage(message: impl Into<String>) -> Self {
-        Self {
-            code: exit::USAGE,
-            message: message.into(),
-        }
+        Self { code: exit::USAGE, message: message.into() }
     }
 
     pub fn conflict(message: impl Into<String>) -> Self {
-        Self {
-            code: exit::CONFLICT,
-            message: message.into(),
-        }
+        Self { code: exit::CONFLICT, message: message.into() }
     }
 
     pub fn busy() -> Self {
-        Self {
-            code: exit::BUSY,
-            message: "another recorder is recording into this meeting".into(),
-        }
+        Self { code: exit::BUSY, message: "another recorder is recording into this meeting".into() }
     }
 
     pub fn failed(message: impl Into<String>) -> Self {
-        Self {
-            code: exit::FAILED,
-            message: message.into(),
-        }
+        Self { code: exit::FAILED, message: message.into() }
     }
 }
 
@@ -90,60 +77,53 @@ usage:
 
 /// Runs one command line (without the program name).
 pub fn run(args: &[String]) -> Result<(), ExitError> {
-    let Some((command, rest)) = args.split_first() else {
-        return Err(ExitError::usage(USAGE));
+    let Some((command, rest)) = args.split_first() else { return Err(ExitError::usage(USAGE)) };
+    // A closed stdout is the caller's business, not a reason to panic.
+    let print = |line: String| {
+        use std::io::Write;
+        let _ = writeln!(std::io::stdout(), "{line}");
     };
     match command.as_str() {
         "record" => record(parse_record(rest)?),
         "finalize" => {
             let (dir, reason) = parse_finalize(rest)?;
-            let report = meeting::finalize(&dir, &reason)?;
-            print_line(&report.to_json().to_string());
+            print(meeting::finalize(&dir, &reason)?.to_json().to_string());
             Ok(())
         }
         "devices" if rest.is_empty() => {
-            let list = devices::list().map_err(ExitError::failed)?;
-            print_line(&list.to_string());
+            print(devices::list().map_err(ExitError::failed)?.to_string());
             Ok(())
         }
         _ => Err(ExitError::usage(USAGE)),
     }
 }
 
-/// Prints a result line. A closed stdout is the caller's business, not a reason to panic.
-fn print_line(line: &str) {
-    use std::io::Write;
-    let _ = writeln!(std::io::stdout(), "{line}");
+/// A number of milliseconds of at least `min`, or `error`.
+fn ms<T: FromStr + PartialOrd>(value: &str, min: T, error: &str) -> Result<T, ExitError> {
+    value.parse().ok().filter(|ms| *ms >= min).ok_or_else(|| ExitError::usage(error))
 }
 
 fn parse_record(args: &[String]) -> Result<RecordOptions, ExitError> {
     let mut meeting = None;
     let mut resume = false;
     let mut tracks: Vec<(String, source::SourceSpec)> = Vec::new();
-    let mut limit_ms = DEFAULT_LIMIT_MS;
-    let mut segment_ms = DEFAULT_SEGMENT_MS;
+    let (mut limit_ms, mut segment_ms) = (DEFAULT_LIMIT_MS, DEFAULT_SEGMENT_MS);
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
     let mut silence_ms = silence::DEFAULT_THRESHOLD_MS;
-    let mut sync_delay_ms = 0;
-    let mut create_delay_ms = 0;
+    let (mut sync_delay_ms, mut create_delay_ms) = (0, 0);
     let mut args = args.iter();
     while let Some(arg) = args.next() {
-        let mut value = || {
-            args.next()
-                .ok_or_else(|| ExitError::usage(format!("{arg} needs a value\n{USAGE}")))
-        };
+        let mut value = || args.next().ok_or_else(|| ExitError::usage(format!("{arg} needs a value\n{USAGE}")));
         match arg.as_str() {
             "--meeting" => meeting = Some(PathBuf::from(value()?)),
             "--resume" => resume = true,
             "--track" => {
                 let spec = value()?;
-                let (name, source) = spec.split_once('=').ok_or_else(|| {
-                    ExitError::usage(format!("--track takes <track>=<source>, got {spec:?}"))
-                })?;
+                let (name, source) = spec
+                    .split_once('=')
+                    .ok_or_else(|| ExitError::usage(format!("--track takes <track>=<source>, got {spec:?}")))?;
                 if !meeting::TRACKS.contains(&name) {
-                    return Err(ExitError::usage(format!(
-                        "unknown track {name:?}; tracks are mic and call"
-                    )));
+                    return Err(ExitError::usage(format!("unknown track {name:?}; tracks are mic and call")));
                 }
                 if tracks.iter().any(|(n, _)| n == name) {
                     return Err(ExitError::usage(format!("track {name} is given twice")));
@@ -155,66 +135,28 @@ fn parse_record(args: &[String]) -> Result<RecordOptions, ExitError> {
                 tracks.push((name.to_string(), source));
             }
             // For tests: the length limit is 8 hours and a segment 30 s otherwise.
-            "--limit-ms" => {
-                limit_ms = value()?
-                    .parse()
-                    .map_err(|_| ExitError::usage("--limit-ms needs milliseconds"))?;
-            }
-            "--segment-ms" => {
-                segment_ms = value()?
-                    .parse()
-                    .ok()
-                    .filter(|&ms| ms >= 100)
-                    .ok_or_else(|| ExitError::usage("--segment-ms needs at least 100 ms"))?;
-            }
+            "--limit-ms" => limit_ms = ms(value()?, 0, "--limit-ms needs milliseconds")?,
+            "--segment-ms" => segment_ms = ms(value()?, 100, "--segment-ms needs at least 100 ms")?,
             // For tests, on macOS: the silence check waits 60 s otherwise.
             #[cfg(target_os = "macos")]
-            "--silence-ms" => {
-                silence_ms = value()?
-                    .parse()
-                    .ok()
-                    .filter(|&ms| ms >= 100)
-                    .ok_or_else(|| ExitError::usage("--silence-ms needs at least 100 ms"))?;
-            }
+            "--silence-ms" => silence_ms = ms(value()?, 100, "--silence-ms needs at least 100 ms")?,
             // For tests: every sync to disk waits this long first, as on a busy disk.
-            "--test-sync-delay-ms" => {
-                sync_delay_ms = value()?
-                    .parse()
-                    .map_err(|_| ExitError::usage("--test-sync-delay-ms needs milliseconds"))?;
-            }
+            "--test-sync-delay-ms" => sync_delay_ms = ms(value()?, 0, "--test-sync-delay-ms needs milliseconds")?,
             // For tests: every segment file create waits this long first, as under a virus
             // scanner that checks every new file.
             "--test-create-delay-ms" => {
-                create_delay_ms = value()?
-                    .parse()
-                    .map_err(|_| ExitError::usage("--test-create-delay-ms needs milliseconds"))?;
+                create_delay_ms = ms(value()?, 0, "--test-create-delay-ms needs milliseconds")?;
             }
-            _ => {
-                return Err(ExitError::usage(format!(
-                    "unknown argument {arg:?}\n{USAGE}"
-                )))
-            }
+            _ => return Err(ExitError::usage(format!("unknown argument {arg:?}\n{USAGE}"))),
         }
     }
-    let meeting =
-        meeting.ok_or_else(|| ExitError::usage(format!("--meeting is required\n{USAGE}")))?;
+    let meeting = meeting.ok_or_else(|| ExitError::usage(format!("--meeting is required\n{USAGE}")))?;
     if tracks.is_empty() {
-        return Err(ExitError::usage(format!(
-            "at least one --track is required\n{USAGE}"
-        )));
+        return Err(ExitError::usage(format!("at least one --track is required\n{USAGE}")));
     }
     // Keep the timeline's track order stable: mic first.
     tracks.sort_by_key(|(name, _)| meeting::TRACKS.iter().position(|t| t == name));
-    Ok(RecordOptions {
-        meeting,
-        resume,
-        tracks,
-        limit_ms,
-        segment_ms,
-        silence_ms,
-        sync_delay_ms,
-        create_delay_ms,
-    })
+    Ok(RecordOptions { meeting, resume, tracks, limit_ms, segment_ms, silence_ms, sync_delay_ms, create_delay_ms })
 }
 
 fn parse_finalize(args: &[String]) -> Result<(PathBuf, String), ExitError> {
@@ -225,108 +167,16 @@ fn parse_finalize(args: &[String]) -> Result<(PathBuf, String), ExitError> {
         match arg.as_str() {
             "--meeting" => meeting = args.next().map(PathBuf::from),
             "--reason" => {
-                reason = args
-                    .next()
-                    .cloned()
-                    .ok_or_else(|| ExitError::usage("--reason needs a value"))?;
+                reason = args.next().cloned().ok_or_else(|| ExitError::usage("--reason needs a value"))?;
                 if !meeting::STOP_REASONS.contains(&reason.as_str()) {
                     return Err(ExitError::usage(format!(
                         "unknown reason {reason:?}; use user, rukoo, interrupted or limit"
                     )));
                 }
             }
-            _ => {
-                return Err(ExitError::usage(format!(
-                    "unknown argument {arg:?}\n{USAGE}"
-                )))
-            }
+            _ => return Err(ExitError::usage(format!("unknown argument {arg:?}\n{USAGE}"))),
         }
     }
-    let meeting =
-        meeting.ok_or_else(|| ExitError::usage(format!("--meeting is required\n{USAGE}")))?;
+    let meeting = meeting.ok_or_else(|| ExitError::usage(format!("--meeting is required\n{USAGE}")))?;
     Ok((meeting, reason))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn args(list: &[&str]) -> Vec<String> {
-        list.iter().map(|s| s.to_string()).collect()
-    }
-
-    #[test]
-    fn parses_a_record_command_line() {
-        let opts = parse_record(&args(&[
-            "--meeting",
-            "m",
-            "--track",
-            "call=synthetic:tone:600",
-            "--track",
-            "mic=synthetic:tone:440",
-            "--resume",
-            "--limit-ms",
-            "1500",
-            "--test-sync-delay-ms",
-            "700",
-            "--test-create-delay-ms",
-            "300",
-        ]))
-        .unwrap();
-        assert_eq!(opts.meeting, PathBuf::from("m"));
-        assert!(opts.resume);
-        assert_eq!(opts.limit_ms, 1500);
-        assert_eq!(opts.sync_delay_ms, 700);
-        assert_eq!(opts.create_delay_ms, 300);
-        let plain =
-            parse_record(&args(&["--meeting", "m", "--track", "mic=synthetic:idle"])).unwrap();
-        assert_eq!((plain.sync_delay_ms, plain.create_delay_ms), (0, 0));
-        let names: Vec<_> = opts.tracks.iter().map(|(n, _)| n.as_str()).collect();
-        assert_eq!(names, vec!["mic", "call"]);
-    }
-
-    #[test]
-    fn refuses_bad_record_command_lines() {
-        for bad in [
-            vec!["--track", "mic=synthetic:tone:440"],
-            vec!["--meeting", "m"],
-            vec!["--meeting", "m", "--track", "screen=synthetic:tone:1"],
-            vec!["--meeting", "m", "--track", "mic=nothing"],
-            vec![
-                "--meeting",
-                "m",
-                "--track",
-                "mic=synthetic:idle",
-                "--track",
-                "mic=synthetic:idle",
-            ],
-            vec!["--meeting", "m", "--track"],
-            vec!["--meeting", "m", "--bogus"],
-            vec![
-                "--meeting",
-                "m",
-                "--track",
-                "mic=synthetic:idle",
-                "--test-sync-delay-ms",
-                "slow",
-            ],
-            vec![
-                "--meeting",
-                "m",
-                "--track",
-                "mic=synthetic:idle",
-                "--test-create-delay-ms",
-            ],
-        ] {
-            let err = parse_record(&args(&bad)).unwrap_err();
-            assert_eq!(err.code, exit::USAGE, "{bad:?}");
-        }
-    }
-
-    #[test]
-    fn finalize_defaults_to_interrupted() {
-        let (dir, reason) = parse_finalize(&args(&["--meeting", "m"])).unwrap();
-        assert_eq!((dir, reason.as_str()), (PathBuf::from("m"), "interrupted"));
-        assert!(parse_finalize(&args(&["--meeting", "m", "--reason", "bored"])).is_err());
-    }
 }

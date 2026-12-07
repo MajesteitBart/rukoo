@@ -1,42 +1,6 @@
 'use strict';
 
-// The real Rukoo account server (server/src/index.js) in the local Workers runtime, for tests that need the team chat
-// routes. It runs under wrangler's unstable_startWorker from server/node_modules, so `npm ci --prefix server` must have
-// run; this file never installs anything. Each server binds 127.0.0.1 on a port from 38800 to 38899, which a lock file
-// keeps from other test processes, and keeps its storage in a temporary folder that close() removes.
-//
-//   const server = await startRealServer();                      // { url, inviteCode, call, seed..., stop, start, close }
-//   const olga = await server.seedAccount();                     // random keys: a person the app never signs in as
-//   const bart = await server.seedAccount({ password: 'long enough password' }); // the app can sign in with it
-//   const ws = await server.seedWorkspace(olga, { name: 'Acme', displayName: 'Olga Owner' });
-//   await server.seedMember(ws, bart, 'Bart');
-//   await server.post(olga, ws.id, ws.general, 'Hello');
-//
-// Rich messages: the Worker has a files bucket (unless startRealServer({ files: false })), and a page server on
-// 127.0.0.1 that link cards may fetch (WORKSPACE_PREVIEW_HOSTS):
-//
-//   const file = await server.upload(olga, ws.id, ws.general, { name: 'a.png', type: 'image/png', bytes, width, height });
-//   const sent = await server.post(olga, ws.id, ws.general, 'Look', { attachments: [file.id] });
-//   await server.react(bart, ws.id, ws.general, sent.messageId, '👍');
-//   const got = await server.download(bart, ws.id, ws.general, file.id);   // { status, headers, bytes }
-//   const url = await server.previewPage({ title: 'Plan', description: 'Q3', image: true });
-//
-// Agents in channels (server/WORKSPACES.md) are on, as wherever team chat is on:
-//
-//   const { agent, key } = await server.seedAgent(olga, ws.id, { name: 'Clark', answers: 'everyone' });
-//   await server.call('POST', `/v1/workspaces/${ws.id}/channels/${ws.general}/members`, { token: olga.token, body: { member: agent.id } });
-//   const asked = await server.post(bart, ws.id, ws.general, '@Clark hi', { mentions: [mention('@Clark hi', '@Clark', agent.id)] });
-//   await server.agentReply(key, ws.id, ws.general, { trigger: asked.messageId, text: 'Hello' });
-//   const me = await server.agentCall(key, 'GET', `/v1/workspaces/${ws.id}/agents/me`);   // { status, body, ... }
-//
-// In node:test files:
-//
-//   test.before(async () => { if (realServerAvailable()) server = await startRealServer(); });
-//   test.after(() => server?.close());
-//   test('...', async (t) => { if (skipWithoutServer(t)) return; ... });
-//
-// Without server/node_modules a test skips, unless CI or RUKOO_REQUIRE_REAL_SERVER=1 is set: then it fails, so a
-// forgotten install step can't turn the chat tests green by skipping them.
+// Local account Worker with isolated storage, shared with Android and the browser.
 const fs = require('fs');
 const net = require('net');
 const os = require('os');
@@ -48,29 +12,21 @@ const { serverUrl } = require('../../src/main/account/client.js');
 
 const ROOT = path.resolve(__dirname, '..', '..');
 const SERVER_DIR = path.join(ROOT, 'server');
-// The pages link cards are made of, shared with the server's own tests. Plain Node, nothing from node_modules.
 const PREVIEW_PAGES = path.join(SERVER_DIR, 'test', 'fixtures', 'preview-pages.cjs');
 
-// Loaded on first use: crypto.js needs hash-wasm from the root node_modules, which Android's CI job doesn't install.
-// Only seedAccount({ password }) needs it.
 let keysModule = null;
+// Android runs this fixture with only server dependencies installed.
 const keys = () => (keysModule ||= require('../../src/main/account/crypto.js'));
 
 const PEPPER = 'test-pepper-not-secret-0123456789';
 const INVITE = 'test-invite';
-const PROTOCOL = 'rukoo.workspace.v1';
 const UNAVAILABLE = 'run npm ci in server/ to test chat against the real server';
 
-// The range every fixed port of the chat tests comes from. 38850 is Android's live server and 38811 a hand-run
-// `wrangler dev`, so the helper may pick them too: it locks and probes before it binds.
 const PORT_FIRST = 38800;
 const PORT_COUNT = 100;
 const PORT_TRIES = 10;
-// A cold start takes about a second here; a hosted CI runner's is unmeasured.
 const START_TIMEOUT = 60000;
 
-// The operator settings, as server/vitest.config.js sets them, with team chat on. vars may change any of them.
-// SIGNUPS 'invite' with INVITE_USES '0' makes the one code work for any number of accounts.
 const VARS = {
   SIGNUPS: 'invite',
   INVITE_USES: '0',
@@ -96,8 +52,6 @@ function unavailableError() {
   return err;
 }
 
-// For node:test: true after t.skip() when the server can't run here. Where the server is required, it throws, which
-// fails the test.
 function skipWithoutServer(t) {
   if (realServerAvailable()) return false;
   if (realServerRequired()) throw unavailableError();
@@ -105,8 +59,12 @@ function skipWithoutServer(t) {
   return true;
 }
 
-// JSON with comments and trailing commas, as wrangler.jsonc is written. Strings are copied as they are, so a URL's
-// "//" stays.
+function liveTest(name, check) {
+  return require('node:test')(name, async (t) => {
+    if (!skipWithoutServer(t)) await check(t);
+  });
+}
+
 function parseJsonc(text) {
   let out = '';
   for (let i = 0; i < text.length; i++) {
@@ -129,8 +87,6 @@ function parseJsonc(text) {
   return JSON.parse(out.replace(/,(\s*[}\]])/g, '$1'));
 }
 
-// Whether nothing listens on 127.0.0.1:port right now. A probe alone can't keep two helpers apart: workerd binds a
-// port another workerd took a moment earlier without an error, so both would start on it. The port lock below does.
 function portFree(port) {
   return new Promise((resolve) => {
     const probe = net.createServer();
@@ -140,16 +96,11 @@ function portFree(port) {
   });
 }
 
-// The ports to try, from a random place in the range and wrapping within it. A start from the process ID would bunch
-// up: Windows process IDs are multiples of 4, and node --test starts its files with consecutive IDs elsewhere.
 function candidatePorts() {
   const start = crypto.randomInt(PORT_COUNT);
   return Array.from({ length: PORT_COUNT }, (_, i) => PORT_FIRST + ((start + i) % PORT_COUNT));
 }
 
-// A port lock across processes: a file in the system's temporary folder holding the process ID of the helper that
-// owns the port, made with 'wx' so only one process can create it. The owner keeps it through stop() and start(),
-// and close() or the process's exit removes it. A lock whose process is gone is taken over.
 const lockFile = (port) => path.join(os.tmpdir(), `rukoo-real-server-${port}.lock`);
 const heldLocks = new Set();
 
@@ -162,7 +113,6 @@ function alive(pid) {
   }
 }
 
-// The process ID in a lock file, or null when it has none: just made and not yet written, or damaged.
 function lockOwner(file) {
   try {
     const pid = Number(fs.readFileSync(file, 'utf8').trim());
@@ -172,7 +122,6 @@ function lockOwner(file) {
   }
 }
 
-// A lock without a living owner. An empty file counts only after a few seconds: its maker may be writing it now.
 function lockStale(file) {
   const pid = lockOwner(file);
   if (pid !== null) return pid !== process.pid && !alive(pid);
@@ -183,31 +132,20 @@ function lockStale(file) {
   }
 }
 
-// Makes file with 'wx', holding this process's ID: true, or false when it exists.
 function makeLock(file) {
-  let fd;
   try {
-    fd = fs.openSync(file, 'wx');
+    fs.writeFileSync(file, String(process.pid), { flag: 'wx' });
+    return true;
   } catch (err) {
-    if (err.code !== 'EEXIST') throw err;
-    return false;
+    if (err.code === 'EEXIST') return false;
+    throw err;
   }
-  try {
-    fs.writeSync(fd, String(process.pid));
-  } finally {
-    fs.closeSync(fd);
-  }
-  return true;
 }
 
-// A takeover guard older than this was left by a process that ended in the middle of a takeover, a few file
-// operations. It stays: removing it could remove a newer one another process just made, since checking its age and
-// removing it are two steps. The helper says where it is and uses another port.
 const GUARD_STALE_MS = 10000;
 const reportedGuards = new Set();
 
-// True when this process now owns port's lock. False when another living process, or this one for another server,
-// owns it, or another process is taking over a stale lock on it right now.
+// workerd can share an occupied port. Claim the port across processes before probing it.
 function claimPort(port) {
   const file = lockFile(port);
   if (makeLock(file)) {
@@ -215,9 +153,6 @@ function claimPort(port) {
     return true;
   }
   if (!lockStale(file)) return false;
-  // One process at a time takes over a stale lock: the one that made the guard. While the guard exists nobody else
-  // removes the lock, and nobody makes a new one while the stale one is there, so the lock checked again under the
-  // guard is still the one that goes.
   const guard = `${file}.takeover`;
   if (!makeLock(guard)) {
     try {
@@ -226,7 +161,6 @@ function claimPort(port) {
         console.warn(`real-server: port ${port} stays unused while ${guard} exists. Delete it when no test is running.`);
       }
     } catch (_) {
-      // Gone already.
     }
     return false;
   }
@@ -247,26 +181,11 @@ function releasePort(port) {
   if (lockOwner(file) === process.pid) fs.rmSync(file, { force: true });
 }
 
-// A test file that never calls close() still frees its ports when it ends.
 process.on('exit', () => {
   for (const port of [...heldLocks]) releasePort(port);
 });
 
-// ---- codes by email ----
-//
-// The server mails codes through Resend (server/src/mail.js). With mail on, the Worker's entry is a wrapper that sends
-// its requests to https://api.resend.com to a mail stand-in on 127.0.0.1 instead, which keeps every message and never
-// mails anything. The server itself runs as it is. Its tests have the same stand-in in their own runtime
-// (server/test/fixtures/fake-resend.js); this one serves a Worker in another process, and the tests that read the codes.
-//
-//   const server = await startRealServer({ vars: { SIGNUPS: 'verified' }, mail: true });
-//   server.mail.code('bart@example.com')    // the six digits in the newest message to the address, or null
-//   server.mail.token('bart@example.com')   // the long code in it, or null
-//
-// GET <mail origin>/messages?to=<address> answers the messages to an address as JSON, for a test in another process,
-// such as Android's live tests (real-server-cli.js writes the origin to its ready file as mail).
 const RESEND_ORIGIN = 'https://api.resend.com';
-// What turns mail on in the Worker (server/README.md, Codes by email). Neither is a credential.
 const MAIL_KEY = 're_test_not_a_real_key';
 const MAIL_FROM = 'Rukoo test <codes@example.test>';
 
@@ -300,7 +219,6 @@ function startMailSink() {
       answer(404, { name: 'not_found' });
     });
   });
-  // A message as the tests read it: who it went to, its subject and text, and the codes in it.
   const read = (m) => ({
     to: m.to[0],
     subject: m.subject,
@@ -320,7 +238,6 @@ function startMailSink() {
         to,
         code: (address) => to(address).at(-1)?.code ?? null,
         token: (address) => to(address).at(-1)?.token ?? null,
-        // Waits for a message to an address that a code request sends after its answer (server/src/codes.js deliver).
         async next(address, { after = 0, timeout = 10000 } = {}) {
           const until = Date.now() + timeout;
           for (;;) {
@@ -336,8 +253,6 @@ function startMailSink() {
   });
 }
 
-// The Worker entry with mail: the server's own entry, its Durable Object classes and all, with requests to Resend sent
-// to the mail stand-in at sink. Written into dir; index is the server's src/index.js. Returns the entry's path.
 function writeMailEntry(dir, sink, index = path.join(SERVER_DIR, 'src', 'index.js')) {
   const from = JSON.stringify(index.split(path.sep).join('/'));
   const file = path.join(dir, 'mail-entry.mjs');
@@ -361,17 +276,11 @@ export default worker;
   return file;
 }
 
-// The worker config, in the temporary folder: wrangler bundles into the config's folder, so server/.wrangler stays
-// untouched. env and $schema go; ratelimits go unless limiters, as one spec makes more than 30 sign-ups, logins and
-// joins a minute from 127.0.0.1 (limitRate() in server/src/config.js skips without its binding). files binds a local
-// bucket as WORKSPACE_FILES, which wrangler.jsonc leaves commented out; previewHost lets link cards reach the page
-// server. sink: the mail stand-in's origin, which turns codes by email on.
 function writeConfig(dir, { vars, limiters, files, previewHost, sink }) {
   const config = parseJsonc(fs.readFileSync(path.join(SERVER_DIR, 'wrangler.jsonc'), 'utf8'));
   delete config.env;
   delete config.$schema;
   if (!limiters) delete config.ratelimits;
-  // fallthrough: false silences wrangler's warning about the shadowed default .bin rule; bundling is the same.
   config.rules = (config.rules || []).map((rule) => ({ ...rule, fallthrough: false }));
   config.main = sink ? writeMailEntry(dir, sink) : path.join(SERVER_DIR, 'src', 'index.js');
   if (files) config.r2_buckets = [{ binding: 'WORKSPACE_FILES', bucket_name: 'rukoo-workspace-files-test' }];
@@ -388,7 +297,6 @@ function writeConfig(dir, { vars, limiters, files, previewHost, sink }) {
   return file;
 }
 
-// The one place that maps the helper's options onto wrangler's, so a wrangler upgrade touches this function only.
 async function startWorker(unstable_startWorker, { configPath, port, persist, logLevel, mail = false }) {
   const worker = await unstable_startWorker({
     config: configPath,
@@ -397,7 +305,6 @@ async function startWorker(unstable_startWorker, { configPath, port, persist, lo
       INVITE_CODES: { type: 'secret_text', value: INVITE },
       ...(mail ? { RESEND_API_KEY: { type: 'secret_text', value: MAIL_KEY } } : {})
     },
-    // A developer's server/.dev.vars never reaches the tests.
     envFiles: [],
     dev: {
       server: { hostname: '127.0.0.1', port },
@@ -425,18 +332,10 @@ async function startWorker(unstable_startWorker, { configPath, port, persist, lo
   }
 }
 
-// options.port: a fixed port, tried once; null picks one from the range. limiters: keep the per-address rate limiters,
-// for a test of the app's 429 handling. vars: overrides such as { WORKSPACE_MODE: 'off' } or { SIGNUPS: 'verified' }.
-// files: false starts the Worker without its files bucket, as a server whose operator made none: no files capability,
-// and 403 files_off. mail: codes by email go to a mail stand-in (startMailSink), which the result has as mail.
 async function startRealServer({ vars = {}, port = null, limiters = false, logLevel = 'error', files = true, mail = false } = {}) {
   if (!realServerAvailable()) throw unavailableError();
-  // Miniflare otherwise fetches https://workers.cloudflare.com/cf.json and caches it in .wrangler/cache (or
-  // node_modules/.mf) under the current folder. Its built-in request.cf is enough here, and offline.
   process.env.CLOUDFLARE_CF_FETCH_ENABLED = 'false';
   const { unstable_startWorker } = createRequire(path.join(SERVER_DIR, 'package.json'))('wrangler');
-  // The page server binds 127.0.0.1 on a port the system picks, outside the helper's range; it lives as long as the
-  // helper does, through stop() and start(). So does the mail stand-in.
   const pages = await require(PREVIEW_PAGES).startPreviewServer();
   const sink = mail ? await startMailSink() : null;
   const dir = tempDir('rukoo-real-server-');
@@ -449,9 +348,6 @@ async function startRealServer({ vars = {}, port = null, limiters = false, logLe
 
   let worker = null;
   let url = null;
-  // Starts the Worker on at, holding at's lock, which is released again when the start fails. workerd binds a port
-  // another server already listens on without an error, and the two would share requests, so each helper takes the
-  // lock first and then probes for anything else on the port, such as a hand-run wrangler dev.
   async function startOn(at) {
     try {
       ({ worker, url } = await startWorker(unstable_startWorker, { ...settings, port: at }));
@@ -484,8 +380,6 @@ async function startRealServer({ vars = {}, port = null, limiters = false, logLe
           await startOn(at);
           break;
         } catch (err) {
-          // Only a port something else took after the probe is worth another try; a bundle that doesn't build fails
-          // at once.
           if (await portFree(at)) throw err;
           last = err;
         }
@@ -500,8 +394,6 @@ async function startRealServer({ vars = {}, port = null, limiters = false, logLe
   }
   const boundPort = Number(new URL(url).port);
 
-  // The server goes away and comes back on the same address with the same storage: a device sees it offline, then
-  // online again, and sessions, workspaces and messages are still there.
   async function stop() {
     const w = worker;
     worker = null;
@@ -509,7 +401,6 @@ async function startRealServer({ vars = {}, port = null, limiters = false, logLe
   }
   async function start() {
     if (worker) return;
-    // The port the server had, which another process may have taken while it was stopped.
     let free = await portFree(boundPort);
     for (let i = 0; !free && i < 20; i++) {
       await new Promise((resolve) => setTimeout(resolve, 100));
@@ -536,9 +427,6 @@ async function startRealServer({ vars = {}, port = null, limiters = false, logLe
   return { ...seeding(url, { pages }), dir, lockFile: lockFile(boundPort), previewOrigin: pages.origin, mail: sink, stop, start, close };
 }
 
-// The seeding API against a server that already runs, such as one real-server-cli.js started for an emulator check.
-// It has no stop, start or close: the server isn't this process's. previews: the page server's origin, which the CLI
-// writes to its ready file, for previewPage().
 function connectRealServer(url, { previews = null } = {}) {
   const base = serverUrl(url);
   if (!base) throw new Error(`Not a server address Rukoo may talk to: ${url}`);
@@ -546,11 +434,8 @@ function connectRealServer(url, { previews = null } = {}) {
 }
 
 function seeding(url, { pages = null, previews = null } = {}) {
-  // The address as the app normalizes it. Password keys and invitation links depend on it, so the app must be given
-  // exactly server.url.
   const canonical = serverUrl(url);
 
-  // timeout: a request the server never answers fails the test instead of hanging it.
   async function call(method, route, { body, token, headers = {}, timeout = 30000 } = {}) {
     const h = { accept: 'application/json', ...headers };
     if (body !== undefined) h['content-type'] = 'application/json';
@@ -580,9 +465,6 @@ function seeding(url, { pages = null, previews = null } = {}) {
   let counter = 0;
   const newEmail = () => `person-${++counter}-${crypto.randomBytes(4).toString('hex')}@example.com`;
 
-  // With password: keys from the desktop's own code (src/main/account/crypto.js) for this server's address, so the
-  // app signs in with { email, password } (Argon2id, about 140 ms). Without: random keys of the right shape, which
-  // need nothing from the root's node_modules, so the CLI and the Android recorder run with server/ alone.
   async function seedAccount({ email = newEmail(), password = null, device = { name: 'Seeded', platform: 'linux' } } = {}) {
     let body;
     let recoveryKey = null;
@@ -642,14 +524,11 @@ function seeding(url, { pages = null, previews = null } = {}) {
     return { id, owner: person, me: made.me, general: general ? general.id : null };
   }
 
-  // An invitation and its link in the format both apps parse (contract 3.2).
   async function createInvite(person, wsId, body = { role: 'member' }) {
     const made = await expect(201, call('POST', ws(wsId, '/invites'), as(person, { body })), 'invite');
     return { invite: made.invite, secret: made.secret, link: `${canonical}/join#w=${wsId}&i=${made.secret}` };
   }
 
-  // person joins workspace w through a fresh invitation from its owner, then general unless they are in it already
-  // (a server that grants it on joining) or joinGeneral is false. Guests don't join channels by themselves.
   async function seedMember(w, person, name, { role = 'member', channels: into = [], joinGeneral = true } = {}) {
     const { secret } = await createInvite(w.owner, w.id, { role, channels: into });
     const joined = await expect([200, 201], call('POST', ws(w.id, '/join'), as(person, { body: { invite: secret, name } })), 'join');
@@ -660,7 +539,14 @@ function seeding(url, { pages = null, previews = null } = {}) {
     return joined.me;
   }
 
-  // A channel made by person, with each of members (member IDs) added. Returns the channel as the server answered it.
+  async function seedTeam({ name = 'Acme', displayName = 'Olga', password } = {}) {
+    const olga = await seedAccount();
+    const bart = await seedAccount({ password });
+    const ws = await seedWorkspace(olga, { name, displayName });
+    const bartMe = await seedMember(ws, bart, 'Bart');
+    return { olga, bart, ws, bartMe };
+  }
+
   async function seedChannel(person, wsId, { name = 'project', visibility = 'workspace', members = [] } = {}) {
     const made = await expect(201, call('POST', ws(wsId, '/channels'), as(person, { body: { name, visibility } })), 'channel');
     for (const member of members) {
@@ -669,7 +555,6 @@ function seeding(url, { pages = null, previews = null } = {}) {
     return made.channel;
   }
 
-  // A DM between person and memberIds (the other participants): new (201) or the open one for the set (200).
   async function seedDm(person, wsId, memberIds) {
     return (await expect([200, 201], call('POST', ws(wsId, '/dms'), as(person, { body: { members: memberIds } })), 'dm')).dm;
   }
@@ -678,8 +563,6 @@ function seeding(url, { pages = null, previews = null } = {}) {
     return (await expect([200, 201], call('POST', ws(wsId, '/blocks'), as(person, { body: { member: memberId } })), 'block')).block;
   }
 
-  // The grant a device holds in a conversation, from a full pass of the feed, and the workspace's generation and
-  // time. Only HTTP, as a device does: unlike server/test/workspace-helpers.js it reads no SQL.
   async function access(person, wsId, conversation) {
     let cursor = null;
     let grant = null;
@@ -695,7 +578,6 @@ function seeding(url, { pages = null, previews = null } = {}) {
     return { grant, generation: meta.workspace.generation, time: meta.workspace.time };
   }
 
-  // extra: mentions (from mention()), root (a thread's root message ID), or a fixed operationId.
   async function post(person, wsId, conversation, text, extra = {}) {
     const a = await access(person, wsId, conversation);
     const body = { operationId: uuidv7(a.time), grant: a.grant, generation: a.generation, text, ...extra };
@@ -710,65 +592,24 @@ function seeding(url, { pages = null, previews = null } = {}) {
     return expect(200, call('POST', ws(wsId, `/conversations/${conversation}/read`), as(person, { body: { seq } })), 'read');
   }
 
-  // ---- Rich messages ----
-  //
-  // Each takes the workspace as its ID or as what seedWorkspace() answered.
   const wid = (w) => (typeof w === 'string' ? w : w.id);
 
-  // A reaction, or taking one back: { messageId, emoji, on, changed }.
   async function react(person, w, conversation, message, emoji, on = true) {
     const route = ws(wid(w), `/conversations/${conversation}/messages/${message}/react`);
     return expect(200, call('POST', route, as(person, { body: { emoji, on } })), 'react');
   }
 
-  // Marks a message unread for person: { read, readMark }.
-  async function markUnread(person, w, conversation, message) {
-    return expect(200, call('POST', ws(wid(w), `/conversations/${conversation}/unread`), as(person, { body: { message } })), 'mark unread');
-  }
-
-  // Reserves an upload: { upload: { id, expiresAt }, put: { url, expiresAt } }. sha256 and size default to bytes'.
-  async function reserveUpload(person, w, conversation, { name = 'file.bin', type, bytes = Buffer.alloc(0), size, sha256, width, height } = {}) {
-    const body = {
-      name,
-      type,
-      size: size ?? bytes.length,
-      sha256: sha256 ?? crypto.createHash('sha256').update(bytes).digest('hex'),
-      width,
-      height
-    };
-    return expect(201, call('POST', ws(wid(w), `/conversations/${conversation}/uploads`), as(person, { body })), 'reserve upload');
-  }
-
-  // PUTs bytes to an upload link, with no session, as a device does: { status, body }.
-  async function putUpload(link, bytes, { timeout = 30000 } = {}) {
-    const res = await fetch(link, { method: 'PUT', body: bytes, signal: AbortSignal.timeout(timeout) });
-    const text = await res.text();
-    let json = null;
-    try {
-      json = text ? JSON.parse(text) : null;
-    } catch (_) {
-      json = null;
-    }
-    return { status: res.status, body: json };
-  }
-
-  // Reserves and uploads a file, ready to name in post(…, { attachments }): { id, expiresAt, name, type, size, sha256 }.
   async function upload(person, w, conversation, { name = 'file.bin', type, bytes = Buffer.from('hello'), width, height } = {}) {
     const data = Buffer.from(bytes);
     const sha256 = crypto.createHash('sha256').update(data).digest('hex');
-    const reserved = await reserveUpload(person, w, conversation, { name, type, bytes: data, sha256, width, height });
-    const put = await putUpload(reserved.put.url, data);
-    if (put.status !== 200) throw new Error(`upload: ${put.status} ${JSON.stringify(put.body)}`);
+    const body = { name, type, size: data.length, sha256, width, height };
+    const route = ws(wid(w), '/conversations/' + conversation + '/uploads');
+    const reserved = await expect(201, call('POST', route, as(person, { body })), 'reserve upload');
+    const put = await fetch(reserved.put.url, { method: 'PUT', body: data, signal: AbortSignal.timeout(30000) });
+    if (put.status !== 200) throw new Error('upload: ' + put.status + ' ' + await put.text());
     return { id: reserved.upload.id, expiresAt: reserved.upload.expiresAt, name, type: type ?? 'application/octet-stream', size: data.length, sha256 };
   }
 
-  async function cancelUpload(person, w, conversation, file) {
-    return expect(204, call('DELETE', ws(wid(w), `/conversations/${conversation}/uploads/${file}`), as(person)), 'cancel upload');
-  }
-
-  // Downloads a file of a message as person: the download link, then its bytes with no session. { status, headers,
-  // bytes, link }: bytes is a Buffer, and link what the download route answered. When the route refuses, status and
-  // headers are its own, bytes is null and body its answer.
   async function download(person, w, conversation, file) {
     const asked = await call('POST', ws(wid(w), `/conversations/${conversation}/files/${file}/download`), as(person));
     if (asked.status !== 200) return { status: asked.status, headers: asked.headers, bytes: null, body: asked.body };
@@ -777,14 +618,6 @@ function seeding(url, { pages = null, previews = null } = {}) {
     return { status: res.status, headers: res.headers, bytes, link: asked.body };
   }
 
-  // The author takes a link card off a message: { previews }.
-  async function removePreview(person, w, conversation, message, address) {
-    const route = ws(wid(w), `/conversations/${conversation}/messages/${message}/previews`);
-    return expect(200, call('POST', route, as(person, { body: { remove: address } })), 'remove link card');
-  }
-
-  // A page link cards can be made of, on the page server: its address. image: true for a 64 by 32 PNG, { width,
-  // height } for one of that size, or an image address to put in og:image. Also site, video and titleTag.
   async function previewPage(spec = {}) {
     if (pages) return pages.page(spec);
     if (!previews) throw new Error('previewPage needs the page server: pass { previews } to connectRealServer');
@@ -792,83 +625,28 @@ function seeding(url, { pages = null, previews = null } = {}) {
     return (await res.json()).url;
   }
 
-  // ---- Agents ----
-  //
-  // Each takes the workspace as its ID or as what seedWorkspace() answered.
-
-  // An agent that person makes and sponsors: { agent, key }, agent as GET /agents lists it and key shown only here.
-  // answers is everyone, sponsor or members; members are the member IDs it answers besides person, for members;
-  // agents is whether it answers other agents.
   async function seedAgent(person, w, { name = 'Clark', answers = 'everyone', members, agents = false } = {}) {
     const body = { name, answers, agents, ...(members ? { members } : {}) };
     return expect(201, call('POST', ws(wid(w), '/agents'), as(person, { body })), 'agent');
   }
 
-  // A request with an agent's key, answered as call() answers.
   function agentCall(key, method, route, options = {}) {
     return call(method, route, { ...options, token: key });
   }
 
-  // An agent's reply to trigger, a message that mentions it, as a runner sends it: the agent's own grant and the
-  // workspace's generation from the feed, a fresh operation ID unless given, and part 0 unless given (0 to 4). Answers
-  // { operationId, messageId, seq }; a refusal throws with its status and body.
   async function agentReply(key, w, conversation, { trigger, text, mentions = [], part = 0, operationId } = {}) {
     const a = await access({ token: key }, wid(w), conversation);
     const body = { operationId: operationId ?? uuidv7(a.time), grant: a.grant, generation: a.generation, text, mentions, trigger, part };
     return expect([200, 201], call('POST', ws(wid(w), `/conversations/${conversation}/messages`), { token: key, body }), 'agent reply');
   }
 
-  // The wake socket as a device opens it from Node: a ticket in the Authorization header (Node's WebSocket takes
-  // headers in its init), and only the protocol's own name offered. frames collects the text frames.
-  async function openSocket(person, wsId) {
-    const { ticket } = await expect(200, call('POST', ws(wsId, '/socket-ticket'), as(person)), 'ticket');
-    const socket = new WebSocket(`${url.replace(/^http/, 'ws')}${ws(wsId, '/socket')}`, {
-      protocols: [PROTOCOL],
-      headers: { authorization: `Ticket ${ticket}` }
-    });
-    const frames = [];
-    socket.addEventListener('message', (e) => frames.push(String(e.data)));
-    await new Promise((resolve, reject) => {
-      socket.addEventListener('open', resolve, { once: true });
-      socket.addEventListener('error', () => reject(new Error('The server refused the socket')), { once: true });
-    });
-    return { socket, frames, close: () => socket.close(1000) };
-  }
-
   return {
-    url,
-    inviteCode: INVITE,
-    pepper: PEPPER,
-    call,
-    seedAccount,
-    seedWorkspace,
-    createInvite,
-    seedMember,
-    seedChannel,
-    seedDm,
-    block,
-    channels,
-    access,
-    post,
-    redact,
-    read,
-    openSocket,
-    react,
-    markUnread,
-    reserveUpload,
-    putUpload,
-    upload,
-    cancelUpload,
-    download,
-    removePreview,
-    previewPage,
-    seedAgent,
-    agentCall,
-    agentReply
+    url, inviteCode: INVITE, pepper: PEPPER, call, seedAccount, seedWorkspace, createInvite, seedMember,
+    seedTeam, seedChannel, seedDm, block, channels, access, post, redact, read, react, upload, download,
+    previewPage, seedAgent, agentCall, agentReply
   };
 }
 
-// A lowercase UUIDv7 for time: what the server takes as an operation ID.
 function uuidv7(time = Date.now()) {
   const bytes = crypto.randomBytes(16);
   let t = BigInt(time);
@@ -882,7 +660,6 @@ function uuidv7(time = Date.now()) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-// A mention of actor at the first needle in text from character from, in UTF-8 byte offsets as the server takes them.
 function mention(text, needle, actor, from = 0) {
   const i = text.indexOf(needle, from);
   if (i < 0) throw new Error(`"${needle}" isn't in the text`);
@@ -890,23 +667,6 @@ function mention(text, needle, actor, from = 0) {
 }
 
 module.exports = {
-  startRealServer,
-  connectRealServer,
-  realServerAvailable,
-  skipWithoutServer,
-  uuidv7,
-  mention,
-  portLockFile: lockFile,
-  // For the lock's own tests.
-  claimPort,
-  releasePort,
-  INVITE,
-  PEPPER,
-  // For website/test/browser/harness.mjs, which writes its own copy of the server config: with mail, the stand-in,
-  // the entry that sends the Worker's mail to it, and the settings that turn mail on.
-  parseJsonc,
-  startMailSink,
-  writeMailEntry,
-  MAIL_KEY,
-  MAIL_FROM
+  startRealServer, connectRealServer, realServerAvailable, skipWithoutServer, liveTest, uuidv7, mention,
+  INVITE, PEPPER, parseJsonc, startMailSink, writeMailEntry, MAIL_KEY, MAIL_FROM
 };

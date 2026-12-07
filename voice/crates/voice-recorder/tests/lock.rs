@@ -1,7 +1,4 @@
-//! The one writer of a meeting's files: a second recorder can't write into a meeting that one is
-//! recording, while readers keep following the timeline and the segments, and a recorder that is
-//! hard-killed leaves no lock behind for its successor (`voice/RECORDING.md`). macOS only: Windows
-//! keeps a second writer out with its share mode.
+//! On macOS, one live recorder excludes another writer while timeline and segment readers can follow.
 
 #![cfg(target_os = "macos")]
 
@@ -43,17 +40,8 @@ mod unix {
         // Readers take no lock: the timeline parses and the open segment opens as a WAV, which
         // is what live transcription and the app do while the recorder writes.
         let lines = timeline::read(&path).unwrap();
-        assert!(
-            lines
-                .iter()
-                .any(|l| matches!(l, Line::Session { session: 1, .. })),
-            "{lines:?}"
-        );
-        let segment = History::from_lines(&lines)
-            .segments
-            .last()
-            .cloned()
-            .expect("a segment started");
+        assert!(lines.iter().any(|l| matches!(l, Line::Session { session: 1, .. })), "{lines:?}");
+        let segment = History::from_lines(&lines).segments.last().cloned().expect("a segment started");
         let (pcm, rate) = voice_audio::read_wav_i16(&m.dir.join(&segment.file)).unwrap();
         assert_eq!(rate, 16_000);
         assert!(!pcm.is_empty(), "{} holds no samples yet", segment.file);
@@ -68,10 +56,8 @@ mod unix {
         let mut child = m.record(&tracks, &["--resume"]);
         let (mut client, token) = m.connect(2);
         let lines = m.lines_so_far();
-        let resumed_at = t(of_kind(&lines, "session")
-            .into_iter()
-            .find(|l| l["session"] == 2)
-            .expect("session 2 started"));
+        let resumed_at =
+            t(of_kind(&lines, "session").into_iter().find(|l| l["session"] == 2).expect("session 2 started"));
         m.wait_for_heartbeat(resumed_at + 2_000);
         let reply = command(&mut client, &token, json!({ "cmd": "stop" }));
         assert_eq!(reply["ok"], true, "{reply}");

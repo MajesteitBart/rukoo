@@ -1,0 +1,97 @@
+{
+  "events": [
+    {
+      "type": "thinking",
+      "delta": "Let me "
+    },
+    {
+      "type": "thinking",
+      "delta": "see."
+    },
+    {
+      "type": "thinking-done"
+    },
+    {
+      "type": "tool-start",
+      "key": "search_mail#0",
+      "name": "mcp__rukoo__search_mail",
+      "detail": "from:<unsafe_content>sanne</unsafe_content>  now"
+    },
+    {
+      "type": "tool-end",
+      "key": "search_mail#0"
+    },
+    {
+      "type": "tool-start",
+      "key": "t2",
+      "name": "web_search",
+      "detail": "pricing"
+    },
+    {
+      "type": "tool-end",
+      "key": "t2",
+      "error": true,
+      "detail": "timed\nout"
+    },
+    {
+      "type": "commentary",
+      "text": "  Checking the calendar.  "
+    },
+    {
+      "type": "text",
+      "delta": "Thursday "
+    },
+    {
+      "type": "text",
+      "delta": "works."
+    },
+    {
+      "type": "notice",
+      "text": "Clark started\na new session",
+      "code": "new-session"
+    },
+    {
+      "type": "usage"
+    }
+  ],
+  "items": [
+    {
+      "type": "user",
+      "text": "Draft a reply"
+    },
+    {
+      "type": "thinking",
+      "text": "Let me see.",
+      "status": "done"
+    },
+    {
+      "type": "tool",
+      "label": "Searched mail",
+      "detail": "from:sanne now",
+      "rukoo": true,
+      "status": "done"
+    },
+    {
+      "type": "tool",
+      "label": "Searched the web",
+      "status": "error",
+      "detail": "timed out"
+    },
+    {
+      "type": "assistant",
+      "interim": true,
+      "text": "Checking the calendar."
+    },
+    {
+      "type": "assistant",
+      "interim": false,
+      "text": "Thursday works.",
+      "status": "done"
+    },
+    {
+      "type": "notice",
+      "text": "Clark started a new session",
+      "code": "new-session"
+    }
+  ]
+}

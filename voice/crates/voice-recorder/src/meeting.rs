@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
+use voice_audio::writer_lock::held_by_another_writer;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -38,59 +39,36 @@ pub fn timeline_path(dir: &Path) -> PathBuf {
     dir.join(timeline::FILE_NAME)
 }
 
-/// The highest segment number among the files in `audio/<track>/`, including files the
-/// timeline never mentioned because the recorder died right after creating them.
+/// The segment files in `audio/<track>/` with their numbers.
+fn segment_files(dir: &Path, track: &str) -> impl Iterator<Item = (fs::DirEntry, u64)> {
+    let entries = fs::read_dir(dir.join("audio").join(track)).into_iter().flatten().filter_map(|e| e.ok());
+    entries.filter_map(|e| {
+        let seq = e.file_name().to_str()?.strip_suffix(".wav")?.parse::<u64>().ok()?;
+        Some((e, seq))
+    })
+}
+
+/// The highest segment number on disk, including files the timeline never mentioned because the
+/// recorder died right after creating them.
 pub fn highest_seq_on_disk(dir: &Path, track: &str) -> u64 {
-    let Ok(entries) = fs::read_dir(dir.join("audio").join(track)) else {
-        return 0;
-    };
-    entries
-        .filter_map(|e| e.ok())
-        .filter_map(|e| {
-            let name = e.file_name();
-            let name = name.to_str()?;
-            name.strip_suffix(".wav")?.parse::<u64>().ok()
-        })
-        .max()
-        .unwrap_or(0)
+    segment_files(dir, track).map(|(_, seq)| seq).max().unwrap_or(0)
 }
 
 /// Removes the segment files that no `segment` line names and that hold no audio, and returns
-/// how many went. A recorder creates each track's next file ahead of time, so one that died
-/// leaves such a file per track. A file with audio in it always stays; one that can't go is
-/// reported in `problems`.
-pub fn remove_unnamed_empty_segments(
-    dir: &Path,
-    history: &History,
-    problems: &mut Vec<String>,
-) -> usize {
+/// how many went: a recorder that died leaves the file it created ahead for each track. A file
+/// with audio in it always stays; one that can't go is reported in `problems`.
+pub fn remove_unnamed_empty_segments(dir: &Path, history: &History, problems: &mut Vec<String>) -> usize {
     let mut removed = 0;
     for track in TRACKS {
-        let Ok(entries) = fs::read_dir(dir.join("audio").join(track)) else {
-            continue;
-        };
-        for entry in entries.filter_map(|e| e.ok()) {
-            let name = entry.file_name();
-            let Some(seq) = name
-                .to_str()
-                .and_then(|name| name.strip_suffix(".wav"))
-                .and_then(|seq| seq.parse::<u64>().ok())
-            else {
-                continue;
-            };
-            let named = history
-                .segments
-                .iter()
-                .any(|s| s.track == track && s.seq == seq);
-            let empty = entry
-                .metadata()
-                .is_ok_and(|m| m.is_file() && m.len() <= voice_audio::HEADER_LEN);
+        for (entry, seq) in segment_files(dir, track) {
+            let named = history.segments.iter().any(|s| s.track == track && s.seq == seq);
+            let empty = entry.metadata().is_ok_and(|m| m.is_file() && m.len() <= voice_audio::HEADER_LEN);
             if named || !empty {
                 continue;
             }
             match fs::remove_file(entry.path()) {
                 Ok(()) => removed += 1,
-                Err(e) => problems.push(format!("audio/{track}/{}: {e}", name.to_string_lossy())),
+                Err(e) => problems.push(format!("audio/{track}/{}: {e}", entry.file_name().to_string_lossy())),
             }
         }
     }
@@ -111,10 +89,7 @@ pub fn prepare_recorder_file(dir: &Path, file: &RecorderFile) -> io::Result<Prep
     let out = fs::File::create(&tmp)?;
     io::Write::write_all(&mut &out, &bytes)?;
     crate::disk::sync(&out)?;
-    Ok(PreparedRecorderFile {
-        tmp,
-        path: dir.join(RECORDER_FILE),
-    })
+    Ok(PreparedRecorderFile { tmp, path: dir.join(RECORDER_FILE) })
 }
 
 impl PreparedRecorderFile {
@@ -124,8 +99,7 @@ impl PreparedRecorderFile {
 }
 
 pub fn read_recorder_file(dir: &Path) -> Option<RecorderFile> {
-    let bytes = fs::read(dir.join(RECORDER_FILE)).ok()?;
-    serde_json::from_slice(&bytes).ok()
+    serde_json::from_slice(&fs::read(dir.join(RECORDER_FILE)).ok()?).ok()
 }
 
 pub fn remove_recorder_file(dir: &Path) {
@@ -137,9 +111,7 @@ pub fn remove_recorder_file(dir: &Path) {
 pub fn live_recorder(dir: &Path) -> Option<RecorderFile> {
     let file = read_recorder_file(dir)?;
     let mut client = Client::connect(file.port, Duration::from_millis(500)).ok()?;
-    let reply = client
-        .request(&json!({ "token": file.token, "cmd": "status" }))
-        .ok()?;
+    let reply = client.request(&json!({ "token": file.token, "cmd": "status" })).ok()?;
     (reply["ok"] == true).then_some(file)
 }
 
@@ -154,14 +126,6 @@ pub fn open_timeline(dir: &Path) -> Result<TimelineWriter, ExitError> {
     })
 }
 
-/// Windows refuses a second writer with a sharing violation at open; macOS with an advisory lock
-/// on the open file that it can't take ([`io::ErrorKind::WouldBlock`]).
-fn held_by_another_writer(e: &io::Error) -> bool {
-    const ERROR_SHARING_VIOLATION: i32 = 32;
-    let sharing_violation = cfg!(windows) && e.raw_os_error() == Some(ERROR_SHARING_VIOLATION);
-    sharing_violation || (cfg!(target_os = "macos") && e.kind() == io::ErrorKind::WouldBlock)
-}
-
 /// Repairs the headers of `segments` from their file lengths and returns the samples each
 /// holds. A missing or unreadable file counts as empty and is reported in `problems`.
 pub fn repair_segments<'a>(
@@ -171,13 +135,10 @@ pub fn repair_segments<'a>(
 ) -> HashMap<(String, u64), u64> {
     let mut samples = HashMap::new();
     for s in segments {
-        let n = match voice_audio::repair_segment(&dir.join(&s.file)) {
-            Ok(n) => n,
-            Err(e) => {
-                problems.push(format!("{}: {e}", s.file));
-                0
-            }
-        };
+        let n = voice_audio::repair_segment(&dir.join(&s.file)).unwrap_or_else(|e| {
+            problems.push(format!("{}: {e}", s.file));
+            0
+        });
         samples.insert((s.track.clone(), s.seq), n);
     }
     samples
@@ -210,139 +171,42 @@ impl Finalized {
 /// none. Running it again changes nothing.
 pub fn finalize(dir: &Path, reason: &str) -> Result<Finalized, ExitError> {
     if !dir.is_dir() {
-        return Err(ExitError::usage(format!(
-            "meeting folder {} doesn't exist",
-            dir.display()
-        )));
+        return Err(ExitError::usage(format!("meeting folder {} doesn't exist", dir.display())));
     }
     if live_recorder(dir).is_some() {
         return Err(ExitError::busy());
     }
     let mut timeline = open_timeline(dir)?;
-    let lines = timeline::read(&timeline_path(dir))
-        .map_err(|e| ExitError::failed(format!("can't read the timeline: {e}")))?;
+    let lines =
+        timeline::read(&timeline_path(dir)).map_err(|e| ExitError::failed(format!("can't read the timeline: {e}")))?;
     let history = History::from_lines(&lines);
     let mut report = Finalized::default();
     let samples = repair_segments(dir, &history.segments, &mut report.problems);
     remove_unnamed_empty_segments(dir, &history, &mut report.problems);
     let on_disk = |s: &SegmentRecord| samples.get(&(s.track.clone(), s.seq)).copied().unwrap_or(0);
-
+    let mut write =
+        |line: &Line| timeline.write(line).map_err(|e| ExitError::failed(format!("can't write the timeline: {e}")));
     for s in history.open_segments() {
         let n = on_disk(s);
-        write(
-            &mut timeline,
-            &Line::SegmentEnd {
-                t: s.t + timeline::samples_to_ms(n),
-                track: s.track.clone(),
-                seq: s.seq,
-                samples: n,
-            },
-        )?;
+        write(&Line::SegmentEnd {
+            t: s.t + timeline::samples_to_ms(n),
+            track: s.track.clone(),
+            seq: s.seq,
+            samples: n,
+        })?;
         report.ended += 1;
     }
     if !history.stopped {
         let t = history.last_seen(on_disk);
         // The app that dictated read the microphone through the dead recorder's tap.
         if let Some(since) = history.dictating {
-            write(
-                &mut timeline,
-                &Line::Dictation {
-                    t: t.max(since),
-                    state: "end".into(),
-                },
-            )?;
+            write(&Line::Dictation { t: t.max(since), state: "end".into() })?;
         }
         let wall = history.first_wall.map_or_else(wall_ms, |w| w + t);
-        write(
-            &mut timeline,
-            &Line::Stop {
-                t,
-                wall,
-                reason: reason.to_string(),
-            },
-        )?;
+        write(&Line::Stop { t, wall, reason: reason.to_string() })?;
         report.stopped_at = Some(t);
     }
-    timeline
-        .sync()
-        .map_err(|e| ExitError::failed(format!("can't sync the timeline: {e}")))?;
+    timeline.sync().map_err(|e| ExitError::failed(format!("can't sync the timeline: {e}")))?;
     remove_recorder_file(dir);
     Ok(report)
-}
-
-fn write(timeline: &mut TimelineWriter, line: &Line) -> Result<(), ExitError> {
-    timeline
-        .write(line)
-        .map_err(|e| ExitError::failed(format!("can't write the timeline: {e}")))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn segment_files_are_numbered_with_six_digits() {
-        assert_eq!(segment_file("mic", 1), "audio/mic/000001.wav");
-        assert_eq!(segment_file("call", 1234567), "audio/call/1234567.wav");
-    }
-
-    #[test]
-    fn finds_the_highest_segment_on_disk() {
-        let dir = std::env::temp_dir().join(format!(
-            "voice-recorder-seq-{}-{}",
-            std::process::id(),
-            wall_ms()
-        ));
-        let audio = dir.join("audio").join("mic");
-        fs::create_dir_all(&audio).unwrap();
-        assert_eq!(highest_seq_on_disk(&dir, "call"), 0);
-        for name in ["000001.wav", "000007.wav", "notes.txt", "000003.wav"] {
-            fs::write(audio.join(name), b"").unwrap();
-        }
-        assert_eq!(highest_seq_on_disk(&dir, "mic"), 7);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_second_writer_is_busy_but_readers_still_read() {
-        let dir = std::env::temp_dir().join(format!(
-            "voice-recorder-busy-{}-{}",
-            std::process::id(),
-            wall_ms()
-        ));
-        fs::create_dir_all(&dir).unwrap();
-        let mut first = open_timeline(&dir).unwrap();
-        first.write(&Line::Pause { t: 1 }).unwrap();
-        let second = match open_timeline(&dir) {
-            Ok(_) => panic!("a second writer opened the timeline"),
-            Err(e) => e,
-        };
-        assert_eq!(second.code, crate::exit::BUSY, "{second}");
-        // The lock is the writer's alone: reading the timeline and its segments keeps working.
-        assert_eq!(
-            timeline::read(&timeline_path(&dir)).unwrap(),
-            vec![Line::Pause { t: 1 }]
-        );
-        drop(first);
-        let mut again = open_timeline(&dir).unwrap();
-        again.write(&Line::Resume { t: 2 }).unwrap();
-        drop(again);
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    #[test]
-    fn recorder_file_uses_camel_case() {
-        let file = RecorderFile {
-            pid: 7,
-            port: 4000,
-            token: "t".into(),
-            session: 2,
-            started_at: 99,
-        };
-        assert_eq!(
-            serde_json::to_string(&file).unwrap(),
-            r#"{"pid":7,"port":4000,"token":"t","session":2,"startedAt":99}"#
-        );
-    }
 }

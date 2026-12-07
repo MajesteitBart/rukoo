@@ -1,0 +1,22 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6">
+  <!-- The key-round glyph is from Lucide, ISC license. -->
+  <symbol id="lock">
+    <rect x="5" y="10.5" width="14" height="10" rx="2.5"/>
+    <path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>
+    <path d="M12 14.5v2.5"/>
+  </symbol>
+  <symbol id="hash">
+    <path d="M9.5 4 7.5 20M16.5 4l-2 16M4.5 9h16M3.5 15h16"/>
+  </symbol>
+  <symbol id="clipboard">
+    <rect x="8" y="2.5" width="8" height="4" rx="1"/>
+    <path d="M16 4.5h1.5A2.5 2.5 0 0 1 20 7v12.5a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 19.5V7a2.5 2.5 0 0 1 2.5-2.5H8"/>
+  </symbol>
+  <symbol id="bubble">
+    <path d="M4 6.5A2.5 2.5 0 0 1 6.5 4h11A2.5 2.5 0 0 1 20 6.5v8a2.5 2.5 0 0 1-2.5 2.5H10l-4.5 3.5V17h-1A.5.5 0 0 1 4 16.5z"/>
+  </symbol>
+  <symbol id="key">
+    <path d="M2.586 17.414A2 2 0 0 0 2 18.828V21a1 1 0 0 0 1 1h3a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h1a1 1 0 0 0 1-1v-1a1 1 0 0 1 1-1h.172a2 2 0 0 0 1.414-.586l.814-.814a6.5 6.5 0 1 0-4-4z"/>
+    <path d="M16.5 7.5h.01"/>
+  </symbol>
+</svg>

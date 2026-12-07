@@ -1,7 +1,7 @@
 // The routes people open in a browser (PROTOCOL.md, Public routes): the landing page's HTML, a meeting type's booker
-// and its filled-in form, the form's POST, and the guest's manage page with its POST. They go through the same
-// service layer as the JSON API (public.js), so they offer the same times and refuse the same things, and they answer
-// with pages: refusals show the form again with what was filled in.
+// and its filled-in form, the form's POST, and the guest's manage page with its POST. They go through the JSON API's
+// service layer (public.js), so they offer the same times and refuse the same things, and answer with pages: refusals
+// show the form again with what was filled in.
 //
 // Every query parameter and form field is checked before use, and anything that doesn't fit is left out rather than
 // echoed. No GET or HEAD changes anything: opening a filled-in form or a manage link books, holds and cancels nothing.
@@ -12,6 +12,7 @@ import { bookerPath, bookingPrefix, clientNetwork, config, fontDir, iconDir, lim
 import { NOINDEX, meetText, redirect } from './http.js';
 import * as input from './input.js';
 import { HttpError } from './input.js';
+import { escape } from './page.js';
 import * as pages from './pages.js';
 import { href } from './pages.js';
 import {
@@ -75,12 +76,9 @@ export function formatLocale(header, lang) {
     .filter((e) => e.q > 0 && LOCALE_TAG.test(e.tag) && e.tag.split('-')[0].toLowerCase() === lang)
     .sort((a, b) => b.q - a.q || a.i - b.i);
   for (const { tag } of tags) {
-    try {
-      const [known] = Intl.DateTimeFormat.supportedLocalesOf([tag]);
-      if (known) return known;
-    } catch {
-      // A tag Intl can't read is skipped.
-    }
+    // A tag Intl can't read is skipped.
+    const [known] = orNull(() => Intl.DateTimeFormat.supportedLocalesOf([tag])) ?? [];
+    if (known) return known;
   }
   return DEFAULT_LOCALES[lang];
 }
@@ -92,14 +90,20 @@ function hour12Of(locale) {
 
 // The first day of the week in a locale, 0 for Sunday; Monday when the runtime can't say.
 function weekStartOf(locale) {
-  try {
+  const info = orNull(() => {
     const l = new Intl.Locale(locale);
-    const info = typeof l.getWeekInfo === 'function' ? l.getWeekInfo() : l.weekInfo;
-    if (info?.firstDay) return info.firstDay % 7;
+    return typeof l.getWeekInfo === 'function' ? l.getWeekInfo() : l.weekInfo;
+  });
+  return info?.firstDay ? info.firstDay % 7 : 1;
+}
+
+// fn's value, or null when it throws: for what a link, a form or the runtime may not be able to give.
+function orNull(fn) {
+  try {
+    return fn();
   } catch {
-    // Monday below.
+    return null;
   }
-  return 1;
 }
 
 // The language, locale, zone and clock of one page, and the helpers its renderer uses. source: where tz, lang and
@@ -120,6 +124,7 @@ function context(request, env, url, handle, profile, source = url.searchParams, 
   if (asked === 'en' || asked === 'nl') keep.lang = asked;
   if (tz) keep.tz = tz;
   if (clock) keep.clock = clock;
+  const pageLinks = known ? links(env, url, handle) : null;
   return {
     lang,
     locale,
@@ -132,11 +137,12 @@ function context(request, env, url, handle, profile, source = url.searchParams, 
     url,
     T: (key, values) => text(lang, key, values),
     H: (key, values) => html(lang, key, values),
+    E: (key, values) => escape(text(lang, key, values)),
     f: pages.formatter(locale, zone, hour12),
     host: profile?.name ?? null,
-    links: known ? links(env, url, handle) : null,
+    links: pageLinks,
     // The guide for assistants this page points to: the page-wide llms.txt, or a type's own on that type's pages.
-    guide: known ? links(env, url, handle).llmsTxt : null,
+    guide: pageLinks ? pageLinks.llmsTxt : null,
     // The page's own path, for links and forms: /<handle> at the root of BOOKING_ORIGIN, else /meet/<handle>.
     base: `${bookingPrefix(env, url)}/${handle}`,
     script: bookerPath(env, url),
@@ -158,6 +164,10 @@ function respond(ctx, request, status, body, { landing = false, noindex = false,
   if (ctx.guide) extra.link = `<${ctx.guide}>; rel="alternate"; type="text/markdown"`;
   if (noindex) Object.assign(extra, NOINDEX);
   return meetText(status, body, 'text/html; charset=utf-8', extra, request.method);
+}
+
+function withStatus(res, status) {
+  return new Response(res.body, { status, headers: res.headers });
 }
 
 // To the same page under the handle it was renamed to: 301 for reads, 308 for posts, so the browser sends the form
@@ -195,6 +205,17 @@ async function readFormOr(request, env, url, handle) {
   }
 }
 
+// The booking limiter's 429 for a page to show; any other failure is thrown.
+async function rateLimited(request, env) {
+  try {
+    await limitRate(request, env.BOOKING_LIMITER);
+    return null;
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 429) return err;
+    throw err;
+  }
+}
+
 // ---- Query parameters ----
 
 function cut(value, max) {
@@ -229,21 +250,19 @@ export function typeQuery(q) {
   const dateText = q.get('date') ?? '';
   const date = /^\d{4}-\d{2}-\d{2}$/.test(dateText) && isDate(dateText) ? dateText : null;
   const slotText = q.get('slot');
-  let slot = null;
-  let badSlot = false;
-  if (slotText !== null && slotText !== '') {
-    try {
-      slot = input.instant(slotText, 'slot');
-    } catch {
-      badSlot = true;
-    }
-  }
+  const slot = slotText ? orNull(() => input.instant(slotText, 'slot')) : null;
   const fields = { name: cut(q.get('name'), 80), email: cut(emailText(q.get('email')), 254), notes: cut(q.get('notes'), 1000), via: cut(q.get('via'), 80) };
-  const filled = Object.values(fields).some(Boolean);
   const id = q.get('reschedule');
-  const reschedule = id ? { id: cut(id, 64), key: cut(q.get('k'), 200) } : null;
-  const duration = lengthParam(q.get('duration'));
-  return { month, date: month && date && !date.startsWith(month) ? null : date, slot, badSlot, fields, filled, reschedule, duration };
+  return {
+    month,
+    date: month && date && !date.startsWith(month) ? null : date,
+    slot,
+    badSlot: Boolean(slotText) && slot === null,
+    fields,
+    filled: Object.values(fields).some(Boolean),
+    reschedule: id ? { id: cut(id, 64), key: cut(q.get('k'), 200) } : null,
+    duration: lengthParam(q.get('duration'))
+  };
 }
 
 // An address with a time, guest details or a manage key in it is kept out of search engines, whatever page it shows.
@@ -255,7 +274,7 @@ function privateQuery(q) {
 
 // GET /<handle> as HTML. data: agentData() for the page, already loaded for the markdown check.
 export async function landingPage(request, env, url, handle, data) {
-  const page = data.page;
+  const { page } = data;
   const profile = page.profile;
   const ctx = context(request, env, url, handle, profile);
   const q = typeQuery(url.searchParams);
@@ -266,12 +285,8 @@ export async function landingPage(request, env, url, handle, data) {
     const { type, picked } = pickLength(visible[0], q.duration);
     return bookerPage(ctx, request, env, handle, { page, type, listed: visible[0], picked, landing: true, data, q });
   }
-  const body = pages.landingHtml(ctx, {
-    profile,
-    types: visible,
-    slots: data.slots,
-    approval: (t) => t.confirm || page.stale
-  });
+  const approval = (t) => t.confirm || page.stale;
+  const body = pages.landingHtml(ctx, { profile, types: visible, slots: data.slots, approval });
   return respond(ctx, request, 200, body, { landing: true, noindex });
 }
 
@@ -287,8 +302,8 @@ async function typePage(request, env, url, handle, slug) {
   if (!listed) return respond(ctx, request, 404, pages.missingHtml(ctx, { kind: 'type', profile }), { noindex });
   ctx.guide = ctx.links.llmsFor(slug);
 
-  let type = listed;
-  let picked = null;
+  // The length the link asks for; a booking that moves keeps its own instead (below).
+  let { type, picked } = pickLength(listed, q.reschedule ? null : q.duration);
   let reschedule = null;
   if (q.reschedule) {
     const found = await findBooking(env, handle, q.reschedule.id, q.reschedule.key);
@@ -301,9 +316,7 @@ async function typePage(request, env, url, handle, slug) {
     }
     reschedule = { booking: b, key: q.reschedule.key };
     // The booking keeps its length when it moves, which the type may no longer have: the pages show that length.
-    type = movingType(type, b);
-  } else {
-    ({ type, picked } = pickLength(listed, q.duration));
+    type = movingType(listed, b);
   }
 
   // The booking's own time isn't a new one: a link to it shows the booker.
@@ -356,14 +369,12 @@ async function bookerPage(ctx, request, env, handle, { page, type, listed = type
   const path = landing ? ctx.base : `${ctx.base}/${type.slug}`;
   // The lengths to pick from, as links to the same month and day at each length. A booking that moves keeps its own.
   const offered = reschedule ? [] : lengths(listed);
-  const lengthLinks =
-    offered.length > 1
-      ? offered.map((m) => ({ minutes: m, current: m === type.duration, href: href(path, { ...keep, duration: m === listed.duration ? null : m, month, date }) }))
-      : null;
+  const lengthLink = (m) => href(path, { ...keep, duration: m === listed.duration ? null : m, month, date });
+  const lengthLinks = offered.map((m) => ({ minutes: m, current: m === type.duration, href: lengthLink(m) }));
   const v = {
     profile: page.profile,
     type,
-    lengthLinks,
+    lengthLinks: lengthLinks.length > 1 ? lengthLinks : null,
     landing,
     reschedule,
     badSlot: q.badSlot,
@@ -391,35 +402,31 @@ async function preparedPage(ctx, request, env, handle, { page, type, picked = nu
   const check = await checkSlot(env, handle, { type: type.slug, duration: picked, start: q.slot, exclude });
   if (!check.ok) return refusal(ctx, request, env, { page, error: check.error, movedTo: check.movedTo, rest: `/${type.slug}` });
   const start = q.slot;
-  const end = start + type.duration * MINUTE;
+  const open = check.open;
   if (reschedule) {
-    const alternatives = otherTimes(check.alternatives, reschedule.booking);
-    const body = pages.rescheduleHtml(ctx, { profile: page.profile, type, booking: reschedule.booking, key: reschedule.key, start, end, open: check.open, alternatives, switchable: true });
-    return respond(ctx, request, 200, body, { noindex: true });
+    const { booking, key } = reschedule;
+    const alternatives = otherTimes(check.alternatives, booking);
+    const end = start + type.duration * MINUTE;
+    const view = { profile: page.profile, type, booking, key, start, end, open, alternatives, switchable: true };
+    return respond(ctx, request, 200, pages.rescheduleHtml(ctx, view), { noindex: true });
   }
-  const body = pages.formHtml(ctx, {
-    profile: page.profile,
-    type,
-    picked,
-    duration: formLength(type),
-    start,
-    end,
-    fields: q.fields,
-    filled: q.filled,
-    open: check.open,
-    alternatives: check.alternatives,
-    approval: type.confirm || page.stale,
-    idem: newIdem(),
-    multiple: true,
-    switchable: true
-  });
-  return respond(ctx, request, 200, body, { noindex: true });
+  const view = { type, picked, start, fields: q.fields, filled: q.filled, open, alternatives: check.alternatives };
+  return respond(ctx, request, 200, formPage(ctx, page, { ...view, idem: newIdem(), switchable: true }), { noindex: true });
 }
 
-// The length a booking form sends with the booking: the one the guest saw, when the type has several. A type with one
-// length sends none, as before guests could pick one.
-function formLength(type) {
-  return lengths(type).length > 1 ? type.duration : null;
+// The booking form for one time. type is at the length the form is for, which it sends with the booking when the type
+// has several (a type with one length sends none, as before guests could pick one); picked: that length when it isn't
+// the default.
+function formPage(ctx, page, view) {
+  const { type, start } = view;
+  return pages.formHtml(ctx, {
+    profile: page.profile,
+    duration: lengths(type).length > 1 ? type.duration : null,
+    end: start + type.duration * MINUTE,
+    approval: type.confirm || page.stale,
+    multiple: true,
+    ...view
+  });
 }
 
 // The nearest open times offered for a move, without the time the booking already has.
@@ -447,75 +454,44 @@ async function bookPost(request, env, url, handle, slug) {
   const ctx = context(request, env, url, handle, profile, form);
   const fields = { name: form.get('name') ?? '', email: emailText(form.get('email')), notes: form.get('notes') ?? '', via: form.get('via') ?? '' };
   const startText = form.get('start') ?? '';
-  let start = null;
-  try {
-    start = input.instant(startText, 'start');
-  } catch {
-    start = null;
-  }
-  ctx.languageLink = (l) => href(`${ctx.base}/${slug}`, { ...ctx.keep, lang: l, slot: start === null ? null : slotParam(start), ...fields });
+  const start = orNull(() => input.instant(startText, 'start'));
+  // The form again in another language, with its time, fields and, once known, length.
+  const slot = start === null ? null : slotParam(start);
+  const formIn = (duration) => (l) => href(`${ctx.base}/${slug}`, { ...ctx.keep, lang: l, slot, duration, ...fields });
+  ctx.languageLink = formIn(null);
   if (!page.accepting || !profile) return respond(ctx, request, 409, pages.offHtml(ctx, profile), { noindex: true });
   const listed = profile.types.find((t) => t.slug === slug);
   if (!listed) return respond(ctx, request, 404, pages.missingHtml(ctx, { kind: 'type', profile }), { noindex: true });
   ctx.guide = ctx.links.llmsFor(slug);
-  // The length the form was for. One the type no longer offers (the host changed it after the form was shown) books
-  // nothing: the booker at the default length says so.
+  // The booker again with a notice, the request's status and nothing booked: for a start that can't be read, or for
+  // a length the type no longer offers (the host changed it after the form was shown), at the default length.
+  const bookerAgain = (status, notice, shown = { type: listed, picked: null }) => {
+    const q = { ...typeQuery(new URLSearchParams()), [notice]: true };
+    const view = { page, listed, landing: false, data: null, q, ...shown };
+    return bookerPage(ctx, request, env, handle, view).then((res) => withStatus(res, status));
+  };
+  // The length the form was for.
   const asked = lengthParam(form.get('duration'));
-  const lengthGone = () =>
-    bookerPage(ctx, request, env, handle, { page, type: listed, listed, landing: false, data: null, q: { ...typeQuery(new URLSearchParams()), badLength: true } }).then((res) =>
-      withStatus(res, 409)
-    );
-  if (asked !== null && !lengths(listed).includes(asked)) return lengthGone();
+  if (asked !== null && !lengths(listed).includes(asked)) return bookerAgain(409, 'badLength');
   const { type, picked } = pickLength(listed, asked);
-  // The form again in another language keeps the length too.
-  ctx.languageLink = (l) => href(`${ctx.base}/${slug}`, { ...ctx.keep, lang: l, slot: start === null ? null : slotParam(start), duration: picked, ...fields });
+  ctx.languageLink = formIn(picked);
 
-  let idem = null;
-  try {
-    idem = input.idempotencyKey(form.get('idem') || null);
-  } catch {
-    idem = null;
-  }
-  const approval = type.confirm || page.stale;
-  // The form again, as it was sent, with what went wrong. A start that can't be read shows the booker instead.
+  let idem = orNull(() => input.idempotencyKey(form.get('idem') || null));
+  // The form again, as it was sent, with what went wrong.
   const again = (status, error, extra = {}, headers = {}) => {
-    if (start === null) {
-      return bookerPage(ctx, request, env, handle, { page, type, listed, picked, landing: false, data: null, q: { ...typeQuery(new URLSearchParams()), badSlot: true } }).then((res) =>
-        withStatus(res, status)
-      );
-    }
-    const body = pages.formHtml(ctx, {
-      profile,
-      type,
-      picked,
-      duration: formLength(type),
-      start,
-      end: start + type.duration * MINUTE,
-      fields,
-      filled: false,
-      open: true,
-      alternatives: [],
-      approval,
-      idem: idem ?? newIdem(),
-      multiple: true,
-      switchable: false,
-      error,
-      ...extra
-    });
+    if (start === null) return bookerAgain(status, 'badSlot', { type, picked });
+    const view = { type, picked, start, fields, filled: false, open: true, alternatives: [], idem: idem ?? newIdem() };
+    const body = formPage(ctx, page, { ...view, switchable: false, error, ...extra });
     return respond(ctx, request, status, body, { noindex: true, headers });
   };
 
-  try {
-    await limitRate(request, env.BOOKING_LIMITER);
-  } catch (err) {
-    if (err instanceof HttpError && err.status === 429) return again(429, { message: ctx.T('error.rateLimited') }, {}, err.headers);
-    throw err;
-  }
+  const limited = await rateLimited(request, env);
+  if (limited) return again(429, { message: ctx.T('error.rateLimited') }, {}, limited.headers);
   let booking;
   try {
     // The zone the page was written in: tz when the server can read it, else the host's. The guest can't change a
     // hidden field, so a zone this server doesn't know never refuses the booking.
-    booking = input.guestBooking({ type: slug, duration: asked, start: startText, name: fields.name, email: fields.email, notes: fields.notes, time_zone: ctx.zone, via: fields.via });
+    booking = input.guestBooking({ type: slug, duration: asked, start: startText, ...fields, time_zone: ctx.zone });
   } catch (err) {
     if (!(err instanceof HttpError) || err.code !== 'invalid') throw err;
     const field = err.extra.field;
@@ -527,36 +503,25 @@ async function bookPost(request, env, url, handle, slug) {
   if (result.ok) {
     if (result.key) return seeOther(href(`${ctx.base}/booking/${result.booking.id}`, { k: result.key, tz: booking.timeZone, lang: ctx.keep.lang, clock: ctx.keep.clock }));
     // The booking already there has its own length, which can differ from the one picked now.
-    const body = pages.alreadyHtml(ctx, {
-      profile,
-      type: movingType(listed, result.booking),
-      picked: type.duration,
-      start: result.booking.start,
-      end: result.booking.end,
-      email: booking.email
-    });
-    return respond(ctx, request, 200, body, { noindex: true });
+    const { start: at, end } = result.booking;
+    const view = { profile, type: movingType(listed, result.booking), picked: type.duration, start: at, end };
+    return respond(ctx, request, 200, pages.alreadyHtml(ctx, { ...view, email: booking.email }), { noindex: true });
   }
-  const host = profile.name;
   switch (result.error) {
     case 'slot_taken': {
       const alternatives = result.alternatives ?? [];
       return again(409, { message: ctx.T(alternatives.length ? 'error.slotTaken' : 'error.slotTakenNone') }, { open: false, alternatives });
     }
     case 'limit_reached':
-      return again(403, { message: ctx.T(`error.limit.${result.limit}`, { host }) });
+      return again(403, { message: ctx.T(`error.limit.${result.limit}`, { host: profile.name }) });
     case 'idempotency_mismatch':
       idem = newIdem();
       return again(409, { message: ctx.T('error.idempotency') });
     case 'unknown_duration':
-      return lengthGone();
+      return bookerAgain(409, 'badLength');
     default:
       return refusal(ctx, request, env, { page, error: result.error, movedTo: result.movedTo, rest: `/${slug}`, status: 409 });
   }
-}
-
-function withStatus(res, status) {
-  return new Response(res.body, { status, headers: res.headers });
 }
 
 // ---- The guest's manage page ----
@@ -570,15 +535,18 @@ function manageView(ctx, found, key, { error = null, switchable = true } = {}) {
   return pages.manageHtml(ctx, { profile, booking: b, type, key, now, canMove, error, switchable });
 }
 
+// A booking that couldn't be read: moved with its page, or the same 404 whether the page, the booking or only the
+// key is wrong.
+function bookingGone(request, env, url, handle, id, found, source) {
+  if (found.error === 'moved') return movedPage(request, env, url, found.movedTo, `/booking/${id}`);
+  const ctx = context(request, env, url, handle, null, source, { known: false });
+  return respond(ctx, request, 404, pages.missingHtml(ctx, { kind: 'booking' }), { noindex: true });
+}
+
 async function managePage(request, env, url, handle, id) {
   const key = url.searchParams.get('k') ?? '';
   const found = await findBooking(env, handle, id, key);
-  if (!found.ok && found.error === 'moved') return movedPage(request, env, url, found.movedTo, `/booking/${id}`);
-  if (!found.ok) {
-    // The same answer whether the page, the booking or only the key is wrong.
-    const ctx = context(request, env, url, handle, null, url.searchParams, { known: false });
-    return respond(ctx, request, 404, pages.missingHtml(ctx, { kind: 'booking' }), { noindex: true });
-  }
+  if (!found.ok) return bookingGone(request, env, url, handle, id, found, url.searchParams);
   const ctx = context(request, env, url, handle, found.page.profile);
   return respond(ctx, request, 200, manageView(ctx, found, key), { noindex: true });
 }
@@ -592,61 +560,41 @@ async function managePost(request, env, url, handle, id) {
   const key = form.get('k') ?? '';
   const action = form.get('action');
   const current = await findBooking(env, handle, id, key);
-  if (!current.ok && current.error === 'moved') return movedPage(request, env, url, current.movedTo, `/booking/${id}`);
-  if (!current.ok) {
-    const ctx = context(request, env, url, handle, null, form, { known: false });
-    return respond(ctx, request, 404, pages.missingHtml(ctx, { kind: 'booking' }), { noindex: true });
-  }
-  const ctx = context(request, env, url, handle, current.page.profile, form);
-  const back = href(`${ctx.base}/booking/${id}`, { k: key, ...ctx.keep });
-  ctx.languageLink = (l) => href(`${ctx.base}/booking/${id}`, { k: key, ...ctx.keep, lang: l });
-  const host = current.page.profile?.name ?? ctx.T('page.anon');
+  if (!current.ok) return bookingGone(request, env, url, handle, id, current, form);
+  const profile = current.page.profile;
+  const ctx = context(request, env, url, handle, profile, form);
+  // The manage page, in the language of this one unless another is asked for.
+  const manage = (lang = ctx.keep.lang) => href(`${ctx.base}/booking/${id}`, { k: key, ...ctx.keep, lang });
+  ctx.languageLink = manage;
+  const host = profile?.name ?? ctx.T('page.anon');
   const shown = async (status, message, headers = {}) => {
     const fresh = await findBooking(env, handle, id, key);
     const found = fresh.ok ? fresh : current;
     return respond(ctx, request, status, manageView(ctx, found, key, { error: { message }, switchable: false }), { noindex: true, headers });
   };
 
-  try {
-    await limitRate(request, env.BOOKING_LIMITER);
-  } catch (err) {
-    if (err instanceof HttpError && err.status === 429) return shown(429, ctx.T('error.rateLimited'), err.headers);
-    throw err;
-  }
+  const limited = await rateLimited(request, env);
+  if (limited) return shown(429, ctx.T('error.rateLimited'), limited.headers);
   let result;
   if (action === 'cancel') {
     result = await cancelBooking(env, handle, id, key);
   } else if (action === 'reschedule') {
-    let start;
-    try {
-      start = input.instant(form.get('start') ?? '', 'start');
-    } catch {
-      return shown(400, ctx.T('error.start'));
-    }
+    const start = orNull(() => input.instant(form.get('start') ?? '', 'start'));
+    if (start === null) return shown(400, ctx.T('error.start'));
     result = await rescheduleBooking(env, handle, id, key, start);
-    if (!result.ok && result.error === 'slot_taken') {
-      const profile = current.page.profile;
-      const type = profile?.types.find((t) => t.slug === current.booking.type);
-      if (type) {
-        const alternatives = otherTimes(result.alternatives, current.booking);
-        const body = pages.rescheduleHtml(ctx, {
-          profile,
-          type: movingType(type, current.booking),
-          booking: current.booking,
-          key,
-          start,
-          end: start + (current.booking.end - current.booking.start),
-          open: false,
-          alternatives,
-          error: { message: ctx.T(alternatives.length ? 'error.slotTaken' : 'error.slotTakenNone') }
-        });
-        return respond(ctx, request, 409, body, { noindex: true });
-      }
+    const type = profile?.types.find((t) => t.slug === current.booking.type);
+    if (!result.ok && result.error === 'slot_taken' && type) {
+      const booking = current.booking;
+      const alternatives = otherTimes(result.alternatives, booking);
+      const error = { message: ctx.T(alternatives.length ? 'error.slotTaken' : 'error.slotTakenNone') };
+      const end = start + (booking.end - booking.start);
+      const view = { profile, type: movingType(type, booking), booking, key, start, end, open: false, alternatives, error };
+      return respond(ctx, request, 409, pages.rescheduleHtml(ctx, view), { noindex: true });
     }
   } else {
     return shown(400, ctx.T('error.form'));
   }
-  if (result.ok) return seeOther(back);
+  if (result.ok) return seeOther(manage());
   switch (result.error) {
     case 'moved':
       return movedPage(request, env, url, result.movedTo, `/booking/${id}`);
@@ -656,10 +604,8 @@ async function managePost(request, env, url, handle, id) {
       return shown(409, ctx.T('off.host', { host }));
     case 'slot_taken':
       return shown(409, ctx.T('error.slotTakenNone'));
-    case 'not_found': {
-      const body = pages.missingHtml(ctx, { kind: 'booking' });
-      return respond(ctx, request, 404, body, { noindex: true });
-    }
+    case 'not_found':
+      return respond(ctx, request, 404, pages.missingHtml(ctx, { kind: 'booking' }), { noindex: true });
     default:
       return shown(409, ctx.T('error.notActive'));
   }

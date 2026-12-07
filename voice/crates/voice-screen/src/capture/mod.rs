@@ -1,9 +1,6 @@
-//! Where frames come from: Windows.Graphics.Capture on one monitor on Windows, or the synthetic
-//! screen of the tests and live runs. Both copy each frame into a picture the process owns and
-//! hand it to the main thread.
-//!
-//! On macOS the picture is a `CVPixelBuffer` (`mac`). The real screen is ScreenCaptureKit (`sck`)
-//! and the synthetic one is `synthetic_mac`.
+//! Where frames come from: Windows.Graphics.Capture (`wgc`) or ScreenCaptureKit (`sck`) on one monitor, or the
+//! synthetic screen of the tests and live runs. Each frame is a picture the process owns, handed to the main thread:
+//! a Direct3D texture on Windows, a `CVPixelBuffer` on macOS (`mac`).
 
 #[cfg(windows)]
 pub mod d3d;
@@ -11,6 +8,8 @@ pub mod d3d;
 pub mod monitors_win;
 #[cfg(windows)]
 pub mod session;
+#[cfg(any(windows, target_os = "macos"))]
+mod slides;
 #[cfg(windows)]
 pub mod synthetic;
 #[cfg(windows)]
@@ -27,23 +26,15 @@ pub mod session_mac;
 #[cfg(target_os = "macos")]
 pub mod synthetic_mac;
 
-#[cfg(windows)]
-use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
-
-/// The picture of a frame on Windows: a texture of the process's own, copied out of the capture.
-/// It travels from the capture's thread to the main thread and on to the encoder's, so it is
-/// declared sendable: Direct3D textures are free-threaded and are only read after the copy.
+/// A frame's picture on Windows: a texture of the process's own, copied out of the capture.
 #[cfg(windows)]
 #[derive(Clone)]
-pub struct Texture(pub ID3D11Texture2D);
+pub struct Texture(pub windows::Win32::Graphics::Direct3D11::ID3D11Texture2D);
 
+// SAFETY: Direct3D textures are free-threaded, and a frame's is only read after the copy, on the main thread and
+// the encoder's.
 #[cfg(windows)]
 unsafe impl Send for Texture {}
 
-/// A captured frame on Windows.
 #[cfg(windows)]
 pub type CapturedFrame = crate::platform::Frame<Texture>;
-
-/// The picture of a frame, as the types above name it.
-#[cfg(windows)]
-pub type Picture = Texture;

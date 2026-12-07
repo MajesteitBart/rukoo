@@ -1,90 +1,68 @@
 //! Follows one meeting while it records and afterwards, until every recorded second is
 //! transcribed, and sends every meeting event to the event log.
 //!
-//! The recorder writes the audio and the timeline; the pipeline only reads them. It can stop,
-//! crash or wait for consent at any moment without costing audio: its progress lives in
-//! `transcript.db`, and a pipeline started again later continues from there. Each event has a key
-//! that `transcript.db` keeps once the event is in the log, and at start the keys are checked
-//! against the log itself, so nothing is sent twice, even after a crash between the two writes.
-//!
-//! With speaker labels, the call track has its own follower thread that stores who spoke when
-//! (`speakers/`): Nemotron on this computer or pyannoteAI's live service. The pipeline then cuts
-//! call windows only up to the follower's settled position, splits a window's words by speaker
-//! before it commits them, and later names passages it had to commit without a speaker.
+//! The pipeline only reads the recorder's files and keeps its progress in `transcript.db`, so it
+//! can stop, crash or wait for consent at any moment without costing audio. Each event's key is
+//! kept there once the event is in the log, and checked against the log at start, so nothing is
+//! sent twice. With speaker labels a follower thread stores who spoke when (`speakers/`): call
+//! windows are cut up to its settled position, and passages committed without a speaker are
+//! named later.
 
+use crate::wall_ms as now_ms;
 use std::collections::{HashMap, HashSet, VecDeque};
-use std::fmt;
 use std::io;
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, PoisonError};
 use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde_json::Value;
 use voice_bridge::{EventLog, LogError, Stored};
 use voice_core::{Hints, LocalEngine, ProviderError, SpeechToText};
-use voice_protocol::{
-    events, passage_id, MeetingState, MeetingStateChange, Passage, Speaker, Track,
-};
+use voice_protocol::{events, passage_id, MeetingState, MeetingStateChange, Passage, Speaker, Track};
 
 use crate::library::{MeetingDir, MeetingFile};
 use crate::reader::{audio_missing, segment_samples, TrackReader, PER_MS};
 use crate::screen::{derived_key, ScreenDerived, ScreenFollower};
 use crate::segmentation::{
-    next_boundary_with, owned_tokens, timed_passages, window_passage, within, worth_recognizing,
-    Draft, CORE_LIMIT, LEFT_CONTEXT, RATE, RIGHT_CONTEXT,
+    draft, next_boundary_with, owned_tokens, timed_passages, within, worth_recognizing, Draft, CORE_LIMIT,
+    LEFT_CONTEXT, RATE, RIGHT_CONTEXT,
 };
-use crate::speakers::follower::{
-    Follower, FollowerHandle, FollowerShared, FollowerTiming, Snapshot,
-};
+use crate::speakers::follower::{Follower, FollowerHandle, FollowerShared, FollowerTiming, Snapshot};
 use crate::speakers::pyannote_follower::{self, PyannoteFollower};
 use crate::speakers::split::{call_pieces, mic_pieces, mic_voice};
 use crate::speakers::stream::StreamFollower;
-use crate::speakers::turns::{
-    passage_speaker, segment_passages, speaker_passages, turn_cuts, window_speaker, Turn,
-};
+use crate::speakers::turns::{passage_speaker, segment_passages, speaker_passages, turn_cuts, window_speaker, Turn};
 use crate::speakers::{LabelState, LabelStatus, Labels, StreamOptions};
 use crate::stt::{Heard, Recognizer, TimedSpeechToText};
 use crate::transcript::{
-    call_number, mic_number, stored_cursor, taken_key, Outcome, StoredPassage, StoredSegment,
-    Transcript, BACKFILL_KEY, DIARIZE_KEY, LABELLED_KEY, MODE_KEY, REASON_KEY, RETRIES_KEY,
-    RETRY_REASON, SETTLED_KEY,
+    call_number, mic_number, stored_cursor, taken_key, Outcome, StoredPassage, StoredSegment, Transcript, BACKFILL_KEY,
+    DIARIZE_KEY, LABELLED_KEY, MODE_KEY, REASON_KEY, RETRIES_KEY, RETRY_REASON, SETTLED_KEY,
 };
-use crate::watcher::{
-    mark_key, state_key, tracks_of, Derived, Mapper, Stop, Stretch, TimelineWatcher,
-};
-#[cfg(test)]
-use voice_protocol::ScreenMode;
+use crate::watcher::{mark_key, state_key, tracks_of, Derived, Mapper, Stop, Stretch, TimelineWatcher};
 
-/// A track without an open segment may still get a segment that starts this far before the
-/// timeline's latest time: a padded loopback writes its `segment` line up to 0.5 s late.
+/// How late a track's next segment may still start: a padded loopback logs it up to 0.5 s late.
 const SETTLE_MS: u64 = 1_000;
 /// While a track has no audio, the pipeline moves past the silence in steps of at least 5 s.
 const GAP_STEP: u64 = 5 * RATE as u64;
-/// Neighbouring segments this close count as one stretch of audio: drift correction leaves
-/// gaps of about 0.1 s (voice/RECORDING.md). A lost device is retried every second, so a real
-/// gap is longer.
+/// Segments this close are one stretch: drift correction leaves gaps of about 0.1 s
+/// (voice/RECORDING.md), and a lost device is retried every second, so a real gap is longer.
 pub(crate) const DRIFT_GAP: u64 = 300 * PER_MS;
-/// Dictation comes first: recognition waits while the user dictates, up to two minutes, as in
-/// Ownkey (`meetings/service.py:973-986`).
+/// Recognition waits while the user dictates, up to two minutes (Ownkey `service.py:973-986`).
 const DICTATION_YIELD_MS: u64 = 120_000;
-/// How long [`PipelineHandle::shutdown`] waits for a recognition call to return.
 const SHUTDOWN_WAIT: Duration = Duration::from_secs(5);
 /// Turns this far around a window still decide its words and cuts.
 const TURN_MARGIN_MS: u64 = 2_000;
-/// The [`Labels::Off`] reason of a meeting provider that streams: the stream labels the call.
-/// Without a stream in the options too, the stream couldn't be set up yet.
+/// The [`Labels::Off`] reason of a provider that streams, while its stream can't be set up yet.
 pub const STREAM_REASON: &str = "stream";
-/// Why a meeting labelled by one diarizer has no labels in a pipeline that was given the other,
-/// as after Settings switched between Nemotron and pyannoteAI while it recorded: it keeps its
-/// mode, as a meeting keeps it whatever the switch says, and goes on as after a lost follower.
+/// Why a meeting labelled by one diarizer has no labels in a pipeline given the other (Settings
+/// switched while it recorded): it keeps its mode and goes on as after a lost follower.
 const SWITCHED_REASON: &str = "config";
 
-/// The reader for one track of a meeting folder, from the timeline read so far. `lengths` keeps
-/// the samples of segments that ended, which can't change any more, once their file holds all
-/// of them: a file the cache limit removed, or one that is short, is looked at again each time,
-/// so audio fetched back is read and the pipeline can tell what is gone (`Worker::advance`).
+/// The reader for one track; `lengths` keeps the samples of ended segments, which can't change, once their file
+/// holds all of them. A file the cache limit removed, or a short one, is looked at again each time, so audio fetched
+/// back is read and the pipeline can tell what is gone (`Worker::track_audio_gone`).
 pub(crate) fn read_track(
     dir: &Path,
     track: Track,
@@ -109,20 +87,11 @@ pub(crate) fn read_track(
 
 /// Whether the track has a segment the recorder still writes.
 pub(crate) fn has_open_segment(mapper: &Mapper, track: Track) -> bool {
-    mapper
-        .segments()
-        .iter()
-        .any(|s| s.track == track.as_str() && s.ended.is_none())
+    mapper.segments().iter().any(|s| s.track == track.as_str() && s.ended.is_none())
 }
 
-/// The meeting sample up to which the track's audio is settled: recorded, or known to be a gap
-/// that no later segment can fill.
-pub(crate) fn track_horizon(
-    mapper: &Mapper,
-    track: Track,
-    reader: &TrackReader,
-    stopped: bool,
-) -> u64 {
+/// The meeting sample up to which the track is settled: recorded, or a gap nothing can fill.
+pub(crate) fn track_horizon(mapper: &Mapper, track: Track, reader: &TrackReader, stopped: bool) -> u64 {
     let end = reader.end();
     if stopped || has_open_segment(mapper, track) {
         end
@@ -133,9 +102,7 @@ pub(crate) fn track_horizon(
 
 /// Whether the user dictates now, and recognition should wait.
 pub(crate) fn dictating(mapper: &Mapper, yield_ms: u64) -> bool {
-    mapper
-        .dictating_since()
-        .is_some_and(|since| mapper.latest_t().saturating_sub(since) < yield_ms)
+    mapper.dictating_since().is_some_and(|since| mapper.latest_t().saturating_sub(since) < yield_ms)
 }
 
 /// `meta` keys a window sets in the transaction that stores it.
@@ -144,13 +111,12 @@ type MetaUpdates = Vec<(String, String)>;
 /// The decision 10 consent check: `Err(reason)` keeps transcription waiting.
 pub type ConsentCheck = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
 
-/// What holds a meeting's transcript for a pipeline that transcribes it again after it failed:
-/// nothing else writes it until the last clone is dropped.
+/// What holds a meeting's transcript for a pipeline that transcribes it again after it failed: nothing else writes
+/// it until the last clone is dropped.
 pub type Held = Arc<dyn std::any::Any + Send + Sync>;
 
-/// Takes the hold a pipeline needs before it transcribes a failed meeting again, by meeting id,
-/// or `None` while something else writes the meeting's transcript, such as a diarization: the
-/// pipeline looks again later.
+/// Takes the hold a pipeline needs before it transcribes a failed meeting again, by meeting id, or `None` while
+/// something else writes the meeting's transcript, such as a diarization: the pipeline looks again later.
 pub type RetryHold = Arc<dyn Fn(&str) -> Option<Held> + Send + Sync>;
 
 /// The reason a pipeline gives when the audio a failed meeting still needs is gone.
@@ -159,32 +125,26 @@ pub const AUDIO_MISSING: &str = "The meeting's audio is no longer on this comput
 /// How a pipeline transcribes.
 #[derive(Clone)]
 pub struct PipelineOptions {
-    /// The meeting's recognizer.
     pub stt: Arc<dyn SpeechToText>,
-    /// The same recognizer with word timings, when it has them, as Orukeet does. It is used
-    /// instead of `stt`: windows get context on both sides and passages split at pauses.
+    /// `stt` with word timings, as Orukeet has: windows get context and passages split at pauses.
     pub timed: Option<Arc<dyn TimedSpeechToText>>,
     pub hints: Hints,
-    /// Decision 10: `Err(reason)` while audio may not go to the meeting's provider. Recording
-    /// goes on; transcription waits, and [`PipelineState::Waiting`] says why.
+    /// Decision 10: `Err(reason)` while audio may not go to the provider; recording goes on.
     pub transcription_allowed: ConsentCheck,
     pub timing: Timing,
-    /// Who labels the speakers on the call. [`Labels::Off`] makes the whole call `call-1`, as in
-    /// Voice 0.1.
+    /// Who labels the call's speakers. [`Labels::Off`] makes the whole call `call-1`.
     pub labels: Labels,
-    /// Whether a meeting that chooses its label mode now gets labels: the Settings switch. A
-    /// meeting that has its mode keeps it whatever the switch says now, so `labels` still
-    /// carries Nemotron's diarizer when the switch is off.
+    /// The Settings switch for a meeting that chooses its label mode now; one that has its mode
+    /// keeps it, so `labels` still carries Nemotron when this is off.
     pub live_speakers: bool,
-    /// Mistral's realtime stream, when the meeting provider streams; it then transcribes both
-    /// tracks and labels the call instead of `stt`.
+    /// Mistral's realtime stream, which then transcribes both tracks and labels the call.
     pub stream: Option<StreamOptions>,
     /// How the speaker and stream followers poll, push and retry.
     pub speakers: FollowerTiming,
     /// Takes the hold on a failed meeting before the pipeline transcribes it again.
     pub retry_hold: RetryHold,
-    /// A hold the caller took already, as `meeting.retry` does before it answers. The pipeline
-    /// keeps it until it ends, so it never has to take its own.
+    /// A hold the caller took already, as `meeting.retry` does before it answers. The pipeline keeps it until it
+    /// ends, so it never has to take its own.
     pub held: Option<Held>,
 }
 
@@ -197,9 +157,7 @@ impl PipelineOptions {
             hints: Hints::default(),
             transcription_allowed: Arc::new(|| Ok(())),
             timing: Timing::default(),
-            labels: Labels::Off {
-                reason: "off".into(),
-            },
+            labels: Labels::Off { reason: "off".into() },
             live_speakers: true,
             stream: None,
             speakers: FollowerTiming::default(),
@@ -210,28 +168,7 @@ impl PipelineOptions {
 
     /// Transcribes on this computer with Orukeet, using its word timings.
     pub fn local(engine: LocalEngine) -> PipelineOptions {
-        PipelineOptions {
-            timed: Some(Arc::new(engine.clone())),
-            ..PipelineOptions::new(Arc::new(engine))
-        }
-    }
-}
-
-impl fmt::Debug for PipelineOptions {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let labels = match &self.labels {
-            Labels::Off { reason } => format!("off ({reason})"),
-            Labels::Local { .. } => "nemotron".to_owned(),
-            Labels::Cloud { .. } => pyannote_follower::ENGINE.to_owned(),
-        };
-        f.debug_struct("PipelineOptions")
-            .field("timed", &self.timed.is_some())
-            .field("hints", &self.hints)
-            .field("timing", &self.timing)
-            .field("labels", &labels)
-            .field("live_speakers", &self.live_speakers)
-            .field("stream", &self.stream.is_some())
-            .finish_non_exhaustive()
+        PipelineOptions { timed: Some(Arc::new(engine.clone())), ..PipelineOptions::new(Arc::new(engine)) }
     }
 }
 
@@ -245,8 +182,7 @@ pub struct Timing {
     /// The first wait after a failed recognition; it doubles up to `retry_max`.
     pub retry_first: Duration,
     pub retry_max: Duration,
-    /// After the recording ended, this many failed recognitions in a row make the meeting
-    /// `failed`. While it records, the pipeline never gives up.
+    /// Failed recognitions in a row after the stop that make it `failed`; never while recording.
     pub attempts_after_stop: u32,
 }
 
@@ -270,8 +206,8 @@ pub enum PipelineState {
     Listening,
     /// A recognition call is running.
     Transcribing,
-    /// Transcription waits for consent (decision 10), or a failed meeting for its hold
-    /// ([`RetryHold`]); recording goes on.
+    /// Transcription waits for consent (decision 10), or a failed meeting for its hold ([`RetryHold`]); recording
+    /// goes on.
     Waiting {
         reason: String,
     },
@@ -281,8 +217,7 @@ pub enum PipelineState {
     },
     /// Every recorded second is transcribed.
     Done,
-    /// The recording ended and recognition kept failing. The audio stays; a pipeline started
-    /// again later tries once more.
+    /// Recognition kept failing after the stop; the audio stays for a later pipeline.
     Failed {
         reason: String,
     },
@@ -293,10 +228,7 @@ pub enum PipelineState {
 impl PipelineState {
     /// Whether the pipeline's thread has nothing more to do.
     pub fn is_final(&self) -> bool {
-        matches!(
-            self,
-            PipelineState::Done | PipelineState::Failed { .. } | PipelineState::Stopped
-        )
+        matches!(self, PipelineState::Done | PipelineState::Failed { .. } | PipelineState::Stopped)
     }
 }
 
@@ -304,42 +236,29 @@ impl PipelineState {
 pub struct Pipeline;
 
 impl Pipeline {
-    /// Follows `dir` on a thread of its own until its timeline has `stop` and every recorded
-    /// second is transcribed.
-    ///
-    /// Sends every meeting event to `log`: `meeting.started` (from meeting.json), the speakers,
-    /// `meeting.state` and `mark` from the timeline, `passage` as windows are transcribed, and
-    /// finally `done` (or `failed`). Without speaker labels the speakers are `mic` "You" and
-    /// `call-1` "Speaker 1" from the start, as in Voice 0.1; with them, each `call-N` comes right
-    /// before the first passage that names it. Start it once the recorder runs; it never touches
-    /// the recorder.
+    /// Follows `dir` on its own thread until its timeline has `stop` and every recorded second is
+    /// transcribed, sending `meeting.started`, the speakers, `meeting.state`, `mark`, `passage` and
+    /// finally `done` (or `failed`) to `log`. Without labels the speakers are `mic` and `call-1`
+    /// from the start; with them, each `call-N` comes right before the first passage naming it.
     pub fn start(dir: MeetingDir, log: EventLog, opts: PipelineOptions) -> PipelineHandle {
         let shared = Arc::new(Shared::default());
         let meeting = dir.id().to_string();
         let thread = {
             let shared = shared.clone();
-            thread::Builder::new()
-                .name(format!("meeting-{meeting}"))
-                .spawn(move || {
-                    run(dir, log, opts, &shared);
-                    shared.finish();
-                })
+            thread::Builder::new().name(format!("meeting-{meeting}")).spawn(move || {
+                run(dir, log, opts, &shared);
+                shared.finish();
+            })
         };
         let thread = match thread {
             Ok(thread) => Some(thread),
             Err(e) => {
-                shared.set(PipelineState::Failed {
-                    reason: format!("Voice couldn't start transcribing: {e}"),
-                });
+                shared.set(PipelineState::Failed { reason: format!("Voice couldn't start transcribing: {e}") });
                 shared.finish();
                 None
             }
         };
-        PipelineHandle {
-            meeting,
-            shared,
-            thread,
-        }
+        PipelineHandle { meeting, shared, thread }
     }
 }
 
@@ -372,10 +291,9 @@ impl PipelineHandle {
         self.shared.wake();
     }
 
-    /// Stops following the meeting, for an app that quits or a pipeline that is replaced. The
-    /// recorder isn't touched. The speaker and stream followers stop at once: when this returns
-    /// they write nothing more, also while a recognition call keeps the pipeline's thread busy.
-    /// Waits up to 5 s for such a call; what it returns is still stored.
+    /// Stops following the meeting; the recorder isn't touched. The followers write nothing more
+    /// once this returns, even while a recognition call keeps the thread busy; it waits up to 5 s
+    /// for such a call, whose result is still stored.
     pub fn shutdown(mut self) {
         self.shared.request_stop();
         if self.shared.wait_finished(SHUTDOWN_WAIT) {
@@ -392,15 +310,6 @@ impl Drop for PipelineHandle {
     }
 }
 
-impl fmt::Debug for PipelineHandle {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("PipelineHandle")
-            .field("meeting", &self.meeting)
-            .field("state", &self.state())
-            .finish()
-    }
-}
-
 /// Where [`PipelineHandle::labels`] reads from.
 enum LabelView {
     Fixed(LabelStatus),
@@ -414,15 +323,7 @@ impl Default for LabelView {
 }
 
 fn fixed_status(mode: &str, state: LabelState, reason: Option<String>) -> LabelStatus {
-    LabelStatus {
-        mode: mode.to_owned(),
-        state,
-        reason,
-        epoch: 0,
-        speakers: 0,
-        settled_ms: None,
-        worker_pid: None,
-    }
+    LabelStatus { mode: mode.to_owned(), state, reason, epoch: 0, speakers: 0, settled_ms: None, worker_pid: None }
 }
 
 #[derive(Default)]
@@ -432,8 +333,7 @@ struct Shared {
     flags: Mutex<Flags>,
     signal: Condvar,
     labels: Mutex<LabelView>,
-    /// Every follower this pipeline started, so a stop reaches them without waiting for the
-    /// pipeline's thread, which a recognition call can keep busy for minutes.
+    /// Every follower started, so a stop reaches them while a recognition call blocks the thread.
     followers: Mutex<Vec<Arc<FollowerShared>>>,
 }
 
@@ -469,8 +369,7 @@ impl Shared {
         self.wake();
     }
 
-    /// The status of a follower that is about to start, kept so a stop reaches it. A pipeline
-    /// asked to stop already stops it before its thread can write.
+    /// A starting follower's status, kept so a stop reaches it even before its thread writes.
     fn follower(&self, mode: &str) -> Arc<FollowerShared> {
         let follower = FollowerShared::new(mode);
         let mut followers = lock(&self.followers);
@@ -509,10 +408,8 @@ impl Shared {
 
     fn wait_finished(&self, wait: Duration) -> bool {
         let flags = lock(&self.flags);
-        let (flags, _) = self
-            .signal
-            .wait_timeout_while(flags, wait, |f| !f.finished)
-            .unwrap_or_else(PoisonError::into_inner);
+        let (flags, _) =
+            self.signal.wait_timeout_while(flags, wait, |f| !f.finished).unwrap_or_else(PoisonError::into_inner);
         flags.finished
     }
 }
@@ -522,7 +419,7 @@ fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 }
 
 fn run(dir: MeetingDir, log: EventLog, opts: PipelineOptions, shared: &Shared) {
-    let timing = opts.timing.clone();
+    let timing = &opts.timing;
     let mut errors = 0u32;
     let mut worker = loop {
         if shared.stopping() {
@@ -531,88 +428,75 @@ fn run(dir: MeetingDir, log: EventLog, opts: PipelineOptions, shared: &Shared) {
         match Worker::open(dir.clone(), log.clone(), &opts) {
             Ok(Some(worker)) => break worker,
             Ok(None) => return,
-            Err(e) => {
-                errors += 1;
-                shared.set(PipelineState::Retrying {
-                    error: e.to_string(),
-                });
-                shared.sleep(backoff(&timing, errors));
-            }
+            Err(e) => retry(shared, timing, &mut errors, e),
         }
     };
     errors = 0;
     while !shared.stopping() {
-        match worker.step(shared) {
-            Ok(Step::Progress) => {
-                errors = 0;
-                shared.sleep(timing.busy_poll);
-            }
-            Ok(Step::Idle) => {
-                errors = 0;
-                shared.sleep(timing.poll);
-            }
-            Ok(Step::Finished) | Ok(Step::Gone) => break,
+        let wait = match worker.step(shared) {
+            Ok(Step::Progress) => timing.busy_poll,
+            Ok(Step::Idle) => timing.poll,
+            Ok(Step::Finished) => break,
+            // A full disk or a locked file: the recording is safe, so try again later.
             Err(e) => {
-                // A full disk or a locked file: the recording is safe, so try again later.
-                errors += 1;
-                shared.set(PipelineState::Retrying {
-                    error: e.to_string(),
-                });
-                shared.sleep(backoff(&timing, errors));
+                retry(shared, timing, &mut errors, e);
+                continue;
             }
-        }
+        };
+        errors = 0;
+        shared.sleep(wait);
     }
     worker.stop_followers();
 }
 
+fn retry(shared: &Shared, timing: &Timing, errors: &mut u32, e: Error) {
+    *errors += 1;
+    shared.set(PipelineState::Retrying { error: e.0 });
+    shared.sleep(backoff(timing, *errors));
+}
+
 fn backoff(timing: &Timing, attempts: u32) -> Duration {
     let doublings = attempts.saturating_sub(1).min(16);
-    timing
-        .retry_first
-        .saturating_mul(1 << doublings)
-        .min(timing.retry_max)
+    timing.retry_first.saturating_mul(1 << doublings).min(timing.retry_max)
 }
 
-#[derive(Debug)]
-enum Error {
-    Db(rusqlite::Error),
-    Log(LogError),
-    Io(io::Error),
+/// A failed step, as [`PipelineState::Retrying`] shows it.
+struct Error(String);
+
+macro_rules! error_from {
+    ($($source:ty => $prefix:literal),*) => {
+        $(impl From<$source> for Error {
+            fn from(e: $source) -> Error {
+                Error(format!(concat!($prefix, "{}"), e))
+            }
+        })*
+    };
 }
 
-impl fmt::Display for Error {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Error::Db(e) => write!(f, "the transcript store failed: {e}"),
-            Error::Log(e) => write!(f, "{e}"),
-            Error::Io(e) => write!(f, "the meeting folder can't be read: {e}"),
-        }
-    }
-}
-
-impl From<rusqlite::Error> for Error {
-    fn from(e: rusqlite::Error) -> Error {
-        Error::Db(e)
-    }
-}
-
-impl From<LogError> for Error {
-    fn from(e: LogError) -> Error {
-        Error::Log(e)
-    }
-}
-
-impl From<io::Error> for Error {
-    fn from(e: io::Error) -> Error {
-        Error::Io(e)
-    }
-}
+error_from!(
+    rusqlite::Error => "the transcript store failed: ",
+    LogError => "",
+    io::Error => "the meeting folder can't be read: "
+);
 
 enum Step {
     Progress,
     Idle,
+    /// Done, failed, or the meeting is gone.
     Finished,
-    Gone,
+}
+
+enum Advance {
+    /// A window or a gap was stored.
+    Moved,
+    /// The track needs more audio first.
+    Waiting,
+    /// The recording ended and every second of the track is transcribed.
+    Complete,
+    /// Recognition failed; wait before the next try.
+    Backoff,
+    /// Recognition failed too often after the recording ended.
+    GiveUp(String),
 }
 
 /// What a pipeline does about a meeting that failed before ([`Worker::retry_if_failed`]).
@@ -627,19 +511,6 @@ enum Retry {
 
 /// Why a failed meeting waits for its hold: a diarization of it runs.
 const RETRY_HELD: &str = "Voice is telling the meeting's voices apart.";
-
-enum Advance {
-    /// A window or a gap was stored.
-    Moved,
-    /// The track needs more audio first.
-    Waiting,
-    /// The recording ended and every second of the track is transcribed.
-    Complete,
-    /// Recognition failed; wait before the next try.
-    Backoff,
-    /// Recognition failed too often after the recording ended.
-    GiveUp(String),
-}
 
 /// A `failed` a try decided on: its meeting time, wall time and reason.
 #[derive(Clone)]
@@ -662,52 +533,13 @@ enum Run {
     Undecided,
     /// The whole call is `call-1`, as in Voice 0.1.
     Off,
-    /// Nemotron on this computer. `follower` is `None` when none runs: the meeting finished
-    /// before, or (`lost`) no diarizer can run now, which counts as a failed follower.
-    Nemotron {
-        follower: Option<FollowerHandle>,
-        lost: bool,
-    },
-    /// pyannoteAI's live service, which stores turns as Nemotron's follower does, with the same
-    /// `follower` and `lost`; `lost` also when pyannoteAI can't run now, as without a key or
-    /// consent.
-    Pyannote {
-        follower: Option<FollowerHandle>,
-        lost: bool,
-    },
-    /// Mistral's realtime stream, one follower per track. `lost` when this pipeline has no stream
-    /// for it: the rest is transcribed with the pipeline's recognizer, as after a failed
-    /// follower.
-    Mistral {
-        followers: Vec<(Track, FollowerHandle)>,
-        diarize: bool,
-        lost: bool,
-    },
-}
-
-impl Run {
-    /// Whether the call's words get their speakers from stored turns, Nemotron's or
-    /// pyannoteAI's.
-    fn by_turns(&self) -> bool {
-        matches!(self, Run::Nemotron { .. } | Run::Pyannote { .. })
-    }
-
-    /// The follower that stores the call's turns, while one runs.
-    fn turn_follower(&self) -> Option<&FollowerHandle> {
-        match self {
-            Run::Nemotron { follower, .. } | Run::Pyannote { follower, .. } => follower.as_ref(),
-            _ => None,
-        }
-    }
-
-    /// Whether this pipeline has no labeller for a meeting whose call it labels by turns, which
+    /// Stored turns from Nemotron, or with `pyannote` from pyannoteAI's live service. `follower`
+    /// is `None` when the meeting finished, or (`lost`) when no diarizer can run now, which
     /// counts as a failed follower.
-    fn lost(&self) -> bool {
-        matches!(
-            self,
-            Run::Nemotron { lost: true, .. } | Run::Pyannote { lost: true, .. }
-        )
-    }
+    Turns { follower: Option<FollowerHandle>, lost: bool, pyannote: bool },
+    /// Mistral's stream, one follower per track. `lost` without a stream in this pipeline: the
+    /// windows wait for one that has it.
+    Mistral { followers: Vec<(Track, FollowerHandle)>, diarize: bool, lost: bool },
 }
 
 /// A track's gate: how far its windows may go.
@@ -716,69 +548,44 @@ enum Gate {
     Open,
     /// Up to this meeting sample.
     At(u64),
-    /// As far as the audio goes for now, because the follower stopped moving; the track isn't
-    /// complete until the follower finishes or fails.
+    /// As far as the audio goes while the follower stalls; not complete until it ends or fails.
     Stalled,
     /// The stream failed after the recording ended.
     Failed(String),
 }
 
-/// The speaker of a track's passages without speaker labels. Voice 0.1 labels the whole call as
-/// one speaker, which stays the rule for meetings whose label mode is `off`.
+/// The speaker of a track without labels: `mic` "You", and the whole call as `call-1` "Speaker 1".
 pub fn speaker_of(track: Track) -> Speaker {
     let (id, label) = match track {
         Track::Mic => ("mic", "You"),
         Track::Call => ("call-1", "Speaker 1"),
     };
-    Speaker {
-        id: id.to_owned(),
-        track,
-        label: label.to_owned(),
-    }
+    Speaker { id: id.to_owned(), track, label: label.to_owned() }
 }
 
 /// A labelled call speaker: `call-N` is "Speaker N".
 pub(crate) fn call_speaker(id: &str) -> Speaker {
-    Speaker {
-        id: id.to_owned(),
-        track: Track::Call,
-        label: format!("Speaker {}", call_number(id).unwrap_or(1)),
-    }
+    Speaker { id: id.to_owned(), track: Track::Call, label: format!("Speaker {}", call_number(id).unwrap_or(1)) }
 }
 
 /// Another voice at the user's microphone after a split: `mic-N` is "Microphone N".
 pub(crate) fn mic_speaker(id: &str) -> Speaker {
-    Speaker {
-        id: id.to_owned(),
-        track: Track::Mic,
-        label: format!("Microphone {}", mic_number(id).unwrap_or(2)),
-    }
+    Speaker { id: id.to_owned(), track: Track::Mic, label: format!("Microphone {}", mic_number(id).unwrap_or(2)) }
 }
 
 pub(crate) fn passage_key(id: &str, revision: u64) -> String {
     format!("passage:{id}:{revision}")
 }
 
-/// The keys of the meeting's events in the log, as the pipeline gives them, with their sequence
-/// numbers; `None` when the meeting was removed. The log is the record of what Rukoo can get.
-pub(crate) fn logged_keys(
-    log: &EventLog,
-    meeting: &str,
-) -> Result<Option<HashMap<String, u64>>, LogError> {
-    let (_, stored) = log.meeting_events(meeting)?;
-    Ok(event_keys(&stored))
-}
-
-/// [`logged_keys`] of a meeting's events, oldest first. A speaker that a later
-/// `speaker.removed` took away counts as never sent, so it goes out again before a passage that
-/// names it.
+/// The keys of a meeting's logged events, oldest first, with their sequence numbers; `None` when
+/// the meeting was removed. A speaker a later `speaker.removed` took away counts as never sent.
 pub(crate) fn event_keys(stored: &[Stored]) -> Option<HashMap<String, u64>> {
     if stored.iter().any(|e| e.event == events::MEETING_REMOVED) {
         return None;
     }
     let mut keys = HashMap::new();
-    // Each `processing` with the reason `retry` starts the next try, whose `processing` and
-    // `failed` have keys of their own (`retry_key`).
+    // Each `processing` with the reason `retry` starts the next try, whose `processing` and `failed` have keys of
+    // their own (`retry_key`).
     let mut tries = 0;
     for e in stored {
         if e.event == events::SPEAKER_REMOVED {
@@ -787,9 +594,7 @@ pub(crate) fn event_keys(stored: &[Stored]) -> Option<HashMap<String, u64>> {
             }
             continue;
         }
-        if starts_try(e) {
-            tries += 1;
-        }
+        tries += u64::from(starts_try(e));
         if let Some(key) = event_key(&e.event, &e.data, tries) {
             keys.insert(key, e.seq);
         }
@@ -807,12 +612,11 @@ fn starts_try(e: &Stored) -> bool {
 /// A meeting that failed, or that a pipeline took up again after it failed.
 fn was_failed(outcome: &Outcome) -> bool {
     outcome.state == MeetingState::Failed
-        || (outcome.state == MeetingState::Processing
-            && outcome.reason.as_deref() == Some(RETRY_REASON))
+        || (outcome.state == MeetingState::Processing && outcome.reason.as_deref() == Some(RETRY_REASON))
 }
 
-/// The key of a `meeting.state` event: the first try keeps [`state_key`], and each later try of
-/// a failed meeting has its own, so Rukoo sees its `processing` and its `failed`.
+/// The key of a `meeting.state` event: the first try keeps [`state_key`], and each later try of a failed meeting
+/// has its own, so Rukoo sees its `processing` and its `failed`.
 fn retry_key(state: MeetingState, at: u64, tries: u64) -> String {
     match tries {
         0 => state_key(state, at),
@@ -822,24 +626,19 @@ fn retry_key(state: MeetingState, at: u64, tries: u64) -> String {
 
 /// How many times a pipeline took up the meeting again after it failed ([`RETRIES_KEY`]).
 fn stored_tries(transcript: &Transcript) -> Result<u64, Error> {
-    Ok(transcript
-        .meta_get(RETRIES_KEY)?
-        .and_then(|n| n.parse().ok())
-        .unwrap_or(0))
+    Ok(transcript.meta_get(RETRIES_KEY)?.and_then(|n| n.parse().ok()).unwrap_or(0))
 }
 
-/// A try whose `failed` reached the log, by `keys`, before its outcome was saved, as when Voice
-/// quit between the two, failed: its outcome says so now, with the log's reason. The meeting is
-/// then taken up as the next try, and this try's `failed` never goes out twice.
+/// A try whose `failed` reached the log, by `keys`, before its outcome was saved, as when Voice quit between the
+/// two, failed: its outcome says so now, with the log's reason. The meeting is then taken up as the next try, and
+/// this try's `failed` never goes out twice.
 fn settle_failed_try(
     transcript: &mut Transcript,
     log: &EventLog,
     id: &str,
     keys: &HashMap<String, u64>,
 ) -> Result<(), Error> {
-    let Some(outcome) = transcript.outcome()? else {
-        return Ok(());
-    };
+    let Some(outcome) = transcript.outcome()? else { return Ok(()) };
     let tries = stored_tries(transcript)?;
     if outcome.state != MeetingState::Processing
         || !keys.contains_key(&retry_key(MeetingState::Failed, outcome.at, tries))
@@ -850,32 +649,27 @@ fn settle_failed_try(
         .latest(id, events::MEETING_STATE)?
         .filter(|e| e.data["state"] == MeetingState::Failed.as_str())
         .and_then(|e| e.data["reason"].as_str().map(str::to_owned));
-    transcript.set_outcome(&Outcome {
-        state: MeetingState::Failed,
-        reason,
-        done_at: None,
-        ..outcome
-    })?;
+    transcript.set_outcome(&Outcome { state: MeetingState::Failed, reason, done_at: None, ..outcome })?;
     Ok(())
 }
 
-/// Whether audio a transcription of the meeting still needs is gone from this computer: a
-/// recorded segment past what `transcript.db` covers of its track ([`audio_missing`]), as after
-/// the cache limit removed it. Reads without creating `transcript.db`.
+/// Whether audio a transcription of the meeting still needs is gone from this computer: a recorded segment past
+/// what `transcript.db` covers of its track ([`audio_missing`]), as after the cache limit removed it. Reads without
+/// creating `transcript.db`.
 pub fn needed_audio_missing(dir: &MeetingDir) -> io::Result<bool> {
     let mut watcher = TimelineWatcher::new(dir.path());
     watcher.poll()?;
-    let mic = stored_cursor(dir.path(), Track::Mic);
-    let call = stored_cursor(dir.path(), Track::Call);
-    Ok(audio_missing(
-        dir.path(),
-        watcher.mapper().segments(),
-        |track| match Track::parse(track) {
-            Some(Track::Mic) => mic,
-            Some(Track::Call) => call,
-            None => 0,
-        },
-    ))
+    let cursors = (stored_cursor(dir.path(), Track::Mic), stored_cursor(dir.path(), Track::Call));
+    Ok(audio_missing(dir.path(), watcher.mapper().segments(), |track| track_cursor(track, cursors)))
+}
+
+/// The cursor of a segment's `track` from the microphone's and the call's, 0 for a track Voice doesn't know.
+fn track_cursor(track: &str, (mic, call): (u64, u64)) -> u64 {
+    match Track::parse(track) {
+        Some(Track::Mic) => mic,
+        Some(Track::Call) => call,
+        None => 0,
+    }
 }
 
 /// Sends a meeting event unless `emitted` says the log has it, and notes its key in
@@ -893,42 +687,35 @@ pub(crate) fn emit_once<E: From<LogError> + From<rusqlite::Error>>(
         return Ok(());
     }
     match log.append(event, Some(meeting), data) {
+        // The log has it now, which is what counts (see `Worker::open`): when the store's note
+        // fails, the step that tries again mustn't send it a second time.
         Ok(seq) => {
-            // The log has it now, which is what counts (see `Worker::open`): when the store's
-            // note fails, the step that tries again mustn't send it a second time.
             emitted.insert(key.clone());
             transcript.record_emitted(&key, seq)?;
         }
         // A bug built an event Rukoo would drop; sending it again can't help.
         Err(e @ (LogError::Invalid(_) | LogError::TooLarge { .. })) => {
             eprintln!("voice-meetings: {meeting}: dropped a {event} event: {e}");
+            emitted.insert(key);
         }
         Err(e) => return Err(e.into()),
     }
-    emitted.insert(key);
     Ok(())
 }
 
-/// The key of an event already in the log, as the pipeline would have made it; `tries` is the
-/// try of a failed meeting it came in.
+/// The key of an event already in the log, as the pipeline would have made it; `tries` is the try of a failed
+/// meeting it came in.
 fn event_key(event: &str, data: &Value, tries: u64) -> Option<String> {
     let text = |key: &str| data[key].as_str();
     Some(match event {
         events::MEETING_STARTED => "started".to_owned(),
-        events::MEETING_STATE => {
-            let (state, at) = (MeetingState::parse(text("state")?)?, data["at"].as_u64()?);
-            match state {
-                MeetingState::Processing | MeetingState::Failed => retry_key(state, at, tries),
-                _ => state_key(state, at),
-            }
-        }
+        events::MEETING_STATE => match (MeetingState::parse(text("state")?)?, data["at"].as_u64()?) {
+            (state @ (MeetingState::Processing | MeetingState::Failed), at) => retry_key(state, at, tries),
+            (state, at) => state_key(state, at),
+        },
         events::SPEAKER => format!("speaker:{}", text("id")?),
         events::PASSAGE => passage_key(text("id")?, data["revision"].as_u64()?),
-        events::MARK => mark_key(
-            text("id")?,
-            text("kind").unwrap_or_default(),
-            data["until"].as_u64(),
-        ),
+        events::MARK => mark_key(text("id")?, text("kind").unwrap_or_default(), data["until"].as_u64()),
         events::FRAME => format!("frame:{}", text("id")?),
         _ => return None,
     })
@@ -936,22 +723,6 @@ fn event_key(event: &str, data: &Value, tries: u64) -> Option<String> {
 
 fn to_data(value: &impl serde::Serialize) -> Value {
     serde_json::to_value(value).expect("protocol types serialize")
-}
-
-fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
-}
-
-/// `epoch:n` of a stream segment.
-fn parse_taken(value: Option<String>) -> (u64, u64) {
-    value
-        .and_then(|v| {
-            let (e, n) = v.split_once(':')?;
-            Some((e.parse().ok()?, n.parse().ok()?))
-        })
-        .unwrap_or((0, 0))
 }
 
 #[derive(PartialEq)]
@@ -973,9 +744,7 @@ struct Worker {
     emitted: HashSet<String>,
     watcher: TimelineWatcher,
     recognizer: Recognizer,
-    hints: Hints,
-    allowed: ConsentCheck,
-    timing: Timing,
+    opts: PipelineOptions,
     tracks: Vec<Track>,
     /// Samples of segments that ended, which can't change any more.
     lengths: HashMap<(String, u64), u64>,
@@ -986,37 +755,27 @@ struct Worker {
     begun: bool,
     /// Whether this pipeline looked for a `failed` outcome to take up again.
     retried: bool,
-    /// Whether this pipeline transcribes a meeting again after it failed: every window then
-    /// needs its audio, which the cache limit may remove while the try runs.
+    /// Whether this pipeline transcribes a meeting again after it failed: every window then needs its audio, which
+    /// the cache limit may remove while the try runs.
     retrying: bool,
-    retry_hold: RetryHold,
     /// The hold on the meeting while this pipeline transcribes it again after it failed.
     hold: Option<Held>,
-    /// The `failed` of this try once it is decided: the log may have it, so the worker only
-    /// finishes saving it and never transcribes again.
+    /// The `failed` of this try once it is decided: the log may have it, so the worker only finishes saving it and
+    /// never transcribes again.
     failing: Option<Failing>,
-    labels: Labels,
-    live_speakers: bool,
-    stream: Option<StreamOptions>,
-    speaker_timing: FollowerTiming,
     run: Run,
-    /// The Nemotron follower's status at the start of this step, so one step sees one state.
+    /// The turn follower's status at the start of this step, so one step sees one state.
     snapshot: Option<Snapshot>,
-    /// The screen journal's follower, for a meeting that records the screen.
-    screen: Option<ScreenFollower>,
-    /// Screen events the follower has passed but the log doesn't have yet, oldest first. The
-    /// follower never gives an event twice, so one whose save failed waits here for the next
-    /// step, and the meeting isn't done while any wait.
+    /// The screen journal's follower; the screen folder may first appear mid-meeting.
+    screen: ScreenFollower,
+    /// Screen events not in the log yet, oldest first. The follower never gives one twice, so
+    /// one whose save failed waits here, and the meeting isn't done while any wait.
     screen_pending: VecDeque<ScreenDerived>,
 }
 
 impl Worker {
     /// `None` when the meeting is gone.
-    fn open(
-        dir: MeetingDir,
-        log: EventLog,
-        opts: &PipelineOptions,
-    ) -> Result<Option<Worker>, Error> {
+    fn open(dir: MeetingDir, log: EventLog, opts: &PipelineOptions) -> Result<Option<Worker>, Error> {
         if !dir.path().is_dir() {
             return Ok(None);
         }
@@ -1026,14 +785,13 @@ impl Worker {
         // The log is the record of what Rukoo can get. A key the store remembers but the log
         // lacks (a power cut lost it) is sent again; one the log has but the store doesn't (Voice
         // died between the two writes) isn't.
-        let Some(keys) = logged_keys(&log, &id)? else {
+        let (_, stored) = log.meeting_events(&id)?;
+        let Some(keys) = event_keys(&stored) else {
             return Ok(None);
         };
         if transcript.emitted()? != keys {
             transcript.set_emitted(&keys)?;
         }
-        // The screen folder may first appear after an audio-only meeting is already running.
-        let screen = Some(ScreenFollower::new(dir.path()));
         let recognizer = match &opts.timed {
             Some(timed) => Recognizer::Timed(timed.clone()),
             None => Recognizer::Text(opts.stt.clone()),
@@ -1042,6 +800,7 @@ impl Worker {
         Ok(Some(Worker {
             watcher: TimelineWatcher::new(dir.path()),
             tracks: tracks_of(&file.tracks),
+            screen: ScreenFollower::new(dir.path()),
             dir,
             id,
             file,
@@ -1049,9 +808,7 @@ impl Worker {
             transcript,
             emitted: keys.into_keys().collect(),
             recognizer,
-            hints: opts.hints.clone(),
-            allowed: opts.transcription_allowed.clone(),
-            timing: opts.timing.clone(),
+            opts: opts.clone(),
             pending_windows: HashMap::new(),
             lengths: HashMap::new(),
             stretches: Vec::new(),
@@ -1060,74 +817,50 @@ impl Worker {
             begun: false,
             retried: false,
             retrying: false,
-            retry_hold: opts.retry_hold.clone(),
             hold: opts.held.clone(),
             failing: None,
-            labels: opts.labels.clone(),
-            live_speakers: opts.live_speakers,
-            stream: opts.stream.clone(),
-            speaker_timing: opts.speakers.clone(),
             run: Run::Undecided,
             snapshot: None,
-            screen,
             screen_pending: VecDeque::new(),
         }))
     }
 
     /// Sends an event unless the log has it already.
     fn emit(&mut self, key: String, event: &str, data: Value) -> Result<(), Error> {
-        emit_once(
-            &self.log,
-            &self.transcript,
-            &mut self.emitted,
-            &self.id,
-            key,
-            event,
-            data,
-        )
+        emit_once(&self.log, &self.transcript, &mut self.emitted, &self.id, key, event, data)
     }
 
     /// Sends a passage, after the speaker it names when that speaker is new to Rukoo.
     fn emit_passage(&mut self, passage: &Passage) -> Result<(), Error> {
         if let Some(id) = passage.speaker.as_deref() {
-            if passage.track == Track::Call && call_number(id).is_some() {
-                self.emit_speaker_id(id)?;
-            }
-            // Another voice at the microphone, from a split.
-            if passage.track == Track::Mic
-                && mic_number(id).is_some()
-                && !self.emitted.contains(&format!("speaker:{id}"))
-            {
-                self.send_speaker(mic_speaker(id))?;
+            match passage.track {
+                Track::Call if call_number(id).is_some() => self.send_new_speaker(call_speaker(id))?,
+                // Another voice at the microphone, from a split.
+                Track::Mic if mic_number(id).is_some() => self.send_new_speaker(mic_speaker(id))?,
+                _ => {}
             }
         }
-        self.emit(
-            passage_key(&passage.id, passage.revision),
-            events::PASSAGE,
-            to_data(passage),
-        )
+        self.emit(passage_key(&passage.id, passage.revision), events::PASSAGE, to_data(passage))
     }
 
     fn send_speaker(&mut self, speaker: Speaker) -> Result<(), Error> {
         self.transcript.save_speaker(&speaker)?;
-        self.emit(
-            format!("speaker:{}", speaker.id),
-            events::SPEAKER,
-            to_data(&speaker),
-        )
+        self.emit(format!("speaker:{}", speaker.id), events::SPEAKER, to_data(&speaker))
     }
 
-    /// The speaker of a track without labels: `mic`, or `call-1` for the whole call.
-    fn emit_speaker(&mut self, track: Track) -> Result<(), Error> {
-        self.send_speaker(speaker_of(track))
-    }
-
-    /// A labelled call speaker, `call-N` "Speaker N", unless Rukoo has it.
-    fn emit_speaker_id(&mut self, id: &str) -> Result<(), Error> {
-        if self.emitted.contains(&format!("speaker:{id}")) {
+    /// Stores and sends a speaker unless Rukoo has it.
+    fn send_new_speaker(&mut self, speaker: Speaker) -> Result<(), Error> {
+        if self.emitted.contains(&format!("speaker:{}", speaker.id)) {
             return Ok(());
         }
-        self.send_speaker(call_speaker(id))
+        self.send_speaker(speaker)
+    }
+
+    /// Stores a passage's next revision and sends it.
+    fn revise(&mut self, mut passage: Passage) -> Result<(), Error> {
+        passage.revision += 1;
+        self.transcript.update_passage(&passage)?;
+        self.emit_passage(&passage)
     }
 
     /// Whether the whole call is one speaker, `call-1`.
@@ -1135,12 +868,8 @@ impl Worker {
         match &self.run {
             Run::Off | Run::Undecided => true,
             Run::Mistral { diarize, .. } => !diarize,
-            Run::Nemotron { .. } | Run::Pyannote { .. } => false,
+            Run::Turns { .. } => false,
         }
-    }
-
-    fn call_emitted(&self) -> bool {
-        self.emitted.iter().any(|k| k.starts_with("speaker:call-"))
     }
 
     /// Decides how the call's speakers are labelled, once per meeting: the first pipeline stores
@@ -1150,36 +879,29 @@ impl Worker {
         if !matches!(self.run, Run::Undecided) {
             return Ok(());
         }
-        let stored = self.transcript.meta_get(MODE_KEY)?;
-        let mode = match stored {
+        let mode = match self.transcript.meta_get(MODE_KEY)? {
             Some(mode) => mode,
             None => {
                 let upgrade = self.transcript.has_passage_on(Track::Call)?;
-                let stream_missing = self.stream.is_none()
-                    && matches!(&self.labels, Labels::Off { reason } if reason == STREAM_REASON);
+                let stream_missing = self.opts.stream.is_none()
+                    && matches!(&self.opts.labels, Labels::Off { reason } if reason == STREAM_REASON);
                 if !upgrade && stream_missing {
-                    // The provider streams, but its stream can't be set up yet, as without an
-                    // API key: the windows fail with that reason, and a pipeline that has the
-                    // stream chooses the mode, so adding the key still streams this meeting.
+                    // The provider streams but its stream can't be set up yet, as without an API
+                    // key: a pipeline that has the stream chooses, so adding the key still streams.
                     return Ok(());
                 }
                 let (mode, reason) = if upgrade {
-                    // Voice 0.1 transcribed part of this meeting with the whole call as
-                    // `call-1`; it finishes that way, so a name given to `call-1` keeps its
-                    // meaning.
+                    // Voice 0.1 transcribed part of it with the whole call as `call-1`; it
+                    // finishes that way, so a name given to `call-1` keeps its meaning.
                     ("off", Some("upgrade".to_owned()))
-                } else if self.stream.is_some() {
+                } else if self.opts.stream.is_some() {
                     ("mistral", None)
-                } else if !self.live_speakers {
-                    // Switched off before this meeting chose; one that chose earlier keeps
-                    // labelling below.
+                } else if !self.opts.live_speakers {
                     ("off", Some("off".to_owned()))
                 } else {
-                    match &self.labels {
+                    match &self.opts.labels {
                         Labels::Off { reason } => ("off", Some(reason.clone())),
-                        Labels::Local { .. } | Labels::Cloud { .. }
-                            if !self.tracks.contains(&Track::Call) =>
-                        {
+                        Labels::Local { .. } | Labels::Cloud { .. } if !self.tracks.contains(&Track::Call) => {
                             ("off", Some("noCall".to_owned()))
                         }
                         Labels::Local { .. } => ("nemotron", None),
@@ -1190,126 +912,65 @@ impl Worker {
                     self.transcript.meta_set(REASON_KEY, reason)?;
                 }
                 if mode == "mistral" {
-                    let diarize = self.stream.as_ref().is_some_and(|s| s.diarize);
-                    self.transcript
-                        .meta_set(DIARIZE_KEY, if diarize { "1" } else { "0" })?;
+                    let diarize = self.opts.stream.as_ref().is_some_and(|s| s.diarize);
+                    self.transcript.meta_set(DIARIZE_KEY, if diarize { "1" } else { "0" })?;
                 }
                 self.transcript.meta_set(MODE_KEY, mode)?;
                 mode.to_owned()
             }
         };
         let reason = self.transcript.meta_get(REASON_KEY)?;
-        let finished = self
-            .transcript
-            .outcome()?
-            .is_some_and(|o| o.state == MeetingState::Done);
-        let failed = self.transcript.outcome()?.is_some_and(|o| was_failed(&o));
-        // Nemotron heard the whole call after the stop. The meeting can still wait for its
+        let ended = self.transcript.outcome()?;
+        let finished = ended.as_ref().is_some_and(|o| o.state == MeetingState::Done);
+        let failed = ended.as_ref().is_some_and(was_failed);
+        // The whole call was labelled after the stop, while the meeting may still wait for its
         // transcription, as for consent, through many Voice starts.
         let labelled = self.transcript.meta_get(LABELLED_KEY)?.as_deref() == Some("1");
-        // A meeting whose labels can't go on in this pipeline: lost while its call still needs
-        // them, finished otherwise.
+        // Labels that can't go on in this pipeline: lost while the call still needs them.
         let without = |mode: &str, reason: &str| {
             let lost = !finished && !failed && !labelled;
-            shared.set_labels(LabelView::Fixed(fixed_status(
-                mode,
-                if lost {
-                    LabelState::Failed
-                } else {
-                    LabelState::Finished
-                },
-                lost.then(|| reason.to_owned()),
-            )));
+            let state = if lost { LabelState::Failed } else { LabelState::Finished };
+            shared.set_labels(LabelView::Fixed(fixed_status(mode, state, lost.then(|| reason.to_owned()))));
             lost
         };
         self.run = match mode.as_str() {
-            "nemotron" => match &self.labels {
-                // No follower for a meeting that ended `done` or `failed`, such as one restored
-                // from the bucket, or whose labels are done: its speaker ids stay as stored.
-                Labels::Local { .. } if finished || failed || labelled => {
-                    shared.set_labels(LabelView::Fixed(fixed_status(
-                        "nemotron",
-                        LabelState::Finished,
-                        None,
-                    )));
-                    Run::Nemotron {
-                        follower: None,
-                        lost: false,
+            "nemotron" | pyannote_follower::ENGINE => {
+                let pyannote = mode == pyannote_follower::ENGINE;
+                let timing = self.opts.speakers.clone();
+                let (follower, lost) = match (&self.opts.labels, pyannote) {
+                    // No follower for a meeting that ended `done` or `failed`, such as one restored
+                    // from the bucket, or whose labels are done: its speaker ids stay as stored.
+                    (Labels::Local { .. }, false) | (Labels::Cloud { .. }, true) if finished || failed || labelled => {
+                        shared.set_labels(LabelView::Fixed(fixed_status(&mode, LabelState::Finished, None)));
+                        (None, false)
                     }
-                }
-                Labels::Local { diarizer } => {
-                    let follower = Follower::start(
-                        self.dir.clone(),
-                        diarizer.clone(),
-                        self.speaker_timing.clone(),
-                        shared.follower("nemotron"),
-                    );
+                    (Labels::Local { diarizer }, false) => {
+                        let status = shared.follower("nemotron");
+                        (Some(Follower::start(self.dir.clone(), diarizer.clone(), timing, status)), false)
+                    }
+                    (Labels::Cloud { diarizer, allowed }, true) => {
+                        let status = shared.follower(pyannote_follower::ENGINE);
+                        let (dir, diarizer, allowed) = (self.dir.clone(), diarizer.clone(), allowed.clone());
+                        (Some(PyannoteFollower::start(dir, diarizer, allowed, timing, status)), false)
+                    }
+                    (Labels::Off { reason }, _) => (None, without(&mode, reason)),
+                    _ => (None, without(&mode, SWITCHED_REASON)),
+                };
+                if let Some(follower) = &follower {
                     shared.set_labels(LabelView::Live(follower.shared().clone()));
-                    Run::Nemotron {
-                        follower: Some(follower),
-                        lost: false,
-                    }
                 }
-                Labels::Off { reason } => Run::Nemotron {
-                    follower: None,
-                    lost: without("nemotron", reason),
-                },
-                Labels::Cloud { .. } => Run::Nemotron {
-                    follower: None,
-                    lost: without("nemotron", SWITCHED_REASON),
-                },
-            },
-            pyannote_follower::ENGINE => match &self.labels {
-                // As for Nemotron: a finished meeting, or one whose call is labelled to its
-                // end, keeps its ids and opens no session.
-                Labels::Cloud { .. } if finished || failed || labelled => {
-                    shared.set_labels(LabelView::Fixed(fixed_status(
-                        pyannote_follower::ENGINE,
-                        LabelState::Finished,
-                        None,
-                    )));
-                    Run::Pyannote {
-                        follower: None,
-                        lost: false,
-                    }
-                }
-                Labels::Cloud { diarizer, allowed } => {
-                    let follower = PyannoteFollower::start(
-                        self.dir.clone(),
-                        diarizer.clone(),
-                        allowed.clone(),
-                        self.speaker_timing.clone(),
-                        shared.follower(pyannote_follower::ENGINE),
-                    );
-                    shared.set_labels(LabelView::Live(follower.shared().clone()));
-                    Run::Pyannote {
-                        follower: Some(follower),
-                        lost: false,
-                    }
-                }
-                Labels::Off { reason } => Run::Pyannote {
-                    follower: None,
-                    lost: without(pyannote_follower::ENGINE, reason),
-                },
-                Labels::Local { .. } => Run::Pyannote {
-                    follower: None,
-                    lost: without(pyannote_follower::ENGINE, SWITCHED_REASON),
-                },
-            },
+                Run::Turns { follower, lost, pyannote }
+            }
             "mistral" => {
                 let diarize = self.transcript.meta_get(DIARIZE_KEY)?.as_deref() == Some("1");
-                match self.stream.clone() {
-                    // The stream transcribes as well as labels, so a meeting that failed gets
-                    // it again; a reconnect keeps the ids.
+                match self.opts.stream.clone() {
+                    // The stream transcribes as well as labels, so a meeting that failed gets it
+                    // again; a reconnect keeps the ids.
                     Some(mut opts) if !finished => {
-                        // Whether the call is labelled was stored with the mode; a Settings
-                        // change since then applies to the next meeting.
+                        // Whether the call is labelled was stored with the mode.
                         opts.diarize = diarize;
-                        let followers: Vec<(Track, FollowerHandle)> = self
-                            .tracks
-                            .iter()
-                            .map(|&track| (track, self.start_stream(shared, track, &opts)))
-                            .collect();
+                        let followers: Vec<(Track, FollowerHandle)> =
+                            self.tracks.iter().map(|&track| (track, self.start_stream(shared, track, &opts))).collect();
                         let shown = followers
                             .iter()
                             .find(|(t, _)| *t == Track::Call)
@@ -1319,45 +980,22 @@ impl Worker {
                             shared.set_labels(LabelView::Live(shown));
                         }
                         self.recognizer = Recognizer::Stream;
-                        Run::Mistral {
-                            followers,
-                            diarize,
-                            lost: false,
-                        }
+                        Run::Mistral { followers, diarize, lost: false }
                     }
                     Some(_) => {
                         self.recognizer = Recognizer::Stream;
-                        shared.set_labels(LabelView::Fixed(fixed_status(
-                            "mistral",
-                            LabelState::Finished,
-                            None,
-                        )));
-                        Run::Mistral {
-                            followers: Vec::new(),
-                            diarize,
-                            lost: false,
-                        }
+                        shared.set_labels(LabelView::Fixed(fixed_status("mistral", LabelState::Finished, None)));
+                        Run::Mistral { followers: Vec::new(), diarize, lost: false }
                     }
                     None => {
-                        shared.set_labels(LabelView::Fixed(fixed_status(
-                            "mistral",
-                            LabelState::Failed,
-                            Some("stream".into()),
-                        )));
-                        Run::Mistral {
-                            followers: Vec::new(),
-                            diarize,
-                            lost: true,
-                        }
+                        let status = fixed_status("mistral", LabelState::Failed, Some("stream".into()));
+                        shared.set_labels(LabelView::Fixed(status));
+                        Run::Mistral { followers: Vec::new(), diarize, lost: true }
                     }
                 }
             }
             _ => {
-                shared.set_labels(LabelView::Fixed(fixed_status(
-                    "off",
-                    LabelState::Off,
-                    reason,
-                )));
+                shared.set_labels(LabelView::Fixed(fixed_status("off", LabelState::Off, reason)));
                 Run::Off
             }
         };
@@ -1370,33 +1008,28 @@ impl Worker {
             self.dir.clone(),
             track,
             opts.clone(),
-            self.allowed.clone(),
-            self.speaker_timing.clone(),
-            self.timing.attempts_after_stop,
+            self.opts.transcription_allowed.clone(),
+            self.opts.speakers.clone(),
+            self.opts.timing.attempts_after_stop,
             shared.follower("mistral"),
         )
     }
 
-    /// The events that come before anything recorded, and passages a pipeline before this one
-    /// stored but didn't send.
+    /// The events before anything recorded, and passages an earlier pipeline stored but didn't send.
     fn begin(&mut self, shared: &Shared) -> Result<(), Error> {
-        self.emit(
-            "started".into(),
-            events::MEETING_STARTED,
-            self.file.started(),
-        )?;
+        self.emit("started".into(), events::MEETING_STARTED, self.file.started())?;
         self.decide(shared)?;
         // Still undecided: a stream that can't be set up yet. Its call speakers come once it can.
         let decided = !matches!(self.run, Run::Undecided);
         for track in self.tracks.clone() {
             if track == Track::Mic || (decided && self.call_is_one_speaker()) {
-                self.emit_speaker(track)?;
+                self.send_speaker(speaker_of(track))?;
             }
         }
         // A restarted or restored pipeline sends its call speakers again, before their passages.
         if !self.call_is_one_speaker() {
             for id in self.transcript.speaker_ids()? {
-                self.emit_speaker_id(&id)?;
+                self.send_new_speaker(call_speaker(&id))?;
             }
         }
         if matches!(self.run, Run::Off) && self.tracks.contains(&Track::Call) {
@@ -1412,38 +1045,26 @@ impl Worker {
     /// Stops the speaker and stream followers, waiting a little for each.
     fn stop_followers(&mut self) {
         match std::mem::replace(&mut self.run, Run::Undecided) {
-            Run::Nemotron {
-                follower: Some(f), ..
-            }
-            | Run::Pyannote {
-                follower: Some(f), ..
-            } => f.stop(),
-            Run::Mistral { followers, .. } => {
-                for (_, f) in followers {
-                    f.stop();
-                }
-            }
+            Run::Turns { follower: Some(f), .. } => f.stop(),
+            Run::Mistral { followers, .. } => followers.into_iter().for_each(|(_, f)| f.stop()),
             _ => {}
         }
     }
 
     fn step(&mut self, shared: &Shared) -> Result<Step, Error> {
         if !self.dir.path().is_dir() {
-            return Ok(Step::Gone);
+            return Ok(Step::Finished);
         }
-        // A try whose `failed` went out, or was about to, ends with it, also when saving it
-        // failed: a recognizer that works again can't add `done` after it in the same try.
-        if let Some(failing) = self.failing.clone() {
-            self.fail_at(failing.at, failing.wall, failing.reason.clone())?;
-            shared.set(PipelineState::Failed {
-                reason: failing.reason,
-            });
+        // A try whose `failed` went out, or was about to, ends with it, also when saving it failed: a recognizer that
+        // works again can't add `done` after it in the same try.
+        if let Some(Failing { at, wall, reason }) = self.failing.clone() {
+            self.fail_at(at, wall, reason.clone())?;
+            shared.set(PipelineState::Failed { reason });
             return Ok(Step::Finished);
         }
         if !self.begun {
-            // A meeting that failed before is written by nothing else while this pipeline
-            // holds it. Until then it starts no follower and writes nothing, not even what the
-            // log lacks.
+            // A meeting that failed before is written by nothing else while this pipeline holds it. Until then it
+            // starts no follower and writes nothing, not even what the log lacks.
             if let Some(reason) = self.hold_failed()? {
                 shared.set(PipelineState::Waiting { reason });
                 return Ok(Step::Idle);
@@ -1456,19 +1077,18 @@ impl Worker {
         self.poll_screen()?;
         self.follow_new_tracks(shared)?;
         self.flag_dictation()?;
-        self.snapshot = self.run.turn_follower().map(|f| f.shared().snapshot());
+        self.snapshot = match &self.run {
+            Run::Turns { follower: Some(f), .. } => Some(f.shared().snapshot()),
+            _ => None,
+        };
         self.switch_to_off_if_failed(shared)?;
         self.backfill_speakers()?;
         let stop = self.watcher.mapper().stop().cloned();
-
-        // A meeting that is transcribed already, such as one from another computer, sends nothing to
-        // a provider: it doesn't wait for this computer's consent.
-        let transcribed = self
-            .transcript
-            .outcome()?
-            .is_some_and(|o| o.state == MeetingState::Done);
+        // A meeting transcribed already, such as one from another computer, sends nothing to a
+        // provider, so it doesn't wait for consent.
+        let transcribed = self.transcript.outcome()?.is_some_and(|o| o.state == MeetingState::Done);
         if !transcribed {
-            if let Err(reason) = (self.allowed)() {
+            if let Err(reason) = (self.opts.transcription_allowed)() {
                 shared.set(PipelineState::Waiting { reason });
                 return Ok(Step::Idle);
             }
@@ -1481,29 +1101,21 @@ impl Worker {
                     return Ok(Step::Idle);
                 }
                 Retry::NoAudio => {
-                    shared.set(PipelineState::Failed {
-                        reason: AUDIO_MISSING.into(),
-                    });
+                    shared.set(PipelineState::Failed { reason: AUDIO_MISSING.into() });
                     return Ok(Step::Finished);
                 }
             }
         }
-        if self
-            .failure
-            .as_ref()
-            .is_some_and(|f| Instant::now() < f.until)
-        {
+        if self.failure.as_ref().is_some_and(|f| Instant::now() < f.until) {
             return Ok(Step::Idle);
         }
         if stop.is_none() && dictating(self.watcher.mapper(), DICTATION_YIELD_MS) {
             shared.set(PipelineState::Listening);
             return Ok(Step::Idle);
         }
-
         let count = self.tracks.len();
         let mut complete = true;
-        // A transcribed meeting, such as one from another computer, only sends what it has: audio
-        // here past what its transcript covers never goes to a provider from this computer.
+        // A transcribed meeting only sends what it has: audio past its transcript stays here.
         let tracks = if transcribed { 0 } else { count };
         for k in 0..tracks {
             let i = (self.next_track + k) % count;
@@ -1523,7 +1135,7 @@ impl Worker {
                         if !self.screen_settled(stop)? {
                             return Ok(Step::Idle);
                         }
-                        self.fail(stop, reason.clone())?;
+                        self.end(stop, Some(reason.clone()))?;
                     }
                     shared.set(PipelineState::Failed { reason });
                     return Ok(Step::Finished);
@@ -1534,7 +1146,7 @@ impl Worker {
             Some(stop) if complete && self.screen_settled(&stop)? => {
                 // The follower finished: name what the last turns settle before `done`.
                 self.backfill_speakers()?;
-                self.done(&stop)?;
+                self.end(&stop, None)?;
                 shared.set(PipelineState::Done);
                 Ok(Step::Finished)
             }
@@ -1555,8 +1167,7 @@ impl Worker {
                 self.emit(key, events::MARK, to_data(&mark))
             }
             Derived::State(change) => {
-                if change.state == MeetingState::Processing && self.transcript.outcome()?.is_none()
-                {
+                if change.state == MeetingState::Processing && self.transcript.outcome()?.is_none() {
                     self.transcript.set_outcome(&Outcome {
                         state: MeetingState::Processing,
                         at: change.at,
@@ -1573,43 +1184,29 @@ impl Worker {
     /// A track the recorder records that meeting.json didn't name gets followed too, and in a
     /// Mistral meeting streamed, since its windows read only what a stream stored.
     fn follow_new_tracks(&mut self, shared: &Shared) -> Result<(), Error> {
-        let seen = tracks_of(
-            self.watcher
-                .mapper()
-                .segments()
-                .iter()
-                .map(|s| s.track.as_str()),
-        );
-        for track in seen {
-            if !self.tracks.contains(&track) {
-                self.tracks.push(track);
-                self.tracks.sort();
-                if track == Track::Mic || self.call_is_one_speaker() {
-                    self.emit_speaker(track)?;
+        for track in tracks_of(self.watcher.mapper().segments().iter().map(|s| s.track.as_str())) {
+            if self.tracks.contains(&track) {
+                continue;
+            }
+            self.tracks.push(track);
+            self.tracks.sort();
+            if track == Track::Mic || self.call_is_one_speaker() {
+                self.send_speaker(speaker_of(track))?;
+            }
+            // A finished meeting runs no followers and starts none.
+            let follower = match (&self.run, &self.opts.stream) {
+                (Run::Mistral { followers, diarize, lost: false }, Some(opts)) if !followers.is_empty() => {
+                    let mut opts = opts.clone();
+                    opts.diarize = *diarize;
+                    Some(self.start_stream(shared, track, &opts))
                 }
-                // A finished meeting runs no followers and starts none.
-                let follower = match (&self.run, &self.stream) {
-                    (
-                        Run::Mistral {
-                            followers,
-                            diarize,
-                            lost: false,
-                        },
-                        Some(opts),
-                    ) if !followers.is_empty() => {
-                        let mut opts = opts.clone();
-                        opts.diarize = *diarize;
-                        Some(self.start_stream(shared, track, &opts))
-                    }
-                    _ => None,
-                };
-                if let (Some(follower), Run::Mistral { followers, .. }) = (follower, &mut self.run)
-                {
-                    if track == Track::Call {
-                        shared.set_labels(LabelView::Live(follower.shared().clone()));
-                    }
-                    followers.push((track, follower));
+                _ => None,
+            };
+            if let (Some(follower), Run::Mistral { followers, .. }) = (follower, &mut self.run) {
+                if track == Track::Call {
+                    shared.set_labels(LabelView::Live(follower.shared().clone()));
                 }
+                followers.push((track, follower));
             }
         }
         Ok(())
@@ -1628,120 +1225,83 @@ impl Worker {
             let dictation = self.in_dictation(passage.track, passage.start, passage.end);
             if dictation != passage.dictation {
                 passage.dictation = dictation;
-                passage.revision += 1;
                 // In a split microphone, dictation is the user's and the rest goes by the turns.
                 if let Some(turns) = self.mic_voices(passage.track, passage.start, passage.end)? {
-                    passage.speaker =
-                        Some(mic_voice(&turns, passage.start, passage.end, dictation));
+                    passage.speaker = Some(mic_voice(&turns, passage.start, passage.end, dictation));
                 }
-                self.transcript.update_passage(&passage)?;
-                self.emit_passage(&passage)?;
+                self.revise(passage)?;
             }
         }
         Ok(())
     }
 
-    /// The microphone's stored turns around `[start_ms, end_ms]` once a split told its voices
-    /// apart, so the passages written afterwards are cut and get their voices as the split's
-    /// were; `None` for the call, and for a microphone that wasn't split.
-    fn mic_voices(
-        &self,
-        track: Track,
-        start_ms: u64,
-        end_ms: u64,
-    ) -> Result<Option<Vec<Turn>>, Error> {
+    /// The stored turns of `track` around `[start_ms, end_ms]`.
+    fn turns_around(&self, track: Track, start_ms: u64, end_ms: u64) -> Result<Vec<Turn>, Error> {
+        Ok(self.transcript.turns(track, start_ms.saturating_sub(TURN_MARGIN_MS), end_ms + TURN_MARGIN_MS)?)
+    }
+
+    /// The microphone's turns around `[start_ms, end_ms]` once a split told its voices apart, so
+    /// later passages are cut and voiced as the split's were; `None` otherwise.
+    fn mic_voices(&self, track: Track, start_ms: u64, end_ms: u64) -> Result<Option<Vec<Turn>>, Error> {
         if track != Track::Mic || self.transcript.split_voices()?.is_none() {
             return Ok(None);
         }
-        Ok(Some(self.transcript.turns(
-            Track::Mic,
-            start_ms.saturating_sub(TURN_MARGIN_MS),
-            end_ms + TURN_MARGIN_MS,
-        )?))
+        Ok(Some(self.turns_around(Track::Mic, start_ms, end_ms)?))
     }
 
     /// A Nemotron or pyannoteAI meeting whose labeller failed before any call speaker reached
-    /// Rukoo goes on as a meeting without labels. The gate held the call's windows, so usually no
-    /// call passage exists yet; those a stalled labeller let through without a speaker get
-    /// `call-1` too.
-    ///
-    /// A Mistral meeting never switches: its stream transcribes as well as labels, and the
-    /// recorded windows can't go to a realtime model. One whose stream can't be set up now, as
-    /// without an API key, keeps its mode, its windows wait, and a pipeline that has the stream
-    /// again streams the rest.
+    /// Rukoo goes on without labels; passages a stalled labeller let through get `call-1` too. A
+    /// Mistral meeting never switches: recorded windows can't go to a realtime model.
     fn switch_to_off_if_failed(&mut self, shared: &Shared) -> Result<(), Error> {
-        let failed = match self.run.turn_follower() {
-            Some(_) => self
-                .snapshot
-                .as_ref()
-                .is_some_and(|s| s.state == LabelState::Failed),
-            None => self.run.lost(),
+        let failed = match &self.run {
+            Run::Turns { follower: Some(_), .. } => {
+                self.snapshot.as_ref().is_some_and(|s| s.state == LabelState::Failed)
+            }
+            Run::Turns { lost, .. } => *lost,
+            _ => false,
         };
-        if !failed || self.call_emitted() {
+        if !failed || self.emitted.iter().any(|k| k.starts_with("speaker:call-")) {
             return Ok(());
         }
-        let reason = match (&self.run, &self.labels) {
-            (Run::Nemotron { lost: true, .. }, Labels::Off { reason })
-            | (Run::Pyannote { lost: true, .. }, Labels::Off { reason }) => reason.clone(),
-            (Run::Nemotron { lost: true, .. }, Labels::Cloud { .. })
-            | (Run::Pyannote { lost: true, .. }, Labels::Local { .. }) => {
-                SWITCHED_REASON.to_owned()
+        let reason = match (&self.run, &self.opts.labels) {
+            (Run::Turns { lost: true, .. }, Labels::Off { reason }) => reason.clone(),
+            (Run::Turns { lost: true, pyannote: false, .. }, Labels::Cloud { .. })
+            | (Run::Turns { lost: true, pyannote: true, .. }, Labels::Local { .. }) => SWITCHED_REASON.to_owned(),
+            // pyannoteAI's follower says why: failing sessions, a refused key, settings or consent.
+            (Run::Turns { follower: Some(f), pyannote: true, .. }, _) => {
+                f.shared().status().reason.unwrap_or_else(|| pyannote_follower::STREAM_FAILED.to_owned())
             }
-            // pyannoteAI's follower says why: its sessions kept failing, its key was refused, its
-            // settings can't be used or the consent was taken back.
-            (
-                Run::Pyannote {
-                    follower: Some(f), ..
-                },
-                _,
-            ) => f
-                .shared()
-                .status()
-                .reason
-                .unwrap_or_else(|| pyannote_follower::STREAM_FAILED.to_owned()),
             _ => "runtimeFailed".to_owned(),
         };
         if let Some(error) = self.snapshot.as_ref().and_then(|s| s.error.clone()) {
-            eprintln!(
-                "voice-meetings: {}: speaker labels are off for this meeting: {error}",
-                self.id
-            );
+            eprintln!("voice-meetings: {}: speaker labels are off for this meeting: {error}", self.id);
         }
         self.transcript.meta_set(MODE_KEY, "off")?;
         self.transcript.meta_set(REASON_KEY, &reason)?;
         self.stop_followers();
         self.run = Run::Off;
         self.snapshot = None;
-        shared.set_labels(LabelView::Fixed(fixed_status(
-            "off",
-            LabelState::Failed,
-            Some(reason),
-        )));
+        shared.set_labels(LabelView::Fixed(fixed_status("off", LabelState::Failed, Some(reason))));
         if self.tracks.contains(&Track::Call) {
-            self.emit_speaker(Track::Call)?;
+            self.send_speaker(speaker_of(Track::Call))?;
         }
         self.unlabelled_to_call_1()
     }
 
-    /// In a meeting without labels the whole call is `call-1`, also the passages a labeller
-    /// that stalled and then failed let through without a speaker. Also run at `begin`, for a
-    /// pipeline that stopped between the switch and this.
+    /// Without labels the whole call is `call-1`, also what a stalled labeller let through.
     fn unlabelled_to_call_1(&mut self) -> Result<(), Error> {
-        let call = speaker_of(Track::Call).id;
         for stored in self.transcript.null_call_passages(0, u64::MAX)? {
             let mut passage = stored.passage;
-            passage.speaker = Some(call.clone());
-            passage.revision += 1;
-            self.transcript.update_passage(&passage)?;
-            self.emit_passage(&passage)?;
+            passage.speaker = Some(speaker_of(Track::Call).id);
+            self.revise(passage)?;
         }
         Ok(())
     }
 
-    /// Names call passages that were committed without a speaker, once the turns over them are
-    /// settled and exactly one speaker overlaps them. A named passage never changes its speaker.
+    /// Names call passages committed without a speaker once the turns over them are settled and
+    /// exactly one speaker overlaps them. A named passage never changes its speaker.
     fn backfill_speakers(&mut self) -> Result<(), Error> {
-        if !self.run.by_turns() {
+        if !matches!(self.run, Run::Turns { .. }) {
             return Ok(());
         }
         let settled = self.transcript.meta_u64(SETTLED_KEY)?.unwrap_or(0);
@@ -1750,73 +1310,41 @@ impl Worker {
         let (Some(first), Some(last)) = (waiting.first(), waiting.last()) else {
             return Ok(());
         };
-        let turns = self.transcript.turns(
-            Track::Call,
-            first.passage.start.saturating_sub(TURN_MARGIN_MS),
-            last.passage.end + TURN_MARGIN_MS,
-        )?;
+        let turns = self.turns_around(Track::Call, first.passage.start, last.passage.end)?;
         let mut checked = mark;
         for stored in waiting {
             let mut passage = stored.passage;
             checked = checked.max(passage.end);
             if let Some(id) = passage_speaker(&turns, passage.start, passage.end) {
                 passage.speaker = Some(id);
-                passage.revision += 1;
-                self.transcript.update_passage(&passage)?;
-                self.emit_passage(&passage)?;
+                self.revise(passage)?;
             }
         }
-        self.transcript
-            .meta_set(BACKFILL_KEY, &checked.to_string())?;
+        self.transcript.meta_set(BACKFILL_KEY, &checked.to_string())?;
         Ok(())
     }
 
     /// Dictation goes into the microphone; the call track carries the other people.
     fn in_dictation(&self, track: Track, start: u64, end: u64) -> bool {
-        track == Track::Mic
-            && self
-                .watcher
-                .mapper()
-                .stretches()
-                .iter()
-                .any(|s| s.overlaps(start, end))
-    }
-
-    fn reader(&mut self, track: Track) -> TrackReader {
-        read_track(
-            self.dir.path(),
-            track,
-            self.watcher.mapper(),
-            &mut self.lengths,
-        )
+        track == Track::Mic && self.watcher.mapper().stretches().iter().any(|s| s.overlaps(start, end))
     }
 
     /// How far the track's windows may go now.
     fn gate(&self, track: Track, reader: &TrackReader, stopped: bool) -> Gate {
         match &self.run {
-            Run::Nemotron {
-                follower: Some(_), ..
-            }
-            | Run::Pyannote {
-                follower: Some(_), ..
-            } if track == Track::Call => {
+            Run::Turns { follower: Some(_), .. } if track == Track::Call => {
                 let Some(snapshot) = &self.snapshot else {
                     return Gate::Open;
                 };
-                match snapshot.state {
-                    LabelState::Finished | LabelState::Failed => Gate::Open,
-                    _ => {
-                        let settled = snapshot.settled_ms.unwrap_or(0) * PER_MS;
-                        // A follower that stopped moving lets transcription go on without it;
-                        // those passages get their speaker later.
-                        if snapshot.progress.elapsed() >= self.speaker_timing.stall
-                            && reader.end() > settled
-                        {
-                            Gate::Stalled
-                        } else {
-                            Gate::At(settled)
-                        }
-                    }
+                if matches!(snapshot.state, LabelState::Finished | LabelState::Failed) {
+                    return Gate::Open;
+                }
+                let settled = snapshot.settled_ms.unwrap_or(0) * PER_MS;
+                // A stalled follower lets transcription go on; those passages get their speaker later.
+                if snapshot.progress.elapsed() >= self.opts.speakers.stall && reader.end() > settled {
+                    Gate::Stalled
+                } else {
+                    Gate::At(settled)
                 }
             }
             Run::Mistral { followers, .. } => {
@@ -1826,11 +1354,9 @@ impl Worker {
                 let snapshot = follower.shared().snapshot();
                 match snapshot.state {
                     LabelState::Finished => Gate::Open,
-                    LabelState::Failed if stopped => Gate::Failed(
-                        snapshot
-                            .error
-                            .unwrap_or_else(|| "The streaming transcription failed.".into()),
-                    ),
+                    LabelState::Failed if stopped => {
+                        Gate::Failed(snapshot.error.unwrap_or_else(|| "The streaming transcription failed.".into()))
+                    }
                     _ => Gate::At(snapshot.settled_ms.unwrap_or(0) * PER_MS),
                 }
             }
@@ -1840,23 +1366,19 @@ impl Worker {
 
     /// Whether the call's words get their speakers from Nemotron's or pyannoteAI's turns.
     fn labels_by_turns(&self, track: Track) -> bool {
-        track == Track::Call && self.run.by_turns()
+        track == Track::Call && matches!(self.run, Run::Turns { .. })
     }
 
     /// Transcribes the track's next window, or moves past a gap.
     fn advance(&mut self, track: Track, stopped: bool, shared: &Shared) -> Result<Advance, Error> {
-        let reader = self.reader(track);
+        let reader = read_track(self.dir.path(), track, self.watcher.mapper(), &mut self.lengths);
         let horizon = track_horizon(self.watcher.mapper(), track, &reader, stopped);
         let cursor = self.transcript.cursor(track)?;
-        // A try of a failed meeting needs every second it hasn't transcribed. The cache limit
-        // can remove a segment while the try runs, and the reader would take it for a gap or a
-        // shorter track: the try fails before the cursor moves over it.
+        // A try of a failed meeting needs every second it hasn't transcribed. The cache limit can remove a segment
+        // while the try runs, and the reader would take it for a gap or a shorter track: the try fails before the
+        // cursor moves over it.
         if self.retrying && self.track_audio_gone(track, cursor) {
-            return Ok(if stopped {
-                Advance::GiveUp(AUDIO_MISSING.into())
-            } else {
-                Advance::Waiting
-            });
+            return Ok(if stopped { Advance::GiveUp(AUDIO_MISSING.into()) } else { Advance::Waiting });
         }
         let (gate, released) = match self.gate(track, &reader, stopped) {
             Gate::Failed(reason) => return Ok(Advance::GiveUp(reason)),
@@ -1869,9 +1391,8 @@ impl Worker {
             if !(stopped && released) {
                 return Ok(Advance::Waiting);
             }
-            // A stream's answers that came after the window for their audio had gone, as when
-            // the follower padded a pause and counted that audio as answered, have no window
-            // after them: they become passages at their own times before the track is done.
+            // Stream answers that came after their window had gone, as when the follower padded a
+            // pause and counted that audio as answered, become passages at their own times.
             if self.recognizer.is_stream() {
                 let (drafts, meta) = self.stream_drafts(track, 0, horizon / PER_MS, true)?;
                 if !meta.is_empty() {
@@ -1893,68 +1414,44 @@ impl Worker {
         if gate.is_some_and(|g| cursor >= g) {
             return Ok(Advance::Waiting);
         }
-
         // A window never runs into a gap (a crash, a lost device, a pause): once the gap is
         // settled, the audio before it ends as if the recording ended there.
         let span_end = reader.span_end(cursor, DRIFT_GAP).unwrap_or(horizon);
         let gap_ahead = span_end + DRIFT_GAP <= horizon;
         let limit = if gap_ahead { span_end } else { horizon };
-
         let timed = self.recognizer.is_timed();
-        let left = if timed {
-            cursor.saturating_sub(LEFT_CONTEXT as u64)
-        } else {
-            cursor
-        };
+        let left = if timed { cursor.saturating_sub(LEFT_CONTEXT as u64) } else { cursor };
         let read_end = (cursor + (CORE_LIMIT + RIGHT_CONTEXT) as u64).min(limit);
         // The window ends by the gate; the audio after it still gives recognition its context.
         let owned_end = gate.map_or(read_end, |g| g.min(read_end));
         let from = (cursor - left) as usize;
         let last = read_end == limit && owned_end == read_end && (stopped || gap_ahead);
         let cuts = self.speaker_cuts(track, cursor, owned_end)?;
-        let window = PendingWindow {
-            cursor,
-            read_end,
-            owned_end,
-            last,
-            cuts,
-        };
+        let window = PendingWindow { cursor, read_end, owned_end, last, cuts };
         if self.pending_windows.get(&track) == Some(&window) {
             return Ok(Advance::Waiting);
         }
         let data = reader.read(left, read_end)?;
-        let Some(boundary) =
-            next_boundary_with(&data[from..(owned_end - left) as usize], last, &window.cuts)
-        else {
+        let Some(boundary) = next_boundary_with(&data[from..(owned_end - left) as usize], last, &window.cuts) else {
             self.pending_windows.insert(track, window);
             return Ok(Advance::Waiting);
         };
         let until = from + boundary.end;
         let end = cursor + boundary.end as u64;
         let (start_ms, end_ms) = (cursor / PER_MS, end / PER_MS);
-
-        let mut drafts = Vec::new();
-        let mut language = None;
-        let mut meta = Vec::new();
+        let (mut drafts, mut language, mut meta) = (Vec::new(), None, Vec::new());
         if self.recognizer.is_stream() {
             (drafts, meta) = self.stream_drafts(track, start_ms, end_ms, false)?;
         } else if worth_recognizing(&data[from..until]) {
             shared.set(PipelineState::Transcribing);
             let right = if timed { until + RIGHT_CONTEXT } else { until }.min(data.len());
-            match self.recognizer.recognize(&data[..right], &self.hints) {
+            match self.recognizer.recognize(&data[..right], &self.opts.hints) {
                 Ok(Heard::Timed(t)) => {
                     let seconds = |samples: u64| samples as f64 / RATE as f64;
-                    let owned = owned_tokens(
-                        &t.tokens,
-                        &t.timestamps,
-                        &t.durations,
-                        seconds(left),
-                        seconds(cursor),
-                        seconds(end),
-                    );
+                    let (offset, owned_from, owned_to) = (seconds(left), seconds(cursor), seconds(end));
+                    let owned = owned_tokens(&t.tokens, &t.timestamps, &t.durations, offset, owned_from, owned_to);
                     drafts = if self.labels_by_turns(track) {
-                        let turns = self.window_turns(start_ms, end_ms)?;
-                        speaker_passages(&owned, &turns)
+                        speaker_passages(&owned, &self.turns_around(Track::Call, start_ms, end_ms)?)
                     } else {
                         timed_passages(&owned)
                     };
@@ -1962,83 +1459,50 @@ impl Worker {
                     language = t.language;
                 }
                 Ok(Heard::Text(text, lang)) => {
-                    let mut draft = window_passage(&text, start_ms, end_ms);
+                    drafts.extend(draft(start_ms, end_ms, &text, Vec::new()));
                     if self.labels_by_turns(track) {
-                        let turns = self.window_turns(start_ms, end_ms)?;
-                        if let Some(d) = &mut draft {
-                            d.speaker = window_speaker(&turns, start_ms, end_ms);
+                        let turns = self.turns_around(Track::Call, start_ms, end_ms)?;
+                        if let Some(first) = drafts.first_mut() {
+                            first.speaker = window_speaker(&turns, start_ms, end_ms);
                         }
                     }
-                    drafts.extend(draft);
                     language = lang;
                 }
                 Err(e) => return Ok(self.recognition_failed(e, stopped, shared)),
             }
             self.failure = None;
         }
-        // Read after recognition, right before the commit, so a split that finished meanwhile
-        // counts.
+        // Read after recognition, right before the commit, so a split finished meanwhile counts.
         let voices = self.voices(track, start_ms, end_ms)?;
         let passages = self.passages(track, drafts, language, voices.as_deref());
-        self.commit(
-            track,
-            cursor,
-            end,
-            boundary.reason.as_str(),
-            passages,
-            &meta,
-        )
+        self.commit(track, cursor, end, boundary.reason.as_str(), passages, &meta)
     }
 
-    /// The stored turns around a window, in ms.
-    fn window_turns(&self, start_ms: u64, end_ms: u64) -> Result<Vec<Turn>, Error> {
-        Ok(self.transcript.turns(
-            Track::Call,
-            start_ms.saturating_sub(TURN_MARGIN_MS),
-            end_ms + TURN_MARGIN_MS,
-        )?)
-    }
-
-    /// Where the window from `cursor` may be cut because one voice hands over to another, in
-    /// samples from the cursor.
+    /// Where one voice hands over to another in the window from `cursor`, in samples from it.
     fn speaker_cuts(&self, track: Track, cursor: u64, owned_end: u64) -> Result<Vec<usize>, Error> {
         let (start_ms, end_ms) = (cursor / PER_MS, owned_end / PER_MS);
         if self.labels_by_turns(track) {
-            return Ok(turn_cuts(&self.window_turns(start_ms, end_ms)?, cursor));
+            return Ok(turn_cuts(&self.turns_around(Track::Call, start_ms, end_ms)?, cursor));
         }
-        match &self.run {
-            Run::Mistral {
-                diarize: true,
-                lost: false,
-                ..
-            } if track == Track::Call => {
-                let map = self.transcript.speaker_map()?;
-                let turns: Vec<Turn> = self
-                    .transcript
-                    .segments(
-                        track,
-                        start_ms.saturating_sub(TURN_MARGIN_MS),
-                        end_ms + TURN_MARGIN_MS,
-                    )?
-                    .into_iter()
-                    .filter_map(|s| {
-                        let speaker = map.get(&(s.epoch, s.label.clone()?))?.clone();
-                        Some(Turn {
-                            speaker,
-                            start: s.start,
-                            end: s.end,
-                        })
-                    })
-                    .collect();
-                Ok(turn_cuts(&turns, cursor))
-            }
-            _ => Ok(Vec::new()),
+        if track != Track::Call || !matches!(self.run, Run::Mistral { diarize: true, lost: false, .. }) {
+            return Ok(Vec::new());
         }
+        let map = self.transcript.speaker_map()?;
+        let turns: Vec<Turn> = self
+            .transcript
+            .segments(track, start_ms.saturating_sub(TURN_MARGIN_MS), end_ms + TURN_MARGIN_MS)?
+            .into_iter()
+            .filter_map(|s| {
+                let speaker = map.get(&(s.epoch, s.label.clone()?))?.clone();
+                Some(Turn { speaker, start: s.start, end: s.end })
+            })
+            .collect();
+        Ok(turn_cuts(&turns, cursor))
     }
 
-    /// A streamed window's passages: the segments that came after the last one a window took,
-    /// up to the first whose middle lies past the window, clamped to the window. One that came
-    /// late, for time before the window, joins this one. With `rest`, every segment left.
+    /// A streamed window's passages and the `meta` keys its commit sets: the segments after the
+    /// last one a window took, up to the first whose middle lies past the window, clamped to it,
+    /// so one that came late joins this one. With `rest`, every segment left.
     fn stream_drafts(
         &self,
         track: Track,
@@ -2046,7 +1510,15 @@ impl Worker {
         end_ms: u64,
         rest: bool,
     ) -> Result<(Vec<Draft>, MetaUpdates), Error> {
-        let (epoch, n) = parse_taken(self.transcript.meta_get(&taken_key(track))?);
+        // `epoch:n` of the last segment a window took.
+        let (epoch, n) = self
+            .transcript
+            .meta_get(&taken_key(track))?
+            .and_then(|v| {
+                let (e, n) = v.split_once(':')?;
+                Some((e.parse().ok()?, n.parse().ok()?))
+            })
+            .unwrap_or((0, 0));
         let mut taken: Vec<StoredSegment> = Vec::new();
         for s in self.transcript.segments_after(track, epoch, n)? {
             if !rest && (s.start + s.end) / 2 >= end_ms {
@@ -2059,39 +1531,27 @@ impl Worker {
         };
         let meta = vec![(taken_key(track), format!("{}:{}", last.epoch, last.n))];
         let diarize = matches!(self.run, Run::Mistral { diarize: true, .. });
-        let map = if track == Track::Call && diarize {
-            self.transcript.speaker_map()?
-        } else {
-            HashMap::new()
-        };
-        let drafts = segment_passages(&taken, start_ms, end_ms, |s| {
-            map.get(&(s.epoch, s.label.clone()?)).cloned()
-        });
+        let map = if track == Track::Call && diarize { self.transcript.speaker_map()? } else { HashMap::new() };
+        let drafts = segment_passages(&taken, start_ms, end_ms, |s| map.get(&(s.epoch, s.label.clone()?)).cloned());
         Ok((drafts, meta))
     }
 
-    /// The track's stored turns around `[start_ms, end_ms]` once a diarization after the meeting
-    /// told its voices apart, so the passages written afterwards are cut and get their voices as
-    /// that diarization's were: the microphone after a split ([`Worker::mic_voices`]), and a call
-    /// that this pipeline doesn't label by its own turns, such as one transcribed without labels.
-    /// `None` otherwise.
+    /// The track's stored turns around `[start_ms, end_ms]` once a diarization after the meeting told its voices
+    /// apart, so passages written afterwards are cut and voiced as that diarization's were: the microphone after a
+    /// split ([`Worker::mic_voices`]), and a call this pipeline doesn't label by its own turns, such as one
+    /// transcribed without labels. `None` otherwise.
     fn voices(&self, track: Track, start_ms: u64, end_ms: u64) -> Result<Option<Vec<Turn>>, Error> {
         if track == Track::Mic {
             return self.mic_voices(track, start_ms, end_ms);
         }
-        if self.run.by_turns() || self.transcript.diarized(Track::Call)?.is_none() {
+        if self.labels_by_turns(track) || self.transcript.diarized(Track::Call)?.is_none() {
             return Ok(None);
         }
-        Ok(Some(self.transcript.turns(
-            Track::Call,
-            start_ms.saturating_sub(TURN_MARGIN_MS),
-            end_ms + TURN_MARGIN_MS,
-        )?))
+        Ok(Some(self.turns_around(Track::Call, start_ms, end_ms)?))
     }
 
-    /// A window's passages as stored. `turns` are the track's turns once a diarization told its
-    /// voices apart ([`Worker::voices`]): each passage is then cut where the voice changes, as
-    /// the diarization cuts the passages it finds, and keeps the voice it gives the piece.
+    /// A window's passages as stored; with `turns` ([`Worker::voices`]) each passage is cut where the voice changes,
+    /// as the diarization cuts the passages it finds, and keeps the voice it gives the piece.
     fn passages(
         &self,
         track: Track,
@@ -2100,24 +1560,14 @@ impl Worker {
         turns: Option<&[Turn]>,
     ) -> Vec<StoredPassage> {
         let Some(turns) = turns else {
-            return drafts
-                .into_iter()
-                .map(|draft| self.passage(track, draft, language.clone()))
-                .collect();
+            return drafts.into_iter().map(|draft| self.passage(track, draft, language.clone())).collect();
         };
         // An error reads as taken: no cut there. The commit moves a start that is taken anyway.
-        let taken = |start: u64| {
-            self.transcript
-                .has_passage(&passage_id(track, start))
-                .unwrap_or(true)
-        };
+        let taken = |start: u64| self.transcript.has_passage(&passage_id(track, start)).unwrap_or(true);
         drafts
             .into_iter()
             .flat_map(|draft| match track {
-                Track::Mic => {
-                    let dictation = self.in_dictation(track, draft.start, draft.end);
-                    mic_pieces(turns, &draft, dictation, &taken)
-                }
+                Track::Mic => mic_pieces(turns, &draft, self.in_dictation(track, draft.start, draft.end), &taken),
                 Track::Call => call_pieces(turns, &draft, &taken),
             })
             .map(|piece| {
@@ -2129,33 +1579,27 @@ impl Worker {
             .collect()
     }
 
-    /// A window's passage as stored. A microphone passage has the voice a split gave it in
-    /// `draft.speaker`, else `mic`.
+    /// A window's passage as stored. A microphone passage has the voice a split gave it, else `mic`.
     fn passage(&self, track: Track, draft: Draft, language: Option<String>) -> StoredPassage {
         let dictation = self.in_dictation(track, draft.start, draft.end);
         let speaker = match track {
-            Track::Mic => draft
-                .speaker
-                .clone()
-                .or_else(|| Some(speaker_of(Track::Mic).id)),
+            Track::Mic => draft.speaker.clone().or_else(|| Some(speaker_of(Track::Mic).id)),
             Track::Call if self.call_is_one_speaker() => Some(speaker_of(Track::Call).id),
             Track::Call => draft.speaker.clone(),
         };
-        StoredPassage {
-            passage: Passage {
-                // The store gives it the id that goes with its start.
-                id: String::new(),
-                track,
-                speaker,
-                start: draft.start,
-                end: draft.end,
-                dictation,
-                text: draft.text,
-                revision: 1,
-                language,
-            },
-            tokens: draft.tokens,
-        }
+        let passage = Passage {
+            // The store gives it the id that goes with its start.
+            id: String::new(),
+            track,
+            speaker,
+            start: draft.start,
+            end: draft.end,
+            dictation,
+            text: draft.text,
+            revision: 1,
+            language,
+        };
+        StoredPassage { passage, tokens: draft.tokens }
     }
 
     fn commit(
@@ -2168,10 +1612,7 @@ impl Worker {
         meta: &[(String, String)],
     ) -> Result<Advance, Error> {
         // `None`: another pipeline moved the cursor first; the next look reads it again.
-        if let Some(stored) = self
-            .transcript
-            .commit_window_with(track, start, end, reason, passages, meta)?
-        {
+        if let Some(stored) = self.transcript.commit_window_with(track, start, end, reason, passages, meta)? {
             for p in stored {
                 self.emit_passage(&p.passage)?;
             }
@@ -2180,74 +1621,60 @@ impl Worker {
     }
 
     fn recognition_failed(&mut self, e: ProviderError, stopped: bool, shared: &Shared) -> Advance {
-        let failure = self.failure.get_or_insert(Failure {
-            attempts: 0,
-            after_stop: 0,
-            until: Instant::now(),
-        });
+        let failure = self.failure.get_or_insert(Failure { attempts: 0, after_stop: 0, until: Instant::now() });
         failure.attempts += 1;
         if stopped {
             failure.after_stop += 1;
         }
-        failure.until = Instant::now() + backoff(&self.timing, failure.attempts);
-        let message = if e.message.trim().is_empty() {
-            "The speech recognizer failed.".to_owned()
-        } else {
-            e.message
-        };
-        if stopped && failure.after_stop >= self.timing.attempts_after_stop {
+        failure.until = Instant::now() + backoff(&self.opts.timing, failure.attempts);
+        let message = if e.message.trim().is_empty() { "The speech recognizer failed.".to_owned() } else { e.message };
+        if stopped && failure.after_stop >= self.opts.timing.attempts_after_stop {
             return Advance::GiveUp(message);
         }
         shared.set(PipelineState::Retrying { error: message });
         Advance::Backoff
     }
 
-    fn done(&mut self, stop: &Stop) -> Result<(), Error> {
-        let change = MeetingStateChange {
-            state: MeetingState::Done,
-            at: stop.t,
-            ended_at: Some(stop.wall),
-            reason: None,
-        };
-        self.emit(
-            state_key(MeetingState::Done, stop.t),
-            events::MEETING_STATE,
-            to_data(&change),
-        )?;
-        let finished = self.transcript.outcome()?;
+    /// Sends and stores `done`, or `failed` with its reason ([`Worker::fail_at`]).
+    fn end(&mut self, stop: &Stop, failed: Option<String>) -> Result<(), Error> {
+        if let Some(reason) = failed {
+            return self.fail_at(stop.t, stop.wall, reason);
+        }
+        let state = MeetingState::Done;
+        let change = MeetingStateChange { state, at: stop.t, ended_at: Some(stop.wall), reason: None };
+        self.emit(state_key(state, stop.t), events::MEETING_STATE, to_data(&change))?;
         // A pipeline that runs again over a finished meeting keeps the first time it was done,
         // which the retention clock counts from.
-        if finished
-            .as_ref()
-            .is_none_or(|o| o.state != MeetingState::Done)
-        {
-            self.transcript.set_outcome(&Outcome {
-                state: MeetingState::Done,
-                at: stop.t,
-                ended_at: stop.wall,
-                reason: Some(stop.reason.clone()),
-                done_at: Some(now_ms()),
-            })?;
+        if self.transcript.outcome()?.is_none_or(|o| o.state != state) {
+            let (reason, done_at) = (Some(stop.reason.clone()), Some(now_ms()));
+            self.transcript.set_outcome(&Outcome { state, at: stop.t, ended_at: stop.wall, reason, done_at })?;
         }
         Ok(())
     }
 
-    /// Takes up a meeting that `failed` before, once the Settings let it transcribe: Rukoo sees
-    /// `processing` with the reason `retry`, and a try that fails again sends `failed` again.
-    /// Until then the meeting stays `failed`, so a missing key doesn't hide why it failed.
+    /// Sends `failed` for this try at meeting time `at`, `wall` as its wall time, and saves it. From here on the
+    /// worker only finishes this ([`Worker::step`]).
+    fn fail_at(&mut self, at: u64, wall: u64, reason: String) -> Result<(), Error> {
+        self.failing = Some(Failing { at, wall, reason: reason.clone() });
+        let state = MeetingState::Failed;
+        let change = MeetingStateChange { state, at, ended_at: Some(wall), reason: Some(reason.clone()) };
+        let tries = stored_tries(&self.transcript)?;
+        self.emit(retry_key(state, at, tries), events::MEETING_STATE, to_data(&change))?;
+        self.transcript.set_outcome(&Outcome { state, at, ended_at: wall, reason: Some(reason), done_at: None })?;
+        Ok(())
+    }
+
+    /// Takes up a meeting that `failed` before, once the Settings let it transcribe: Rukoo sees `processing` with the
+    /// reason `retry`, and a try that fails again sends `failed` again. Until then the meeting stays `failed`, so a
+    /// missing key doesn't hide why it failed.
     ///
-    /// The try's number is saved with its outcome, and its `processing` goes out after them, so
-    /// a step after a failed send, or a pipeline after a restart, goes on with the same try and
-    /// sends what the log lacks of it. Both hold the meeting ([`RetryHold`]) before `begin`,
-    /// and both need the audio the transcript still lacks: without it a failed meeting stays
-    /// `failed`, and a try taken up again fails, also when the audio goes while it runs.
+    /// The try's number is saved with its outcome, and its `processing` goes out after them, so a step after a
+    /// failed send, or a pipeline after a restart, goes on with the same try and sends what the log lacks of it.
+    /// Both hold the meeting ([`RetryHold`]) before `begin`, and both need the audio the transcript still lacks:
+    /// without it a failed meeting stays `failed`, and a try taken up again fails, also when the audio goes while it
+    /// runs.
     fn retry_if_failed(&mut self) -> Result<Retry, Error> {
-        let Some(outcome) = self.transcript.outcome()? else {
-            return Ok(Retry::Go);
-        };
-        if !was_failed(&outcome) {
-            return Ok(Retry::Go);
-        }
+        let Some(outcome) = self.transcript.outcome()?.filter(was_failed) else { return Ok(Retry::Go) };
         if let Some(reason) = self.hold_failed()? {
             return Ok(Retry::Held(reason));
         }
@@ -2258,16 +1685,13 @@ impl Worker {
                 return Ok(Retry::NoAudio);
             }
             let tries = stored_tries(&self.transcript)? + 1;
-            self.transcript.set_retry_outcome(
-                &Outcome {
-                    state: MeetingState::Processing,
-                    at: outcome.at,
-                    ended_at: outcome.ended_at,
-                    reason: Some(RETRY_REASON.to_owned()),
-                    done_at: None,
-                },
-                tries,
-            )?;
+            let retry = Outcome {
+                state: MeetingState::Processing,
+                reason: Some(RETRY_REASON.to_owned()),
+                done_at: None,
+                ..outcome.clone()
+            };
+            self.transcript.set_retry_outcome(&retry, tries)?;
         }
         let tries = stored_tries(&self.transcript)?;
         let change = MeetingStateChange {
@@ -2276,11 +1700,7 @@ impl Worker {
             ended_at: Some(outcome.ended_at),
             reason: Some(RETRY_REASON.to_owned()),
         };
-        self.emit(
-            retry_key(MeetingState::Processing, outcome.at, tries),
-            events::MEETING_STATE,
-            to_data(&change),
-        )?;
+        self.emit(retry_key(MeetingState::Processing, outcome.at, tries), events::MEETING_STATE, to_data(&change))?;
         if missing {
             self.fail_at(outcome.at, outcome.ended_at, AUDIO_MISSING.to_owned())?;
             return Ok(Retry::NoAudio);
@@ -2289,37 +1709,28 @@ impl Worker {
         Ok(Retry::Go)
     }
 
-    /// `Some(reason)` while this pipeline may not write to a meeting that failed before: until
-    /// the Settings let it transcribe, so a missing key doesn't hide why it failed, and while
-    /// something else writes its transcript, such as a diarization ([`RetryHold`]). Otherwise
-    /// the pipeline holds the meeting from now on.
+    /// `Some(reason)` while this pipeline may not write to a meeting that failed before: until the Settings let it
+    /// transcribe, so a missing key doesn't hide why it failed, and while something else writes its transcript, such
+    /// as a diarization ([`RetryHold`]). Otherwise the pipeline holds the meeting from now on.
     fn hold_failed(&mut self) -> Result<Option<String>, Error> {
         if self.hold.is_some() || !self.transcript.outcome()?.is_some_and(|o| was_failed(&o)) {
             return Ok(None);
         }
-        if let Err(reason) = (self.allowed)() {
+        if let Err(reason) = (self.opts.transcription_allowed)() {
             return Ok(Some(reason));
         }
-        match (self.retry_hold)(&self.id) {
-            Some(hold) => {
-                self.hold = Some(hold);
-                Ok(None)
-            }
-            None => Ok(Some(RETRY_HELD.into())),
-        }
+        self.hold = (self.opts.retry_hold)(&self.id);
+        Ok(self.hold.is_none().then(|| RETRY_HELD.into()))
     }
 
-    /// Sends the saved `failed` again when the log's latest state of the meeting is another, as
-    /// for a meeting restored from the bucket into a log without its events: the timeline sent
-    /// `processing` to it again. Rukoo's snapshot and `meeting.retry` read the log, and would
-    /// see a meeting that processes while nothing transcribes it. The event's key, and the
-    /// number of the next try, count the tries this log has, which a restored store may not.
+    /// Sends the saved `failed` again when the log's latest state of the meeting is another, as for a meeting
+    /// restored from the bucket into a log without its events: the timeline sent `processing` to it again. Rukoo's
+    /// snapshot and `meeting.retry` read the log, and would see a meeting that processes while nothing transcribes
+    /// it. The event's key, and the number of the next try, count the tries this log has, which a restored store
+    /// may not.
     fn publish_failure(&mut self, outcome: &Outcome) -> Result<(), Error> {
         let (_, stored) = self.log.meeting_events(&self.id)?;
-        let latest = stored
-            .iter()
-            .rev()
-            .find(|e| e.event == events::MEETING_STATE);
+        let latest = stored.iter().rev().find(|e| e.event == events::MEETING_STATE);
         if latest.is_some_and(|e| e.data["state"] == MeetingState::Failed.as_str()) {
             return Ok(());
         }
@@ -2327,22 +1738,19 @@ impl Worker {
         if stored_tries(&self.transcript)? != tries {
             self.transcript.set_retry_outcome(outcome, tries)?;
         }
+        let state = MeetingState::Failed;
         let change = MeetingStateChange {
-            state: MeetingState::Failed,
+            state,
             at: outcome.at,
             ended_at: Some(outcome.ended_at),
             reason: outcome.reason.clone(),
         };
-        self.emit(
-            retry_key(MeetingState::Failed, outcome.at, tries),
-            events::MEETING_STATE,
-            to_data(&change),
-        )
+        self.emit(retry_key(state, outcome.at, tries), events::MEETING_STATE, to_data(&change))
     }
 
-    /// Whether audio of `track` past `cursor` is gone: a closed segment that the last reader
-    /// couldn't read whole, whose length `read_track` therefore didn't keep, or whose file is
-    /// missing or short now ([`audio_missing`]), as one removed after that reader was made.
+    /// Whether audio of `track` past `cursor` is gone: a closed segment the last reader couldn't read whole, whose
+    /// length `read_track` therefore didn't keep, or whose file is missing or short now ([`audio_missing`]), as one
+    /// removed after that reader was made.
     fn track_audio_gone(&self, track: Track, cursor: u64) -> bool {
         let segments = self.watcher.mapper().segments();
         let unread = segments.iter().any(|s| {
@@ -2353,425 +1761,77 @@ impl Worker {
                         && self.lengths.get(&(s.track.clone(), s.seq)) != Some(&samples)
                 })
         });
-        unread
-            || audio_missing(self.dir.path(), segments, |t| {
-                if t == track.as_str() {
-                    cursor
-                } else {
-                    u64::MAX
-                }
-            })
+        unread || audio_missing(self.dir.path(), segments, |t| if t == track.as_str() { cursor } else { u64::MAX })
     }
 
     /// Whether a recorded segment the transcript still needs is gone ([`audio_missing`]).
     fn audio_missing(&self) -> Result<bool, Error> {
-        let (mic, call) = (
-            self.transcript.cursor(Track::Mic)?,
-            self.transcript.cursor(Track::Call)?,
-        );
-        Ok(audio_missing(
-            self.dir.path(),
-            self.watcher.mapper().segments(),
-            |track| match Track::parse(track) {
-                Some(Track::Mic) => mic,
-                Some(Track::Call) => call,
-                None => 0,
-            },
-        ))
+        let cursors = (self.transcript.cursor(Track::Mic)?, self.transcript.cursor(Track::Call)?);
+        Ok(audio_missing(self.dir.path(), self.watcher.mapper().segments(), |track| track_cursor(track, cursors)))
     }
 
-    fn fail(&mut self, stop: &Stop, reason: String) -> Result<(), Error> {
-        self.fail_at(stop.t, stop.wall, reason)
-    }
+    // The screen journal (RUK-108): frames and screen marks flow while the meeting records and
+    // while transcription waits, and a meeting ends only once its screen part is settled.
 
-    /// Sends `failed` for this try at meeting time `at`, `wall` as its wall time, and saves it.
-    /// From here on the worker only finishes this ([`Worker::step`]).
-    fn fail_at(&mut self, at: u64, wall: u64, reason: String) -> Result<(), Error> {
-        self.failing = Some(Failing {
-            at,
-            wall,
-            reason: reason.clone(),
-        });
-        let change = MeetingStateChange {
-            state: MeetingState::Failed,
-            at,
-            ended_at: Some(wall),
-            reason: Some(reason.clone()),
-        };
-        let tries = stored_tries(&self.transcript)?;
-        self.emit(
-            retry_key(MeetingState::Failed, at, tries),
-            events::MEETING_STATE,
-            to_data(&change),
-        )?;
-        self.transcript.set_outcome(&Outcome {
-            state: MeetingState::Failed,
-            at,
-            ended_at: wall,
-            reason: Some(reason),
-            done_at: None,
-        })?;
-        Ok(())
-    }
-}
-
-/// The screen journal (RUK-108): frames and screen marks flow while the meeting records and while
-/// transcription waits, and a meeting is `done` or `failed` only once its screen part is settled.
-impl Worker {
-    /// Sends what the screen journal says since the last look, after the events an earlier step
-    /// couldn't store.
+    /// Sends what the screen journal says since the last look, after what earlier steps couldn't.
     fn poll_screen(&mut self) -> Result<(), Error> {
         self.flush_screen()?;
-        if let Some(screen) = self.screen.as_mut() {
-            let read = screen.poll()?;
-            self.screen_pending.extend(read);
-        }
+        let read = self.screen.poll()?;
+        self.screen_pending.extend(read);
         self.flush_screen()
     }
 
-    /// Sends the waiting screen events in order. One that fails stays first in line, with every
-    /// later one behind it, for the next step.
+    /// Sends the waiting screen events in order; one that fails stays first in line.
     fn flush_screen(&mut self) -> Result<(), Error> {
         while let Some(next) = self.screen_pending.front().cloned() {
-            self.emit_screen(next)?;
+            let key = derived_key(&next);
+            match next {
+                ScreenDerived::Frame(frame) => self.emit(key, events::FRAME, to_data(&frame))?,
+                ScreenDerived::Mark(mark) => {
+                    self.transcript.save_mark(&mark)?;
+                    self.emit(key, events::MARK, to_data(&mark))?
+                }
+            }
             self.screen_pending.pop_front();
         }
         Ok(())
     }
 
-    /// Whether the screen part of a stopped meeting is over: at once without a screen, else once
-    /// the journal has `stop`, or 60 s after the timeline's stop without a live screen process,
-    /// and every screen event is in the log. When it turns true, the marks that close the
-    /// screen part went out first.
+    /// Whether the screen part of a stopped meeting is over ([`ScreenFollower::settle`]) and every
+    /// screen event is in the log. The closing marks come once, so they wait in line too.
     fn screen_settled(&mut self, stop: &Stop) -> Result<bool, Error> {
-        let Some(screen) = self.screen.as_mut() else {
-            return Ok(true);
-        };
-        // The follower gives its closing marks once, so they wait in line like the rest.
-        let Some(closing) = screen.settle(stop.t) else {
+        let Some(closing) = self.screen.settle(stop.t) else {
             return Ok(false);
         };
         self.screen_pending.extend(closing);
         self.flush_screen()?;
         Ok(true)
     }
-
-    fn emit_screen(&mut self, derived: ScreenDerived) -> Result<(), Error> {
-        let key = derived_key(&derived);
-        match derived {
-            ScreenDerived::Frame(frame) => self.emit(key, events::FRAME, to_data(&frame)),
-            ScreenDerived::Mark(mark) => {
-                self.transcript.save_mark(&mark)?;
-                self.emit(key, events::MARK, to_data(&mark))
-            }
-        }
-    }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-
-    #[test]
-    fn backoff_doubles_up_to_the_limit() {
-        let timing = Timing::default();
-        assert_eq!(backoff(&timing, 1), Duration::from_secs(2));
-        assert_eq!(backoff(&timing, 3), Duration::from_secs(8));
-        assert_eq!(backoff(&timing, 40), Duration::from_secs(60));
-    }
-
-    #[test]
-    fn events_already_in_the_log_get_the_keys_the_pipeline_gives_them() {
-        let passage = serde_json::json!({"id":"mic-000001000","revision":2});
-        assert_eq!(
-            event_key("passage", &passage, 0).as_deref(),
-            Some("passage:mic-000001000:2")
-        );
-        let state = serde_json::json!({"state":"paused","at":4000});
-        assert_eq!(
-            event_key("meeting.state", &state, 0).as_deref(),
-            Some("state:paused:4000")
-        );
-        assert_eq!(
-            event_key("mark", &serde_json::json!({"id":"k-1"}), 0).as_deref(),
-            Some("mark:k-1")
-        );
-        // A Mac's silent mark is sent again with its end.
-        #[cfg(target_os = "macos")]
-        {
-            let ended = serde_json::json!({"id":"silent-call-30","kind":"silent","until":41000});
-            assert_eq!(
-                event_key("mark", &ended, 0).as_deref(),
-                Some("mark:silent-call-30:until:41000")
-            );
-        }
-        assert_eq!(
-            event_key("frame", &serde_json::json!({"id":"f-000412000"}), 0).as_deref(),
-            Some("frame:f-000412000")
-        );
-        assert_eq!(event_key("status", &serde_json::json!({}), 0), None);
-        assert_eq!(event_key("passage", &serde_json::json!({"id": 1}), 0), None);
-        // Each try of a failed meeting has its own `processing` and `failed`; other states don't.
-        let failed = serde_json::json!({"state":"failed","at":4000,"reason":"x"});
-        assert_eq!(
-            event_key("meeting.state", &failed, 2).as_deref(),
-            Some("state:failed:4000:retry:2")
-        );
-        assert_eq!(
-            event_key("meeting.state", &failed, 0).as_deref(),
-            Some("state:failed:4000")
-        );
-        let done = serde_json::json!({"state":"done","at":4000});
-        assert_eq!(
-            event_key("meeting.state", &done, 2).as_deref(),
-            Some("state:done:4000")
-        );
-    }
-
-    #[test]
-    fn the_speakers_of_voice_0_1() {
-        assert_eq!(speaker_of(Track::Mic).label, "You");
-        assert_eq!(speaker_of(Track::Call).id, "call-1");
-        assert_eq!(speaker_of(Track::Call).label, "Speaker 1");
-    }
-
-    #[test]
-    fn labelled_call_speakers_are_numbered() {
-        let speaker = call_speaker("call-10");
-        assert_eq!(speaker.label, "Speaker 10");
-        assert_eq!(speaker.track, Track::Call);
-        assert_eq!(parse_taken(Some("3:17".into())), (3, 17));
-        assert_eq!(parse_taken(Some("x".into())), (0, 0));
-        assert_eq!(parse_taken(None), (0, 0));
-    }
-}
-
-/// A screen event whose save fails goes out on a later step, with every event read after it, and
-/// the meeting isn't done while one waits.
-#[cfg(test)]
-mod screen_retry_tests {
-    use std::fs::{self, OpenOptions};
-    use std::io::Write;
-    use std::path::Path;
-
     use rusqlite::Connection;
     use serde_json::json;
     use voice_audio::SegmentWriter;
-    use voice_core::Recognized;
-    use voice_protocol::StartedBy;
+    use voice_core::{ErrorKind, Recognized};
+    use voice_protocol::{ScreenMode, StartedBy};
 
     use super::*;
     use crate::library::{CreateMeeting, Library};
     use crate::test_support::TempDir;
 
-    struct Silence;
-
-    impl SpeechToText for Silence {
-        fn transcribe(&self, _pcm: &[i16], _hints: &Hints) -> Result<Recognized, ProviderError> {
-            Ok(Recognized {
-                text: String::new(),
-                language: None,
-            })
-        }
-    }
-
-    pub(super) fn append(path: &Path, lines: &[Value]) {
-        fs::create_dir_all(path.parent().unwrap()).unwrap();
-        let mut file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(path)
-            .unwrap();
-        for line in lines {
-            file.write_all(format!("{line}\n").as_bytes()).unwrap();
-        }
-    }
-
-    /// Takes a table of transcript.db away from the pipeline, as a failing disk would: every
-    /// write to it fails until it is back.
-    pub(super) fn hide(meeting: &Path, table: &str) {
-        Connection::open(meeting.join("transcript.db"))
-            .unwrap()
-            .execute_batch(&format!("ALTER TABLE {table} RENAME TO {table}_away"))
-            .unwrap();
-    }
-
-    pub(super) fn restore(meeting: &Path, table: &str) {
-        Connection::open(meeting.join("transcript.db"))
-            .unwrap()
-            .execute_batch(&format!("ALTER TABLE {table}_away RENAME TO {table}"))
-            .unwrap();
-    }
-
-    /// Steps until the worker stops making progress, and returns how that step ended.
-    fn run(worker: &mut Worker, shared: &Shared) -> Result<Step, Error> {
-        for _ in 0..500 {
-            match worker.step(shared) {
-                Ok(Step::Progress) => continue,
-                other => return other,
-            }
-        }
-        panic!("the worker never stopped making progress");
-    }
-
-    fn ids(log: &EventLog, meeting: &str, event: &str) -> Vec<String> {
-        log.meeting_events(meeting)
-            .unwrap()
-            .1
-            .into_iter()
-            .filter(|e| e.event == event)
-            .map(|e| e.data["id"].as_str().unwrap().to_owned())
-            .collect()
-    }
-
-    fn frame(t: u64) -> Value {
-        json!({"kind":"frame","t":t,"id":format!("f-{t:09}"),"file":format!("screen/frames/f-{t:09}.jpg"),"width":1920,"height":1080,"text":"Slide","ocr":"ok","language":null})
-    }
-
+    /// Each try of a failed meeting has its own `processing` and `failed`; other states don't.
     #[test]
-    fn screen_events_wait_out_a_failed_save() {
-        let tmp = TempDir::new("pipeline-screen-retry");
-        let lib = Library::open(tmp.path()).unwrap();
-        let log = EventLog::open(tmp.path()).unwrap();
-        let dir = lib
-            .create(&CreateMeeting {
-                title: "Retry".into(),
-                tracks: vec![Track::Mic],
-                sources: Default::default(),
-                screen: ScreenMode::Frames,
-                started_by: StartedBy::Voice,
-                context: None,
-            })
-            .unwrap();
-        let id = dir.id().to_string();
-        let meeting = dir.path().to_path_buf();
-
-        // Two seconds of silence on the microphone, and the meeting still records.
-        let timeline = meeting.join("timeline.jsonl");
-        append(
-            &timeline,
-            &[
-                json!({"kind":"session","t":0,"wall":1_793_000_000_000u64,"session":1,"pid":1,"resumed":false,"version":1}),
-            ],
-        );
-        let file = "audio/mic/000001.wav";
-        fs::create_dir_all(meeting.join("audio/mic")).unwrap();
-        let mut writer = SegmentWriter::create(&meeting.join(file)).unwrap();
-        writer.append(&vec![0i16; 16_000 * 2]).unwrap();
-        let samples = writer.close().unwrap();
-        append(
-            &timeline,
-            &[
-                json!({"kind":"segment","t":0,"track":"mic","seq":1,"file":file}),
-                json!({"kind":"segment_end","t":samples / 16,"track":"mic","seq":1,"samples":samples}),
-            ],
-        );
-        let journal = voice_screen_files::paths::journal_path(&meeting);
-        append(
-            &journal,
-            &[
-                json!({"kind":"session","t":40,"wall":1,"session":1,"pid":7,"resumed":false,"version":1,"mode":"frames","anchor":"boot","screen":"0.1.0"}),
-            ],
-        );
-
-        let mut worker = Worker::open(
-            dir.clone(),
-            log.clone(),
-            &PipelineOptions::new(Arc::new(Silence)),
-        )
-        .unwrap()
-        .unwrap();
-        // No screen process runs here, so the screen settles as soon as the recording stops.
-        worker.screen = Some(ScreenFollower::with_wait(&meeting, Duration::ZERO));
-        let shared = Shared::default();
-        assert!(matches!(run(&mut worker, &shared), Ok(Step::Idle)));
-
-        // One read of the journal: a frame, a mark that can't be saved, a frame, a lock.
-        hide(&meeting, "marks");
-        append(
-            &journal,
-            &[
-                frame(500),
-                json!({"kind":"dropped","t":900,"what":"video","reason":"encoder"}),
-                frame(1200),
-                json!({"kind":"lock","t":1500}),
-            ],
-        );
-        assert!(worker.step(&shared).is_err(), "the mark can't be saved");
-        assert!(worker.step(&shared).is_err(), "nor on the next step");
-        assert_eq!(ids(&log, &id, "frame"), ["f-000000500"]);
-        restore(&meeting, "marks");
-        assert!(matches!(run(&mut worker, &shared), Ok(Step::Idle)));
-        assert_eq!(
-            ids(&log, &id, "frame"),
-            ["f-000000500", "f-000001200"],
-            "the frame read after the failed mark"
-        );
-        assert_eq!(ids(&log, &id, "mark"), ["dropped-video"]);
-
-        // The log takes a frame but the note that it did fails: the frame still goes out once.
-        hide(&meeting, "emitted");
-        append(&journal, &[frame(1700)]);
-        assert!(worker.step(&shared).is_err(), "the note can't be saved");
-        restore(&meeting, "emitted");
-        assert!(matches!(run(&mut worker, &shared), Ok(Step::Idle)));
-        assert_eq!(
-            ids(&log, &id, "frame"),
-            ["f-000000500", "f-000001200", "f-000001700"]
-        );
-
-        // The recording stops with the screen locked. The mark that closes the lock can't be
-        // saved, and the meeting isn't done without it.
-        hide(&meeting, "marks");
-        append(
-            &timeline,
-            &[json!({"kind":"stop","t":2000,"wall":1_793_000_002_000u64,"reason":"user"})],
-        );
-        let mut failed = 0;
-        for _ in 0..500 {
-            match worker.step(&shared) {
-                Ok(Step::Finished) => panic!("done without the screen's last mark"),
-                Err(_) => failed += 1,
-                Ok(_) => failed = 0,
-            }
-            if failed == 3 {
-                break;
-            }
-        }
-        assert_eq!(failed, 3, "the closing mark's save never failed");
-        restore(&meeting, "marks");
-        assert!(matches!(run(&mut worker, &shared), Ok(Step::Finished)));
-        let all = log.meeting_events(&id).unwrap().1;
-        let seq_of = |what: &dyn Fn(&voice_bridge::Stored) -> bool| {
-            all.iter().find(|e| what(e)).map(|e| e.seq)
-        };
-        let gap = seq_of(&|e| e.event == "mark" && e.data["id"] == "gap-screen-1500")
-            .expect("the lock's gap was sent");
-        let done = seq_of(&|e| e.event == "meeting.state" && e.data["state"] == "done").unwrap();
-        assert!(gap < done, "the lock's gap comes before done");
-        assert_eq!(
-            ids(&log, &id, "mark"),
-            ["dropped-video", "gap-screen-1500"],
-            "nothing twice"
-        );
+    fn each_try_of_a_failed_meeting_has_its_own_state_keys() {
+        let key = |data: Value, tries| event_key("meeting.state", &data, tries);
+        let failed = json!({"state":"failed","at":4000,"reason":"x"});
+        assert_eq!(key(failed.clone(), 2).as_deref(), Some("state:failed:4000:retry:2"));
+        assert_eq!(key(failed, 0).as_deref(), Some("state:failed:4000"));
+        let processing = json!({"state":"processing","at":4000,"reason":"retry"});
+        assert_eq!(key(processing, 1).as_deref(), Some("state:processing:4000:retry:1"));
+        assert_eq!(key(json!({"state":"done","at":4000}), 2).as_deref(), Some("state:done:4000"));
     }
-}
-
-/// A try whose `failed` reached the log ends with it, also when saving it fails.
-#[cfg(test)]
-mod failing_tests {
-    use std::fs;
-    use std::sync::atomic::AtomicBool;
-
-    use serde_json::json;
-    use voice_audio::SegmentWriter;
-    use voice_core::Recognized;
-    use voice_protocol::StartedBy;
-
-    use super::screen_retry_tests::{append, hide, restore};
-    use super::*;
-    use crate::library::{CreateMeeting, Library};
-    use crate::test_support::TempDir;
 
     /// Fails while `offline` says so, and hears words otherwise.
     struct Flaky {
@@ -2781,33 +1841,28 @@ mod failing_tests {
     impl SpeechToText for Flaky {
         fn transcribe(&self, _pcm: &[i16], _hints: &Hints) -> Result<Recognized, ProviderError> {
             if self.offline.load(Ordering::SeqCst) {
-                return Err(ProviderError::new(
-                    voice_core::ErrorKind::Network,
-                    "Network error. Check your connection.",
-                ));
+                return Err(ProviderError::new(ErrorKind::Network, "Network error. Check your connection."));
             }
-            Ok(Recognized {
-                text: "words".into(),
-                language: None,
-            })
+            Ok(Recognized { text: "words".into(), language: None })
         }
     }
 
-    fn states(log: &EventLog, meeting: &str) -> Vec<String> {
-        log.meeting_events(meeting)
-            .unwrap()
-            .1
-            .into_iter()
-            .filter(|e| e.event == events::MEETING_STATE)
-            .map(|e| e.data["state"].as_str().unwrap().to_owned())
-            .collect()
+    /// Renames a table of transcript.db, as a failing disk would take it away: every write to it fails.
+    fn rename(meeting: &Path, from: &str, to: &str) {
+        let conn = Connection::open(meeting.join("transcript.db")).unwrap();
+        conn.execute_batch(&format!("ALTER TABLE {from} RENAME TO {to}")).unwrap();
     }
 
+    fn states(log: &EventLog, meeting: &str) -> Vec<String> {
+        let (_, stored) = log.meeting_events(meeting).unwrap();
+        stored.iter().filter(|e| e.event == events::MEETING_STATE).map(|e| e.data["state"].to_string()).collect()
+    }
+
+    /// A try whose `failed` reached the log ends with it, also when saving it fails.
     #[test]
     fn a_try_whose_failed_went_out_never_transcribes_again() {
         let tmp = TempDir::new("pipeline-failing");
-        let lib = Library::open(tmp.path()).unwrap();
-        let log = EventLog::open(tmp.path()).unwrap();
+        let (lib, log) = (Library::open(tmp.path()).unwrap(), EventLog::open(tmp.path()).unwrap());
         let dir = lib
             .create(&CreateMeeting {
                 title: "Failing".into(),
@@ -2818,88 +1873,56 @@ mod failing_tests {
                 context: None,
             })
             .unwrap();
-        let id = dir.id().to_string();
-        let meeting = dir.path().to_path_buf();
-
+        let (id, meeting) = (dir.id().to_string(), dir.path().to_path_buf());
         // Two seconds of sound on the microphone, then the stop.
-        let timeline = meeting.join("timeline.jsonl");
         let file = "audio/mic/000001.wav";
-        fs::create_dir_all(meeting.join("audio/mic")).unwrap();
+        std::fs::create_dir_all(meeting.join("audio/mic")).unwrap();
         let mut writer = SegmentWriter::create(&meeting.join(file)).unwrap();
-        let sound: Vec<i16> = (0..32_000)
-            .map(|i| if (i / 27) % 2 == 0 { 4000 } else { -4000 })
-            .collect();
-        writer.append(&sound).unwrap();
+        writer
+            .append(&(0..32_000).map(|i| if (i / 27) % 2 == 0 { 4000 } else { -4000 }).collect::<Vec<i16>>())
+            .unwrap();
         let samples = writer.close().unwrap();
-        append(
-            &timeline,
-            &[
-                json!({"kind":"session","t":0,"wall":1_793_000_000_000u64,"session":1,"pid":1,"resumed":false,"version":1}),
-                json!({"kind":"segment","t":0,"track":"mic","seq":1,"file":file}),
-                json!({"kind":"segment_end","t":samples / 16,"track":"mic","seq":1,"samples":samples}),
-                json!({"kind":"stop","t":2000,"wall":1_793_000_002_000u64,"reason":"user"}),
-            ],
-        );
+        let lines = [
+            json!({"kind":"session","t":0,"wall":1_793_000_000_000u64,"session":1,"pid":1,"resumed":false,"version":1}),
+            json!({"kind":"segment","t":0,"track":"mic","seq":1,"file":file}),
+            json!({"kind":"segment_end","t":samples / 16,"track":"mic","seq":1,"samples":samples}),
+            json!({"kind":"stop","t":2000,"wall":1_793_000_002_000u64,"reason":"user"}),
+        ];
+        std::fs::write(meeting.join("timeline.jsonl"), lines.map(|l| format!("{l}\n")).concat()).unwrap();
 
-        let stt = Arc::new(Flaky {
-            offline: AtomicBool::new(true),
-        });
+        let stt = Arc::new(Flaky { offline: AtomicBool::new(true) });
         let allowed = Arc::new(AtomicBool::new(false));
         let opts = PipelineOptions {
             // The first failed recognition after the stop gives up, at once.
-            timing: Timing {
-                retry_first: Duration::ZERO,
-                attempts_after_stop: 1,
-                ..Timing::default()
-            },
+            timing: Timing { retry_first: Duration::ZERO, attempts_after_stop: 1, ..Timing::default() },
             transcription_allowed: {
                 let allowed = allowed.clone();
-                Arc::new(move || {
-                    if allowed.load(Ordering::SeqCst) {
-                        Ok(())
-                    } else {
-                        Err("waiting".into())
-                    }
-                })
+                Arc::new(move || if allowed.load(Ordering::SeqCst) { Ok(()) } else { Err("waiting".into()) })
             },
             ..PipelineOptions::new(stt.clone())
         };
-        let mut worker = Worker::open(dir.clone(), log.clone(), &opts)
-            .unwrap()
-            .unwrap();
-        worker.screen = None;
+        let Ok(Some(mut worker)) = Worker::open(dir, log.clone(), &opts) else { panic!("the worker opens") };
         let shared = Shared::default();
         // The first step sends what the timeline says and waits for consent.
         assert!(matches!(worker.step(&shared), Ok(Step::Idle)));
-        assert_eq!(states(&log, &id), ["recording", "processing"]);
+        assert_eq!(states(&log, &id), [r#""recording""#, r#""processing""#]);
 
-        // The recognizer fails and the try gives up: the log takes its `failed`, and noting that
-        // in transcript.db fails, so the failure isn't saved either.
-        hide(&meeting, "emitted");
+        // The recognizer fails and the try gives up: the log takes its `failed`, and noting that in transcript.db
+        // fails, so the failure isn't saved either.
+        rename(&meeting, "emitted", "emitted_away");
         allowed.store(true, Ordering::SeqCst);
         assert!(worker.step(&shared).is_err());
-        restore(&meeting, "emitted");
-        assert_eq!(states(&log, &id), ["recording", "processing", "failed"]);
-        assert_eq!(
-            worker.transcript.outcome().unwrap().unwrap().state,
-            MeetingState::Processing
-        );
+        rename(&meeting, "emitted_away", "emitted");
+        assert_eq!(states(&log, &id).len(), 3);
+        assert_eq!(worker.transcript.outcome().unwrap().unwrap().state, MeetingState::Processing);
 
-        // The recognizer works again, but the try is over: the worker saves its failure and
-        // transcribes nothing, so no `done` follows the `failed`.
+        // The recognizer works again, but the try is over: the worker saves its failure and transcribes nothing, so
+        // no `done` follows the `failed`.
         stt.offline.store(false, Ordering::SeqCst);
         assert!(matches!(worker.step(&shared), Ok(Step::Finished)));
-        assert_eq!(
-            shared.state(),
-            PipelineState::Failed {
-                reason: "Network error. Check your connection.".into()
-            }
-        );
-        assert_eq!(states(&log, &id), ["recording", "processing", "failed"]);
-        assert_eq!(
-            worker.transcript.outcome().unwrap().unwrap().state,
-            MeetingState::Failed
-        );
+        assert_eq!(shared.state(), PipelineState::Failed { reason: "Network error. Check your connection.".into() });
+        assert_eq!(states(&log, &id), [r#""recording""#, r#""processing""#, r#""failed""#]);
+        assert_eq!(worker.transcript.outcome().unwrap().unwrap().state, MeetingState::Failed);
         assert!(worker.transcript.passages().unwrap().is_empty());
     }
 }

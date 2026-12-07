@@ -1,8 +1,11 @@
+// @ts-check
 'use strict';
 
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
-contextBridge.exposeInMainWorld('mail', {
+/** @typedef {import('../contracts/ipc').MailEvent} MailEvent */
+
+contextBridge.exposeInMainWorld('mail', /** @satisfies {import('../contracts/ipc').MailBridge} */ ({
   platform: process.platform,
   async call(method, ...args) {
     const res = await ipcRenderer.invoke('mail:call', method, args);
@@ -15,6 +18,7 @@ contextBridge.exposeInMainWorld('mail', {
     return ipcRenderer.invoke('mail:call', method, args);
   },
   on(listener) {
+    /** @type {(event: Electron.IpcRendererEvent, data: MailEvent) => void} */
     const handler = (_event, data) => listener(data);
     ipcRenderer.on('mail:event', handler);
     return () => ipcRenderer.removeListener('mail:event', handler);
@@ -22,4 +26,4 @@ contextBridge.exposeInMainWorld('mail', {
   pathForFile(file) {
     return webUtils.getPathForFile(file);
   }
-});
+}));

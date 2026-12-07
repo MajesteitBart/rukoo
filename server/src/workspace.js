@@ -1,21 +1,8 @@
-// One Durable Object per workspace, holding all of a team's chat in its own SQLite database: who belongs to it, its
-// channels, who may read which channel, every message, each person's read position and the feed devices sync from.
-// WORKSPACES.md is the contract; its "Gate 1 routes" section lists what this object answers today.
-//
-// Unlike an account's records, none of this is encrypted to the people who use it: whoever runs the server can read
-// and change a workspace (WORKSPACES.md, the privacy promise). Personal sync keeps its own encryption and never comes
-// through here.
-//
-// The Worker checks the shape of every input and calls request() with the caller's session token. This object sheds
-// load first, from token buckets in memory, then asks the caller's Account object who the session is, and only then
-// reads or writes. Every change runs in one synchronous transaction that checks the caller's rights again, so a
-// removal and a send can never pass each other. Devices are woken after the transaction has committed, with a frame
-// that says nothing: a device learns what changed from GET /changes, under its own access.
-//
-// A message can carry files, reactions and link cards (WORKSPACES.md, Rich messages). The files' bytes live in the
-// file store, the WORKSPACE_FILES bucket or an S3-compatible one (filestore.js), and never pass through this object:
-// the Worker streams them (files.js) and makes link cards (previews.js). This object keeps what they are, who may have
-// them, and every key it ever handed out in the store's bucket, until the key is deleted from the bucket again.
+// The Workspace Durable Object: one SQLite database per workspace, holding a team's chat. WORKSPACES.md is the
+// contract, and nothing here is encrypted to its users. Load is shed from in-memory buckets before any query or call.
+// Every change runs in one transaction that checks the caller's rights again, so a removal and a send never pass each
+// other, and devices are woken after the commit with an empty frame (they read GET /changes under their own access).
+// File bytes never pass through here: this object tracks every bucket key it handed out until the bucket deleted it.
 
 import { DurableObject } from 'cloudflare:workers';
 import { blob, fromBase64url, hmac, randomBytes, sameBytes, sha256, toBase64url, utf8 } from './bytes.js';
@@ -24,123 +11,60 @@ import { fileStore } from './filestore.js';
 
 const DAY = 24 * 60 * 60 * 1000;
 const HOUR = 60 * 60 * 1000;
-// An operation id older than this is refused even when its retry receipt is gone; one further ahead than the second
-// number can't come from a device that asked this server for the time (WORKSPACES.md, Messaging and sync).
+const MINUTE = 60 * 1000;
+// Operation ids older than OPERATION_AGE are refused even without a receipt, and ones further ahead than
+// OPERATION_AHEAD can't come from a device that asked the time. A receipt lasts while a retry can still be let in.
 const OPERATION_AGE = 30 * DAY;
-const OPERATION_AHEAD = 5 * 60 * 1000;
-// How long after a message was posted its operation id is still remembered when retention has removed the message
-// itself: as long as a retry of that id can still be let in.
+const OPERATION_AHEAD = 5 * MINUTE;
 const RECEIPT_TIME = OPERATION_AGE + DAY;
-// Former members a full member's directory lists, newest first, next to everyone who is active.
 const FORMER_MEMBERS = 1000;
 // A socket stays authorized this long after its session last passed a real sign-in check.
-const SOCKET_LEASE = 15 * 60 * 1000;
+const SOCKET_LEASE = 15 * MINUTE;
 const TICKET_TIME = 30 * 1000;
-// A device woken less than this long ago gets its next wake at the end of the window, so a busy channel costs each
-// device at most two fetches a second.
+// A device woken less than this long ago is woken again at the end of the window: two fetches a second at most.
 const WAKE_WINDOW = 500;
 const INVITE_TIME = DAY;
 const INVITE_TIME_MAX = 7 * DAY;
 const PENDING_INVITES = 100;
-// Redacted message ids one room carries in a /changes answer before it says there were more.
 const REMOVED_IDS = 64;
 const BADGE_CAP = 100;
 const INLINE_EVENTS = 20;
-// How long the feed remembers evictions and redactions for devices that were away. An older cursor starts over.
+// How long the feed remembers evictions and redactions; an older cursor starts over.
 const FEED_DAYS = 14;
 const SWEEP_BATCH = 2000;
 const PROTOCOL = 'rukoo.workspace.v1';
-// Direct messages: how many DMs one member starts in a rolling day. A DM holds 2 to 8 people, which the Worker checks.
 const DM_DAILY = 20;
-// Different emoji one message holds.
 const REACTIONS = 20;
-// Files: uploads one member holds open (reserved, under way or ready, and not sent yet), how long a reservation lasts,
-// how many attempts at one upload may be under way at once, and after how long an attempt that never reported back
-// counts as dead. An S3 upload stops well before that (S3_TIME.upload in filestore.js).
+// Unsent uploads one member holds, how long a reservation lasts, attempts under way per upload, and when an attempt
+// that never reported back counts as dead (an S3 upload stops well before: S3_TIME.upload in filestore.js).
 const OPEN_UPLOADS = 20;
-const UPLOAD_TIME = 60 * 60 * 1000;
+const UPLOAD_TIME = HOUR;
 const ATTEMPTS = 2;
-export const ATTEMPT_TIME = 2 * 60 * 60 * 1000;
-// How long a write that failed may still land in the bucket: S3 can store a PUT whose whole body it had after the
-// Worker stopped waiting for its answer. Deleting the workspace waits that long after the last one (landingUntil), and
-// the alarm waits that long before it deletes the key of one (#toTrash).
-const LANDING_TIME = 5 * 60 * 1000;
-// Keys deleted from the bucket in one go, at most: the most R2 takes at once. An S3 store takes fewer (its batch,
-// filestore.js). How soon the alarm comes for new trash, and how long it waits after a delete failed.
+export const ATTEMPT_TIME = 2 * HOUR;
+// How long a failed write may still land in the bucket (S3 can store a PUT the Worker stopped waiting for): deleting
+// the workspace waits that long after one (landingUntil), and so does deleting its key (#toTrash).
+const LANDING_TIME = 5 * MINUTE;
+// Keys one bucket delete takes at most (R2's limit), and when the alarm comes for new trash and after a failed delete.
 const TRASH_BATCH = 1000;
 const TRASH_SOON = 10 * 1000;
-const TRASH_RETRY = 5 * 60 * 1000;
-// Events one transaction of the reaction backfill reads (#clearRemovedReactions).
+const TRASH_RETRY = 5 * MINUTE;
 const CLEARING_BATCH = 1000;
-// Events that are no activity of their own: they never count as unread and don't move a room's lastAt. A removal
-// turns the reaction events of its message into reaction.cleared in place, which stays as quiet.
+// Events that are no activity: never unread, and they don't move a room's lastAt.
 const QUIET = new Set(['reaction.added', 'reaction.removed', 'reaction.cleared', 'message.previewed']);
-
 const FULL = new Set(['owner', 'admin', 'member']);
 const ADMIN = new Set(['owner', 'admin']);
+// The members who share a room with member ?.
+const PEERS = 'SELECT member FROM grants WHERE conversation IN (SELECT conversation FROM grants WHERE member = ?)';
 
-// Agents (WORKSPACES.md, Agents in channels). An agent is a member row of kind 'agent' with the role 'agent', which
-// is in neither FULL nor ADMIN, so every role check refuses it unless it names agents. It has no incarnation and no
-// account, so no session can ever be it: it signs in with a key of its own, "rka_" and the 22 characters of its member
-// id after "u_", a dot and 43 characters of secret. Its devices see it as role 'member' with kind 'agent'. Its key may
-// do only what a runner needs; everything else is agent_forbidden.
+// Agents (WORKSPACES.md) are members of kind and role 'agent', a role in neither FULL nor ADMIN, so role checks refuse
+// them unless they name agents. An agent signs in with its own key, "rka_" + its member id without "u_" + "." + a
+// 43-character secret; devices see role 'member' with kind 'agent'. The key may do only AGENT operations (#OPS).
 const AGENT_PREFIX = 'rka_';
-const AGENT_OPERATIONS = new Set([
-  'workspace.get',
-  'members.list',
-  'channels.list',
-  'channel.members',
-  'changes',
-  'ticket',
-  'agent.me',
-  'events',
-  'read',
-  'operation',
-  'file.download',
-  'react',
-  'post'
-]);
-// How often an agent's lastSeen is written, at most.
-const SEEN_EVERY = 60 * 1000;
-// Who an agent answers: everyone who can post in the channel, only its sponsor, or its sponsor and chosen members.
+const SEEN_EVERY = MINUTE;
 const ANSWERS = new Set(['everyone', 'sponsor', 'members']);
 
-// The name an agent's key starts with, and which its buckets are kept under.
-function agentName(id) {
-  return `${AGENT_PREFIX}${id.slice(2)}`;
-}
-
-// The mentions a message.posted stores: a list, or for an agent's reply, the list with the trigger and depth.
-function storedMentions(data) {
-  if (!data) return [];
-  const value = JSON.parse(data);
-  return Array.isArray(value) ? value : (value.mentions ?? []);
-}
-
-// The depth of a stored message.posted: an agent's reply says, a person's message is 0.
-function storedDepth(data) {
-  if (!data) return 0;
-  const value = JSON.parse(data);
-  return Array.isArray(value) ? 0 : (value.depth ?? 0);
-}
-
-// The member id of the person who started the chain an agent's stored reply is in, or null for a person's message.
-function storedOrigin(data) {
-  if (!data) return null;
-  const value = JSON.parse(data);
-  return Array.isArray(value) ? null : (value.origin ?? null);
-}
-
-// Conversations and members have small integer keys inside the database and random ids outside it: a message row
-// names its channel and its author, and at 16 KiB of text or less the keys are a real share of what a workspace
-// stores. Event and operation ids are 16 random bytes for the same reason. A conversation's key is never used again
-// after the conversation is collected, because receipts outlive it.
-//
-// A direct message is a conversation too, of kind 'dm'. Its dmSet is the participants' member keys, ascending and
-// joined with commas, and the partial unique index lets one set have one open DM. closedWhy says why a DM closed,
-// next to its archivedAt. A block is one person's, and dm_start keeps a row per DM someone started, for the daily cap.
-//
-// The tables of rich messages, which a new workspace makes with the rest and an older one adds in #upgrade().
+// Integer keys inside, random ids outside; conversation keys are never reused, as receipts outlive them. A DM's dmSet
+// is its people's keys, ascending and comma-joined: one open DM per set. #upgrade() adds later tables to old ones.
 const RICH_TABLES = `
   CREATE TABLE IF NOT EXISTS reaction (
     conversation INTEGER NOT NULL,
@@ -189,13 +113,8 @@ const RICH_TABLES = `
   CREATE INDEX IF NOT EXISTS trash_at ON trash (at);
 `;
 
-// The tables of agents, which a new workspace makes with the rest and an older one adds in #upgrade(), after the
-// member columns they index. An agent row holds an agent's reply settings: answers, members (the chosen members' keys
-// as a JSON list, for 'members') and agents (whether a mention by another agent is a trigger). keyHash is the SHA-256
-// of its key's secret, null once it was removed, and keyVersion counts its keys. An agent_reply row is one reply an
-// agent posted to one part of one trigger: the primary key is what keeps a trigger to one reply per part, whichever
-// runner posts it, at counts an agent's replies in the past hour, and agent_reply_seq finds an agent's newest reply in
-// a room for its feed row (lastTrigger). Removing a reply leaves its row.
+// keyHash is the SHA-256 of an agent's key secret (null once removed). An agent_reply row is one reply to one part of
+// one trigger: its primary key keeps a trigger to one reply per part, whichever runner posts it.
 const AGENT_TABLES = `
   CREATE TABLE IF NOT EXISTS agent (
     member INTEGER PRIMARY KEY,
@@ -221,15 +140,8 @@ const AGENT_TABLES = `
   CREATE INDEX IF NOT EXISTS member_sponsor ON member (sponsor) WHERE sponsor IS NOT NULL;
 `;
 
-// Rich messages: conversation.last is the sequence of the newest event that counts as activity (lastAt in the feed),
-// and grants.readMark counts how often the member marked something unread there. A reaction row is one person's
-// emoji on one message, ord the sequence of the reaction.added that made it, which orders who reacted. event.previews
-// holds a message's link cards once they are made; noPreviews says its author took one away, so none come again.
-// An upload is a file from reservation to the end of its message: reserved, uploading, ready, then bound to a message
-// (seq, pos), or a link card's image (preview). attempt holds the bucket keys of writes under way, trash the keys
-// waiting to be deleted from the bucket, with when the alarm may delete each (at). workspace.fileBytes counts the bytes
-// all of those stand for, apart from the message text bytes counts, and workspace.landingUntil is when a write that
-// failed can no longer land (LANDING_TIME).
+// An upload goes reserved, uploading, ready, then bound to a message (seq, pos) or a link card (preview). attempt and
+// trash hold the keys of writes under way and of objects to delete; fileBytes counts all of them.
 const SCHEMA = `
   CREATE TABLE workspace (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -375,10 +287,8 @@ ${AGENT_TABLES}
   CREATE TABLE IF NOT EXISTS upgrade (step TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
 `;
 
-// Which bucket an operation draws from. fetch and send are a person's ordinary reading and writing. control holds
-// what takes access away, which must still go through while the workspace is busy, so it skips the workspace-wide
-// ceiling. dm is starting a direct message: one every ten seconds, so a retry storm is shed before it costs a query.
-// Numbers are tokens held at most, and tokens added per second.
+// Token buckets per caller and lane (tokens held, added per second), then the workspace ceiling, which control skips
+// so removals go through while it is busy. dm sheds DM-start retry storms. Non-members share the strangers' bucket.
 const LANES = {
   fetch: { burst: 60, rate: 8 },
   send: { burst: 30, rate: 3 },
@@ -387,55 +297,10 @@ const LANES = {
   control: { burst: 60, rate: 5 }
 };
 const WORKSPACE_LANE = { burst: 600, rate: 300 };
-// Everyone who isn't a member shares these: people redeeming an invitation, and anyone guessing.
 const STRANGER_LANE = { burst: 30, rate: 2 };
-
-const OPERATIONS = {
-  'workspace.get': 'fetch',
-  'members.list': 'fetch',
-  'channels.list': 'fetch',
-  'channel.members': 'fetch',
-  'invites.list': 'fetch',
-  events: 'fetch',
-  changes: 'fetch',
-  operation: 'fetch',
-  'blocks.list': 'fetch',
-  'file.download': 'fetch',
-  'agents.list': 'fetch',
-  'agent.me': 'fetch',
-  'agent.create': 'send',
-  'agent.update': 'send',
-  post: 'send',
-  read: 'send',
-  react: 'send',
-  unread: 'send',
-  'upload.reserve': 'send',
-  'upload.cancel': 'send',
-  'previews.remove': 'send',
-  join: 'send',
-  'invite.preview': 'send',
-  'invite.create': 'send',
-  'member.rename': 'send',
-  'channel.create': 'send',
-  'channel.rename': 'send',
-  'channel.join': 'send',
-  'channel.admit': 'send',
-  unblock: 'send',
-  'dm.start': 'dm',
-  ticket: 'ticket',
-  'member.role': 'control',
-  'channel.role': 'control',
-  'member.remove': 'control',
-  'invite.revoke': 'control',
-  'channel.archive': 'control',
-  'channel.remove': 'control',
-  'dm.leave': 'control',
-  block: 'control',
-  redact: 'control',
-  'workspace.delete': 'control',
-  'agent.key': 'control',
-  'agent.remove': 'control'
-};
+// Flags of an operation in #OPS: an agent's key may do it, and it runs in one transaction (#write).
+const AGENT = 1;
+const WRITE = 2;
 
 // A refusal thrown inside a transaction: the transaction rolls back and the caller gets this answer.
 class Refusal extends Error {
@@ -449,27 +314,34 @@ function reply(status, body = null, headers) {
   return { status, body, headers };
 }
 
-// What someone outside a workspace gets, whether it exists or not.
+// Outsiders get the same 404 whether a workspace exists or not, and a private channel looks like one never made.
 const NO_WORKSPACE = () => new Refusal(404, 'not_found', 'There is no such workspace.', { scope: 'workspace' });
-// The same for a channel the caller isn't in: a private channel must look like one that was never made.
 const NO_CONVERSATION = () => new Refusal(404, 'not_found', 'There is no such conversation.', { scope: 'conversation' });
+const NO_MEMBER = () => new Refusal(404, 'not_found', 'There is no member with this id.');
+const NOT_IN_CHANNEL = () => new Refusal(404, 'not_found', 'There is no member with this id in the channel.');
+const NO_MESSAGE = () => new Refusal(404, 'not_found', 'There is no message with this id here.');
+const NOTHING_HERE = () => new Refusal(404, 'not_found', 'There is nothing here.');
 const FORBIDDEN = (message) => new Refusal(403, 'forbidden', message);
-// One answer for every DM that can't be started for a reason the caller mustn't learn: a guest, someone who isn't an
-// active member, or someone who blocked someone else in the set (WORKSPACES.md, Direct messages).
+const INVALID = (message, field) => new Refusal(400, 'invalid', message, { field });
+const SIGN_IN = () => new Refusal(401, 'unauthorized', 'Sign in again.', { scope: 'account' });
+const LAST_OWNER = () => new Refusal(409, 'last_owner', 'A workspace needs an owner. Appoint another one first.');
+const NAME_TAKEN = () => new Refusal(409, 'name_taken', 'There is already a channel with this name.');
+const BAD_ANSWERS = () => INVALID('answers must be everyone, sponsor or members.', 'answers');
+const BUSY = (message) => new Refusal(503, 'unavailable', message, {}, { 'retry-after': '30' });
+const RATE_LIMITED = (message, extra, wait) =>
+  new Refusal(429, 'rate_limited', message, extra, { 'retry-after': String(wait) });
+const TOO_MANY = (wait) => RATE_LIMITED('Too many requests. Try again shortly.', { scope: 'workspace' }, wait).reply;
+// One answer for every DM that can't be started for a reason the caller mustn't learn (WORKSPACES.md, Direct messages).
 const DM_UNAVAILABLE = () =>
   new Refusal(403, 'dm_unavailable', "You can't start a conversation with these people.", { field: 'members' });
-// Nothing new goes into an archived channel or a closed DM.
 const ARCHIVED = (c) =>
   new Refusal(409, 'archived', c.kind === 'dm' ? 'This conversation is closed.' : 'This channel is archived.', { scope: 'conversation' });
-const NO_MESSAGE = () => new Refusal(404, 'not_found', 'There is no message with this id here.');
-const NO_FILE = () => new Refusal(404, 'not_found', 'There is no file with this id here.');
-// An upload a PUT can't go to: sent with a message already, cancelled, expired or never made.
+// An upload a PUT can't go to: sent already, cancelled, expired or never made.
 const INVALID_STATE = () => new Refusal(409, 'invalid_state', 'This upload was sent, cancelled or has expired. Attach the file again.');
 const FILES_QUOTA = () =>
   new Refusal(413, 'quota', 'This workspace has no room for more files. Remove some first.', { scope: 'workspace', limit: 'files' });
 // An agent key that isn't one here: wrong, replaced, removed, or its sponsor can no longer have agents.
 const AGENT_UNAUTHORIZED = () => new Refusal(401, 'unauthorized', 'This agent key is not valid here.', { scope: 'agent' });
-const NO_AGENT = () => new Refusal(404, 'not_found', 'There is no agent with this id.');
 const NOT_ANSWERED = (reason, message) => new Refusal(403, 'not_answered', message, { reason });
 
 function newId(prefix) {
@@ -486,13 +358,42 @@ function eventBytes(id) {
   return bytes && bytes.length === 16 ? bytes : null;
 }
 
-// A member as the directory shows them. An agent is role 'member' with kind 'agent' and its reply settings in agent,
-// which #memberOut reads: older apps take only the four roles.
+// A fresh secret and its SHA-256. Only the hash is ever kept.
+async function newSecret() {
+  const secret = toBase64url(randomBytes(32));
+  return { secret, hash: await sha256(utf8(secret)) };
+}
+
+// A retry-after: the whole seconds until a time, at least one.
+function secondsUntil(at, now) {
+  return Math.max(1, Math.ceil((at - now) / 1000));
+}
+
+function marks(values) {
+  return values.map(() => '?').join(', ');
+}
+
+// The name an agent's key starts with, and which its buckets are kept under.
+function agentName(id) {
+  return `${AGENT_PREFIX}${id.slice(2)}`;
+}
+
+// A person's message stores its mentions as a list; an agent's reply stores them with its trigger, depth and origin
+// (the member id of the person who started the chain).
+function storedReply(data) {
+  const value = data ? JSON.parse(data) : [];
+  if (Array.isArray(value)) return { mentions: value, depth: 0, origin: null };
+  return { mentions: value.mentions ?? [], depth: value.depth ?? 0, origin: value.origin ?? null };
+}
+
+// A member as the directory shows them. Older apps take only the four roles, so an agent is role 'member' with kind
+// 'agent' and its reply settings in agent (#memberOut).
 function memberOut(row, agent = null) {
+  const { id, name, state, joinedAt } = row;
   if (row.kind === 'agent') {
-    return { id: row.id, kind: 'agent', name: row.name, role: 'member', state: row.state, joinedAt: row.joinedAt, ...(agent ? { agent } : {}) };
+    return { id, kind: 'agent', name, role: 'member', state, joinedAt, ...(agent ? { agent } : {}) };
   }
-  return { id: row.id, kind: 'human', name: row.name, role: row.role, state: row.state, joinedAt: row.joinedAt };
+  return { id, kind: 'human', name, role: row.role, state, joinedAt };
 }
 
 // A file as a message carries it. Width and height only for an image that gave them.
@@ -502,9 +403,17 @@ function fileOut(row) {
   return out;
 }
 
-// A new bucket key, under the workspace's own prefix: a deleted workspace's leftovers can be found by it.
+// A new bucket key under the workspace's own prefix, by which a deleted workspace's leftovers can be found.
 function fileKey(wid) {
   return `ws/${wid}/${toBase64url(randomBytes(16))}`;
+}
+
+function closeSocket(ws, code, reason) {
+  try {
+    ws.close(code, reason);
+  } catch {
+    // Already closed.
+  }
 }
 
 class Bucket {
@@ -531,27 +440,24 @@ export class Workspace extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    // Tables are made when the workspace is: a request for an id nobody made leaves its object empty.
-    this.present =
-      this.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'workspace'").toArray().length > 0;
-    // The workspace's id, kept in memory too: a join still waiting on its account when the workspace is deleted needs
-    // it to give the account's reference back, and by then the database is empty.
+    // Tables are made with the workspace: a request for an id nobody made leaves its object empty.
+    this.present = this.#hasTable('workspace');
+    // Kept in memory: a join still waiting on its account when the workspace is deleted gives its reference back.
     this.wid = this.present ? this.#ws().wid : null;
     if (this.present) this.#upgrade();
-    // The accounts of the people in this workspace, so a request can be given its own bucket before any query runs.
+    // Members' accounts, and active agents' current key hashes by key name, so a request gets its buckets before any
+    // query runs (request). Agent changes update agentKeys once their transaction commits.
     this.accounts = new Set();
-    // The same for the active agents: the hash of each one's current key, by the name its key starts with. An agent's
-    // name is its member id, which every member can see, so a request gets the agent's buckets only once its secret
-    // matches this hash (request). Making an agent, a new key and a removal change it once their transaction commits.
     this.agentKeys = new Map();
     if (this.present) {
-      for (const row of this.sql.exec("SELECT account FROM member WHERE state = 'active' AND account IS NOT NULL")) this.accounts.add(row.account);
-      for (const row of this.sql.exec(
+      for (const row of this.#rows("SELECT account FROM member WHERE state = 'active' AND account IS NOT NULL")) {
+        this.accounts.add(row.account);
+      }
+      const agents = this.#rows(
         `SELECT m.id, a.keyHash FROM member m JOIN agent a ON a.member = m.n
          WHERE m.state = 'active' AND m.kind = 'agent' AND a.keyHash IS NOT NULL`
-      )) {
-        this.agentKeys.set(agentName(row.id), new Uint8Array(row.keyHash));
-      }
+      );
+      for (const row of agents) this.agentKeys.set(agentName(row.id), new Uint8Array(row.keyHash));
     }
     // What a change asks to happen once its transaction has committed, such as closing an agent's sockets (#write).
     this.after = [];
@@ -561,9 +467,9 @@ export class Workspace extends DurableObject {
     // A PUT carries no session, only its upload link: each upload gets a stranger's allowance of its own.
     this.uploadLanes = new Map();
     this.ceiling = new Bucket(WORKSPACE_LANE, now);
-    // The earliest time a change asked the alarm to come by: for new trash, or for a reservation's expiry.
+    // The earliest time a change asked the alarm for (#alarmBy), and how many deletions are deleting this workspace's
+    // files right now: no write to the bucket starts meanwhile.
     this.alarmAt = null;
-    // How many deletions of this workspace are deleting its files right now. No write to the bucket starts meanwhile.
     this.deleting = 0;
     this.lastWake = new Map();
     this.trailing = new Map();
@@ -574,19 +480,14 @@ export class Workspace extends DurableObject {
     ctx.setWebSocketAutoResponse(new WebSocketRequestResponsePair('ping', 'pong'));
   }
 
-  // A workspace made by the first release of workspaces has no columns or tables for direct messages and blocks, one
-  // made before rich messages none for reactions, files and link cards, and one made before agents none for those. They
-  // are added before the object answers anything. Each step can run again, so an object stopped halfway finishes the
-  // next time it starts, and one already up to date only reads its table definitions and the upgrade table. That table holds a row for each one-time change
-  // to the data a workspace already has, written with the change's last write, so the change runs once. A workspace
-  // made since a change was written records it when it is made (create) and never runs it.
+  // Brings a workspace made before DMs, rich messages or agents up to date before it answers anything. Every step can
+  // run again; one-time data changes are recorded in the upgrade table, which a new workspace fills at creation.
   #upgrade() {
     const has = (table, column) => this.sql.exec(`PRAGMA table_info(${table})`).toArray().some((c) => c.name === column);
     if (!has('member', 'blocksRev')) this.sql.exec('ALTER TABLE member ADD COLUMN blocksRev INTEGER NOT NULL DEFAULT 0');
     if (!has('conversation', 'dmSet')) this.sql.exec('ALTER TABLE conversation ADD COLUMN dmSet TEXT');
     if (!has('conversation', 'closedWhy')) this.sql.exec('ALTER TABLE conversation ADD COLUMN closedWhy TEXT');
-    // Every event of an older workspace counts as activity, so a room's newest is its head. The column and its values
-    // come in one step, or a restart in between would leave every room with lastAt null.
+    // Every older event counts as activity. Column and values come in one step, or a restart could leave lastAt null.
     if (!has('conversation', 'last')) {
       this.ctx.storage.transactionSync(() => {
         this.sql.exec('ALTER TABLE conversation ADD COLUMN last INTEGER NOT NULL DEFAULT 0');
@@ -616,21 +517,16 @@ export class Workspace extends DurableObject {
       CREATE INDEX IF NOT EXISTS dm_start_member ON dm_start (member, at);
       CREATE TABLE IF NOT EXISTS upgrade (step TEXT PRIMARY KEY, at INTEGER NOT NULL) WITHOUT ROWID;
     `);
-    // A message removed before a removal cleared its reactions (#redact) left reaction.added and reaction.removed
-    // events that still say who reacted to it with which emoji. Requests wait until they are cleared.
-    if (this.sql.exec("SELECT 1 FROM upgrade WHERE step = 'reactions.cleared'").toArray().length === 0) {
+    // Messages removed before removals cleared their reactions (#redact) still say who reacted with what. Requests
+    // wait until that is cleared.
+    if (!this.#any("SELECT 1 FROM upgrade WHERE step = 'reactions.cleared'")) {
       this.ctx.blockConcurrencyWhile(() => this.#clearRemovedReactions());
     }
   }
 
-  // The reaction events of every removed message become reaction.cleared, as #redact makes them now. One pass reads
-  // every event once, newest first, CLEARING_BATCH at a time in a transaction of their own. A message's reactions come
-  // before its removal, so the pass meets each message.redacted event first and notes the message and who removed it
-  // in upgrade_removed, where each reaction event looks it up by key. Retention deletes a conversation's events oldest
-  // first, so a removal is still there while any reaction to its message is, also when the message itself is gone.
-  // Each batch commits with the key of the last event it read in upgrade_at, and the next one goes on from there: an
-  // object stopped halfway, by a restart or the runtime's limits, resumes where it was. The last batch records the step
-  // and drops both tables. Running it again changes nothing: what it rewrote no longer matches.
+  // Turns the reaction events of every removed message into reaction.cleared, as #redact does now: newest first,
+  // CLEARING_BATCH per transaction, noting each message.redacted in upgrade_removed before its reactions are met (a
+  // removal follows them and retention deletes oldest first). upgrade_at keeps the position, so a stopped object resumes.
   async #clearRemovedReactions() {
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS upgrade_at (step TEXT PRIMARY KEY, conversation INTEGER NOT NULL, seq INTEGER NOT NULL) WITHOUT ROWID;
@@ -648,36 +544,33 @@ export class Workspace extends DurableObject {
 
   // One batch of #clearRemovedReactions: true when it was the last.
   #clearReactionsBatch() {
-    const at = this.sql.exec("SELECT conversation, seq FROM upgrade_at WHERE step = 'reactions.cleared'").toArray()[0];
-    const rows = this.sql
-      .exec(
-        `SELECT conversation, seq, kind, actor,
-           CASE WHEN kind IN ('reaction.added', 'reaction.removed', 'message.redacted') THEN data END AS data
-         FROM event ${at ? 'WHERE (conversation, seq) < (?, ?)' : ''} ORDER BY conversation DESC, seq DESC LIMIT ?`,
-        ...(at ? [at.conversation, at.seq] : []),
-        CLEARING_BATCH
-      )
-      .toArray();
+    const at = this.#row("SELECT conversation, seq FROM upgrade_at WHERE step = 'reactions.cleared'");
+    const rows = this.#rows(
+      `SELECT conversation, seq, kind, actor,
+         CASE WHEN kind IN ('reaction.added', 'reaction.removed', 'message.redacted') THEN data END AS data
+       FROM event ${at ? 'WHERE (conversation, seq) < (?, ?)' : ''} ORDER BY conversation DESC, seq DESC LIMIT ?`,
+      ...(at ? [at.conversation, at.seq] : []),
+      CLEARING_BATCH
+    );
     for (const row of rows) {
       if (row.data === null) continue;
       const { target, targetSeq } = JSON.parse(row.data);
       if (row.kind === 'message.redacted') {
-        this.sql.exec('INSERT OR REPLACE INTO upgrade_removed (conversation, seq, target, actor) VALUES (?, ?, ?, ?)', row.conversation, targetSeq, target, row.actor);
+        const note = 'INSERT OR REPLACE INTO upgrade_removed (conversation, seq, target, actor) VALUES (?, ?, ?, ?)';
+        this.sql.exec(note, row.conversation, targetSeq, target, row.actor);
         continue;
       }
-      const removal = this.sql.exec('SELECT target, actor FROM upgrade_removed WHERE conversation = ? AND seq = ?', row.conversation, targetSeq).toArray()[0];
+      const query = 'SELECT target, actor FROM upgrade_removed WHERE conversation = ? AND seq = ?';
+      const removal = this.#row(query, row.conversation, targetSeq);
       if (!removal) continue;
-      this.sql.exec(
-        "UPDATE event SET kind = 'reaction.cleared', actor = ?, data = ? WHERE conversation = ? AND seq = ?",
-        removal.actor,
-        JSON.stringify({ target: removal.target, targetSeq }),
-        row.conversation,
-        row.seq
-      );
+      const data = JSON.stringify({ target: removal.target, targetSeq });
+      const update = "UPDATE event SET kind = 'reaction.cleared', actor = ?, data = ? WHERE conversation = ? AND seq = ?";
+      this.sql.exec(update, removal.actor, data, row.conversation, row.seq);
     }
     if (rows.length === CLEARING_BATCH) {
       const last = rows.at(-1);
-      this.sql.exec("INSERT OR REPLACE INTO upgrade_at (step, conversation, seq) VALUES ('reactions.cleared', ?, ?)", last.conversation, last.seq);
+      const mark = "INSERT OR REPLACE INTO upgrade_at (step, conversation, seq) VALUES ('reactions.cleared', ?, ?)";
+      this.sql.exec(mark, last.conversation, last.seq);
       return false;
     }
     this.sql.exec('DROP TABLE upgrade_at');
@@ -691,178 +584,126 @@ export class Workspace extends DurableObject {
   // Makes the workspace with its first owner and a first channel. who is what Account.principal() answered.
   async create(who, input) {
     if (this.present) return reply(409, { error: 'exists', message: 'This workspace already exists.' });
-    // The maker's account may have been deleted between asking and now, and have told this object already (retire).
-    if (this.#hasTable('retired') && this.sql.exec('SELECT 1 FROM retired WHERE incarnation = ?', who.incarnation).toArray().length > 0) {
-      return reply(401, { error: 'unauthorized', message: 'Sign in again.', scope: 'account' });
-    }
+    // The maker's account may have been deleted since it asked, and have told this object already (retire).
+    const retired = this.#hasTable('retired') && this.#any('SELECT 1 FROM retired WHERE incarnation = ?', who.incarnation);
+    if (retired) return SIGN_IN().reply;
     const now = Date.now();
-    let me;
-    this.ctx.storage.transactionSync(() => {
+    const me = this.ctx.storage.transactionSync(() => {
       this.sql.exec(SCHEMA);
-      this.sql.exec(
-        `INSERT INTO workspace (id, wid, name, createdAt, generation, rev, feedFloor, membersRev, channelsRev, bytes)
-         VALUES (1, ?, ?, ?, ?, 0, 0, 0, 0, 0)`,
-        input.id,
-        input.name,
-        now,
-        toBase64url(randomBytes(16))
-      );
+      const row = { id: 1, wid: input.id, name: input.name, createdAt: now, generation: toBase64url(randomBytes(16)) };
+      this.#insert('workspace', { ...row, rev: 0, feedFloor: 0, membersRev: 0, channelsRev: 0, bytes: 0 });
       // Its removals clear their reactions themselves, so the backfill for older workspaces has nothing to do here.
       this.sql.exec("INSERT OR IGNORE INTO upgrade (step, at) VALUES ('reactions.cleared', ?)", now);
-      me = this.#addMember(who, 'owner', input.displayName, now);
-      this.#newChannel(me, { name: 'general', visibility: 'workspace' }, now);
+      const owner = this.#addMember(who, 'owner', input.displayName, now);
+      this.#newChannel(owner, { name: 'general', visibility: 'workspace' }, now);
+      return owner;
     });
     this.present = true;
     this.wid = input.id;
     this.accounts.add(who.name);
     await this.ctx.storage.setAlarm(now + DAY);
-    return reply(201, { workspace: await this.#workspaceOut(), me: memberOut(me) });
+    return this.#welcome(201, me);
   }
 
-  // Every other route. token is the caller's session token, op one of OPERATIONS, args what the Worker checked.
+  // Every other route. token is the caller's session token, op one of #OPS, args what the Worker checked.
   async request(token, op, args = {}) {
-    const name = token.slice(0, token.indexOf('.'));
-    // An agent's key has a name of 26 characters, an account's 43, so neither is ever taken for the other. Its name is
-    // the agent's member id, which every member can see, so only a key whose secret matches draws from the agent's
-    // buckets. Any other key with that name is a stranger's: someone who sends wrong secrets under an agent's name
-    // can't use up the agent's allowance. The hash is checked against memory, so no query runs before the buckets.
+    const dot = token.indexOf('.');
+    const name = token.slice(0, dot);
+    // An agent key's name has 26 characters, an account's 43. An agent's name is its public member id, so only a key
+    // whose secret matches the hash in memory gets its buckets. No query runs before the buckets.
     const agent = name.length === AGENT_PREFIX.length + 22 && name.startsWith(AGENT_PREFIX);
-    const hash = agent ? await sha256(utf8(token.slice(token.indexOf('.') + 1))) : null;
+    const hash = agent ? await sha256(utf8(token.slice(dot + 1))) : null;
     const known = agent ? this.agentKeys.has(name) && sameBytes(this.agentKeys.get(name), hash) : this.accounts.has(name);
     const wait = this.#admit(known ? name : null, op, Date.now());
-    if (wait) {
-      return reply(
-        429,
-        { error: 'rate_limited', message: 'Too many requests. Try again shortly.', scope: 'workspace' },
-        { 'retry-after': String(wait) }
-      );
-    }
-    if (agent) return this.#agentRequest(name, hash, op, args);
+    if (wait) return TOO_MANY(wait);
+    if (agent) return this.#run(() => this.#agentRequest(name, hash, op, args));
     const who = await accountObject(this.env, name).principal(token);
     if (who.status !== 200) return reply(who.status, { ...who.body, scope: 'account' });
-    try {
+    // Joining and an invitation's preview come before the caller is a member, and set no alarm.
+    const before = op === 'join' || op === 'invite.preview';
+    return this.#run(async () => {
       if (!this.present) throw NO_WORKSPACE();
-      if (op === 'join') return await this.#join(token, who, args);
-      if (op === 'invite.preview') return await this.#preview(args);
+      if (op === 'join') return this.#join(token, who, args);
+      if (op === 'invite.preview') return this.#preview(args);
       const me = this.#actor(who);
       if (!me) throw NO_WORKSPACE();
       this.#renew(who.session);
-      const result = await this.#dispatch(op, me, who, args);
-      await this.#settle();
-      return result;
-    } catch (err) {
-      if (err instanceof Refusal) return err.reply;
-      throw err;
-    }
+      return this.#dispatch(op, me, who, args);
+    }, !before);
   }
 
-  // A request with an agent's key. The key is checked here, against the hash this object keeps, instead of with an
-  // account: the agent is active, its key is the current one and its sponsor is still a full member. Then only the
-  // operations a runner needs go through. A post checks the agent again in its own transaction (#post).
+  // A request with an agent's key, checked against the hash kept here: the agent is active, the key is its current
+  // one and its sponsor is still a full member. A post checks the agent again in its own transaction (#post).
   async #agentRequest(name, hash, op, args) {
-    try {
-      if (!this.present || agentLimits(this.env).agents === 0) throw AGENT_UNAUTHORIZED();
-      const me = this.#agentFor(name, hash);
-      if (!me) throw AGENT_UNAUTHORIZED();
-      if (!AGENT_OPERATIONS.has(op)) throw new Refusal(403, 'agent_forbidden', "An agent's key can't do this.");
-      const now = Date.now();
-      if (me.lastSeen === null || now - me.lastSeen >= SEEN_EVERY) this.sql.exec('UPDATE agent SET lastSeen = ? WHERE member = ?', now, me.n);
-      const session = this.#agentSession(me);
-      this.#renew(session);
-      const result = await this.#dispatch(op, me, { session }, args);
-      await this.#settle();
-      return result;
-    } catch (err) {
-      if (err instanceof Refusal) return err.reply;
-      throw err;
-    }
-  }
-
-  // The active agent a key names, with its key version and lastSeen, when hash, the SHA-256 of the key's secret, is
-  // its current one's and its sponsor may have agents. Otherwise null. The hash was made before, so nothing waits
-  // between the checks and the use.
-  #agentFor(name, hash) {
-    if (!this.present) return null;
-    const row = this.sql
-      .exec(
-        `SELECT m.*, a.keyHash, a.keyVersion, a.lastSeen FROM member m JOIN agent a ON a.member = m.n
-         WHERE m.id = ? AND m.kind = 'agent' AND m.state = 'active'`,
-        `u_${name.slice(AGENT_PREFIX.length)}`
-      )
-      .toArray()[0];
-    if (!row || !row.keyHash || !sameBytes(new Uint8Array(row.keyHash), hash)) return null;
-    if (!this.#sponsorQualifies(row.sponsor)) return null;
+    if (!this.present || agentLimits(this.env).agents === 0) throw AGENT_UNAUTHORIZED();
+    const row = this.#keyedAgent('id', `u_${name.slice(AGENT_PREFIX.length)}`);
+    if (!row || !sameBytes(new Uint8Array(row.keyHash), hash)) throw AGENT_UNAUTHORIZED();
     const { keyHash, ...me } = row;
-    return me;
+    if (!(Workspace.#OPS[op]?.[1] & AGENT)) throw new Refusal(403, 'agent_forbidden', "An agent's key can't do this.");
+    const now = Date.now();
+    if (me.lastSeen === null || now - me.lastSeen >= SEEN_EVERY) this.sql.exec('UPDATE agent SET lastSeen = ? WHERE member = ?', now, me.n);
+    const session = this.#agentSession(me);
+    this.#renew(session);
+    return this.#dispatch(op, me, { session }, args);
   }
 
-  // Whether member n may have agents: an active full member.
+  // The active agent with its key hash, key version and lastSeen, by member id or key, while its key is set and its
+  // sponsor is an active full member. Otherwise null.
+  #keyedAgent(column, value) {
+    const row = this.#row(
+      `SELECT m.*, a.keyHash, a.keyVersion, a.lastSeen FROM member m JOIN agent a ON a.member = m.n
+       WHERE m.${column} = ? AND m.kind = 'agent' AND m.state = 'active'`,
+      value
+    );
+    return row && row.keyHash && this.#sponsorQualifies(row.sponsor) ? row : null;
+  }
+
   #sponsorQualifies(n) {
-    const sponsor = this.sql.exec("SELECT role, kind FROM member WHERE n = ? AND state = 'active'", n).toArray()[0];
+    const sponsor = this.#row("SELECT role, kind FROM member WHERE n = ? AND state = 'active'", n);
     return Boolean(sponsor && sponsor.kind !== 'agent' && FULL.has(sponsor.role));
   }
 
-  // What stands for a session for an agent: its id and key version. A ticket holds it, and its sockets are tagged
-  // with it, so a new key ends both.
+  // What stands for a session for an agent. Its tickets and sockets carry it, so a new key ends both.
   #agentSession(agent) {
     return `agent:${agent.id}:${agent.keyVersion}`;
   }
 
-  // The session an agent holds right now, or null when it holds none: removed, without a key, or its sponsor can't
-  // have agents any more.
+  // The session agent n holds right now, or null: removed, without a key, or its sponsor can't have agents any more.
   #currentAgentSession(n) {
-    const row = this.sql
-      .exec(
-        `SELECT m.id, m.sponsor, a.keyHash, a.keyVersion FROM member m JOIN agent a ON a.member = m.n
-         WHERE m.n = ? AND m.kind = 'agent' AND m.state = 'active'`,
-        n
-      )
-      .toArray()[0];
-    if (!row || !row.keyHash || !this.#sponsorQualifies(row.sponsor)) return null;
-    return this.#agentSession(row);
+    const row = this.#keyedAgent('n', n);
+    return row ? this.#agentSession(row) : null;
   }
 
   // ---- Called by the Worker for files and link cards ----
 
-  // A PUT to an upload link, before any byte is written: whether the upload takes one now, and the fresh bucket key
-  // this attempt writes to, recorded here first so that no key the bucket holds is ever unknown. length is the PUT's
-  // Content-Length. The answer's attempt is for the Worker: { key, size, type, name, sha256 }.
+  // A PUT to an upload link, before any byte is written: whether the upload takes one now, and a fresh key for this
+  // attempt, recorded first so that no key in the bucket is ever unknown. length is the Content-Length.
   async startAttempt(id, length) {
     const wait = this.#admitUpload(id, Date.now());
-    if (wait) {
-      return reply(429, { error: 'rate_limited', message: 'Too many requests. Try again shortly.', scope: 'workspace' }, { 'retry-after': String(wait) });
-    }
+    if (wait) return TOO_MANY(wait);
     return this.#run(() => this.#write(() => this.#startAttempt(id, length, Date.now())));
   }
 
-  // The end of a PUT: ok when the bucket took the bytes and their digest. The first attempt that ends well makes the
-  // upload ready with its key; every other key goes to the trash. size is the attempt's, for a key this object had
-  // already given up on. gone: true when the workspace was deleted meanwhile, or is deleting its files and the key went
-  // to the trash, which goes with the database: the key may have been written after the listing went past it. The
-  // Worker then deletes the key itself.
+  // The end of a PUT: ok when the bucket took the bytes and digest. gone: the workspace was deleted, or is deleting its
+  // files and the key went to the trash, which goes with the database; the Worker then deletes the key itself.
   async finishAttempt(id, key, size, ok) {
     if (!this.present) return { status: 404, body: NO_WORKSPACE().reply.body, gone: true };
     return this.#run(() =>
       this.#write(() => {
         const answer = this.#finishAttempt(id, key, size, ok, Date.now());
-        const trashed = this.deleting && this.sql.exec('SELECT 1 FROM trash WHERE key = ?', key).toArray().length > 0;
+        const trashed = this.deleting && this.#any('SELECT 1 FROM trash WHERE key = ?', key);
         return trashed ? { ...answer, gone: true } : answer;
       })
     );
   }
 
-  // A bucket key for the image of a link card on a message, recorded before the image is written, or null when the
-  // workspace has no room for size more bytes or the message can't get cards.
+  // A key for a link card's image, recorded before it is written; null without room or when the message gets no cards.
   async previewKey(conversation, message, size) {
     if (!this.present || !filesOn(this.env)) return null;
     const key = await this.#run(() => this.#write(() => this.#previewKey(conversation, message, size, Date.now())));
     return typeof key === 'string' ? key : null;
   }
 
-  // The link cards the Worker made for a message, published once: stored on the message and announced with a
-  // message.previewed event. A message removed meanwhile, or whose author took cards away, gets none, and the images
-  // go to the trash, as do the keys in discard, images whose write failed. So do all of them while the workspace deletes
-  // its files. gone: true then, and when the workspace was deleted, and the Worker deletes the images itself.
   async publishPreviews(conversation, message, previews, discard = []) {
     if (!this.present) return { published: false, gone: true };
     return this.#run(() => this.#write(() => this.#publishPreviews(conversation, message, previews, discard, Date.now())));
@@ -873,9 +714,7 @@ export class Workspace extends DurableObject {
     return this.present;
   }
 
-  // Whether an invitation secret can still be used, for a sign-up that offers it in place of an invite code. false
-  // when the workspace isn't there, or the invitation is unknown, used, withdrawn or expired, or its issuer can no
-  // longer invite (#usable).
+  // Whether an invitation secret can still be used, for a sign-up that offers it in place of an invite code.
   async inviteOpen(secret) {
     if (!this.present || typeof secret !== 'string') return false;
     try {
@@ -887,11 +726,9 @@ export class Workspace extends DurableObject {
     }
   }
 
-  // What an account incarnation is here, for GET /v1/workspaces: an active member with what the list shows, a
-  // former member, or nobody this workspace knows.
+  // What an account incarnation is here, for GET /v1/workspaces.
   async membership(incarnation) {
-    if (!this.present) return { state: 'none' };
-    const member = this.sql.exec('SELECT role, state FROM member WHERE incarnation = ?', incarnation).toArray()[0];
+    const member = this.present && this.#row('SELECT role, state FROM member WHERE incarnation = ?', incarnation);
     if (!member) return { state: 'none' };
     if (member.state !== 'active') return { state: 'former' };
     const ws = this.#ws();
@@ -903,59 +740,55 @@ export class Workspace extends DurableObject {
   async retire(incarnation) {
     const now = Date.now();
     if (!this.present) {
-      // Only an account that recorded a reference to this id asks, so this is a workspace on its way to being made.
-      // The note stops create() from making it for an account that is already gone.
+      // Only an account with a reference asks, so this workspace is on its way to being made: the note stops create().
       this.sql.exec('CREATE TABLE IF NOT EXISTS retired (incarnation TEXT PRIMARY KEY, at INTEGER NOT NULL)');
       this.sql.exec('INSERT OR IGNORE INTO retired (incarnation, at) VALUES (?, ?)', incarnation, now);
       return true;
     }
     const gone = this.#write(() => {
       this.sql.exec('INSERT OR IGNORE INTO retired (incarnation, at) VALUES (?, ?)', incarnation, now);
-      const member = this.sql.exec('SELECT * FROM member WHERE incarnation = ?', incarnation).toArray()[0];
+      const member = this.#row('SELECT * FROM member WHERE incarnation = ?', incarnation);
       if (!member) return null;
       if (member.state === 'active') this.#endMembership(member, member, now);
-      // The account's agents go with it, also when its sponsor had already left: they went then.
+      // Its agents go with it, also when it had left already: they went then.
       this.#dropSponsored(member, member, now);
       this.sql.exec(
         `UPDATE member SET state = 'deleted', incarnation = NULL, account = NULL, ref = NULL, name = '',
            endedAt = COALESCE(endedAt, ?) WHERE n = ?`,
-        now,
-        member.n
+        now, member.n
       );
-      // Nothing of the account's blocks is kept, in either direction. Whoever had blocked it loads their list again.
-      for (const row of this.sql.exec('DELETE FROM block WHERE blocked = ? RETURNING blocker', member.n).toArray()) {
-        this.#blocksChanged(row.blocker);
-      }
+      // None of its blocks are kept. Whoever had blocked it loads their list again.
+      const blockers = this.#rows('DELETE FROM block WHERE blocked = ? RETURNING blocker', member.n);
+      for (const row of blockers) this.#blocksChanged(row.blocker);
       this.sql.exec('DELETE FROM block WHERE blocker = ?', member.n);
       this.#memberChanged(member);
       return member;
     });
     if (gone) this.#forget(gone);
-    // A DM that closed with the account before anyone wrote in it is deleted, with any upload that waited for it.
+    // A DM that closed with the account before anyone wrote in it was deleted, with any upload that waited for it.
     await this.#settle();
     return true;
   }
 
-  // The socket a device waits on. The Worker has checked the ticket's signature and passes its nonce; the ticket
-  // itself was issued here, to one session, and works once.
+  // The socket a device waits on. The Worker checked the ticket's signature and passes its nonce; the ticket was issued
+  // here, to one session, and works once.
   async fetch(request) {
     if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') return new Response(null, { status: 426 });
     // A workspace deleted after it issued the ticket: the Worker answers its 404.
     if (!this.present) return new Response(null, { status: 404 });
     const now = Date.now();
     const nonce = request.headers.get('x-ticket') || '';
-    const active = (n) => this.sql.exec("SELECT n, kind, incarnation, account FROM member WHERE n = ? AND state = 'active'", n).toArray()[0];
+    const active = (n) => this.#row("SELECT n, kind, incarnation, account FROM member WHERE n = ? AND state = 'active'", n);
     // An agent's ticket holds its key version, which must still be the agent's current one.
     const holds = (row) => {
       const member = active(row.member);
       return Boolean(member && (member.kind !== 'agent' || this.#currentAgentSession(member.n) === row.session));
     };
-    const asked = this.sql.exec('SELECT member, session, expiresAt FROM ticket WHERE nonce = ?', nonce).toArray()[0];
+    const asked = this.#row('SELECT member, session, expiresAt FROM ticket WHERE nonce = ?', nonce);
     const holder = asked && asked.expiresAt > now ? active(asked.member) : null;
-    // A ticket that is being checked right now is in use: a second upgrade with it gets no check of its own.
+    // A ticket being checked right now is in use: a second upgrade with it gets no check of its own.
     if (!holder || this.checking.has(nonce)) return new Response(null, { status: 401 });
-    // The ticket's session may have been signed out since it asked. Only its account knows; an agent's key is known
-    // here.
+    // The session may have been signed out since; only its account knows. An agent's key is known here.
     this.checking.add(nonce);
     let alive;
     try {
@@ -969,9 +802,9 @@ export class Workspace extends DurableObject {
       this.sql.exec('DELETE FROM ticket WHERE nonce = ?', nonce);
       return new Response(null, { status: 401 });
     }
-    // That waited, so the ticket is taken and the member checked again, in one step: a ticket opens one socket.
+    // That waited, so the ticket is taken and the member checked again in one step: a ticket opens one socket.
     const ticket = this.ctx.storage.transactionSync(() => {
-      const row = this.sql.exec('DELETE FROM ticket WHERE nonce = ? RETURNING member, session, expiresAt', nonce).toArray()[0];
+      const row = this.#row('DELETE FROM ticket WHERE nonce = ? RETURNING member, session, expiresAt', nonce);
       return row && row.expiresAt > Date.now() && holds(row) ? row : null;
     });
     if (!ticket) return new Response(null, { status: 401 });
@@ -989,24 +822,15 @@ export class Workspace extends DurableObject {
   async webSocketMessage() {}
 
   async webSocketClose(ws, code) {
-    try {
-      ws.close(code === 1005 || code === 1006 ? 1000 : code);
-    } catch {
-      // Already closed.
-    }
+    closeSocket(ws, code === 1005 || code === 1006 ? 1000 : code);
   }
 
   async webSocketError(ws) {
-    try {
-      ws.close(1011);
-    } catch {
-      // Already closed.
-    }
+    closeSocket(ws, 1011);
   }
 
-  // At least once a day: what retention removes, what the feed no longer needs to remember, spent tickets and
-  // invitations, and uploads that expired unsent. Then the trash is deleted from the bucket. The alarm comes sooner
-  // when there is trash, when an upload is about to expire, or when a sweep left more for later.
+  // At least daily: retention, what the feed no longer needs, spent tickets and invitations, uploads that expired
+  // unsent, then the trash leaves the bucket. It comes sooner for trash, an expiring upload or a sweep left unfinished.
   async alarm() {
     if (!this.present) return;
     const now = Date.now();
@@ -1038,22 +862,17 @@ export class Workspace extends DurableObject {
     if (this.present) await this.ctx.storage.setAlarm(this.#nextAlarm(now, more, failed));
   }
 
-  // ---- Load shedding and sockets ----
+  // ---- Load shedding, transactions and sockets ----
 
-  // 0 to let a request in, else the seconds to wait. No query and no call to another object happens before this.
-  // The caller's own allowance comes first, so a caller who is over theirs takes nothing from what everyone shares.
-  // name is the account of a member, or an agent's key name once its secret matched (request), which has buckets of
-  // its own with the same lanes. null is anyone else, who shares the strangers' allowance.
+  // 0 to let a request in, else the seconds to wait, before any query or call. The caller's own bucket comes first, so
+  // one over its allowance takes nothing from the ceiling. name: an account or a matched agent key name; null: stranger.
   #admit(name, op, now) {
-    const lane = OPERATIONS[op] ?? 'send';
+    const lane = Workspace.#OPS[op]?.[0] ?? 'send';
     let wait;
     if (name === null) wait = this.strangers.take(now);
     else {
-      let mine = this.buckets.get(name);
-      if (!mine) {
-        mine = {};
-        this.buckets.set(name, mine);
-      }
+      if (!this.buckets.has(name)) this.buckets.set(name, {});
+      const mine = this.buckets.get(name);
       mine[lane] ??= new Bucket(LANES[lane], now);
       wait = mine[lane].take(now);
     }
@@ -1061,8 +880,8 @@ export class Workspace extends DurableObject {
     return this.ceiling.take(now);
   }
 
-  // A request that passed a real sign-in check keeps that session's sockets authorized. Written only when a good
-  // part of the lease is gone, so an active device doesn't rewrite its socket on every request.
+  // A request that passed a real sign-in check keeps its session's sockets authorized, rewritten only once a good part
+  // of the lease is gone.
   #renew(session) {
     const now = Date.now();
     for (const ws of this.ctx.getWebSockets(`s:${session}`)) {
@@ -1071,24 +890,17 @@ export class Workspace extends DurableObject {
     }
   }
 
-  // Runs a change in one transaction. A Refusal thrown inside rolls it back. The devices it concerns are woken once
-  // it has committed, and what it asked to do afterwards (this.after) is done; a change that rolled back does neither.
+  // Runs a change in one transaction; a Refusal thrown inside rolls it back. Only after the commit are the devices it
+  // concerns woken and what it asked for afterwards (this.after) done.
   #write(fn) {
     this.wakes = new Set();
     this.after = [];
-    let result;
-    try {
-      // A request that was waiting when the workspace was deleted finds nothing to write to.
-      result = this.ctx.storage.transactionSync(() => {
-        if (!this.present) throw NO_WORKSPACE();
-        return fn();
-      });
-    } catch (err) {
-      this.after = [];
-      throw err;
-    }
-    const wakes = this.wakes;
-    const after = this.after;
+    // A request that was waiting when the workspace was deleted finds nothing to write to.
+    const result = this.ctx.storage.transactionSync(() => {
+      if (!this.present) throw NO_WORKSPACE();
+      return fn();
+    });
+    const { wakes, after } = this;
     this.wakes = new Set();
     this.after = [];
     this.#wake(wakes);
@@ -1096,11 +908,11 @@ export class Workspace extends DurableObject {
     return result;
   }
 
-  // Runs one of the Worker's own calls: a Refusal becomes its answer, and an alarm a change asked for is set.
-  async #run(fn) {
+  // Runs a call: a Refusal becomes its answer and, with settle, an alarm a change asked for is set afterwards.
+  async #run(fn, settle = true) {
     try {
       const result = await fn();
-      await this.#settle();
+      if (settle) await this.#settle();
       return result;
     } catch (err) {
       if (err instanceof Refusal) return err.reply;
@@ -1108,9 +920,8 @@ export class Workspace extends DurableObject {
     }
   }
 
-  // Asks the alarm to come by at: for trash, or a reservation that expires then. A transaction can't wait on the
-  // alarm, so the time is kept until #settle() sets it. A change that rolled back may have asked too, which costs an
-  // early alarm and nothing else.
+  // Asks the alarm to come by at. A transaction can't wait on the alarm, so #settle() sets it later; a change that
+  // rolled back may have asked too, which costs an early alarm and nothing else.
   #alarmBy(at) {
     this.alarmAt = this.alarmAt === null ? at : Math.min(this.alarmAt, at);
   }
@@ -1123,12 +934,11 @@ export class Workspace extends DurableObject {
     if (set === null || set > at) await this.ctx.storage.setAlarm(at);
   }
 
-  // A PUT's allowance: per upload, as a stranger's, and then the workspace's ceiling.
+  // A PUT's allowance: per upload, as a stranger's, then the ceiling. Old entries go first; an upload that comes back
+  // later gets a full allowance, which a PUT every half second at most can't turn into a flood.
   #admitUpload(id, now) {
     let bucket = this.uploadLanes.get(id);
     if (!bucket) {
-      // Old entries go first. An upload that comes back after this gets a full allowance, which a PUT every half
-      // second at most can't turn into a flood.
       if (this.uploadLanes.size >= 1000) this.uploadLanes.delete(this.uploadLanes.keys().next().value);
       bucket = new Bucket(STRANGER_LANE, now);
       this.uploadLanes.set(id, bucket);
@@ -1142,19 +952,16 @@ export class Workspace extends DurableObject {
       const since = now - (this.lastWake.get(n) ?? 0);
       if (since >= WAKE_WINDOW) this.#send(n, now);
       else if (!this.trailing.has(n)) {
-        this.trailing.set(
-          n,
-          setTimeout(() => {
-            this.trailing.delete(n);
-            this.#send(n, Date.now());
-          }, WAKE_WINDOW - since)
-        );
+        const send = () => {
+          this.trailing.delete(n);
+          this.#send(n, Date.now());
+        };
+        this.trailing.set(n, setTimeout(send, WAKE_WINDOW - since));
       }
     }
   }
 
-  // The frame names no workspace, no channel and no count. A socket whose lease ran out is closed instead: its
-  // session hasn't proved itself for 15 minutes.
+  // The frame names no workspace, channel or count. A socket whose session hasn't proved itself for the lease closes.
   #send(n, now) {
     this.lastWake.set(n, now);
     for (const ws of this.ctx.getWebSockets(`m:${n}`)) {
@@ -1168,11 +975,10 @@ export class Workspace extends DurableObject {
     }
   }
 
-  // Someone left or was removed: their sockets go, and their bucket too, unless the same account is an active member
-  // again under a newer incarnation. A removed agent's key name goes with its buckets.
+  // Someone left or was removed: their sockets go, and their bucket unless the account is an active member again
+  // under a newer incarnation. A removed agent's key name and buckets go too.
   #forget(member) {
-    const again = member.account && this.sql.exec("SELECT 1 FROM member WHERE account = ? AND state = 'active'", member.account).toArray().length > 0;
-    if (member.account && !again) {
+    if (member.account && !this.#any("SELECT 1 FROM member WHERE account = ? AND state = 'active'", member.account)) {
       this.accounts.delete(member.account);
       this.buckets.delete(member.account);
     }
@@ -1184,44 +990,49 @@ export class Workspace extends DurableObject {
   }
 
   #closeSockets(n, code, reason) {
-    for (const ws of this.ctx.getWebSockets(`m:${n}`)) {
-      try {
-        ws.close(code, reason);
-      } catch {
-        // Already closed.
-      }
-    }
+    for (const ws of this.ctx.getWebSockets(`m:${n}`)) closeSocket(ws, code, reason);
   }
 
-  // ---- Small reads ----
+  // ---- Small reads and writes ----
 
-  #ws() {
-    return this.sql.exec('SELECT * FROM workspace WHERE id = 1').one();
-  }
-
+  #rows = (query, ...args) => this.sql.exec(query, ...args).toArray();
+  #row = (query, ...args) => this.#rows(query, ...args)[0];
+  #one = (query, ...args) => this.sql.exec(query, ...args).one();
+  // The n of a query's one row, such as COUNT(*) AS n.
+  #count = (query, ...args) => this.#one(query, ...args).n;
+  #any = (query, ...args) => this.#rows(query, ...args).length > 0;
+  #hasTable = (name) => this.#any("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", name);
+  #ws = () => this.#one('SELECT * FROM workspace WHERE id = 1');
   // The next feed revision. Every row the feed pages over gets a revision of its own, so two entries never tie.
-  #rev() {
-    return this.sql.exec('UPDATE workspace SET rev = rev + 1 WHERE id = 1 RETURNING rev').one().rev;
+  #rev = () => this.#one('UPDATE workspace SET rev = rev + 1 WHERE id = 1 RETURNING rev').rev;
+  #actor = (who) => this.#row("SELECT * FROM member WHERE incarnation = ? AND state = 'active'", who.incarnation);
+  #member = (id) => this.#row("SELECT * FROM member WHERE id = ? AND state = 'active'", id);
+  #idOf = (n) => this.#row('SELECT id FROM member WHERE n = ?', n)?.id ?? null;
+  #owners = () => this.#count("SELECT COUNT(*) AS n FROM member WHERE state = 'active' AND role = 'owner'");
+  #conversation = (id) => this.#row('SELECT * FROM conversation WHERE id = ?', id);
+  #grant = (member, c) => this.#row('SELECT * FROM grants WHERE member = ? AND conversation = ?', member.n, c.n);
+  #managers = (c) => this.#count("SELECT COUNT(*) AS n FROM grants WHERE conversation = ? AND role = 'manager'", c.n);
+
+  // Inserts one row, given as an object whose keys are its columns, in the order its values are worked out.
+  #insert(table, row, or = '') {
+    const columns = Object.keys(row);
+    const verb = or ? `INSERT ${or}` : 'INSERT';
+    this.sql.exec(`${verb} INTO ${table} (${columns.join(', ')}) VALUES (${marks(columns)})`, ...Object.values(row));
   }
 
-  // A member's name, role or standing changed. Full members load the directory again. So do the people who share a
-  // room with the member, which is how a guest hears of it, and hears of nothing else.
+  // A member's name, role or standing changed. Full members load the directory again, and so do the people who share a
+  // room with the member, which is how a guest hears of it, and of nothing else.
   #memberChanged(member) {
     const rev = this.#rev();
     this.sql.exec('UPDATE member SET rev = ? WHERE n = ?', rev, member.n);
     this.sql.exec('UPDATE workspace SET membersRev = ? WHERE id = 1', rev);
     this.#wakeFull();
-    for (const row of this.sql.exec(
+    const peers = this.sql.exec(
       'SELECT DISTINCT member FROM grants WHERE conversation IN (SELECT conversation FROM grants WHERE member = ?)',
       member.n
-    )) {
-      this.wakes.add(row.member);
-    }
+    );
+    for (const row of peers) this.wakes.add(row.member);
     this.wakes.add(member.n);
-  }
-
-  #hasTable(name) {
-    return this.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", name).toArray().length > 0;
   }
 
   #channelsChanged() {
@@ -1231,28 +1042,31 @@ export class Workspace extends DurableObject {
 
   // Full members. An agent's role is 'agent', so it isn't one.
   #wakeFull() {
-    for (const row of this.sql.exec("SELECT n FROM member WHERE state = 'active' AND role IN ('owner', 'admin', 'member')")) this.wakes.add(row.n);
+    const full = this.#rows("SELECT n FROM member WHERE state = 'active' AND role IN ('owner', 'admin', 'member')");
+    for (const row of full) this.wakes.add(row.n);
   }
 
   #wakeRoom(c) {
-    for (const row of this.sql.exec('SELECT member FROM grants WHERE conversation = ?', c.n)) this.wakes.add(row.member);
+    for (const row of this.#rows('SELECT member FROM grants WHERE conversation = ?', c.n)) this.wakes.add(row.member);
   }
 
-  // The active member an account incarnation is here, or undefined.
-  #actor(who) {
-    return this.sql.exec("SELECT * FROM member WHERE incarnation = ? AND state = 'active'", who.incarnation).toArray()[0];
+  // A member's own list of blocks changed: their devices load it again (directory.blocks in the feed).
+  #blocksChanged(n) {
+    this.sql.exec('UPDATE member SET blocksRev = ? WHERE n = ?', this.#rev(), n);
+    this.wakes.add(n);
   }
 
-  #member(id) {
-    return this.sql.exec("SELECT * FROM member WHERE id = ? AND state = 'active'", id).toArray()[0];
+  // The workspace's default channel: its oldest open channel everyone can see, normally general.
+  #defaultChannel() {
+    return this.#row(
+      "SELECT * FROM conversation WHERE kind = 'channel' AND visibility = 'workspace' AND archivedAt IS NULL ORDER BY n LIMIT 1"
+    );
   }
 
-  #conversation(id) {
-    return this.sql.exec('SELECT * FROM conversation WHERE id = ?', id).toArray()[0];
-  }
-
-  #grant(member, c) {
-    return this.sql.exec('SELECT * FROM grants WHERE member = ? AND conversation = ?', member.n, c.n).toArray()[0];
+  #nameTaken(name, except) {
+    const query = `SELECT 1 FROM conversation WHERE visibility = 'workspace' AND archivedAt IS NULL
+      AND name = ? COLLATE NOCASE AND n IS NOT ?`;
+    return this.#any(query, name, except);
   }
 
   // The conversation and the caller's grant in it, or the same 404 for a missing one and one they aren't in.
@@ -1270,14 +1084,18 @@ export class Workspace extends DurableObject {
     return room;
   }
 
-  // A member's own list of blocks changed: their devices load it again (directory.blocks in the feed).
-  #blocksChanged(n) {
-    this.sql.exec('UPDATE member SET blocksRev = ? WHERE n = ?', this.#rev(), n);
-    this.wakes.add(n);
+  // The message.posted an "e_…" id names in conversation c, removed or not.
+  #posted(c, id) {
+    const bytes = eventBytes(id);
+    const query = "SELECT * FROM event WHERE id = ? AND conversation = ? AND kind = 'message.posted'";
+    return bytes && this.#row(query, blob(bytes), c.n);
   }
 
-  #owners() {
-    return this.sql.exec("SELECT COUNT(*) AS n FROM member WHERE state = 'active' AND role = 'owner'").one().n;
+  // A message of this conversation that is still there, or the 404 of one that isn't.
+  #message(c, id) {
+    const row = this.#posted(c, id);
+    if (!row || row.redactedAt) throw NO_MESSAGE();
+    return row;
   }
 
   async #cursorKey() {
@@ -1293,12 +1111,14 @@ export class Workspace extends DurableObject {
     return this.key;
   }
 
-  // A cursor is sealed so a device can't read the workspace's revision counter from it, which counts what happens in
-  // channels it isn't in.
-  async #seal(value) {
+  // A sealed cursor (a device mustn't read the revision counter, which counts channels it isn't in): where the scan is
+  // (at) and the revision a finished pass reached (base), at a fixed width so its length says nothing about either.
+  async #cursor(me, generation, at, base) {
+    const fixed = (n) => String(n).padStart(16, '0');
     const { key } = await this.#cursorKey();
     const nonce = randomBytes(12);
-    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, utf8(JSON.stringify(value))));
+    const plain = utf8(JSON.stringify([me.id, generation, fixed(at), fixed(base)]));
+    const sealed = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv: nonce }, key, plain));
     const out = new Uint8Array(13 + sealed.length);
     out[0] = 1;
     out.set(nonce, 1);
@@ -1321,198 +1141,121 @@ export class Workspace extends DurableObject {
     }
   }
 
-  // A cursor for a member: where the scan is (at), and the revision through which a finished pass had brought the
-  // device (base). Both are written at a fixed width, so a cursor's length says nothing about either.
-  #cursor(me, generation, at, base) {
-    const fixed = (n) => String(n).padStart(16, '0');
-    return this.#seal([me.id, generation, fixed(at), fixed(base)]);
-  }
-
   async #workspaceOut() {
     const ws = this.#ws();
-    const limits = workspaceLimits(this.env);
+    const { members, conversations, textBytes, fileBytes, filesBytes, retentionDays } = workspaceLimits(this.env);
     return {
-      id: ws.wid,
-      name: ws.name,
-      createdAt: ws.createdAt,
-      generation: ws.generation,
+      id: ws.wid, name: ws.name, createdAt: ws.createdAt, generation: ws.generation,
       keyId: (await this.#cursorKey()).id,
       time: Date.now(),
-      limits: {
-        members: limits.members,
-        conversations: limits.conversations,
-        textBytes: limits.textBytes,
-        fileBytes: limits.fileBytes,
-        filesBytes: limits.filesBytes
-      },
-      retention: { contentDays: limits.retentionDays, feedDays: FEED_DAYS }
+      limits: { members, conversations, textBytes, fileBytes, filesBytes },
+      retention: { contentDays: retentionDays, feedDays: FEED_DAYS }
     };
   }
 
-  // ---- Dispatch ----
-
-  // A Worker of an older build may still call this object during a deploy, without the fields that came later: no
-  // attachments on a post, no readMark on a read and no version on events, the feed and the directory.
-  async #dispatch(op, me, who, a) {
-    switch (op) {
-      case 'workspace.get':
-        return reply(200, { workspace: await this.#workspaceOut(), me: this.#memberOut(me) });
-      case 'members.list':
-        return this.#members(me, a.version ?? 1);
-      case 'agents.list':
-        return this.#agents(me);
-      case 'agent.me':
-        return this.#agentMe(me);
-      case 'agent.create':
-        return this.#createAgent(me, a);
-      case 'agent.update':
-        return this.#write(() => this.#updateAgent(me, a));
-      case 'agent.key':
-        return this.#newKey(me, a.agent);
-      case 'agent.remove':
-        return this.#write(() => this.#removeAgent(me, a.agent));
-      case 'member.rename':
-        return this.#write(() => this.#rename(me, a.name));
-      case 'member.role':
-        return this.#write(() => this.#setRole(me, a.member, a.role));
-      case 'member.remove':
-        return this.#removeMember(me, a.member);
-      case 'invites.list':
-        return this.#invites(me);
-      case 'invite.create':
-        return this.#invite(me, a);
-      case 'invite.revoke':
-        return this.#write(() => this.#revoke(me, a.invite));
-      case 'channels.list':
-        return this.#channels(me);
-      case 'channel.create':
-        return this.#write(() => this.#createChannel(me, a));
-      case 'channel.rename':
-        return this.#write(() => this.#renameChannel(me, a.conversation, a.name));
-      case 'channel.archive':
-        return this.#write(() => this.#archive(me, a.conversation));
-      case 'channel.join':
-        return this.#write(() => this.#joinChannel(me, a.conversation));
-      case 'channel.members':
-        return this.#channelMembers(me, a.conversation);
-      case 'channel.admit':
-        return this.#write(() => this.#admitToChannel(me, a.conversation, a.member));
-      case 'channel.role':
-        return this.#write(() => this.#channelRole(me, a.conversation, a.member, a.role));
-      case 'channel.remove':
-        return this.#write(() => this.#leaveChannel(me, a.conversation, a.member, a.successor));
-      case 'dm.start':
-        return this.#write(() => this.#startDm(me, a.members));
-      case 'dm.leave':
-        return this.#write(() => this.#leaveDm(me, a.conversation));
-      case 'blocks.list':
-        return this.#blocks(me);
-      case 'block':
-        return this.#write(() => this.#block(me, a.member));
-      case 'unblock':
-        return this.#write(() => this.#unblock(me, a.member));
-      case 'post':
-        return this.#post(me, { ...a, attachments: a.attachments ?? [] });
-      case 'redact':
-        return this.#write(() => this.#redact(me, a.conversation, a.message));
-      case 'read':
-        return this.#write(() => this.#read(me, a.conversation, a.seq, a.readMark ?? null));
-      case 'unread':
-        return this.#write(() => this.#unread(me, a.conversation, a.message));
-      case 'react':
-        return this.#write(() => this.#react(me, a.conversation, a.message, a.emoji, a.on));
-      case 'upload.reserve':
-        return this.#write(() => this.#reserve(me, a));
-      case 'upload.cancel':
-        return this.#write(() => this.#cancelUpload(me, a.conversation, a.upload));
-      case 'file.download':
-        return this.#download(me, a.conversation, a.file);
-      case 'previews.remove':
-        return this.#write(() => this.#removePreview(me, a.conversation, a.message, a.remove));
-      case 'events':
-        return this.#events(me, { ...a, version: a.version ?? 1 });
-      case 'operation':
-        return this.#operation(me, a.conversation, a.op);
-      case 'changes':
-        return this.#changes(me, { ...a, version: a.version ?? 1 });
-      case 'ticket':
-        return this.#ticket(me, who.session);
-      case 'workspace.delete':
-        return this.#deleteWorkspace(me, who);
-    }
-    throw new Refusal(404, 'not_found', 'There is nothing here.');
+  // The workspace and the caller as the directory shows them, for opening, making or joining it.
+  async #welcome(status, member) {
+    return reply(status, { workspace: await this.#workspaceOut(), me: this.#memberOut(member) });
   }
 
-  // ---- Members and invitations ----
+  // ---- Operations ----
 
-  // Adds an account as a member, or brings back the row of someone who was here before under the same incarnation, so
-  // what they wrote earlier stays theirs.
-  // who.ref is the version of the account's reference to this workspace, kept so that ending the membership later
-  // marks that reference and no newer one.
+  // Every operation request() passes on: [lane, flags, handler]. join and invite.preview come before membership. Older
+  // Workers may leave out later fields: attachments on a post, readMark on a read, version on events, feed, directory.
+  static #OPS = {
+    __proto__: null,
+    'workspace.get': ['fetch', AGENT, (self, me) => self.#welcome(200, me)],
+    'members.list': ['fetch', AGENT, (self, me, a) => self.#members(me, a.version ?? 1)],
+    'channels.list': ['fetch', AGENT, (self, me) => self.#channels(me)],
+    'channel.members': ['fetch', AGENT, (self, me, a) => self.#channelMembers(me, a.conversation)],
+    'invites.list': ['fetch', 0, (self, me) => self.#invites(me)],
+    events: ['fetch', AGENT, (self, me, a) => self.#events(me, { ...a, version: a.version ?? 1 })],
+    changes: ['fetch', AGENT, (self, me, a) => self.#changes(me, { ...a, version: a.version ?? 1 })],
+    operation: ['fetch', AGENT, (self, me, a) => self.#operation(me, a.conversation, a.op)],
+    'blocks.list': ['fetch', 0, (self, me) => self.#blocks(me)],
+    'file.download': ['fetch', AGENT, (self, me, a) => self.#download(me, a.conversation, a.file)],
+    'agents.list': ['fetch', 0, (self, me) => self.#agents(me)],
+    'agent.me': ['fetch', AGENT, (self, me) => self.#agentMe(me)],
+    'agent.create': ['send', 0, (self, me, a) => self.#createAgent(me, a)],
+    'agent.update': ['send', WRITE, (self, me, a) => self.#updateAgent(me, a)],
+    post: ['send', AGENT, (self, me, a) => self.#post(me, { ...a, attachments: a.attachments ?? [] })],
+    read: ['send', AGENT | WRITE, (self, me, a) => self.#read(me, a.conversation, a.seq, a.readMark ?? null)],
+    react: ['send', AGENT | WRITE, (self, me, a) => self.#react(me, a.conversation, a.message, a.emoji, a.on)],
+    unread: ['send', WRITE, (self, me, a) => self.#unread(me, a.conversation, a.message)],
+    'upload.reserve': ['send', WRITE, (self, me, a) => self.#reserve(me, a)],
+    'upload.cancel': ['send', WRITE, (self, me, a) => self.#cancelUpload(me, a.conversation, a.upload)],
+    'previews.remove': ['send', WRITE, (self, me, a) => self.#removePreview(me, a.conversation, a.message, a.remove)],
+    join: ['send', 0, null],
+    'invite.preview': ['send', 0, null],
+    'invite.create': ['send', 0, (self, me, a) => self.#invite(me, a)],
+    'member.rename': ['send', WRITE, (self, me, a) => self.#rename(me, a.name)],
+    'channel.create': ['send', WRITE, (self, me, a) => self.#createChannel(me, a)],
+    'channel.rename': ['send', WRITE, (self, me, a) => self.#renameChannel(me, a.conversation, a.name)],
+    'channel.join': ['send', WRITE, (self, me, a) => self.#joinChannel(me, a.conversation)],
+    'channel.admit': ['send', WRITE, (self, me, a) => self.#admitToChannel(me, a.conversation, a.member)],
+    unblock: ['send', WRITE, (self, me, a) => self.#unblock(me, a.member)],
+    'dm.start': ['dm', WRITE, (self, me, a) => self.#startDm(me, a.members)],
+    ticket: ['ticket', AGENT, (self, me, a, who) => self.#ticket(me, who.session)],
+    'member.role': ['control', WRITE, (self, me, a) => self.#setRole(me, a.member, a.role)],
+    'channel.role': ['control', WRITE, (self, me, a) => self.#channelRole(me, a.conversation, a.member, a.role)],
+    'member.remove': ['control', 0, (self, me, a) => self.#removeMember(me, a.member)],
+    'invite.revoke': ['control', WRITE, (self, me, a) => self.#revoke(me, a.invite)],
+    'channel.archive': ['control', WRITE, (self, me, a) => self.#archive(me, a.conversation)],
+    'channel.remove': ['control', WRITE, (self, me, a) => self.#leaveChannel(me, a.conversation, a.member, a.successor)],
+    'dm.leave': ['control', WRITE, (self, me, a) => self.#leaveDm(me, a.conversation)],
+    block: ['control', WRITE, (self, me, a) => self.#block(me, a.member)],
+    redact: ['control', WRITE, (self, me, a) => self.#redact(me, a.conversation, a.message)],
+    'workspace.delete': ['control', 0, (self, me, a, who) => self.#deleteWorkspace(me, who)],
+    'agent.key': ['control', 0, (self, me, a) => self.#newKey(me, a.agent)],
+    'agent.remove': ['control', WRITE, (self, me, a) => self.#removeAgent(me, a.agent)]
+  };
+
+  #dispatch(op, me, who, args) {
+    const [, flags, run] = Workspace.#OPS[op] ?? [];
+    if (!run) throw NOTHING_HERE();
+    return flags & WRITE ? this.#write(() => run(this, me, args, who)) : run(this, me, args, who);
+  }
+
+  // ---- Members ----
+
+  // Adds an account as a member, or brings back the row it had under the same incarnation, so what it wrote stays its
+  // own. who.ref is the version of the account's reference here, which ending the membership marks and no newer one.
   #addMember(who, role, name, now) {
-    const old = this.sql.exec('SELECT n FROM member WHERE incarnation = ?', who.incarnation).toArray()[0];
+    const old = this.#row('SELECT n FROM member WHERE incarnation = ?', who.incarnation);
+    const fields = { role, name, account: who.name, ref: who.ref ?? null, joinedAt: now };
     if (old) {
-      this.sql.exec(
-        `UPDATE member SET state = 'active', role = ?, name = ?, account = ?, ref = ?, joinedAt = ?, endedAt = NULL
-         WHERE n = ?`,
-        role,
-        name,
-        who.name,
-        who.ref ?? null,
-        now,
-        old.n
-      );
+      const set = 'role = ?, name = ?, account = ?, ref = ?, joinedAt = ?';
+      this.sql.exec(`UPDATE member SET state = 'active', ${set}, endedAt = NULL WHERE n = ?`, ...Object.values(fields), old.n);
     } else {
-      this.sql.exec(
-        "INSERT INTO member (id, incarnation, account, ref, role, state, name, joinedAt) VALUES (?, ?, ?, ?, ?, 'active', ?, ?)",
-        newId('u'),
-        who.incarnation,
-        who.name,
-        who.ref ?? null,
-        role,
-        name,
-        now
-      );
+      this.#insert('member', { id: newId('u'), incarnation: who.incarnation, ...fields, state: 'active' });
     }
     const member = this.#actor(who);
     this.#memberChanged(member);
     return member;
   }
 
-  // Full members see everyone who is active, and the most recent of those who left, so old messages keep their
-  // author's name. A guest sees the people in the channels they were let into, and so does an agent. An agent's sponsor
-  // and chosen members are left out of what a guest or an agent sees when they aren't among those people. version: the
-  // reader's wire version (#memberOut).
+  // Full members see everyone active and the latest of those who left, so old messages keep their author's name. A
+  // guest or an agent sees the people in its rooms. version: the reader's wire version (#memberOut).
   #members(me, version = 1) {
     if (!FULL.has(me.role)) {
-      const rows = this.sql
-        .exec(
-          `SELECT * FROM member WHERE state = 'active' AND (n = ? OR n IN (
-             SELECT member FROM grants WHERE conversation IN (SELECT conversation FROM grants WHERE member = ?)
-           )) ORDER BY n`,
-          me.n,
-          me.n
-        )
-        .toArray();
+      const query = `SELECT * FROM member WHERE state = 'active' AND (n = ? OR n IN (${PEERS})) ORDER BY n`;
+      const rows = this.#rows(query, me.n, me.n);
       const visible = new Set(rows.map((row) => row.id));
       return reply(200, { members: rows.map((row) => this.#memberOut(row, visible, version)), more: false });
     }
-    const active = this.sql.exec("SELECT * FROM member WHERE state = 'active'").toArray();
-    const former = this.sql
-      .exec("SELECT * FROM member WHERE state != 'active' ORDER BY endedAt DESC, n DESC LIMIT ?", FORMER_MEMBERS + 1)
-      .toArray();
-    const rows = [...active, ...former.slice(0, FORMER_MEMBERS)].sort((a, b) => a.n - b.n);
+    const active = this.#rows("SELECT * FROM member WHERE state = 'active'");
+    const latest = "SELECT * FROM member WHERE state != 'active' ORDER BY endedAt DESC, n DESC LIMIT ?";
+    const former = this.#rows(latest, FORMER_MEMBERS + 1);
+    const rows = [...active, ...former.slice(0, FORMER_MEMBERS)].sort((x, y) => x.n - y.n);
     return reply(200, { members: rows.map((row) => this.#memberOut(row)), more: former.length > FORMER_MEMBERS });
   }
 
-  // A member for the directory, with an agent's settings: { sponsor, answers, members, agents }. Its key and lastSeen
-  // are never in the directory. visible: the member ids the viewer may know of, or null for all of them. The sponsor
-  // and the chosen members the viewer may not know of are left out. A reader of wire version 2 gets sponsor null then.
-  // One of version 1 gets the agent without its settings, since the Android nightly 0.6.1-nightly.20261124.17 reads
-  // version 1 and refuses the whole page over a null sponsor; every published app reads an agent without settings.
+  // A member for the directory, with an agent's settings but never its key or lastSeen. visible: the member ids the
+  // viewer may know of (null for all); others are left out, so the sponsor may be null for a wire version 2 reader. A
+  // version 1 reader then gets no settings: the Android nightly 0.6.1-nightly.20261124.17 refuses a null sponsor.
   #memberOut(row, visible = null, version = 1) {
     if (row.kind !== 'agent') return memberOut(row);
-    const settings = this.sql.exec('SELECT answers, members, agents FROM agent WHERE member = ?', row.n).toArray()[0];
+    const settings = this.#row('SELECT answers, members, agents FROM agent WHERE member = ?', row.n);
     if (!settings) return memberOut(row);
     const known = (id) => !visible || visible.has(id);
     const chosen = this.#idsOf(JSON.parse(settings.members)).filter(known);
@@ -1525,114 +1268,180 @@ export class Workspace extends DurableObject {
   // The ids of the active members among the keys ns, in the order of their keys.
   #idsOf(ns) {
     if (!ns.length) return [];
-    return this.sql
-      .exec(`SELECT id FROM member WHERE n IN (${ns.map(() => '?').join(', ')}) AND state = 'active' ORDER BY n`, ...ns)
-      .toArray()
-      .map((row) => row.id);
+    const rows = this.#rows(`SELECT id FROM member WHERE n IN (${marks(ns)}) AND state = 'active' ORDER BY n`, ...ns);
+    return rows.map((row) => row.id);
   }
 
-  #idOf(n) {
-    return this.sql.exec('SELECT id FROM member WHERE n = ?', n).toArray()[0]?.id ?? null;
+  #rename(me, name) {
+    this.sql.exec('UPDATE member SET name = ? WHERE n = ?', name, me.n);
+    this.#memberChanged(me);
+    return reply(200, { me: memberOut({ ...me, name }) });
+  }
+
+  // Owners change anyone; admins move people between member and guest. Whether the caller may do this at all is
+  // settled before the lookup, so the answer says nothing about ids they can't see.
+  #setRole(me, id, role) {
+    const NOT_ALLOWED = () => FORBIDDEN('Your role in this workspace does not allow this change.');
+    if (!ADMIN.has(me.role)) throw NOT_ALLOWED();
+    const target = this.#member(id);
+    if (!target) throw NO_MEMBER();
+    // An agent's settings say whom it answers (PATCH /agents/{u}); it has no role of its own.
+    if (target.kind === 'agent') throw new Refusal(400, 'agent_role', 'An agent has no role to change.', { field: 'member' });
+    const allowed =
+      me.role === 'owner' || (me.role === 'admin' && !ADMIN.has(target.role) && (role === 'member' || role === 'guest'));
+    if (!allowed) throw NOT_ALLOWED();
+    if (target.role === 'owner' && role !== 'owner' && this.#owners() <= 1) throw LAST_OWNER();
+    this.sql.exec('UPDATE member SET role = ? WHERE n = ?', role, target.n);
+    // A guest is in no DM and has no agents: their open DMs close and their agents go.
+    if (role === 'guest' && target.role !== 'guest') {
+      const now = Date.now();
+      for (const c of this.#openDms(target.n)) this.#closeDm(c, 'ineligible', now);
+      this.#dropSponsored(target, me, now);
+    }
+    this.#memberChanged(target);
+    return reply(200, { member: memberOut({ ...target, role }) });
+  }
+
+  // Leaving, or being removed: every grant ends. The account's reference stays, marked as left, so the workspace still
+  // hears if the account is deleted and can take the name off what it wrote.
+  async #removeMember(me, id) {
+    const now = Date.now();
+    const self = id === 'me' || id === me.id;
+    const NOT_ALLOWED = () => FORBIDDEN('Your role in this workspace does not allow removing this member.');
+    // Removing an agent is DELETE /agents/{u}, for its sponsor, an owner or an admin.
+    if (!self && this.#member(id)?.kind === 'agent') {
+      if (!FULL.has(me.role)) throw NOT_ALLOWED();
+      return this.#write(() => this.#removeAgent(me, id));
+    }
+    const gone = this.#write(() => {
+      if (!self && !ADMIN.has(me.role)) throw NOT_ALLOWED();
+      const target = this.#member(self ? me.id : id);
+      if (!target) throw NO_MEMBER();
+      if (!self && me.role === 'admin' && ADMIN.has(target.role)) throw NOT_ALLOWED();
+      if (target.role === 'owner' && this.#owners() <= 1) throw LAST_OWNER();
+      // Someone leaving hands each channel they alone manage to another person first; nobody waits for a removed member.
+      // Agents don't count: a channel with only agents left is archived when its last person goes.
+      const mine = !self
+        ? []
+        : this.#rows(
+            `SELECT c.id FROM grants g JOIN conversation c ON c.n = g.conversation
+             WHERE g.member = ? AND g.role = 'manager' AND c.archivedAt IS NULL
+               AND (SELECT COUNT(*) FROM grants WHERE conversation = c.n AND role = 'manager') = 1
+               AND (SELECT COUNT(*) FROM grants gg JOIN member mm ON mm.n = gg.member WHERE gg.conversation = c.n AND mm.kind != 'agent') > 1
+             ORDER BY c.n`,
+            target.n
+          );
+      if (mine.length > 0) {
+        throw new Refusal(409, 'last_manager', 'You are the only manager of channels other people are in. Appoint a manager in each first.', {
+          channels: mine.map((row) => row.id)
+        });
+      }
+      this.#endMembership(target, me, now);
+      this.sql.exec('UPDATE member SET state = ?, endedAt = ? WHERE n = ?', self ? 'left' : 'removed', now, target.n);
+      this.#dropSponsored(target, me, now);
+      this.#memberChanged(target);
+      return target;
+    });
+    this.#forget(gone);
+    try {
+      await accountObject(this.env, gone.account).leftWorkspace(gone.incarnation, this.#ws().wid, gone.ref);
+    } catch (err) {
+      // The account's list still shows the workspace until it next asks, and then learns that it left.
+      console.error('Could not mark a workspace reference as left:', err?.message || err);
+    }
+    return reply(204);
+  }
+
+  // Ends every grant a member holds, withdraws the invitations they issued and takes them off every agent's chosen
+  // members.
+  #endMembership(member, by, now) {
+    const rooms = 'SELECT c.* FROM grants g JOIN conversation c ON c.n = g.conversation WHERE g.member = ?';
+    for (const c of this.#rows(rooms, member.n)) this.#endGrant(member, c, by, now);
+    this.sql.exec('UPDATE invite SET revokedAt = ? WHERE issuer = ? AND redeemedAt IS NULL AND revokedAt IS NULL', now, member.n);
+    this.sql.exec('DELETE FROM ticket WHERE member = ?', member.n);
+    const choosers = this.#rows(
+      `SELECT a.member, a.members FROM agent a JOIN member m ON m.n = a.member
+       WHERE m.state = 'active' AND a.answers = 'members'`
+    );
+    for (const row of choosers) {
+      const chosen = JSON.parse(row.members);
+      if (!chosen.includes(member.n)) continue;
+      const kept = chosen.filter((m) => m !== member.n);
+      this.sql.exec('UPDATE agent SET members = ? WHERE member = ?', JSON.stringify(kept), row.member);
+      this.#memberChanged({ n: row.member });
+    }
+    this.wakes.add(member.n);
   }
 
   // ---- Agents ----
 
-  // An agent as its sponsor and the full members see it: AgentOut in WORKSPACES.md (Agents). members is [] unless it
-  // answers 'members'.
+  // An agent as its sponsor and the full members see it (AgentOut in WORKSPACES.md).
   #agentOut(n) {
-    const row = this.sql
-      .exec(
-        `SELECT m.id, m.name, m.sponsor, a.answers, a.members, a.agents, a.lastSeen, a.createdAt
-         FROM member m JOIN agent a ON a.member = m.n WHERE m.n = ?`,
-        n
-      )
-      .one();
-    return {
-      id: row.id,
-      name: row.name,
-      sponsor: this.#idOf(row.sponsor),
-      answers: row.answers,
-      members: this.#idsOf(JSON.parse(row.members)),
-      agents: row.agents === 1,
-      lastSeen: row.lastSeen ?? null,
-      createdAt: row.createdAt
-    };
+    const row = this.#one(
+      `SELECT m.id, m.name, m.sponsor, a.answers, a.members, a.agents, a.lastSeen, a.createdAt
+       FROM member m JOIN agent a ON a.member = m.n WHERE m.n = ?`,
+      n
+    );
+    const { id, name, answers, createdAt } = row;
+    const sponsor = this.#idOf(row.sponsor);
+    const members = this.#idsOf(JSON.parse(row.members));
+    return { id, name, sponsor, answers, members, agents: row.agents === 1, lastSeen: row.lastSeen ?? null, createdAt };
   }
 
-  // Every active agent, for full members.
   #agents(me) {
     if (!FULL.has(me.role)) throw FORBIDDEN('Only full members see the agents of a workspace.');
-    const rows = this.sql.exec("SELECT n FROM member WHERE kind = 'agent' AND state = 'active' ORDER BY n").toArray();
+    const rows = this.#rows("SELECT n FROM member WHERE kind = 'agent' AND state = 'active' ORDER BY n");
     return reply(200, { agents: rows.map((row) => this.#agentOut(row.n)) });
   }
 
-  // An agent's own settings, for its runner.
   #agentMe(me) {
-    if (me.kind !== 'agent') throw new Refusal(404, 'not_found', 'There is nothing here.');
+    if (me.kind !== 'agent') throw NOTHING_HERE();
     return reply(200, { agent: this.#agentOut(me.n) });
   }
 
-  // The active agent an id names, for someone who may manage it: its sponsor, an owner or an admin (a new key is the
-  // sponsor's alone, #newKey). Whether the caller may manage agents at all is settled before the agent is looked up, so
-  // a guest learns nothing about ids.
+  // The active agent an id names, for its sponsor, an owner or an admin. Whether the caller may manage agents at all is
+  // settled before the lookup, so a guest learns nothing about ids.
   #managedAgent(me, id) {
     if (!FULL.has(me.role)) throw FORBIDDEN('Only full members manage agents.');
-    const agent = this.sql.exec("SELECT * FROM member WHERE id = ? AND kind = 'agent' AND state = 'active'", id).toArray()[0];
-    if (!agent) throw NO_AGENT();
+    const agent = this.#row("SELECT * FROM member WHERE id = ? AND kind = 'agent' AND state = 'active'", id);
+    if (!agent) throw new Refusal(404, 'not_found', 'There is no agent with this id.');
     if (agent.sponsor !== me.n && !ADMIN.has(me.role)) throw FORBIDDEN('Only its sponsor, an owner or an admin changes an agent.');
     return agent;
   }
 
-  // The chosen members of an agent that answers 'members': the keys of active people, without its sponsor, who is
-  // always answered. Agents can't be chosen.
+  // The keys of an agent's chosen members: active people, without its sponsor, who is always answered.
   #chosen(ids, sponsor) {
     const ns = new Set();
     for (const id of ids) {
       const member = this.#member(id);
       if (!member || member.kind === 'agent') {
-        throw new Refusal(400, 'invalid', 'members names someone who is not an active member of this workspace.', { field: 'members' });
+        throw INVALID('members names someone who is not an active member of this workspace.', 'members');
       }
       if (member.n !== sponsor) ns.add(member.n);
     }
     return [...ns].sort((x, y) => x - y);
   }
 
-  // A full member makes an agent and becomes its sponsor. The key is in this answer and nowhere else: only its hash is
-  // kept.
+  // A full member makes an agent and becomes its sponsor. The key is in this answer only.
   async #createAgent(me, a) {
-    const secret = toBase64url(randomBytes(32));
-    const hash = await sha256(utf8(secret));
+    const { secret, hash } = await newSecret();
     const now = Date.now();
     const agent = this.#write(() => {
       // Making the hash waited: the caller is checked again.
       const sponsor = this.#member(me.id);
       if (!sponsor || !FULL.has(sponsor.role)) throw FORBIDDEN('Only full members make agents.');
       const limit = agentLimits(this.env).agents;
-      const count = this.sql.exec("SELECT COUNT(*) AS n FROM member WHERE kind = 'agent' AND state = 'active'").one().n;
-      if (count >= limit) {
+      if (this.#count("SELECT COUNT(*) AS n FROM member WHERE kind = 'agent' AND state = 'active'") >= limit) {
         throw new Refusal(409, 'agent_limit', `A workspace has at most ${limit} agents. Remove one first.`, { limit: 'agents' });
       }
-      if (!ANSWERS.has(a.answers)) throw new Refusal(400, 'invalid', 'answers must be everyone, sponsor or members.', { field: 'answers' });
+      if (!ANSWERS.has(a.answers)) throw BAD_ANSWERS();
       const chosen = a.answers === 'members' ? this.#chosen(a.members ?? [], sponsor.n) : [];
       const id = newId('u');
-      this.sql.exec(
-        `INSERT INTO member (id, incarnation, account, ref, role, state, name, joinedAt, kind, sponsor)
-         VALUES (?, NULL, NULL, NULL, 'agent', 'active', ?, ?, 'agent', ?)`,
-        id,
-        a.name,
-        now,
-        sponsor.n
-      );
+      const human = { id, incarnation: null, account: null, ref: null, role: 'agent', state: 'active', name: a.name };
+      this.#insert('member', { ...human, joinedAt: now, kind: 'agent', sponsor: sponsor.n });
       const row = this.#member(id);
-      this.sql.exec(
-        'INSERT INTO agent (member, answers, members, agents, keyHash, keyVersion, createdAt) VALUES (?, ?, ?, ?, ?, 1, ?)',
-        row.n,
-        a.answers,
-        JSON.stringify(chosen),
-        a.agents ? 1 : 0,
-        blob(hash),
-        now
-      );
+      const settings = { member: row.n, answers: a.answers, members: JSON.stringify(chosen), agents: a.agents ? 1 : 0 };
+      this.#insert('agent', { ...settings, keyHash: blob(hash), keyVersion: 1, createdAt: now });
       this.#memberChanged(row);
       this.after.push(() => this.agentKeys.set(agentName(id), hash));
       return row;
@@ -1640,13 +1449,13 @@ export class Workspace extends DurableObject {
     return reply(201, { agent: this.#agentOut(agent.n), key: `${agentName(agent.id)}.${secret}` });
   }
 
-  // Renames an agent or changes whom it answers. An answers other than 'members' clears the chosen members. Its
-  // settings are in the directory, so a change is a directory change, as a rename is.
+  // Renames an agent or changes whom it answers; answers other than 'members' clear the chosen members. A change is a
+  // directory change, as a rename is.
   #updateAgent(me, a) {
     const agent = this.#managedAgent(me, a.agent);
-    const settings = this.sql.exec('SELECT * FROM agent WHERE member = ?', agent.n).one();
+    const settings = this.#one('SELECT * FROM agent WHERE member = ?', agent.n);
     const answers = a.answers ?? settings.answers;
-    if (!ANSWERS.has(answers)) throw new Refusal(400, 'invalid', 'answers must be everyone, sponsor or members.', { field: 'answers' });
+    if (!ANSWERS.has(answers)) throw BAD_ANSWERS();
     let chosen = [];
     if (answers === 'members') chosen = a.members !== undefined ? this.#chosen(a.members, agent.sponsor) : JSON.parse(settings.members);
     const agents = a.agents ?? settings.agents === 1;
@@ -1661,13 +1470,10 @@ export class Workspace extends DurableObject {
     return reply(200, { agent: this.#agentOut(agent.n) });
   }
 
-  // A new key replaces the old one at once: the old one stops working, its unused tickets go and its sockets close
-  // with 4001. Only the sponsor makes one. The key reads every channel the agent is in, from its first message on, and
-  // an owner or admin isn't in every private channel: a key in their hands would open the ones they aren't in. They
-  // can still change the agent or remove it.
+  // A new key replaces the old one at once: its unused tickets go and its sockets close with 4001. It reads every
+  // channel the agent is in, and owners or admins aren't in every private one, so only the sponsor makes one.
   async #newKey(me, id) {
-    const secret = toBase64url(randomBytes(32));
-    const hash = await sha256(utf8(secret));
+    const { secret, hash } = await newSecret();
     const agent = this.#write(() => {
       const fresh = this.#member(me.id);
       if (!fresh) throw NO_WORKSPACE();
@@ -1689,8 +1495,7 @@ export class Workspace extends DurableObject {
     return reply(204);
   }
 
-  // Removes an agent: its grants end, with member.left in each channel, its key stops working and its sockets close.
-  // Its messages stay, under a former member, as anyone's do.
+  // Its grants end with member.left in each channel, its key stops working and its sockets close. Its messages stay.
   #dropAgent(agent, by, now) {
     this.#endMembership(agent, by, now);
     this.sql.exec("UPDATE member SET state = 'removed', endedAt = ? WHERE n = ?", now, agent.n);
@@ -1701,199 +1506,60 @@ export class Workspace extends DurableObject {
 
   // A sponsor left, was removed, became a guest or deleted their account: their agents go with them.
   #dropSponsored(sponsor, by, now) {
-    for (const agent of this.sql.exec("SELECT * FROM member WHERE sponsor = ? AND kind = 'agent' AND state = 'active'", sponsor.n).toArray()) {
-      this.#dropAgent(agent, by, now);
-    }
+    const agents = this.#rows("SELECT * FROM member WHERE sponsor = ? AND kind = 'agent' AND state = 'active'", sponsor.n);
+    for (const agent of agents) this.#dropAgent(agent, by, now);
   }
 
-  // Someone whose membership ended is no longer one of the chosen members of any agent.
-  #unlist(n) {
-    const rows = this.sql
-      .exec("SELECT a.member, a.members FROM agent a JOIN member m ON m.n = a.member WHERE m.state = 'active' AND a.answers = 'members'")
-      .toArray();
-    for (const row of rows) {
-      const chosen = JSON.parse(row.members);
-      if (!chosen.includes(n)) continue;
-      this.sql.exec('UPDATE agent SET members = ? WHERE member = ?', JSON.stringify(chosen.filter((m) => m !== n)), row.member);
-      this.#memberChanged({ n: row.member });
-    }
-  }
-
-  #rename(me, name) {
-    this.sql.exec('UPDATE member SET name = ? WHERE n = ?', name, me.n);
-    this.#memberChanged(me);
-    return reply(200, { me: memberOut({ ...me, name }) });
-  }
-
-  // Owners appoint owners and change anyone. Admins move people between member and guest. Whether the caller may do
-  // this at all is settled before the member is looked up, so the answer says nothing about ids they can't see. A
-  // guest is in no DM, so someone who becomes one leaves every open DM closed behind them.
-  #setRole(me, id, role) {
-    if (!ADMIN.has(me.role)) throw FORBIDDEN('Your role in this workspace does not allow this change.');
-    const target = this.#member(id);
-    if (!target) throw new Refusal(404, 'not_found', 'There is no member with this id.');
-    // An agent has no role of its own to change: whom it answers is in its settings (PATCH /agents/{u}).
-    if (target.kind === 'agent') throw new Refusal(400, 'agent_role', 'An agent has no role to change.', { field: 'member' });
-    const allowed =
-      me.role === 'owner' || (me.role === 'admin' && !ADMIN.has(target.role) && (role === 'member' || role === 'guest'));
-    if (!allowed) throw FORBIDDEN('Your role in this workspace does not allow this change.');
-    if (target.role === 'owner' && role !== 'owner' && this.#owners() <= 1) {
-      throw new Refusal(409, 'last_owner', 'A workspace needs an owner. Appoint another one first.');
-    }
-    this.sql.exec('UPDATE member SET role = ? WHERE n = ?', role, target.n);
-    // A guest is in no DM and has no agents, so someone who becomes one leaves every open DM closed behind them, and
-    // their agents go.
-    if (role === 'guest' && target.role !== 'guest') {
-      const now = Date.now();
-      for (const c of this.#openDms(target.n)) this.#closeDm(c, 'ineligible', now);
-      this.#dropSponsored(target, me, now);
-    }
-    this.#memberChanged(target);
-    return reply(200, { member: memberOut({ ...target, role }) });
-  }
-
-  // Leaving, or being removed. Every grant ends with it. The account keeps its reference to this workspace, marked as
-  // one it left, so the workspace still hears if the account is deleted and can take the name off what it wrote.
-  async #removeMember(me, id) {
-    const now = Date.now();
-    const self = id === 'me' || id === me.id;
-    // Removing an agent is removing it as DELETE /agents/{u} does, for its sponsor, an owner or an admin. Anyone else
-    // gets the refusal a person's removal gets.
-    if (!self && this.#member(id)?.kind === 'agent') {
-      if (!FULL.has(me.role)) throw FORBIDDEN('Your role in this workspace does not allow removing this member.');
-      return this.#write(() => this.#removeAgent(me, id));
-    }
-    const gone = this.#write(() => {
-      if (!self && !ADMIN.has(me.role)) throw FORBIDDEN('Your role in this workspace does not allow removing this member.');
-      const target = this.#member(self ? me.id : id);
-      if (!target) throw new Refusal(404, 'not_found', 'There is no member with this id.');
-      if (!self && me.role === 'admin' && ADMIN.has(target.role)) {
-        throw FORBIDDEN('Your role in this workspace does not allow removing this member.');
-      }
-      if (target.role === 'owner' && this.#owners() <= 1) {
-        throw new Refusal(409, 'last_owner', 'A workspace needs an owner. Appoint another one first.');
-      }
-      if (self) {
-        // Leaving a workspace is leaving each of its channels, and a channel's only manager hands it over first.
-        // Being removed is different: nobody waits for a removed member to appoint anyone. Agents don't count: a
-        // channel with only agents left is archived when its last person goes.
-        const mine = this.sql
-          .exec(
-            `SELECT c.id FROM grants g JOIN conversation c ON c.n = g.conversation
-             WHERE g.member = ? AND g.role = 'manager' AND c.archivedAt IS NULL
-               AND (SELECT COUNT(*) FROM grants WHERE conversation = c.n AND role = 'manager') = 1
-               AND (SELECT COUNT(*) FROM grants gg JOIN member mm ON mm.n = gg.member WHERE gg.conversation = c.n AND mm.kind != 'agent') > 1
-             ORDER BY c.n`,
-            target.n
-          )
-          .toArray();
-        if (mine.length > 0) {
-          throw new Refusal(409, 'last_manager', 'You are the only manager of channels other people are in. Appoint a manager in each first.', {
-            channels: mine.map((row) => row.id)
-          });
-        }
-      }
-      this.#endMembership(target, me, now);
-      this.sql.exec('UPDATE member SET state = ?, endedAt = ? WHERE n = ?', self ? 'left' : 'removed', now, target.n);
-      this.#dropSponsored(target, me, now);
-      this.#memberChanged(target);
-      return target;
-    });
-    this.#forget(gone);
-    try {
-      await accountObject(this.env, gone.account).leftWorkspace(gone.incarnation, this.#ws().wid, gone.ref);
-    } catch (err) {
-      // The account's list still shows the workspace until it next asks, and then learns that it left.
-      console.error('Could not mark a workspace reference as left:', err?.message || err);
-    }
-    return reply(204);
-  }
-
-  // Ends every grant a member holds and withdraws the invitations they issued.
-  #endMembership(member, by, now) {
-    const rooms = this.sql
-      .exec('SELECT c.* FROM grants g JOIN conversation c ON c.n = g.conversation WHERE g.member = ?', member.n)
-      .toArray();
-    for (const c of rooms) this.#endGrant(member, c, by, now);
-    this.sql.exec('UPDATE invite SET revokedAt = ? WHERE issuer = ? AND redeemedAt IS NULL AND revokedAt IS NULL', now, member.n);
-    this.sql.exec('DELETE FROM ticket WHERE member = ?', member.n);
-    this.#unlist(member.n);
-    this.wakes.add(member.n);
-  }
+  // ---- Invitations ----
 
   #invites(me) {
     if (!ADMIN.has(me.role)) throw FORBIDDEN('Only owners and admins see invitations.');
-    const now = Date.now();
-    const rows = this.sql
-      .exec(
-        `SELECT i.*, m.id AS issuerId FROM invite i JOIN member m ON m.n = i.issuer
-         WHERE i.redeemedAt IS NULL AND i.revokedAt IS NULL AND i.expiresAt > ? ORDER BY i.createdAt`,
-        now
-      )
-      .toArray();
-    // An admin who isn't in a private channel learns that an invitation leads into one, not which.
-    const out = rows.map((row) => {
-      const issuer = this.sql.exec("SELECT * FROM member WHERE n = ? AND state = 'active'", row.issuer).toArray()[0];
-      const rooms = this.#leadsInto(row, issuer);
+    const rows = this.#rows(
+      `SELECT i.*, m.id AS issuerId FROM invite i JOIN member m ON m.n = i.issuer
+       WHERE i.redeemedAt IS NULL AND i.revokedAt IS NULL AND i.expiresAt > ? ORDER BY i.createdAt`,
+      Date.now()
+    );
+    // An admin outside a private channel learns that an invitation leads into one, not which.
+    const invites = rows.map((row) => {
+      const rooms = this.#leadsInto(row, this.#row("SELECT * FROM member WHERE n = ? AND state = 'active'", row.issuer));
       const mine = rooms.filter((c) => c.visibility === 'workspace' || this.#grant(me, c));
       return inviteOut(row, mine.map((c) => c.id), rooms.length);
     });
-    return reply(200, { invites: out });
+    return reply(200, { invites });
   }
 
-  // An invitation is a secret that works once. Only its hash is stored. The channels it names are ones its issuer
-  // manages, and for a guest the issuer is also the admin who signs off on the admission.
+  // An invitation is a secret that works once; only its hash is stored. Its channels are ones its issuer manages, each
+  // kept with the grant they manage it under: one who loses that grant has to invite again.
   async #invite(me, a) {
-    const secret = toBase64url(randomBytes(32));
-    const hash = await sha256(utf8(secret));
+    const { secret, hash } = await newSecret();
     const now = Date.now();
     const invite = this.#write(() => {
       const issuer = this.#member(me.id);
       if (!issuer || !ADMIN.has(issuer.role)) throw FORBIDDEN('Only owners and admins invite people.');
-      const pending = this.sql
-        .exec('SELECT COUNT(*) AS n FROM invite WHERE redeemedAt IS NULL AND revokedAt IS NULL AND expiresAt > ?', now)
-        .one().n;
-      if (pending >= PENDING_INVITES) {
-        throw new Refusal(413, 'quota', 'This workspace has too many open invitations. Revoke some first.', {
-          scope: 'workspace',
-          limit: 'invites'
-        });
+      const open = 'SELECT COUNT(*) AS n FROM invite WHERE redeemedAt IS NULL AND revokedAt IS NULL AND expiresAt > ?';
+      if (this.#count(open, now) >= PENDING_INVITES) {
+        const extra = { scope: 'workspace', limit: 'invites' };
+        throw new Refusal(413, 'quota', 'This workspace has too many open invitations. Revoke some first.', extra);
       }
-      // Each channel is kept with the grant the issuer manages it under. An issuer who loses that grant and gets
-      // another later has to invite again.
-      const channels = [];
-      for (const id of a.channels) {
+      const channels = a.channels.map((id) => {
         const c = this.#conversation(id);
         const grant = c && c.kind === 'channel' && this.#grant(issuer, c);
         if (!grant) throw NO_CONVERSATION();
         if (grant.role !== 'manager') throw FORBIDDEN('You can only invite into channels you manage.');
-        channels.push({ c: id, g: grant.id });
-      }
-      const row = {
-        id: newId('i'),
-        issuerId: issuer.id,
-        role: a.role,
-        channels: JSON.stringify(channels),
-        createdAt: now,
-        expiresAt: now + Math.min(a.expiresIn ? a.expiresIn * 1000 : INVITE_TIME, INVITE_TIME_MAX)
-      };
-      this.sql.exec(
-        'INSERT INTO invite (id, hash, issuer, role, channels, createdAt, expiresAt) VALUES (?, ?, ?, ?, ?, ?, ?)',
-        row.id,
-        blob(hash),
-        issuer.n,
-        row.role,
-        row.channels,
-        row.createdAt,
-        row.expiresAt
-      );
+        return { c: id, g: grant.id };
+      });
+      const id = newId('i');
+      const expiresAt = now + Math.min(a.expiresIn ? a.expiresIn * 1000 : INVITE_TIME, INVITE_TIME_MAX);
+      const stored = { role: a.role, channels: JSON.stringify(channels), createdAt: now, expiresAt };
+      this.#insert('invite', { id, hash: blob(hash), issuer: issuer.n, ...stored });
+      const row = { id, issuerId: issuer.id, ...stored };
       return { row, ids: this.#leadsInto(row, issuer).map((c) => c.id) };
     });
     return reply(201, { invite: inviteOut(invite.row, invite.ids, invite.ids.length), secret });
   }
 
   #revoke(me, id) {
-    const invite = this.sql.exec('SELECT * FROM invite WHERE id = ?', id).toArray()[0];
+    const invite = this.#row('SELECT * FROM invite WHERE id = ?', id);
     if (!invite || !(ADMIN.has(me.role) || invite.issuer === me.n)) {
       throw new Refusal(404, 'not_found', 'There is no invitation with this id.');
     }
@@ -1901,74 +1567,63 @@ export class Workspace extends DurableObject {
     return reply(204);
   }
 
-  // The invitation a secret belongs to, with its issuer, when it can still be used. Throws what a caller should see:
-  // an unknown secret looks like a workspace that doesn't exist, a spent one says so. An invitation whose issuer left
-  // or lost the role to invite is spent too.
+  // The invitation a secret belongs to, with its issuer, while it can be used. An unknown secret looks like a workspace
+  // that doesn't exist; a spent one says so, as does one whose issuer left or can no longer invite.
   #usable(hash, now) {
     const GONE = () => new Refusal(410, 'invite_gone', 'This invitation was used, withdrawn or has expired. Ask for a new one.');
-    const invite = this.sql.exec('SELECT * FROM invite WHERE hash = ?', blob(hash)).toArray()[0];
+    const invite = this.#row('SELECT * FROM invite WHERE hash = ?', blob(hash));
     if (!invite) throw NO_WORKSPACE();
     if (invite.redeemedAt || invite.revokedAt || invite.expiresAt <= now) throw GONE();
-    const issuer = this.sql.exec("SELECT * FROM member WHERE n = ? AND state = 'active'", invite.issuer).toArray()[0];
+    const issuer = this.#row("SELECT * FROM member WHERE n = ? AND state = 'active'", invite.issuer);
     if (!issuer || !ADMIN.has(issuer.role)) throw GONE();
     return { invite, issuer };
   }
 
   // What an invitation is for, shown before someone joins.
   async #preview(a) {
-    const hash = await sha256(utf8(a.invite));
-    const { invite, issuer } = this.#usable(hash, Date.now());
+    const { invite, issuer } = this.#usable(await sha256(utf8(a.invite)), Date.now());
     const ws = this.#ws();
-    return reply(200, {
-      workspace: { id: ws.wid, name: ws.name },
-      role: invite.role,
-      channels: this.#leadsInto(invite, issuer).length,
-      issuer: { name: issuer.name },
-      expiresAt: invite.expiresAt
-    });
+    const channels = this.#leadsInto(invite, issuer).length;
+    const workspace = { id: ws.wid, name: ws.name };
+    return reply(200, { workspace, role: invite.role, channels, issuer: { name: issuer.name }, expiresAt: invite.expiresAt });
   }
 
-  // Redeems an invitation. The account records its reference to this workspace before the membership exists, so an
-  // account deleted a moment later still tells this workspace. Then everything is checked again in the transaction
-  // that makes the member.
+  // Redeems an invitation. The account records its reference before the membership exists, so an account deleted a
+  // moment later still tells this workspace; the transaction that makes the member checks everything again.
   async #join(token, who, a) {
     if (who.class !== 'full') {
       throw new Refusal(403, 'workspace_account_scope', 'This account cannot join workspaces on this server.');
     }
     const hash = await sha256(utf8(a.invite));
     const already = this.#actor(who);
-    if (already) return reply(200, { workspace: await this.#workspaceOut(), me: memberOut(already) });
+    if (already) return this.#welcome(200, already);
     this.#usable(hash, Date.now());
     const most = workspaceLimits(this.env).memberships;
     const ref = await accountObject(this.env, who.name).addWorkspace(token, this.wid, { most });
     if (ref.status !== 200) return reply(ref.status, { ...ref.body, scope: ref.status === 401 ? 'account' : undefined });
     who = { ...who, ref: ref.ref };
-    // The workspace was deleted while the account recorded its reference: the reference goes back, and the join finds
-    // what anyone finds at a workspace that isn't there.
+    // Deleted while the account recorded its reference: it goes back, and the join finds no workspace.
     if (!this.present) {
       await this.#giveBack(who);
       throw NO_WORKSPACE();
     }
-    if (ref.incarnation !== who.incarnation) throw new Refusal(401, 'unauthorized', 'Sign in again.', { scope: 'account' });
-    const now = Date.now();
+    if (ref.incarnation !== who.incarnation) throw SIGN_IN();
     let joined;
     try {
-      joined = this.#redeem(who, hash, a, now);
+      joined = this.#redeem(who, hash, a, Date.now());
     } catch (err) {
-      // Refused after the account recorded its reference: the reference is settled now, so it doesn't count against
-      // how many workspaces the account may be in.
+      // Refused after the account recorded its reference: settled now, so it doesn't count against its workspaces.
       if (err instanceof Refusal) await this.#giveBack(who);
       throw err;
     }
     this.accounts.add(who.name);
-    return reply(joined.made ? 201 : 200, { workspace: await this.#workspaceOut(), me: memberOut(joined.member) });
+    return this.#welcome(joined.made ? 201 : 200, joined.member);
   }
 
-  // The reference of a join that was refused. Someone who was a member before keeps it as a workspace they left, so
-  // their name can still be taken off it later. Anyone else gets it back, and so does everyone once the workspace is
-  // deleted.
+  // A refused join's reference: someone who was a member before keeps it as left, so their name can still be taken off
+  // later; anyone else gets it back, and so does everyone once the workspace is deleted.
   async #giveBack(who) {
-    const known = this.present && this.sql.exec('SELECT 1 FROM member WHERE incarnation = ?', who.incarnation).toArray().length > 0;
+    const known = this.present && this.#any('SELECT 1 FROM member WHERE incarnation = ?', who.incarnation);
     const account = accountObject(this.env, who.name);
     try {
       if (known) await account.leftWorkspace(who.incarnation, this.wid, who.ref);
@@ -1978,8 +1633,7 @@ export class Workspace extends DurableObject {
     }
   }
 
-  // The channels an invitation names that still hold: the ones its issuer still manages under the grant they had
-  // when they invited, and that aren't archived. Joining grants these; #leadsInto adds the default channel.
+  // The channels an invitation names that still hold: unarchived, and managed by its issuer under the same grant.
   #invited(invite, issuer) {
     const rooms = [];
     for (const { c: id, g } of JSON.parse(invite.channels)) {
@@ -1990,16 +1644,7 @@ export class Workspace extends DurableObject {
     return rooms;
   }
 
-  // The workspace's default channel: its oldest open channel that everyone can see, normally general. A member
-  // invitation leads into it as well as into the channels it names.
-  #defaultChannel() {
-    return this.sql
-      .exec("SELECT * FROM conversation WHERE kind = 'channel' AND visibility = 'workspace' AND archivedAt IS NULL ORDER BY n LIMIT 1")
-      .toArray()[0];
-  }
-
-  // Every channel a person joining with this invitation would be in right now: the invited ones and, for a member,
-  // the default channel. The preview and the list of invitations count these, so they match what joining does.
+  // Every channel joining with this invitation leads into now: the invited ones and, for a member, the default channel.
   #leadsInto(invite, issuer) {
     const rooms = this.#invited(invite, issuer);
     const first = invite.role === 'member' ? this.#defaultChannel() : null;
@@ -2007,33 +1652,27 @@ export class Workspace extends DurableObject {
     return rooms;
   }
 
-  // The transaction that makes a member of someone holding an invitation: { member, made }, where made is false for
-  // someone who turned out to be a member already.
+  // The transaction that makes a member of an invitation's holder: { member, made }, made false for a member already.
   #redeem(who, hash, a, now) {
     return this.#write(() => {
-      if (this.sql.exec('SELECT 1 FROM retired WHERE incarnation = ?', who.incarnation).toArray().length > 0) {
-        throw new Refusal(401, 'unauthorized', 'Sign in again.', { scope: 'account' });
-      }
+      if (this.#any('SELECT 1 FROM retired WHERE incarnation = ?', who.incarnation)) throw SIGN_IN();
       const again = this.#actor(who);
       if (again) {
-        // Two joins of one account at once: both recorded a reference and the account kept the later one. The member
-        // keeps that one too, whichever join got here first.
+        // Two joins at once: the account kept the later reference, and so does the member, whichever join came first.
         this.sql.exec('UPDATE member SET ref = MAX(COALESCE(ref, 0), ?) WHERE n = ?', who.ref, again.n);
         return { member: again, made: false };
       }
       const { invite, issuer } = this.#usable(hash, now);
       // Agents don't count against the members a workspace may have.
-      const members = this.sql.exec("SELECT COUNT(*) AS n FROM member WHERE state = 'active' AND kind != 'agent'").one().n;
+      const members = this.#count("SELECT COUNT(*) AS n FROM member WHERE state = 'active' AND kind != 'agent'");
       if (members >= workspaceLimits(this.env).members) {
         throw new Refusal(413, 'quota', 'This workspace is full.', { scope: 'workspace', limit: 'members' });
       }
       const member = this.#addMember(who, invite.role, a.name, now);
       this.sql.exec('UPDATE invite SET redeemedBy = ?, redeemedAt = ? WHERE id = ?', member.n, now, invite.id);
-      // A channel the issuer stopped managing since, or that was archived, is left out; the rest still holds.
       for (const c of this.#invited(invite, issuer)) this.#grantTo(member, c, 'member', issuer, now);
-      // A member also gets the workspace's default channel, its oldest open one that everyone can see (normally
-      // general), so nobody joins a team and finds themselves in no room. They let themselves in, as with a join of
-      // their own. A guest gets only what the invitation names.
+      // A member also lets themselves into the default channel, so nobody joins a team in no room. A guest gets only
+      // what the invitation names.
       if (invite.role === 'member') {
         const first = this.#defaultChannel();
         if (first && !this.#grant(member, first)) this.#grantTo(member, first, 'member', member, now);
@@ -2044,28 +1683,27 @@ export class Workspace extends DurableObject {
 
   // ---- Deleting the workspace ----
 
-  // An owner who is the workspace's only member deletes it. Every file leaves the bucket first, while the workspace
-  // stays as it is; a bucket that fails answers 503 and the owner tries again, so no file outlives the database that
-  // knows it. Only then one transaction checks again and withdraws the open invitations, the sockets close and the
-  // database goes. The answer carries the caller's account reference, which the Worker gives back, as #ticket's answer
-  // carries a ticket for the Worker to sign.
+  // The owner, as its only member, deletes it. Files leave the bucket first while it stays (a failing bucket answers
+  // 503 and the owner retries), so no file outlives the database. Then one transaction checks again and withdraws the
+  // open invitations, the sockets close and the database goes. The Worker gives back the account reference returned.
   async #deleteWorkspace(me, who) {
     const check = () => {
       const self = this.#member(me.id);
       if (!self || self.role !== 'owner') throw FORBIDDEN('Only an owner deletes a workspace.');
       // Agents don't count: they go with the workspace.
-      const others = this.sql.exec("SELECT COUNT(*) AS n FROM member WHERE state = 'active' AND kind != 'agent' AND n != ?", self.n).one().n;
-      if (others > 0) throw new Refusal(409, 'members_remain', 'Remove everyone else first.');
-      // A write under way could land after the bucket was listed: an upload's attempt, also one that lost to another
-      // or whose upload went, and a link card's image. So could one that failed in the last LANDING_TIME.
+      if (this.#count("SELECT COUNT(*) AS n FROM member WHERE state = 'active' AND kind != 'agent' AND n != ?", self.n) > 0) {
+        throw new Refusal(409, 'members_remain', 'Remove everyone else first.');
+      }
+      // A write under way (an upload's attempt or a card's image) or one that failed within LANDING_TIME could land
+      // after the bucket was listed.
       const now = Date.now();
-      const writing = this.sql.exec('SELECT 1 FROM attempt WHERE at > ? LIMIT 1', now - ATTEMPT_TIME).toArray().length > 0 || this.#ws().landingUntil > now;
-      if (writing) throw new Refusal(503, 'unavailable', 'A file is being uploaded. Try again shortly.', {}, { 'retry-after': '30' });
+      if (this.#any('SELECT 1 FROM attempt WHERE at > ? LIMIT 1', now - ATTEMPT_TIME) || this.#ws().landingUntil > now) {
+        throw BUSY('A file is being uploaded. Try again shortly.');
+      }
       return self;
     };
     this.#write(check);
-    // This object takes other requests while it waits on the bucket. None starts a write there (#startAttempt,
-    // #previewKey): it could land after the listing went past its key and outlive the database.
+    // Other requests come in while this waits on the bucket; none starts a write there (#startAttempt, #previewKey).
     this.deleting += 1;
     let owner;
     try {
@@ -2073,7 +1711,7 @@ export class Workspace extends DurableObject {
         await this.#forgetFiles(this.wid);
       } catch (err) {
         console.error('Could not delete the files of a workspace, which stays:', err?.message || err);
-        return reply(503, { error: 'unavailable', message: 'The workspace could not be deleted. Try again shortly.' }, { 'retry-after': '30' });
+        return BUSY('The workspace could not be deleted. Try again shortly.').reply;
       }
       const now = Date.now();
       owner = this.#write(() => {
@@ -2086,18 +1724,9 @@ export class Workspace extends DurableObject {
     } finally {
       this.deleting -= 1;
     }
-    for (const ws of this.ctx.getWebSockets()) {
-      try {
-        ws.close(4003, 'deleted');
-      } catch {
-        // Already closed.
-      }
-    }
+    for (const ws of this.ctx.getWebSockets()) closeSocket(ws, 4003, 'deleted');
     for (const timer of this.trailing.values()) clearTimeout(timer);
-    this.trailing.clear();
-    this.accounts.clear();
-    this.agentKeys.clear();
-    this.buckets.clear();
+    for (const held of [this.trailing, this.accounts, this.agentKeys, this.buckets]) held.clear();
     this.key = null;
     this.alarmAt = null;
     await this.ctx.storage.deleteAlarm();
@@ -2105,16 +1734,17 @@ export class Workspace extends DurableObject {
     return { status: 204, body: null, account: who.name, incarnation: who.incarnation, ref: owner.ref };
   }
 
-  // Every object under the workspace's prefix leaves the bucket, a page of up to 1,000 at a time (fewer from an S3
-  // store). Every key this workspace makes is under it (fileKey). A failure throws. So does a server without a file
-  // store, such as one whose S3 settings lost a secret, while the workspace still knows keys in the bucket: those
-  // objects would outlive the database that knows them.
+  // Deletes every object under the workspace's prefix, which holds every key it made (fileKey). A failure throws, and so
+  // does a server without a file store (one whose S3 settings lost a secret) while keys are known: they'd outlive it.
   async #forgetFiles(wid) {
     if (!wid) return;
     const store = fileStore(this.env);
     if (!store) {
-      const known = this.sql.exec('SELECT 1 FROM upload WHERE key IS NOT NULL UNION ALL SELECT 1 FROM attempt UNION ALL SELECT 1 FROM trash LIMIT 1');
-      if (known.toArray().length) throw new Error('The workspace has files, and the server has no file store to delete them from.');
+      const known = `SELECT 1 FROM upload WHERE key IS NOT NULL
+        UNION ALL SELECT 1 FROM attempt UNION ALL SELECT 1 FROM trash LIMIT 1`;
+      if (this.#any(known)) {
+        throw new Error('The workspace has files, and the server has no file store to delete them from.');
+      }
       return;
     }
     const limit = Math.min(TRASH_BATCH, store.batch);
@@ -2128,72 +1758,49 @@ export class Workspace extends DurableObject {
 
   // ---- Channels ----
 
-  // A channel and a DM each take one of the workspace's conversation slots, until retention collects them or a DM that
-  // closed before anyone wrote in it is deleted.
+  // A channel or a DM takes one of the workspace's conversation slots until retention collects it or it is deleted.
   #roomForAnother() {
-    const count = this.sql.exec('SELECT COUNT(*) AS n FROM conversation').one().n;
-    if (count >= workspaceLimits(this.env).conversations) {
+    if (this.#count('SELECT COUNT(*) AS n FROM conversation') >= workspaceLimits(this.env).conversations) {
       throw new Refusal(413, 'quota', 'This workspace has no room for another conversation.', { scope: 'workspace', limit: 'conversations' });
     }
   }
 
+  // A new conversation row with its first revision; its first event is the caller's to append.
+  #newConversation(kind, visibility, name, by, now, dmSet = null) {
+    const id = newId('c');
+    const row = { id, kind, visibility, name, createdBy: by.n, createdAt: now, head: 0, floor: 1, rev: this.#rev(), dmSet };
+    this.#insert('conversation', row);
+    return this.#conversation(id);
+  }
+
   #newChannel(me, { name, visibility }, now) {
     this.#roomForAnother();
-    // Names are unique among the channels everyone can see. A private channel's name is never compared, or the
-    // refusal would tell an outsider that it exists.
-    if (visibility === 'workspace' && this.#nameTaken(name, null)) {
-      throw new Refusal(409, 'name_taken', 'There is already a channel with this name.');
-    }
-    const id = newId('c');
-    this.sql.exec(
-      `INSERT INTO conversation (id, kind, visibility, name, createdBy, createdAt, head, floor, rev)
-       VALUES (?, 'channel', ?, ?, ?, ?, 0, 1, ?)`,
-      id,
-      visibility,
-      name,
-      me.n,
-      now,
-      this.#rev()
-    );
-    const c = this.#conversation(id);
+    // Names are unique among the channels everyone can see. A private channel's is never compared, or the refusal would
+    // tell an outsider it exists.
+    if (visibility === 'workspace' && this.#nameTaken(name, null)) throw NAME_TAKEN();
+    const c = this.#newConversation('channel', visibility, name, me, now);
     this.#append(c, 'channel.created', me, now, { data: { name, visibility } });
     this.#grantTo(me, c, 'manager', me, now);
     if (visibility === 'workspace') this.#channelsChanged();
     return c;
   }
 
-  #nameTaken(name, except) {
-    return (
-      this.sql
-        .exec(
-          "SELECT 1 FROM conversation WHERE visibility = 'workspace' AND archivedAt IS NULL AND name = ? COLLATE NOCASE AND n IS NOT ?",
-          name,
-          except
-        )
-        .toArray().length > 0
-    );
-  }
-
   #createChannel(me, a) {
     if (!FULL.has(me.role)) throw FORBIDDEN('Guests cannot create channels.');
-    const c = this.#newChannel(me, a, Date.now());
-    return reply(201, { channel: this.#channelOut(me, c) });
+    return reply(201, { channel: this.#channelOut(me, this.#newChannel(me, a, Date.now())) });
   }
 
-  // The directory: every channel the caller is in, and for full members every channel the workspace can see. DMs are
-  // never in it: the feed is where a member finds their own. members counts the people in a channel, not its agents.
+  // The directory: every channel the caller is in and, for full members, every one the workspace can see; DMs never
+  // (the feed has them). members counts the people in a channel, not its agents.
   #channels(me) {
-    const rows = this.sql
-      .exec(
-        `SELECT c.*, g.role AS grantRole,
-           (SELECT COUNT(*) FROM grants gg JOIN member mm ON mm.n = gg.member WHERE gg.conversation = c.n AND mm.kind != 'agent') AS members
-         FROM conversation c LEFT JOIN grants g ON g.conversation = c.n AND g.member = ?
-         WHERE c.kind = 'channel' AND (g.member IS NOT NULL OR (? AND c.visibility = 'workspace' AND c.archivedAt IS NULL))
-         ORDER BY c.name COLLATE NOCASE, c.n`,
-        me.n,
-        FULL.has(me.role) ? 1 : 0
-      )
-      .toArray();
+    const rows = this.#rows(
+      `SELECT c.*, g.role AS grantRole,
+         (SELECT COUNT(*) FROM grants gg JOIN member mm ON mm.n = gg.member WHERE gg.conversation = c.n AND mm.kind != 'agent') AS members
+       FROM conversation c LEFT JOIN grants g ON g.conversation = c.n AND g.member = ?
+       WHERE c.kind = 'channel' AND (g.member IS NOT NULL OR (? AND c.visibility = 'workspace' AND c.archivedAt IS NULL))
+       ORDER BY c.name COLLATE NOCASE, c.n`,
+      me.n, FULL.has(me.role) ? 1 : 0
+    );
     return reply(200, { channels: rows.map(channelRow) });
   }
 
@@ -2205,23 +1812,19 @@ export class Workspace extends DurableObject {
 
   // How many people and how many agents hold a grant in a conversation.
   #held(conversation) {
-    const row = this.sql
-      .exec(
-        `SELECT COALESCE(SUM(m.kind != 'agent'), 0) AS people, COALESCE(SUM(m.kind = 'agent'), 0) AS agents
-         FROM grants g JOIN member m ON m.n = g.member WHERE g.conversation = ?`,
-        conversation
-      )
-      .one();
+    const row = this.#one(
+      `SELECT COALESCE(SUM(m.kind != 'agent'), 0) AS people, COALESCE(SUM(m.kind = 'agent'), 0) AS agents
+       FROM grants g JOIN member m ON m.n = g.member WHERE g.conversation = ?`,
+      conversation
+    );
     return { people: row.people, agents: row.agents };
   }
 
   #renameChannel(me, id, name) {
     const { c, grant } = this.#channel(me, id);
     if (grant.role !== 'manager') throw FORBIDDEN('Only a channel manager renames it.');
-    if (c.archivedAt) throw new Refusal(409, 'archived', 'This channel is archived.', { scope: 'conversation' });
-    if (c.visibility === 'workspace' && this.#nameTaken(name, c.n)) {
-      throw new Refusal(409, 'name_taken', 'There is already a channel with this name.');
-    }
+    if (c.archivedAt) throw ARCHIVED(c);
+    if (c.visibility === 'workspace' && this.#nameTaken(name, c.n)) throw NAME_TAKEN();
     if (name !== c.name) {
       this.sql.exec('UPDATE conversation SET name = ? WHERE n = ?', name, c.n);
       this.#append(c, 'channel.renamed', me, Date.now(), { data: { name } });
@@ -2231,14 +1834,19 @@ export class Workspace extends DurableObject {
     return reply(200, { channel: this.#channelOut(me, c) });
   }
 
-  // A manager archives their channel; an admin archives one they can see. Posting stops for good, reading goes on
-  // until retention has removed the history, and then the channel's slot is free again (#expire).
-  #archive(me, id) {
+  // A channel the caller is in, or as a full member one the workspace can see, with their grant if any. A DM is no
+  // channel: an admin in one could otherwise archive it.
+  #visibleChannel(me, id) {
     const c = this.#conversation(id);
     const grant = c && this.#grant(me, c);
-    // A DM is no channel: without this, an admin in one could archive it here.
-    const visible = c && c.kind === 'channel' && (grant || (FULL.has(me.role) && c.visibility === 'workspace'));
-    if (!visible) throw NO_CONVERSATION();
+    if (!(c && c.kind === 'channel' && (grant || (FULL.has(me.role) && c.visibility === 'workspace')))) throw NO_CONVERSATION();
+    return { c, grant };
+  }
+
+  // A manager archives their channel, an admin one they can see. Posting stops for good; reading goes on until
+  // retention removed the history, and then its slot is free again (#expire).
+  #archive(me, id) {
+    const { c, grant } = this.#visibleChannel(me, id);
     if (!(grant?.role === 'manager' || ADMIN.has(me.role))) throw FORBIDDEN('Only a channel manager or an admin archives it.');
     if (!c.archivedAt) this.#archiveChannel(c, me, Date.now());
     return reply(200, { channel: this.#channelOut(me, c) });
@@ -2261,36 +1869,31 @@ export class Workspace extends DurableObject {
       throw NO_CONVERSATION();
     }
     if (!this.#grant(me, c)) {
-      if (c.archivedAt) throw new Refusal(409, 'archived', 'This channel is archived.', { scope: 'conversation' });
+      if (c.archivedAt) throw ARCHIVED(c);
       this.#grantTo(me, c, 'member', me, Date.now());
     }
     return reply(200, { channel: this.#channelOut(me, c) });
   }
 
   #channelMembers(me, id) {
-    const c = this.#conversation(id);
-    const visible = c && c.kind === 'channel' && (this.#grant(me, c) || (FULL.has(me.role) && c.visibility === 'workspace'));
-    if (!visible) throw NO_CONVERSATION();
-    const rows = this.sql
-      .exec('SELECT m.id AS member, g.role FROM grants g JOIN member m ON m.n = g.member WHERE g.conversation = ? ORDER BY m.n', c.n)
-      .toArray();
-    return reply(200, { members: rows });
+    const { c } = this.#visibleChannel(me, id);
+    const query = `SELECT m.id AS member, g.role FROM grants g JOIN member m ON m.n = g.member
+      WHERE g.conversation = ? ORDER BY m.n`;
+    const members = this.#rows(query, c.n);
+    return reply(200, { members });
   }
 
-  // A manager lets a member into their channel. For a guest the manager must also be an admin, who signs off on
-  // letting someone from outside the team in. Two different people signing isn't built yet. An agent comes in as a
-  // person does, let in by a manager, or by its sponsor into a channel the workspace can see that they are in. Into a
-  // private channel it comes only while its sponsor is in it: whoever holds its key reads what it reads, and the
-  // sponsor mustn't read a private channel through their agent that they couldn't read themselves (#endGrant).
+  // A manager lets a member in (a guest also needs an admin's sign-off); a sponsor may bring their agent into a channel
+  // everyone can see that they are in. An agent enters a private channel only with its sponsor there (#endGrant).
   #admitToChannel(me, id, memberId) {
     const { c, grant } = this.#channel(me, id);
     if (grant.role !== 'manager') {
       const own = c.visibility === 'workspace' && this.#member(memberId);
       if (!(own && own.kind === 'agent' && own.sponsor === me.n)) throw FORBIDDEN('Only a channel manager adds people.');
     }
-    if (c.archivedAt) throw new Refusal(409, 'archived', 'This channel is archived.', { scope: 'conversation' });
+    if (c.archivedAt) throw ARCHIVED(c);
     const target = this.#member(memberId);
-    if (!target) throw new Refusal(404, 'not_found', 'There is no member with this id.');
+    if (!target) throw NO_MEMBER();
     if (target.role === 'guest' && !ADMIN.has(me.role)) {
       throw new Refusal(403, 'cosign_required', 'Adding a guest to a channel needs a workspace admin.');
     }
@@ -2306,7 +1909,7 @@ export class Workspace extends DurableObject {
     if (grant.role !== 'manager') throw FORBIDDEN('Only a channel manager changes roles.');
     const target = this.#member(memberId);
     const theirs = target && this.#grant(target, c);
-    if (!theirs) throw new Refusal(404, 'not_found', 'There is no member with this id in the channel.');
+    if (!theirs) throw NOT_IN_CHANNEL();
     if (target.kind === 'agent' && role === 'manager') {
       throw new Refusal(400, 'agent_not_manager', 'An agent cannot manage a channel.', { field: 'member' });
     }
@@ -2321,26 +1924,18 @@ export class Workspace extends DurableObject {
     return reply(200, { member: target.id, role });
   }
 
-  // Takes a channel out of the open invitations a member issued into it, when they stop managing it. Managing it
-  // again later doesn't bring it back.
+  // Takes a channel out of the open invitations a member issued once they stop managing it, for good.
   #uninvite(member, c) {
-    const open = this.sql
-      .exec('SELECT id, channels FROM invite WHERE issuer = ? AND redeemedAt IS NULL AND revokedAt IS NULL', member.n)
-      .toArray();
-    for (const row of open) {
+    const open = 'SELECT id, channels FROM invite WHERE issuer = ? AND redeemedAt IS NULL AND revokedAt IS NULL';
+    for (const row of this.#rows(open, member.n)) {
       const all = JSON.parse(row.channels);
       const kept = all.filter((entry) => entry.c !== c.id);
       if (kept.length !== all.length) this.sql.exec('UPDATE invite SET channels = ? WHERE id = ?', JSON.stringify(kept), row.id);
     }
   }
 
-  #managers(c) {
-    return this.sql.exec("SELECT COUNT(*) AS n FROM grants WHERE conversation = ? AND role = 'manager'", c.n).one().n;
-  }
-
-  // Leaving a channel, or a manager taking someone out. A channel's last manager names who takes over before they
-  // leave; the last person in a channel archives it by leaving. An agent's sponsor takes it out of any channel it is
-  // in, also one they aren't in themselves: their agent passes on what it reads there.
+  // Leaving a channel, or a manager taking someone out. A last manager names who takes over; the last person archives
+  // it by leaving. A sponsor takes their agent out of any channel, also one they aren't in: it passes on what it reads.
   #leaveChannel(me, id, memberId, successorId) {
     const c = this.#conversation(id);
     const channel = c && c.kind === 'channel' ? c : null;
@@ -2350,19 +1945,19 @@ export class Workspace extends DurableObject {
     const sponsor = Boolean(target && target.kind === 'agent' && target.sponsor === me.n);
     const theirs = channel && target && this.#grant(target, channel);
     if (!grant && !(sponsor && theirs)) throw NO_CONVERSATION();
-    if (!theirs) throw new Refusal(404, 'not_found', 'There is no member with this id in the channel.');
+    if (!theirs) throw NOT_IN_CHANNEL();
     const self = target.n === me.n;
     if (!self && !sponsor && grant.role !== 'manager') throw FORBIDDEN('Only a channel manager removes people.');
     if (theirs.role === 'manager' && this.#managers(c) <= 1 && !c.archivedAt) {
-      const others = this.#held(c.n).people - 1;
-      if (others === 0) this.#archiveChannel(c, me, now);
+      if (this.#held(c.n).people - 1 === 0) this.#archiveChannel(c, me, now);
       else {
         const successor = self && successorId ? this.#member(successorId) : null;
         if (successor && successor.kind === 'agent') {
           throw new Refusal(400, 'agent_not_manager', 'An agent cannot manage a channel. Name a person who takes over.', { field: 'successor' });
         }
-        const next = successor && successor.n !== me.n && this.#grant(successor, c);
-        if (!next) throw new Refusal(409, 'last_manager', 'A channel needs a manager. Name who takes over.');
+        if (!(successor && successor.n !== me.n && this.#grant(successor, c))) {
+          throw new Refusal(409, 'last_manager', 'A channel needs a manager. Name who takes over.');
+        }
         this.sql.exec("UPDATE grants SET role = 'manager', rev = ? WHERE member = ? AND conversation = ?", this.#rev(), successor.n, c.n);
       }
     }
@@ -2370,21 +1965,12 @@ export class Workspace extends DurableObject {
     return reply(204);
   }
 
-  // Lets a member into a conversation. The join is an event in the conversation's own order: its sequence is where the
-  // grant starts, and where its read position starts. A DM's people all start at its dm.started event, given as seq,
-  // so it opens with one marker instead of one per person.
+  // Lets a member into a conversation. The join is an event in its order, where the grant and its read position start.
+  // A DM's people all start at its dm.started event (seq), so it opens with one marker instead of one per person.
   #grantTo(member, c, role, by, now, seq = null) {
     if (seq === null) seq = this.#append(c, 'member.joined', by, now, { data: { member: member.id } }).seq;
-    this.sql.exec(
-      'INSERT INTO grants (member, conversation, id, role, startSeq, readSeq, rev) VALUES (?, ?, ?, ?, ?, ?, ?)',
-      member.n,
-      c.n,
-      newId('g'),
-      role,
-      seq,
-      seq,
-      this.#rev()
-    );
+    const grant = { member: member.n, conversation: c.n, id: newId('g'), role, startSeq: seq, readSeq: seq };
+    this.#insert('grants', { ...grant, rev: this.#rev() });
     this.sql.exec('DELETE FROM evicted WHERE member = ? AND conversation = ?', member.n, c.id);
     this.sql.exec('UPDATE conversation SET roster = ? WHERE n = ?', this.#rev(), c.n);
     this.#wakeRoom(c);
@@ -2396,122 +1982,108 @@ export class Workspace extends DurableObject {
     this.sql.exec('DELETE FROM mention WHERE member = ? AND conversation = ?', member.n, c.n);
     this.#uninvite(member, c);
     this.#append(c, 'member.left', by, now, { data: { member: member.id } });
-    this.sql.exec(
-      'INSERT OR REPLACE INTO evicted (member, conversation, rev, at) VALUES (?, ?, ?, ?)',
-      member.n,
-      c.id,
-      this.#rev(),
-      now
-    );
+    this.#evict(member.n, c, now);
     this.sql.exec('UPDATE conversation SET roster = ? WHERE n = ?', this.#rev(), c.n);
     this.#wakeRoom(c);
-    this.wakes.add(member.n);
-    // A private channel keeps someone's agents only while they are in it themselves (#admitToChannel), however their
-    // grant ends: leaving, being taken out, leaving the workspace. Its key would read on for them.
+    // However their grant ends, a private channel keeps someone's agents only while they are in it (#admitToChannel).
     if (c.kind === 'channel' && c.visibility === 'private' && member.kind !== 'agent') {
-      const theirs = this.sql
-        .exec("SELECT m.* FROM grants g JOIN member m ON m.n = g.member WHERE g.conversation = ? AND m.kind = 'agent' AND m.sponsor = ? ORDER BY m.n", c.n, member.n)
-        .toArray();
-      for (const agent of theirs) this.#endGrant(agent, c, by, now);
+      this.#endAgentGrants(c, by, now, member.n);
     }
-    const left = this.sql.exec('SELECT COUNT(*) AS n FROM grants WHERE conversation = ?', c.n).one().n;
-    // A DM's set is fixed: one person going closes it for the rest. A closed one that nobody holds any more goes.
+    // One person leaving a DM closes it for the rest; a closed one nobody holds any more goes.
     if (c.kind === 'dm') {
       if (!c.archivedAt) this.#closeDm(c, 'left', now);
-      else if (left === 0) this.#dropDm(c, now);
+      else if (this.#count('SELECT COUNT(*) AS n FROM grants WHERE conversation = ?', c.n) === 0) this.#dropConversation(c, now);
       return;
     }
-    // A channel nobody is in can't be reached by anyone, so it is archived, whichever way its last member went.
-    // Retention then collects it and its place is free again. Agents are nobody here: when the last person goes, the
-    // channel is archived and the agents' grants end too.
+    // A channel no person is in can't be reached, so it is archived and its agents' grants end; retention collects it.
     if (member.kind === 'agent' || this.#held(c.n).people > 0) return;
     if (!c.archivedAt) this.#archiveChannel(c, by, now);
-    const agents = this.sql
-      .exec("SELECT m.* FROM grants g JOIN member m ON m.n = g.member WHERE g.conversation = ? AND m.kind = 'agent' ORDER BY m.n", c.n)
-      .toArray();
-    for (const agent of agents) this.#endGrant(agent, c, by, now);
+    this.#endAgentGrants(c, by, now);
+  }
+
+  // Ends the grants of the agents in a channel, or only of one sponsor's.
+  #endAgentGrants(c, by, now, sponsor = null) {
+    const query = `SELECT m.* FROM grants g JOIN member m ON m.n = g.member
+      WHERE g.conversation = ? AND m.kind = 'agent' ORDER BY m.n`;
+    for (const agent of this.#rows(query, c.n)) {
+      if (sponsor === null || agent.sponsor === sponsor) this.#endGrant(agent, c, by, now);
+    }
+  }
+
+  // Member n's devices drop a conversation: the feed keeps the eviction for them.
+  #evict(n, c, now) {
+    this.#insert('evicted', { member: n, conversation: c.id, rev: this.#rev(), at: now }, 'OR REPLACE');
+    this.wakes.add(n);
+  }
+
+  // Deletes a conversation and everything in it, freeing its slot: a DM with nothing worth keeping, or an archived
+  // channel retention emptied. Whoever still held it gets an eviction.
+  #dropConversation(c, now) {
+    for (const { member } of this.#rows('SELECT member FROM grants WHERE conversation = ?', c.n)) this.#evict(member, c, now);
+    const bytes = this.#count('SELECT COALESCE(SUM(size), 0) AS n FROM event WHERE conversation = ?', c.n);
+    this.sql.exec('UPDATE workspace SET bytes = MAX(0, bytes - ?) WHERE id = 1', bytes);
+    for (const table of ['grants', 'mention', 'removal', 'agent_reply']) {
+      this.sql.exec(`DELETE FROM ${table} WHERE conversation = ?`, c.n);
+    }
+    this.#dropRich('conversation = ?', c.n);
+    this.sql.exec('DELETE FROM event WHERE conversation = ?', c.n);
+    this.sql.exec('DELETE FROM conversation WHERE n = ?', c.n);
   }
 
   // ---- Direct messages ----
 
-  // The member keys of a DM's people, ascending and joined: what makes one set one DM.
-  #dmSet(ns) {
-    return [...ns].sort((a, b) => a - b).join(',');
-  }
-
-  // Starts a DM with the people named, or answers the open DM their set already has. The refusals come in a fixed
-  // order, because the order is what keeps them from telling the caller more than their own blocks: everything a
-  // caller mustn't tell apart gets one answer first, then the open DM, so a retry never meets a limit, then the
-  // caller's own blocks, and only then the limits.
+  // Starts a DM, or answers its set's open one. Refusals come in an order that tells no more than the caller's own
+  // blocks: indistinguishable cases first, then the open DM (a retry never meets a limit), own blocks, then limits.
   #startDm(me, ids) {
-    if (ids.includes(me.id)) throw new Refusal(400, 'invalid', 'members lists the other people, not you.', { field: 'members' });
+    if (ids.includes(me.id)) throw INVALID('members lists the other people, not you.', 'members');
     const rows = [me];
     for (const id of ids) {
       const member = this.#member(id);
       if (!member) throw DM_UNAVAILABLE();
       rows.push(member);
     }
-    // Agents talk in channels only. A full member sees who is an agent in the directory, so saying so tells them
-    // nothing new; a guest gets the answer every other refusal gives them.
+    // Agents talk in channels only. Full members see who is an agent anyway; a guest gets the usual answer.
     if (FULL.has(me.role) && rows.some((row) => row.kind === 'agent')) {
       throw new Refusal(400, 'agent_in_dm', 'Agents are not in direct messages. Mention them in a channel.', { field: 'members' });
     }
     if (rows.some((row) => !FULL.has(row.role))) throw DM_UNAVAILABLE();
-    rows.sort((a, b) => a.n - b.n);
-    const set = this.#dmSet(rows.map((row) => row.n));
-    const open = this.sql.exec('SELECT * FROM conversation WHERE dmSet = ? AND archivedAt IS NULL', set).toArray()[0];
-    if (open) return reply(200, { dm: this.#roomOut(me, open.id, null) });
-
+    rows.sort((x, y) => x.n - y.n);
     const ns = rows.map((row) => row.n);
-    const marks = ns.map(() => '?').join(', ');
-    const blocks = this.sql.exec(`SELECT blocker, blocked FROM block WHERE blocker IN (${marks}) AND blocked IN (${marks})`, ...ns, ...ns).toArray();
+    const set = ns.join(',');
+    const open = this.#row('SELECT * FROM conversation WHERE dmSet = ? AND archivedAt IS NULL', set);
+    if (open) return reply(200, { dm: this.#roomOut(me, open.id, null) });
+    const among = marks(ns);
+    const between = `SELECT blocker, blocked FROM block WHERE blocker IN (${among}) AND blocked IN (${among})`;
+    const blocks = this.#rows(between, ...ns, ...ns);
     const mine = rows.find((row) => blocks.some((b) => b.blocker === me.n && b.blocked === row.n));
     if (mine) {
       throw new Refusal(409, 'blocked', 'You blocked someone in this conversation. Unblock them first.', { member: mine.id });
     }
     if (blocks.length > 0) throw DM_UNAVAILABLE();
-
     const now = Date.now();
-    const started = this.sql
-      .exec('SELECT COUNT(*) AS n, MIN(at) AS oldest FROM dm_start WHERE member = ? AND at > ?', me.n, now - DAY)
-      .one();
+    const today = 'SELECT COUNT(*) AS n, MIN(at) AS oldest FROM dm_start WHERE member = ? AND at > ?';
+    const started = this.#one(today, me.n, now - DAY);
     if (started.n >= DM_DAILY) {
-      const wait = Math.max(1, Math.ceil((started.oldest + DAY - now) / 1000));
-      throw new Refusal(429, 'rate_limited', 'You started many conversations today. Try again later.', { limit: 'dailyDms' }, { 'retry-after': String(wait) });
+      const wait = secondsUntil(started.oldest + DAY, now);
+      throw RATE_LIMITED('You started many conversations today. Try again later.', { limit: 'dailyDms' }, wait);
     }
-    const c = this.#newDm(me, rows, now);
+    // It opens at once: the conversation, one dm.started event, and a grant for each person that starts there.
+    this.#roomForAnother();
+    const c = this.#newConversation('dm', 'dm', '', me, now, set);
+    const { seq } = this.#append(c, 'dm.started', me, now, { data: { members: rows.map((row) => row.id) } });
+    for (const member of rows) this.#grantTo(member, c, 'member', me, now, seq);
+    this.#insert('dm_start', { member: me.n, at: now });
     return reply(201, { dm: this.#roomOut(me, c.id, null) });
   }
 
-  // Opens a DM at once: the conversation, one dm.started event, and a grant for each person that starts there.
-  #newDm(me, rows, now) {
-    this.#roomForAnother();
-    const id = newId('c');
-    this.sql.exec(
-      `INSERT INTO conversation (id, kind, visibility, name, createdBy, createdAt, head, floor, rev, dmSet)
-       VALUES (?, 'dm', 'dm', '', ?, ?, 0, 1, ?, ?)`,
-      id,
-      me.n,
-      now,
-      this.#rev(),
-      this.#dmSet(rows.map((row) => row.n))
-    );
-    const c = this.#conversation(id);
-    const { seq } = this.#append(c, 'dm.started', me, now, { data: { members: rows.map((row) => row.id) } });
-    for (const member of rows) this.#grantTo(member, c, 'member', me, now, seq);
-    this.sql.exec('INSERT INTO dm_start (member, at) VALUES (?, ?)', me.n, now);
-    return c;
-  }
-
-  // Closes a DM for good, saying why: left, ineligible or closed. Those who still hold it keep reading it. A DM nobody
-  // wrote in, or that nobody holds any more, has nothing worth keeping and is deleted instead.
+  // Closes a DM for good, saying why (left, ineligible or closed); those who hold it keep reading it. One nobody wrote
+  // in or nobody holds has nothing worth keeping and is deleted instead.
   #closeDm(c, why, now) {
     const fresh = this.#conversation(c.id);
     if (!fresh || fresh.archivedAt) return;
-    const written = this.sql.exec("SELECT 1 FROM event WHERE conversation = ? AND kind = 'message.posted' LIMIT 1", fresh.n).toArray().length > 0;
-    const held = this.sql.exec('SELECT COUNT(*) AS n FROM grants WHERE conversation = ?', fresh.n).one().n;
-    if (!written || held === 0) {
-      this.#dropDm(fresh, now);
+    const written = this.#any("SELECT 1 FROM event WHERE conversation = ? AND kind = 'message.posted' LIMIT 1", fresh.n);
+    if (!written || this.#count('SELECT COUNT(*) AS n FROM grants WHERE conversation = ?', fresh.n) === 0) {
+      this.#dropConversation(fresh, now);
     } else {
       this.sql.exec('UPDATE conversation SET archivedAt = ?, closedWhy = ?, rev = ? WHERE n = ?', now, why, this.#rev(), fresh.n);
       this.#wakeRoom(fresh);
@@ -2519,34 +2091,15 @@ export class Workspace extends DurableObject {
     c.archivedAt = now;
   }
 
-  // Deletes a DM and everything in it. Whoever still held it gets an eviction, and its slot is free at once.
-  #dropDm(c, now) {
-    for (const row of this.sql.exec('SELECT member FROM grants WHERE conversation = ?', c.n).toArray()) {
-      this.sql.exec('INSERT OR REPLACE INTO evicted (member, conversation, rev, at) VALUES (?, ?, ?, ?)', row.member, c.id, this.#rev(), now);
-      this.wakes.add(row.member);
-    }
-    const bytes = this.sql.exec('SELECT COALESCE(SUM(size), 0) AS n FROM event WHERE conversation = ?', c.n).one().n;
-    this.sql.exec('UPDATE workspace SET bytes = MAX(0, bytes - ?) WHERE id = 1', bytes);
-    this.sql.exec('DELETE FROM grants WHERE conversation = ?', c.n);
-    this.sql.exec('DELETE FROM mention WHERE conversation = ?', c.n);
-    this.sql.exec('DELETE FROM removal WHERE conversation = ?', c.n);
-    this.#dropRich('conversation = ?', c.n);
-    this.sql.exec('DELETE FROM event WHERE conversation = ?', c.n);
-    this.sql.exec('DELETE FROM conversation WHERE n = ?', c.n);
-  }
-
-  // The open DMs member n is in.
   #openDms(n) {
-    return this.sql
-      .exec(
-        `SELECT c.* FROM grants g JOIN conversation c ON c.n = g.conversation
-         WHERE g.member = ? AND c.kind = 'dm' AND c.archivedAt IS NULL ORDER BY c.n`,
-        n
-      )
-      .toArray();
+    return this.#rows(
+      `SELECT c.* FROM grants g JOIN conversation c ON c.n = g.conversation
+       WHERE g.member = ? AND c.kind = 'dm' AND c.archivedAt IS NULL ORDER BY c.n`,
+      n
+    );
   }
 
-  // Leaving a DM closes it for the others. Leaving one that is closed already only takes it off the caller's list.
+  // Leaving a DM closes it for the others; leaving a closed one only takes it off the caller's list.
   #leaveDm(me, id) {
     const { c } = this.#room(me, id);
     if (c.kind !== 'dm') throw NO_CONVERSATION();
@@ -2556,55 +2109,40 @@ export class Workspace extends DurableObject {
 
   // ---- Blocks ----
 
-  // The active member an id names, as the caller may see them: a full member sees everyone who is active, a guest the
-  // people they share a room with. Anyone else is undefined, like an id nobody has.
-  #visibleMember(me, id) {
-    if (FULL.has(me.role)) return this.#member(id);
-    return this.sql
-      .exec(
-        `SELECT * FROM member WHERE id = ? AND state = 'active' AND n IN (
-           SELECT member FROM grants WHERE conversation IN (SELECT conversation FROM grants WHERE member = ?)
-         )`,
-        id,
-        me.n
-      )
-      .toArray()[0];
-  }
-
   // The caller's own blocks, newest first. Nobody else's list ever names them.
   #blocks(me) {
-    const rows = this.sql
-      .exec('SELECT m.id AS member, b.at FROM block b JOIN member m ON m.n = b.blocked WHERE b.blocker = ? ORDER BY b.at DESC, b.blocked DESC', me.n)
-      .toArray();
+    const rows = this.#rows(
+      `SELECT m.id AS member, b.at FROM block b JOIN member m ON m.n = b.blocked
+       WHERE b.blocker = ? ORDER BY b.at DESC, b.blocked DESC`,
+      me.n
+    );
     return reply(200, { blocks: rows.map((row) => ({ member: row.member, at: row.at })) });
   }
 
-  // A block closes every open DM the two are in, and keeps them out of new ones. The blocked person's mentions of the
-  // blocker stop counting, those already made too. Their messages in shared channels stay, and nobody is told.
+  // A block closes the two's open DMs, keeps them out of new ones and stops the blocked person's mentions counting,
+  // past ones too; nobody is told. A guest can block only the people they share a room with.
   #block(me, id) {
-    if (id === me.id) throw new Refusal(400, 'invalid', 'You cannot block yourself.', { field: 'member' });
-    const target = this.#visibleMember(me, id);
-    if (!target) throw new Refusal(404, 'not_found', 'There is no member with this id.');
-    // An agent is in no DM, so there is nothing a block would close. Its sponsor or a manager takes it out of a channel.
+    if (id === me.id) throw INVALID('You cannot block yourself.', 'member');
+    const peer = `SELECT * FROM member WHERE id = ? AND state = 'active' AND n IN (${PEERS})`;
+    const target = FULL.has(me.role) ? this.#member(id) : this.#row(peer, id, me.n);
+    if (!target) throw NO_MEMBER();
+    // An agent is in no DM, so a block would close nothing; its sponsor or a manager takes it out of a channel.
     if (target.kind === 'agent') {
       throw new Refusal(400, 'agent_block', 'An agent cannot be blocked. Ask its sponsor or a channel manager to remove it.', { field: 'member' });
     }
-    const old = this.sql.exec('SELECT at FROM block WHERE blocker = ? AND blocked = ?', me.n, target.n).toArray()[0];
+    const old = this.#row('SELECT at FROM block WHERE blocker = ? AND blocked = ?', me.n, target.n);
     if (old) return reply(200, { block: { member: target.id, at: old.at } });
     const now = Date.now();
-    this.sql.exec('INSERT INTO block (blocker, blocked, at) VALUES (?, ?, ?)', me.n, target.n, now);
+    this.#insert('block', { blocker: me.n, blocked: target.n, at: now });
     for (const c of this.#openDms(me.n)) {
       if (c.dmSet.split(',').map(Number).includes(target.n)) this.#closeDm(c, 'closed', now);
     }
-    const rooms = this.sql
-      .exec(
-        `DELETE FROM mention WHERE member = ? AND EXISTS (
-           SELECT 1 FROM event e WHERE e.conversation = mention.conversation AND e.seq = mention.seq AND e.actor = ?
-         ) RETURNING conversation`,
-        me.n,
-        target.n
-      )
-      .toArray();
+    const rooms = this.#rows(
+      `DELETE FROM mention WHERE member = ? AND EXISTS (
+         SELECT 1 FROM event e WHERE e.conversation = mention.conversation AND e.seq = mention.seq AND e.actor = ?
+       ) RETURNING conversation`,
+      me.n, target.n
+    );
     // Each room that lost a mention comes back in the blocker's feed with its count put right.
     for (const conversation of new Set(rooms.map((row) => row.conversation))) {
       this.sql.exec('UPDATE grants SET rev = ? WHERE member = ? AND conversation = ?', this.#rev(), me.n, conversation);
@@ -2615,77 +2153,57 @@ export class Workspace extends DurableObject {
 
   // Unblocking takes the block away and nothing else: a closed DM stays closed, and mentions that went stay gone.
   #unblock(me, id) {
-    const target = this.sql.exec('SELECT n FROM member WHERE id = ?', id).toArray()[0];
-    const gone = target && this.sql.exec('DELETE FROM block WHERE blocker = ? AND blocked = ? RETURNING at', me.n, target.n).toArray().length > 0;
+    const target = this.#row('SELECT n FROM member WHERE id = ?', id);
+    const gone = target && this.#any('DELETE FROM block WHERE blocker = ? AND blocked = ? RETURNING at', me.n, target.n);
     if (gone) this.#blocksChanged(me.n);
     return reply(204);
   }
 
   // ---- Messages ----
 
-  // Appends one event to a conversation and gives it the next sequence. c is updated in place, so a transaction that
-  // appends twice gets consecutive sequences. A quiet event, such as a reaction, moves head but not last.
+  // Appends one event and gives it the next sequence. c is updated in place, so a transaction that appends twice gets
+  // consecutive sequences. A quiet event, such as a reaction, moves head but not last.
   #append(c, kind, actor, now, { text = null, data = null, root = null, size = 0, op = null, opHash = null }) {
     const seq = c.head + 1;
     const id = randomBytes(16);
     const rev = this.#rev();
-    this.sql.exec(
-      `INSERT INTO event (conversation, seq, id, kind, actor, at, root, text, data, size, op, opHash)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      c.n,
-      seq,
-      blob(id),
-      kind,
-      actor.n,
-      now,
-      root ? blob(root) : null,
-      text,
-      data ? JSON.stringify(data) : null,
-      size,
-      op ? blob(op) : null,
-      opHash ? blob(opHash) : null
-    );
+    const row = { conversation: c.n, seq, id: blob(id), kind, actor: actor.n, at: now, root: root ? blob(root) : null, text };
+    const json = data ? JSON.stringify(data) : null;
+    this.#insert('event', { ...row, data: json, size, op: op ? blob(op) : null, opHash: opHash ? blob(opHash) : null });
     const loud = !QUIET.has(kind);
-    this.sql.exec('UPDATE conversation SET head = ?, rev = ?, last = CASE WHEN ? THEN ? ELSE last END WHERE n = ?', seq, rev, loud ? 1 : 0, seq, c.n);
+    const update = 'UPDATE conversation SET head = ?, rev = ?, last = CASE WHEN ? THEN ? ELSE last END WHERE n = ?';
+    this.sql.exec(update, seq, rev, loud ? 1 : 0, seq, c.n);
     c.head = seq;
     c.rev = rev;
     if (loud) c.last = seq;
     return { seq, id, rev };
   }
 
-  // The message an operation id of this member already made, from the message itself or, once retention removed that,
-  // from the receipt it left.
+  // The message an operation id of this member made, from the message or, once retention removed it, its receipt.
   #sent(me, op) {
     return (
-      this.sql.exec('SELECT conversation, seq, id, opHash, redactedAt FROM event WHERE actor = ? AND op = ?', me.n, blob(op)).toArray()[0] ??
-      this.sql.exec('SELECT conversation, seq, id, opHash, 1 AS redactedAt FROM receipt WHERE actor = ? AND op = ?', me.n, blob(op)).toArray()[0]
+      this.#row('SELECT conversation, seq, id, opHash, redactedAt FROM event WHERE actor = ? AND op = ?', me.n, blob(op)) ??
+      this.#row('SELECT conversation, seq, id, opHash, 1 AS redactedAt FROM receipt WHERE actor = ? AND op = ?', me.n, blob(op))
     );
   }
 
-  // A message. The device made the operation id before its first attempt and sends the same one on every retry, so a
-  // message whose answer was lost is never posted twice: the id stays on the message's row for as long as the message
-  // is kept, and on a receipt after that for as long as a retry could still come. The device also says under which
-  // grant it wrote the message: one written before the member lost the channel is not sent because they got back in.
-  // Files come uploaded and ready beforehand; the message names them, and binding them to it is part of the post.
-  //
-  // An agent's post is a reply to a trigger, and every rule about replies is checked in the transaction that writes it
-  // (#replyRules). Its operation covers the trigger and the part as well.
+  // A message. Its operation id, made before the first attempt and resent on retries, stays on the message and then a
+  // receipt, so a lost answer never means a double post. The grant it names stops a message written before the member
+  // lost the channel. Its files are bound here; an agent's post is a reply (#replyRules) covering trigger and part.
   async #post(me, a) {
     const agent = me.kind === 'agent';
     if (agent && a.attachments.length) {
       throw new Refusal(400, 'agent_attachments', 'An agent posts text only.', { field: 'attachments' });
     }
-    if (agent && !eventBytes(a.trigger)) throw new Refusal(400, 'invalid', 'trigger must be the id of the message this replies to.', { field: 'trigger' });
-    // A message with files covers their ids too. One without hashes as before, so the retry of a message sent before
-    // files existed still matches what it sent.
+    if (agent && !eventBytes(a.trigger)) throw INVALID('trigger must be the id of the message this replies to.', 'trigger');
+    // A message without files hashes as before files existed, so an old retry still matches what it sent.
     const covered = [a.conversation, a.text, a.mentions, a.root];
     if (a.attachments.length) covered.push(a.attachments);
     if (agent) covered.push({ trigger: a.trigger, part: a.part ?? 0 });
     const hash = (await sha256(utf8(JSON.stringify(covered)))).slice(0, 16);
     const now = Date.now();
     return this.#write(() => {
-      // The agent's key was checked before the hash was made: it is checked again, with its sponsor, where the reply
-      // is written, so a new key or a removal in between stops it.
+      // The key was checked before the hash was made: a new key or a removal in between stops the reply here.
       if (agent && this.#currentAgentSession(me.n) !== this.#agentSession(me)) throw AGENT_UNAUTHORIZED();
       const { c, grant } = this.#room(me, a.conversation);
       const before = this.#sent(me, a.op);
@@ -2704,34 +2222,28 @@ export class Workspace extends DurableObject {
       if (a.opTime < now - OPERATION_AGE) {
         throw new Refusal(409, 'submission_expired', 'This message waited too long to be sent. Check whether it arrived.');
       }
-      if (a.opTime > now + OPERATION_AHEAD) throw new Refusal(400, 'invalid', "operationId is ahead of the server's time.", { field: 'operationId' });
+      if (a.opTime > now + OPERATION_AHEAD) throw INVALID("operationId is ahead of the server's time.", 'operationId');
       if (c.archivedAt) throw ARCHIVED(c);
-      const limits = workspaceLimits(this.env);
-      if (this.#ws().bytes + a.size > limits.contentBytes) {
+      if (this.#ws().bytes + a.size > workspaceLimits(this.env).contentBytes) {
         throw new Refusal(413, 'quota', 'This workspace is full. An admin can lower retention or remove content.', { scope: 'workspace', limit: 'bytes' });
       }
-      const mentioned = [];
-      for (const mention of a.mentions) {
+      const mentioned = a.mentions.map((mention) => {
         const target = this.#member(mention.actor);
         if (!target || !this.#grant(target, c)) {
-          throw new Refusal(400, 'invalid', 'A mention names someone who is not in this conversation.', { field: 'mentions' });
+          throw INVALID('A mention names someone who is not in this conversation.', 'mentions');
         }
-        mentioned.push(target.n);
-      }
+        return target.n;
+      });
       const answer = agent ? this.#replyRules(me, c, grant, a, now) : null;
       let root = answer ? answer.root : null;
       if (!agent && a.root) {
         root = eventBytes(a.root);
-        const top = this.sql
-          .exec("SELECT root, redactedAt FROM event WHERE id = ? AND conversation = ? AND kind = 'message.posted'", blob(root), c.n)
-          .toArray()[0];
-        if (!top || top.root || top.redactedAt) {
-          throw new Refusal(400, 'invalid', 'root must be a top-level message in this conversation.', { field: 'root' });
-        }
+        const top = this.#posted(c, a.root);
+        if (!top || top.root || top.redactedAt) throw INVALID('root must be a top-level message in this conversation.', 'root');
       }
-      // Each file must be the caller's own upload for this conversation, ready, unsent and unexpired. The refusal names
-      // every one that isn't, and nothing is posted.
-      const files = a.attachments.map((id) => this.sql.exec('SELECT * FROM upload WHERE id = ?', id).toArray()[0]);
+      // Each file must be the caller's own ready, unsent and unexpired upload here; the refusal names every one that
+      // isn't, and nothing is posted.
+      const files = a.attachments.map((id) => this.#row('SELECT * FROM upload WHERE id = ?', id));
       const missing = a.attachments.filter((id, i) => {
         const row = files[i];
         return !row || row.member !== me.n || row.conversation !== c.n || row.state !== 'ready' || row.expiresAt <= now;
@@ -2739,38 +2251,20 @@ export class Workspace extends DurableObject {
       if (missing.length) {
         throw new Refusal(409, 'files_unavailable', 'A file in this message is no longer available. Attach it again.', { files: missing });
       }
-      // An agent's reply keeps its trigger, depth and origin next to its mentions.
-      const data = answer
-        ? { mentions: a.mentions, trigger: a.trigger, depth: answer.depth, origin: answer.origin }
-        : a.mentions.length
-          ? a.mentions
-          : null;
-      const { seq, id } = this.#append(c, 'message.posted', me, now, {
-        text: a.text,
-        data,
-        root,
-        size: a.size,
-        op: a.op,
-        opHash: hash
-      });
+      let data = a.mentions.length ? a.mentions : null;
+      if (answer) data = { mentions: a.mentions, trigger: a.trigger, depth: answer.depth, origin: answer.origin };
+      const event = { text: a.text, data, root, size: a.size, op: a.op, opHash: hash };
+      const { seq, id } = this.#append(c, 'message.posted', me, now, event);
       if (answer) {
-        this.sql.exec(
-          'INSERT INTO agent_reply (agent, conversation, triggerSeq, part, seq, at) VALUES (?, ?, ?, ?, ?, ?)',
-          me.n,
-          c.n,
-          answer.triggerSeq,
-          answer.part,
-          seq,
-          now
-        );
+        const slot = { agent: me.n, conversation: c.n, triggerSeq: answer.triggerSeq, part: answer.part };
+        this.#insert('agent_reply', { ...slot, seq, at: now });
       }
-      files.forEach((row, pos) => {
-        this.sql.exec("UPDATE upload SET state = 'bound', seq = ?, pos = ? WHERE n = ?", seq, pos, row.n);
-      });
-      // Someone who blocked the sender isn't called by their mentions. The mention stays in the text, as written.
-      const blockers = new Set(this.sql.exec('SELECT blocker FROM block WHERE blocked = ?', me.n).toArray().map((row) => row.blocker));
+      const bind = "UPDATE upload SET state = 'bound', seq = ?, pos = ? WHERE n = ?";
+      files.forEach((row, pos) => this.sql.exec(bind, seq, pos, row.n));
+      // Someone who blocked the sender isn't called by their mentions; the text stays as written.
+      const blockers = new Set(this.#rows('SELECT blocker FROM block WHERE blocked = ?', me.n).map((row) => row.blocker));
       for (const n of new Set(mentioned)) {
-        if (n !== me.n && !blockers.has(n)) this.sql.exec('INSERT INTO mention (member, conversation, seq) VALUES (?, ?, ?)', n, c.n, seq);
+        if (n !== me.n && !blockers.has(n)) this.#insert('mention', { member: n, conversation: c.n, seq });
       }
       this.sql.exec('UPDATE workspace SET bytes = bytes + ? WHERE id = 1', a.size);
       // Whoever posts has the conversation in front of them, so it is read up to their own message.
@@ -2780,56 +2274,44 @@ export class Workspace extends DurableObject {
     });
   }
 
-  // The rules an agent's reply follows, checked in the transaction that writes it. Returns where it goes: its root (the
-  // trigger's thread, or the trigger itself), its depth, its origin (the person who started the chain), and the
-  // trigger's sequence and the part, the slot it takes.
-  //
-  // The trigger is a message.posted in this channel that is still there, came after the agent's grant started, isn't
-  // the agent's own and mentions it. A trigger another agent wrote needs this agent's agents setting. Whom it answers
-  // applies to the origin, a person, who is still in the channel, as is the trigger's author. The depth stays within
-  // agentLimits().depth, and each part of a trigger gets one reply.
+  // An agent's reply rules. The trigger is a message.posted here, still there, after the agent's grant, not its own,
+  // mentioning it; one by another agent needs the agents setting. Whom it answers applies to the origin (who started the
+  // chain); they and the trigger's author are still in the channel. Depth is capped and each part gets one reply.
   #replyRules(me, c, grant, a, now) {
     if (c.kind !== 'channel') throw NO_CONVERSATION();
     const BAD = (message) => new Refusal(400, 'bad_trigger', message, { field: 'trigger' });
+    const BAD_ROOT = (message) => new Refusal(400, 'bad_root', message, { field: 'root' });
     const part = a.part ?? 0;
-    if (!Number.isSafeInteger(part) || part < 0 || part > 4) throw new Refusal(400, 'invalid', 'part must be a whole number from 0 to 4.', { field: 'part' });
-    const trigger = this.sql
-      .exec("SELECT seq, id, actor, root, data, redactedAt FROM event WHERE id = ? AND conversation = ? AND kind = 'message.posted'", blob(eventBytes(a.trigger)), c.n)
-      .toArray()[0];
+    if (!Number.isSafeInteger(part) || part < 0 || part > 4) throw INVALID('part must be a whole number from 0 to 4.', 'part');
+    const trigger = this.#posted(c, a.trigger);
     if (!trigger || trigger.redactedAt) throw BAD('trigger must be a message in this channel that is still there.');
     if (trigger.seq <= grant.startSeq) throw BAD('trigger came before this agent was added to the channel.');
     if (trigger.actor === me.n) throw BAD('An agent does not answer its own messages.');
-    if (!storedMentions(trigger.data).some((m) => m.actor === me.id)) throw BAD('trigger does not mention this agent.');
-    // The reply goes in the trigger's thread, or starts one under the trigger. A thread whose first message was removed
-    // takes no more replies, as for anyone.
+    const stored = storedReply(trigger.data);
+    if (!stored.mentions.some((m) => m.actor === me.id)) throw BAD('trigger does not mention this agent.');
+    // The reply goes in the trigger's thread, or starts one under it; a thread whose first message went takes no more.
     const root = new Uint8Array(trigger.root ?? trigger.id);
     if (trigger.root) {
-      const top = this.sql.exec('SELECT redactedAt FROM event WHERE id = ? AND conversation = ?', trigger.root, c.n).toArray()[0];
-      if (!top || top.redactedAt) throw new Refusal(400, 'bad_root', 'The thread this message is in was removed.', { field: 'root' });
+      const top = this.#row('SELECT redactedAt FROM event WHERE id = ? AND conversation = ?', trigger.root, c.n);
+      if (!top || top.redactedAt) throw BAD_ROOT('The thread this message is in was removed.');
     }
-    if (a.root && a.root !== eventId(root)) {
-      throw new Refusal(400, 'bad_root', "root must be the trigger's thread, which the server sets.", { field: 'root' });
-    }
-    const answered = this.sql
-      .exec('SELECT seq FROM agent_reply WHERE agent = ? AND conversation = ? AND triggerSeq = ? AND part = ?', me.n, c.n, trigger.seq, part)
-      .toArray()[0];
+    if (a.root && a.root !== eventId(root)) throw BAD_ROOT("root must be the trigger's thread, which the server sets.");
+    const slot = 'SELECT seq FROM agent_reply WHERE agent = ? AND conversation = ? AND triggerSeq = ? AND part = ?';
+    const answered = this.#row(slot, me.n, c.n, trigger.seq, part);
     if (answered) {
-      const reply = this.sql.exec('SELECT id FROM event WHERE conversation = ? AND seq = ?', c.n, answered.seq).toArray()[0];
-      throw new Refusal(409, 'already_answered', 'This agent answered this message already.', { messageId: reply ? eventId(reply.id) : null });
+      const earlier = this.#row('SELECT id FROM event WHERE conversation = ? AND seq = ?', c.n, answered.seq);
+      const messageId = earlier ? eventId(earlier.id) : null;
+      throw new Refusal(409, 'already_answered', 'This agent answered this message already.', { messageId });
     }
-    const settings = this.sql.exec('SELECT answers, members, agents FROM agent WHERE member = ?', me.n).one();
-    const author = this.sql.exec('SELECT * FROM member WHERE n = ?', trigger.actor).toArray()[0];
-    // Whom the agent answers is about the person who started the chain: the trigger's author, or for a trigger another
-    // agent wrote, that reply's origin. So an agent that answers only its sponsor doesn't answer someone else who asks
-    // it through another agent.
+    const settings = this.#one('SELECT answers, members, agents FROM agent WHERE member = ?', me.n);
+    const author = this.#row('SELECT * FROM member WHERE n = ?', trigger.actor);
+    // So an agent that answers only its sponsor doesn't answer someone else who asks it through another agent.
     let origin = author;
     if (author?.kind === 'agent') {
       if (settings.agents !== 1) throw NOT_ANSWERED('agents_off', 'This agent does not answer other agents.');
-      const id = storedOrigin(trigger.data);
-      origin = id ? this.sql.exec("SELECT * FROM member WHERE id = ? AND kind != 'agent'", id).toArray()[0] : undefined;
+      origin = stored.origin ? this.#row("SELECT * FROM member WHERE id = ? AND kind != 'agent'", stored.origin) : undefined;
     }
-    // Whoever wrote the trigger and whoever started the chain are both still in the channel. This comes before whom it
-    // answers: someone who left also left every agent's chosen members (#unlist), and is gone, not unlisted.
+    // Before whom it answers: someone who left also left every agent's chosen members, and is gone, not unlisted.
     for (const who of new Set([author, origin])) {
       if (!who || who.state !== 'active' || !this.#grant(who, c)) {
         throw NOT_ANSWERED('author_gone', 'Whoever wrote this message, or started the conversation it answers, is no longer in the channel.');
@@ -2842,18 +2324,18 @@ export class Workspace extends DurableObject {
       }
     }
     const limits = agentLimits(this.env);
-    const depth = storedDepth(trigger.data) + 1;
+    const depth = stored.depth + 1;
     if (depth > limits.depth) throw new Refusal(409, 'too_deep', `Agents answer each other at most ${limits.depth} deep.`, { limit: 'depth' });
-    const recent = this.sql.exec('SELECT COUNT(*) AS n, MIN(at) AS first FROM agent_reply WHERE agent = ? AND at > ?', me.n, now - HOUR).one();
+    const lastHour = 'SELECT COUNT(*) AS n, MIN(at) AS first FROM agent_reply WHERE agent = ? AND at > ?';
+    const recent = this.#one(lastHour, me.n, now - HOUR);
     if (recent.n >= limits.replies) {
-      const wait = Math.max(1, Math.ceil((recent.first + HOUR - now) / 1000));
-      throw new Refusal(429, 'rate_limited', `An agent posts at most ${limits.replies} replies an hour.`, { limit: 'agentReplies' }, { 'retry-after': String(wait) });
+      const wait = secondsUntil(recent.first + HOUR, now);
+      throw RATE_LIMITED(`An agent posts at most ${limits.replies} replies an hour.`, { limit: 'agentReplies' }, wait);
     }
     return { root, depth, origin: origin.id, triggerSeq: trigger.seq, part };
   }
 
-  // Whether a message with this operation id is here, for a device that never got its answer and whose id has since
-  // become too old to send again.
+  // Whether a message from this operation id is here, for a device that lost the answer and can no longer resend.
   #operation(me, conversation, op) {
     const { c } = this.#room(me, conversation);
     const row = this.#sent(me, op);
@@ -2863,67 +2345,50 @@ export class Workspace extends DurableObject {
 
   // Whether member n is an agent that me sponsors or sponsored: its sponsor answers for what it wrote.
   #sponsorOf(me, n) {
-    return this.sql.exec("SELECT 1 FROM member WHERE n = ? AND kind = 'agent' AND sponsor = ?", n, me.n).toArray().length > 0;
+    return this.#any("SELECT 1 FROM member WHERE n = ? AND kind = 'agent' AND sponsor = ?", n, me.n);
   }
 
-  // Removes a message's text for everyone: its author can, and so can a manager of the channel, and for an agent's
-  // message its sponsor, also once the agent was removed. The message's place
-  // in the order stays, a later event says it was removed, and the feed tells every device to drop its copy. Its
-  // reactions and link cards go with the text, without events of their own, and its files go to the trash. The events
-  // that added and took back its reactions keep their place but no longer say who reacted with what.
+  // Removes a message's text for everyone: by its author, a manager, or an agent's sponsor (also once it was removed).
+  // Its place stays and an event says it was removed; its reactions and cards go silently and its files to the trash.
   #redact(me, conversation, message) {
     const { c, grant } = this.#room(me, conversation);
-    const id = eventBytes(message);
-    const target = this.sql
-      .exec("SELECT seq, actor, size, redactedAt FROM event WHERE id = ? AND conversation = ? AND kind = 'message.posted'", blob(id), c.n)
-      .toArray()[0];
-    if (!target) throw new Refusal(404, 'not_found', 'There is no message with this id here.');
+    const target = this.#posted(c, message);
+    if (!target) throw NO_MESSAGE();
     if (target.actor !== me.n && grant.role !== 'manager' && !this.#sponsorOf(me, target.actor)) {
       throw FORBIDDEN("Only its author, a channel manager or, for an agent's message, the agent's sponsor removes a message.");
     }
     if (target.redactedAt) return reply(200, { messageId: message, redacted: true });
     const now = Date.now();
-    this.sql.exec(
-      'UPDATE event SET text = NULL, data = NULL, size = 0, previews = NULL, redactedAt = ? WHERE conversation = ? AND seq = ?',
-      now,
-      c.n,
-      target.seq
-    );
-    this.sql.exec('DELETE FROM mention WHERE conversation = ? AND seq = ?', c.n, target.seq);
-    this.#dropRich('conversation = ? AND seq = ?', c.n, target.seq);
-    // Its cards also went out in message.previewed events, with the addresses from its text. Those events keep their
-    // place in the order and lose the cards.
+    const at = [c.n, target.seq];
+    const blank = `UPDATE event SET text = NULL, data = NULL, size = 0, previews = NULL, redactedAt = ?
+      WHERE conversation = ? AND seq = ?`;
+    this.sql.exec(blank, now, ...at);
+    this.sql.exec('DELETE FROM mention WHERE conversation = ? AND seq = ?', ...at);
+    this.#dropRich('conversation = ? AND seq = ?', ...at);
+    // Its cards also went out in message.previewed events, with the addresses from its text: those lose the cards.
     const scrubbed = JSON.stringify({ target: message, targetSeq: target.seq, previews: [] });
-    for (const row of this.sql
-      .exec("SELECT seq, data FROM event WHERE conversation = ? AND seq > ? AND kind = 'message.previewed'", c.n, target.seq)
-      .toArray()) {
+    const cards = "SELECT seq, data FROM event WHERE conversation = ? AND seq > ? AND kind = 'message.previewed'";
+    for (const row of this.#rows(cards, ...at)) {
       if (JSON.parse(row.data).target === message) this.sql.exec('UPDATE event SET data = ? WHERE conversation = ? AND seq = ?', scrubbed, c.n, row.seq);
     }
-    this.#clearReactions(c.n, message, target.seq, me.n);
+    // The events of its reactions said who reacted with what: they become reaction.cleared by the remover, target only.
+    this.sql.exec(
+      `UPDATE event SET kind = 'reaction.cleared', actor = ?, data = ?
+       WHERE conversation = ? AND seq > ? AND kind IN ('reaction.added', 'reaction.removed') AND json_extract(data, '$.targetSeq') = ?`,
+      me.n,
+      JSON.stringify({ target: message, targetSeq: target.seq }),
+      ...at,
+      target.seq
+    );
     this.sql.exec('UPDATE workspace SET bytes = MAX(0, bytes - ?) WHERE id = 1', target.size);
     const { rev } = this.#append(c, 'message.redacted', me, now, { data: { target: message, targetSeq: target.seq } });
-    this.sql.exec('INSERT INTO removal (conversation, rev, id, at) VALUES (?, ?, ?, ?)', c.n, rev, blob(id), now);
+    this.#insert('removal', { conversation: c.n, rev, id: target.id, at: now });
     this.#wakeRoom(c);
     return reply(200, { messageId: message, redacted: true });
   }
 
-  // The reactions of a removed message went out in reaction.added and reaction.removed events, with who reacted and
-  // which emoji. Each becomes reaction.cleared, by whoever removed the message, with only the target.
-  #clearReactions(conversation, target, targetSeq, remover) {
-    this.sql.exec(
-      `UPDATE event SET kind = 'reaction.cleared', actor = ?, data = ?
-       WHERE conversation = ? AND seq > ? AND kind IN ('reaction.added', 'reaction.removed') AND json_extract(data, '$.targetSeq') = ?`,
-      remover,
-      JSON.stringify({ target, targetSeq }),
-      conversation,
-      targetSeq,
-      targetSeq
-    );
-  }
-
-  // A read position only moves forward and never past what exists. The member's other devices are woken, so a
-  // channel read on the phone stops showing as unread on the desktop. A read that names a readMark lower than the
-  // room's was made before the member marked something unread, and moves nothing.
+  // A read position only moves forward and never past what exists, and the member's other devices are woken. A read
+  // naming a readMark below the room's was made before the member marked something unread, and moves nothing.
   #read(me, conversation, seq, readMark) {
     const { c, grant } = this.#room(me, conversation);
     if (readMark !== null && readMark < grant.readMark) return reply(200, { read: grant.readSeq, readMark: grant.readMark });
@@ -2935,66 +2400,41 @@ export class Workspace extends DurableObject {
     return reply(200, { read: next, readMark: grant.readMark });
   }
 
-  // Marking a message unread: the read position goes back to just before it, and never below what the room still
-  // holds. It never moves forward here. readMark counts these moves, so the member's other devices take the lower
-  // position from the feed instead of keeping their own higher one.
+  // Marking a message unread moves the read position back to just before it, never below what the room holds, and
+  // counts the move in readMark so the member's other devices take the lower position from the feed.
   #unread(me, conversation, message) {
     const { c, grant } = this.#room(me, conversation);
-    const bytes = eventBytes(message);
-    const target =
-      bytes && this.sql.exec("SELECT seq FROM event WHERE id = ? AND conversation = ? AND kind = 'message.posted'", blob(bytes), c.n).toArray()[0];
+    const target = this.#posted(c, message);
     if (!target) throw NO_MESSAGE();
     const next = Math.max(target.seq - 1, c.floor - 1, 0);
     if (next >= grant.readSeq) return reply(200, { read: grant.readSeq, readMark: grant.readMark });
-    this.sql.exec(
-      'UPDATE grants SET readSeq = ?, readMark = readMark + 1, rev = ? WHERE member = ? AND conversation = ?',
-      next,
-      this.#rev(),
-      me.n,
-      c.n
-    );
+    const update = 'UPDATE grants SET readSeq = ?, readMark = readMark + 1, rev = ? WHERE member = ? AND conversation = ?';
+    this.sql.exec(update, next, this.#rev(), me.n, c.n);
     this.wakes.add(me.n);
     return reply(200, { read: next, readMark: grant.readMark + 1 });
   }
 
-  // A message of this conversation that is still there, or the 404 of one that isn't.
-  #message(c, id) {
-    const bytes = eventBytes(id);
-    const row =
-      bytes &&
-      this.sql
-        .exec("SELECT seq, actor, previews, noPreviews FROM event WHERE id = ? AND conversation = ? AND kind = 'message.posted' AND redactedAt IS NULL", blob(bytes), c.n)
-        .toArray()[0];
-    if (!row) throw NO_MESSAGE();
-    return row;
-  }
-
-  // ---- Reactions ----
-
-  // Someone who can read a message reacts to it with an emoji, once per emoji, and can take it back. Each change is an
-  // event in the conversation's order, so a device's cache follows it like anything else, but it is no activity: it
-  // isn't unread, mentions nobody, alerts nobody and leaves lastAt alone. A change to nothing appends nothing.
+  // A reaction, once per emoji and person, or taking it back. Each change is an event in the conversation's order but
+  // no activity: never unread, mentions or alerts nobody, leaves lastAt alone. A change to nothing appends nothing.
   #react(me, conversation, message, emoji, on) {
     const { c } = this.#room(me, conversation);
     const target = this.#message(c, message);
     if (c.archivedAt) throw ARCHIVED(c);
-    const mine = this.sql
-      .exec('SELECT 1 FROM reaction WHERE conversation = ? AND seq = ? AND emoji = ? AND member = ?', c.n, target.seq, emoji, me.n)
-      .toArray().length > 0;
+    const key = [c.n, target.seq, emoji, me.n];
+    const mine = this.#any('SELECT 1 FROM reaction WHERE conversation = ? AND seq = ? AND emoji = ? AND member = ?', ...key);
     if (mine === on) return reply(200, { messageId: message, emoji, on, changed: false });
     const now = Date.now();
     const data = { target: message, targetSeq: target.seq, emoji };
     if (on) {
-      const kinds = this.sql
-        .exec('SELECT COUNT(DISTINCT emoji) AS n, MAX(emoji = ?) AS here FROM reaction WHERE conversation = ? AND seq = ?', emoji, c.n, target.seq)
-        .one();
+      const count = 'SELECT COUNT(DISTINCT emoji) AS n, MAX(emoji = ?) AS here FROM reaction WHERE conversation = ? AND seq = ?';
+      const kinds = this.#one(count, emoji, c.n, target.seq);
       if (!kinds.here && kinds.n >= REACTIONS) {
         throw new Refusal(409, 'reaction_limit', `A message holds at most ${REACTIONS} different reactions.`);
       }
       const { seq } = this.#append(c, 'reaction.added', me, now, { data });
-      this.sql.exec('INSERT INTO reaction (conversation, seq, emoji, member, ord) VALUES (?, ?, ?, ?, ?)', c.n, target.seq, emoji, me.n, seq);
+      this.#insert('reaction', { conversation: c.n, seq: target.seq, emoji, member: me.n, ord: seq });
     } else {
-      this.sql.exec('DELETE FROM reaction WHERE conversation = ? AND seq = ? AND emoji = ? AND member = ?', c.n, target.seq, emoji, me.n);
+      this.sql.exec('DELETE FROM reaction WHERE conversation = ? AND seq = ? AND emoji = ? AND member = ?', ...key);
       this.#append(c, 'reaction.removed', me, now, { data });
     }
     this.#wakeRoom(c);
@@ -3003,38 +2443,33 @@ export class Workspace extends DurableObject {
 
   // ---- Files ----
   //
-  // An upload's bytes are counted in workspace.fileBytes from its reservation until its key is deleted from the
-  // bucket: as a reservation while it waits, then as a stored file once a message has it. A bound file's key goes to
-  // the trash with its message, and the trash keeps the bytes counted until the bucket confirms the delete. Each
-  // attempt at writing an upload gets a key of its own. The upload's own count covers one attempt that is under way;
-  // any other is counted by itself (attempt.charge), so whatever the bucket may hold is always counted.
+  // workspace.fileBytes counts an upload's bytes from its reservation until the bucket confirms its key's delete. Each
+  // attempt at writing an upload gets a key of its own; the upload's count covers one attempt under way and any other
+  // is counted by itself (attempt.charge), so whatever the bucket may hold is always counted.
 
   #fileBytes(delta) {
     if (delta) this.sql.exec('UPDATE workspace SET fileBytes = MAX(0, fileBytes + ?) WHERE id = 1', delta);
   }
 
-  // A write that failed, which may still land in the bucket: deleting the workspace waits LANDING_TIME for it.
+  // A write that failed may still land in the bucket: deleting the workspace waits LANDING_TIME for it.
   #mayLand(now) {
     this.sql.exec('UPDATE workspace SET landingUntil = MAX(landingUntil, ?) WHERE id = 1', now + LANDING_TIME);
   }
 
-  // A key whose object goes from the bucket. Counted until the alarm has deleted it. The key of a write that failed
-  // waits LANDING_TIME first: its object may still land, and a delete before that would leave it in the bucket with
-  // nothing left that knows its key.
+  // A key whose object goes from the bucket, counted until the alarm deleted it. A failed write's key waits LANDING_TIME
+  // first: deleted before its object lands, the object would stay with nothing left that knows its key.
   #toTrash(key, size, now, failed = false) {
     const due = failed ? now + LANDING_TIME : now;
-    const added = this.sql.exec('INSERT OR IGNORE INTO trash (key, size, at) VALUES (?, ?, ?) RETURNING key', key, size, due).toArray().length > 0;
+    const added = this.#any('INSERT OR IGNORE INTO trash (key, size, at) VALUES (?, ?, ?) RETURNING key', key, size, due);
     if (added) this.#fileBytes(size);
     else if (failed) this.sql.exec('UPDATE trash SET at = MAX(at, ?) WHERE key = ?', due, key);
     this.#alarmBy(Math.max(now + TRASH_SOON, due + 1000));
   }
 
-  // The attempts at an upload that its own count covered get counts of their own, for when it stops covering them:
-  // it got a key, or it went.
+  // The attempts an upload's own count covered get counts of their own once it stops covering them.
   #uncover(n) {
-    for (const row of this.sql.exec('UPDATE attempt SET charge = size WHERE upload = ? AND charge = 0 RETURNING size', n).toArray()) {
-      this.#fileBytes(row.size);
-    }
+    const charged = this.#rows('UPDATE attempt SET charge = size WHERE upload = ? AND charge = 0 RETURNING size', n);
+    for (const row of charged) this.#fileBytes(row.size);
   }
 
   // An upload goes, in any state: its key to the trash, its count with it.
@@ -3045,12 +2480,12 @@ export class Workspace extends DurableObject {
     this.#fileBytes(-row.size);
   }
 
-  // The reactions and files of the messages a condition on conversation and seq picks, when those messages go: the
-  // reactions with them, the files' keys to the trash. Without seq in the condition, unsent uploads go too.
+  // The reactions and files of the messages a condition on conversation and seq picks, when they go. Without seq in the
+  // condition, unsent uploads go too.
   #dropRich(where, ...args) {
     const now = Date.now();
     this.sql.exec(`DELETE FROM reaction WHERE ${where}`, ...args);
-    for (const row of this.sql.exec(`SELECT * FROM upload WHERE ${where}`, ...args).toArray()) this.#dropUpload(row, now);
+    for (const row of this.#rows(`SELECT * FROM upload WHERE ${where}`, ...args)) this.#dropUpload(row, now);
   }
 
   // Reserves an upload of a file to send in this conversation. The Worker signs the PUT link (files.js).
@@ -3058,31 +2493,18 @@ export class Workspace extends DurableObject {
     const { c } = this.#room(me, a.conversation);
     if (c.archivedAt) throw ARCHIVED(c);
     const now = Date.now();
-    const open = this.sql
-      .exec('SELECT COUNT(*) AS n, MIN(expiresAt) AS first FROM upload WHERE member = ? AND seq IS NULL AND expiresAt > ?', me.n, now)
-      .one();
+    const waiting = `SELECT COUNT(*) AS n, MIN(expiresAt) AS first FROM upload
+      WHERE member = ? AND seq IS NULL AND expiresAt > ?`;
+    const open = this.#one(waiting, me.n, now);
     if (open.n >= OPEN_UPLOADS) {
-      const wait = Math.max(1, Math.ceil((open.first - now) / 1000));
-      throw new Refusal(429, 'rate_limited', `You have ${OPEN_UPLOADS} files waiting to be sent. Send or remove some first.`, { limit: 'uploads' }, { 'retry-after': String(wait) });
+      const message = `You have ${OPEN_UPLOADS} files waiting to be sent. Send or remove some first.`;
+      throw RATE_LIMITED(message, { limit: 'uploads' }, secondsUntil(open.first, now));
     }
     if (this.#ws().fileBytes + a.size > workspaceLimits(this.env).filesBytes) throw FILES_QUOTA();
     const id = newId('f');
     const expiresAt = now + UPLOAD_TIME;
-    this.sql.exec(
-      `INSERT INTO upload (id, member, conversation, name, type, size, sha256, width, height, state, createdAt, expiresAt)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'reserved', ?, ?)`,
-      id,
-      me.n,
-      c.n,
-      a.name,
-      a.type,
-      a.size,
-      a.sha256,
-      a.width,
-      a.height,
-      now,
-      expiresAt
-    );
+    const file = { name: a.name, type: a.type, size: a.size, sha256: a.sha256, width: a.width, height: a.height };
+    this.#insert('upload', { id, member: me.n, conversation: c.n, ...file, state: 'reserved', createdAt: now, expiresAt });
     this.#fileBytes(a.size);
     // The alarm frees it once it expires, if no message took it.
     this.#alarmBy(expiresAt + 1000);
@@ -3092,77 +2514,69 @@ export class Workspace extends DurableObject {
   // Cancels the caller's own upload that no message has. Nothing to cancel is fine too.
   #cancelUpload(me, conversation, id) {
     const c = this.#conversation(conversation);
-    const row = c && this.sql.exec('SELECT * FROM upload WHERE id = ? AND member = ? AND conversation = ? AND seq IS NULL', id, me.n, c.n).toArray()[0];
+    const unsent = 'SELECT * FROM upload WHERE id = ? AND member = ? AND conversation = ? AND seq IS NULL';
+    const row = c && this.#row(unsent, id, me.n, c.n);
     if (row) this.#dropUpload(row, Date.now());
     return reply(204);
   }
 
-  // What a download link needs, for a file of a message the caller can read: one that wasn't removed and that
-  // retention still keeps, or the image of one of its link cards. The Worker signs the link with key (files.js).
+  // What a download link needs, for a file of a message the caller can read that wasn't removed and retention keeps, or
+  // one of its link cards' images. The Worker signs the link with key (files.js).
   #download(me, conversation, id) {
     const { c } = this.#room(me, conversation);
-    const row = this.sql
-      .exec(
-        `SELECT u.*, e.redactedAt FROM upload u JOIN event e ON e.conversation = u.conversation AND e.seq = u.seq
-         WHERE u.id = ? AND u.conversation = ? AND u.state = 'bound'`,
-        id,
-        c.n
-      )
-      .toArray()[0];
-    if (!row || row.redactedAt || row.seq < c.floor || !row.key) throw NO_FILE();
+    const row = this.#row(
+      `SELECT u.*, e.redactedAt FROM upload u JOIN event e ON e.conversation = u.conversation AND e.seq = u.seq
+       WHERE u.id = ? AND u.conversation = ? AND u.state = 'bound'`,
+      id, c.n
+    );
+    if (!row || row.redactedAt || row.seq < c.floor || !row.key) {
+      throw new Refusal(404, 'not_found', 'There is no file with this id here.');
+    }
     return { status: 200, body: { name: row.name, type: row.type, size: row.size, sha256: row.sha256 }, file: { id, key: row.key } };
   }
 
   #startAttempt(id, length, now) {
-    if (this.deleting) throw new Refusal(503, 'unavailable', 'The workspace is busy. Try again shortly.', {}, { 'retry-after': '30' });
-    const upload = this.sql.exec('SELECT * FROM upload WHERE id = ?', id).toArray()[0];
+    if (this.deleting) throw BUSY('The workspace is busy. Try again shortly.');
+    const upload = this.#row('SELECT * FROM upload WHERE id = ?', id);
     if (!upload || !(upload.state === 'reserved' || upload.state === 'uploading') || upload.expiresAt <= now) throw INVALID_STATE();
     if (length !== upload.size) {
-      throw new Refusal(400, 'invalid', `This upload takes exactly ${upload.size} bytes, the size it was reserved with.`, { field: 'size' });
+      throw INVALID(`This upload takes exactly ${upload.size} bytes, the size it was reserved with.`, 'size');
     }
-    const flying = this.sql.exec('SELECT COUNT(*) AS n FROM attempt WHERE upload = ? AND at > ?', upload.n, now - ATTEMPT_TIME).one().n;
-    if (flying >= ATTEMPTS) {
-      throw new Refusal(429, 'rate_limited', 'This file is being uploaded already. Try again shortly.', { limit: 'attempts' }, { 'retry-after': '60' });
+    if (this.#count('SELECT COUNT(*) AS n FROM attempt WHERE upload = ? AND at > ?', upload.n, now - ATTEMPT_TIME) >= ATTEMPTS) {
+      throw RATE_LIMITED('This file is being uploaded already. Try again shortly.', { limit: 'attempts' }, 60);
     }
-    // The upload's own count covers one attempt at a time. A second one under way is counted by itself, and only
-    // starts when the workspace has room for it.
-    const taken = this.sql.exec('SELECT 1 FROM attempt WHERE upload = ? AND charge = 0', upload.n).toArray().length > 0;
-    const charge = taken ? upload.size : 0;
+    // A second attempt under way is counted by itself, and only starts when the workspace has room for it.
+    const charge = this.#any('SELECT 1 FROM attempt WHERE upload = ? AND charge = 0', upload.n) ? upload.size : 0;
     if (charge && this.#ws().fileBytes + charge > workspaceLimits(this.env).filesBytes) throw FILES_QUOTA();
     const key = fileKey(this.wid);
-    this.sql.exec('INSERT INTO attempt (key, upload, size, charge, at) VALUES (?, ?, ?, ?, ?)', key, upload.n, upload.size, charge, now);
+    this.#insert('attempt', { key, upload: upload.n, size: upload.size, charge, at: now });
     this.#fileBytes(charge);
     this.sql.exec("UPDATE upload SET state = 'uploading' WHERE n = ?", upload.n);
     this.#alarmBy(now + ATTEMPT_TIME + 1000);
-    return {
-      status: 200,
-      body: null,
-      attempt: { key, size: upload.size, type: upload.type, name: upload.name, sha256: upload.sha256 }
-    };
+    const attempt = { key, size: upload.size, type: upload.type, name: upload.name, sha256: upload.sha256 };
+    return { status: 200, body: null, attempt };
   }
 
-  // The answers here are returned, never thrown: a thrown refusal would roll back the key's way to the trash.
+  // The first attempt that ends well makes the upload ready with its key; every other key goes to the trash. Answers
+  // are returned, never thrown: a thrown refusal would roll back the key's way to the trash.
   #finishAttempt(id, key, size, ok, now) {
     const READY = () => reply(200, { upload: { id, ready: true } });
     const GONE = () => INVALID_STATE().reply;
     if (!ok) this.#mayLand(now);
-    const upload = this.sql.exec('SELECT * FROM upload WHERE id = ?', id).toArray()[0];
-    const attempt = this.sql.exec('SELECT * FROM attempt WHERE key = ?', key).toArray()[0];
+    const upload = this.#row('SELECT * FROM upload WHERE id = ?', id);
+    const attempt = this.#row('SELECT * FROM attempt WHERE key = ?', key);
     if (!attempt) {
       // The same end told twice: the key won, and stays.
-      if (this.sql.exec('SELECT 1 FROM upload WHERE key = ?', key).toArray().length > 0) return READY();
-      // Given up on as dead, its key in the trash and maybe deleted already, before this write landed. The key goes to
-      // the trash again, so nothing it wrote stays behind.
+      if (this.#any('SELECT 1 FROM upload WHERE key = ?', key)) return READY();
+      // Given up on as dead, its key maybe deleted already before this write landed: the key goes to the trash again.
       this.#toTrash(key, size, now, !ok);
       if (ok && upload?.key) return READY();
-      if (ok) return GONE();
-      return reply(200, null);
+      return ok ? GONE() : reply(200, null);
     }
     this.sql.exec('DELETE FROM attempt WHERE key = ?', key);
     this.#fileBytes(-attempt.charge);
     const mine = upload && upload.n === attempt.upload;
-    const open = mine && (upload.state === 'reserved' || upload.state === 'uploading') && !upload.key && upload.expiresAt > now;
-    if (ok && open) {
+    if (ok && mine && (upload.state === 'reserved' || upload.state === 'uploading') && !upload.key && upload.expiresAt > now) {
       this.sql.exec("UPDATE upload SET state = 'ready', key = ? WHERE n = ?", key, upload.n);
       this.#uncover(upload.n);
       return READY();
@@ -3170,16 +2584,14 @@ export class Workspace extends DurableObject {
     this.#toTrash(key, attempt.size, now, !ok);
     if (!ok) return reply(200, null);
     // Another attempt won meanwhile: this one's key goes, and the answer is the same.
-    if (mine && upload.key) return READY();
-    return GONE();
+    return mine && upload.key ? READY() : GONE();
   }
 
-  // Uploads that expired before a message took them, and attempts that never reported back. Returns whether more is
-  // due than one sweep takes.
+  // Uploads that expired unsent and attempts that never reported back. Returns whether more is due than one sweep takes.
   #expireUploads(now) {
-    const uploads = this.sql.exec('SELECT * FROM upload WHERE seq IS NULL AND expiresAt <= ? LIMIT ?', now, SWEEP_BATCH).toArray();
+    const uploads = this.#rows('SELECT * FROM upload WHERE seq IS NULL AND expiresAt <= ? LIMIT ?', now, SWEEP_BATCH);
     for (const row of uploads) this.#dropUpload(row, now);
-    const dead = this.sql.exec('SELECT * FROM attempt WHERE at <= ? LIMIT ?', now - ATTEMPT_TIME, SWEEP_BATCH).toArray();
+    const dead = this.#rows('SELECT * FROM attempt WHERE at <= ? LIMIT ?', now - ATTEMPT_TIME, SWEEP_BATCH);
     for (const row of dead) {
       this.sql.exec('DELETE FROM attempt WHERE key = ?', row.key);
       this.#fileBytes(-row.charge);
@@ -3188,17 +2600,14 @@ export class Workspace extends DurableObject {
     return uploads.length >= SWEEP_BATCH || dead.length >= SWEEP_BATCH;
   }
 
-  // Deletes the trash that is due from the bucket, a batch at a time, and only then stops counting its bytes. A delete
-  // that fails throws and leaves the keys for the next alarm. When the store names the keys that failed (err.failed),
-  // the others leave the trash all the same and the failed ones go to its back, so a key that keeps failing holds up no
-  // other. A key that a failed write put back while the delete was under way stays until it is due again. Returns
-  // whether more is waiting.
+  // Deletes due trash from the bucket in batches, and only then stops counting it. A failed delete throws; keys the
+  // store names as failed (err.failed) go to the back so they hold up no other. Returns whether more is waiting.
   async #emptyTrash() {
     const store = fileStore(this.env);
     if (!store) return false;
     const size = Math.min(TRASH_BATCH, store.batch);
     const due = Date.now();
-    const rows = this.sql.exec('SELECT key FROM trash WHERE at <= ? ORDER BY at LIMIT ?', due, size + 1).toArray();
+    const rows = this.#rows('SELECT key FROM trash WHERE at <= ? ORDER BY at LIMIT ?', due, size + 1);
     if (!rows.length) return false;
     const batch = rows.slice(0, size).map((row) => row.key);
     let failure = null;
@@ -3213,46 +2622,39 @@ export class Workspace extends DurableObject {
     const now = Date.now();
     this.#write(() => {
       for (const key of batch) {
-        if (failed.has(key)) {
-          this.sql.exec('UPDATE trash SET at = MAX(at, ?) WHERE key = ?', now, key);
-          continue;
+        if (failed.has(key)) this.sql.exec('UPDATE trash SET at = MAX(at, ?) WHERE key = ?', now, key);
+        else {
+          // A key that a failed write put back meanwhile stays until it is due again.
+          const gone = this.#row('DELETE FROM trash WHERE key = ? AND at <= ? RETURNING size', key, due);
+          if (gone) this.#fileBytes(-gone.size);
         }
-        const gone = this.sql.exec('DELETE FROM trash WHERE key = ? AND at <= ? RETURNING size', key, due).toArray()[0];
-        if (gone) this.#fileBytes(-gone.size);
       }
     });
     if (failure) throw failure;
     return rows.length > size;
   }
 
-  // When the alarm comes next: in a minute while a sweep left work or trash is due, when the next trash is due, five
-  // minutes after a delete failed, at the next expiry of an upload or an attempt, and in a day at the latest.
+  // In a minute while a sweep left work, five minutes after a failed delete, when the next trash, upload or attempt is
+  // due (trash at least a minute out), and in a day at the latest.
   #nextAlarm(now, more, failed) {
     if (failed) return now + TRASH_RETRY;
-    if (more) return now + 60 * 1000;
+    if (more) return now + MINUTE;
     let next = now + DAY;
-    const trash = filesOn(this.env) ? this.sql.exec('SELECT MIN(at) AS t FROM trash').one().t : null;
-    if (trash !== null) next = Math.min(next, Math.max(trash + 1000, now + 60 * 1000));
-    const upload = this.sql.exec('SELECT MIN(expiresAt) AS t FROM upload WHERE seq IS NULL').one().t;
+    const trash = filesOn(this.env) ? this.#one('SELECT MIN(at) AS t FROM trash').t : null;
+    if (trash !== null) next = Math.min(next, Math.max(trash + 1000, now + MINUTE));
+    const upload = this.#one('SELECT MIN(expiresAt) AS t FROM upload WHERE seq IS NULL').t;
     if (upload !== null) next = Math.min(next, upload + 1000);
-    const attempt = this.sql.exec('SELECT MIN(at) AS t FROM attempt').one().t;
+    const attempt = this.#one('SELECT MIN(at) AS t FROM attempt').t;
     if (attempt !== null) next = Math.min(next, attempt + ATTEMPT_TIME + 1000);
     return Math.max(next, now + 1000);
   }
 
   // ---- Link cards ----
 
-  // The message link cards are for, when it can still get them: there, not removed, never given cards before and
-  // never had one taken away by its author.
+  // The message cards are for while it can get them: there, not removed, never given cards nor had one taken away.
   #unfurlable(conversation, message) {
     const c = this.#conversation(conversation);
-    const bytes = eventBytes(message);
-    const target =
-      c &&
-      bytes &&
-      this.sql
-        .exec("SELECT seq, actor, previews, noPreviews, redactedAt FROM event WHERE id = ? AND conversation = ? AND kind = 'message.posted'", blob(bytes), c.n)
-        .toArray()[0];
+    const target = c && this.#posted(c, message);
     if (!target || target.redactedAt || target.noPreviews || target.previews !== null) return null;
     return { c, target };
   }
@@ -3261,16 +2663,18 @@ export class Workspace extends DurableObject {
     if (this.deleting || !this.#unfurlable(conversation, message)) return null;
     if (this.#ws().fileBytes + size > workspaceLimits(this.env).filesBytes) return null;
     const key = fileKey(this.wid);
-    this.sql.exec('INSERT INTO attempt (key, upload, size, charge, at) VALUES (?, NULL, ?, ?, ?)', key, size, size, now);
+    this.#insert('attempt', { key, upload: null, size, charge: size, at: now });
     this.#fileBytes(size);
     this.#alarmBy(now + ATTEMPT_TIME + 1000);
     return key;
   }
 
+  // A message's link cards, published once. A message removed meanwhile or barred from cards gets none, and the images
+  // go to the trash with discard (failed writes); while files are being deleted the answer says gone for the Worker.
   #publishPreviews(conversation, message, previews, discard, now) {
     // An image's key, taken from the attempts it was recorded in: false when this object had given up on it already.
     const take = (key) => {
-      const row = this.sql.exec('DELETE FROM attempt WHERE key = ? AND upload IS NULL RETURNING charge', key).toArray()[0];
+      const row = this.#row('DELETE FROM attempt WHERE key = ? AND upload IS NULL RETURNING charge', key);
       if (row) this.#fileBytes(-row.charge);
       return Boolean(row);
     };
@@ -3280,8 +2684,6 @@ export class Workspace extends DurableObject {
     };
     if (discard.length) this.#mayLand(now);
     for (const image of discard) drop(image, true);
-    // While a deletion waits on the bucket, an image may have been written after the listing went past its key, and
-    // the trash goes with the database: no card is published, and the Worker deletes every image (gone).
     const found = !this.deleting && this.#unfurlable(conversation, message);
     if (!found || previews.length === 0) {
       for (const p of previews) if (p.image) drop(p.image);
@@ -3291,48 +2693,32 @@ export class Workspace extends DurableObject {
     const out = previews.map((p, pos) => {
       let image = null;
       if (p.image && take(p.image.key)) {
-        const row = {
-          id: newId('f'),
-          name: `preview.${p.image.ext}`,
-          type: p.image.type,
-          size: p.image.size,
-          width: p.image.width ?? null,
-          height: p.image.height ?? null
-        };
-        this.sql.exec(
-          `INSERT INTO upload (id, member, conversation, name, type, size, sha256, width, height, state, key, createdAt, expiresAt, seq, pos, preview)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'bound', ?, ?, ?, ?, ?, 1)`,
-          row.id,
-          target.actor,
-          c.n,
-          row.name,
-          row.type,
-          row.size,
-          p.image.sha256,
-          row.width,
-          row.height,
-          p.image.key,
-          now,
-          now,
-          target.seq,
-          pos
-        );
-        this.#fileBytes(row.size);
+        const { ext, type, size, width = null, height = null } = p.image;
+        const row = { id: newId('f'), name: `preview.${ext}`, type, size, width, height };
+        const place = { state: 'bound', key: p.image.key, createdAt: now, expiresAt: now, seq: target.seq, pos, preview: 1 };
+        const file = { name: row.name, type, size, sha256: p.image.sha256, width, height };
+        this.#insert('upload', { id: row.id, member: target.actor, conversation: c.n, ...file, ...place });
+        this.#fileBytes(size);
         image = fileOut(row);
       } else if (p.image) {
         this.#toTrash(p.image.key, p.image.size, now);
       }
       return { url: p.url, title: p.title, description: p.description, site: p.site, image, video: p.video };
     });
-    this.sql.exec('UPDATE event SET previews = ? WHERE conversation = ? AND seq = ?', JSON.stringify(out), c.n, target.seq);
-    this.#append(c, 'message.previewed', { n: target.actor }, now, { data: { target: message, targetSeq: target.seq, previews: out } });
-    this.#wakeRoom(c);
+    this.#setPreviews(c, target, message, out, now);
     return { published: true, previews: out };
   }
 
-  // The author takes a link card off their message, or a sponsor off their agent's: the card goes, its image to the
-  // trash, and message.previewed carries the cards left, with the message's author as its actor. Asking at all also
-  // means the message never gets cards again, so cards still being made for it are dropped when they arrive.
+  // A message's link cards are now these: stored on it and announced in message.previewed, with its author as actor.
+  #setPreviews(c, target, message, previews, now) {
+    this.sql.exec('UPDATE event SET previews = ? WHERE conversation = ? AND seq = ?', JSON.stringify(previews), c.n, target.seq);
+    const data = { target: message, targetSeq: target.seq, previews };
+    this.#append(c, 'message.previewed', { n: target.actor }, now, { data });
+    this.#wakeRoom(c);
+  }
+
+  // The author takes a card off their message, or a sponsor off their agent's, and its image goes to the trash. Asking
+  // at all means the message never gets cards again, so cards still being made for it are dropped when they arrive.
   #removePreview(me, conversation, message, url) {
     const { c } = this.#room(me, conversation);
     const target = this.#message(c, message);
@@ -3346,15 +2732,15 @@ export class Workspace extends DurableObject {
       const now = Date.now();
       for (const p of previews) {
         if (p.url !== url || !p.image) continue;
-        const row = this.sql.exec('SELECT * FROM upload WHERE id = ? AND conversation = ? AND seq = ?', p.image.id, c.n, target.seq).toArray()[0];
+        const row = this.#row('SELECT * FROM upload WHERE id = ? AND conversation = ? AND seq = ?', p.image.id, c.n, target.seq);
         if (row) this.#dropUpload(row, now);
       }
-      this.sql.exec('UPDATE event SET previews = ? WHERE conversation = ? AND seq = ?', JSON.stringify(kept), c.n, target.seq);
-      this.#append(c, 'message.previewed', { n: target.actor }, now, { data: { target: message, targetSeq: target.seq, previews: kept } });
-      this.#wakeRoom(c);
+      this.#setPreviews(c, target, message, kept, now);
     }
     return reply(200, { previews: kept });
   }
+
+  // ---- Events ----
 
   // A page of a conversation's events, oldest first: after a sequence, or the newest ones before a sequence.
   #events(me, a) {
@@ -3363,47 +2749,36 @@ export class Workspace extends DurableObject {
       a.before !== null
         ? this.#eventRows('e.conversation = ? AND e.seq < ? ORDER BY e.seq DESC LIMIT ?', c.n, a.before, a.limit + 1)
         : this.#eventRows('e.conversation = ? AND e.seq > ? ORDER BY e.seq LIMIT ?', c.n, a.after, a.limit + 1);
-    const more = rows.length > a.limit;
     const page = rows.slice(0, a.limit);
     if (a.before !== null) page.reverse();
-    return reply(200, { events: this.#eventsOut(c.n, page, a.version), head: c.head, floor: c.floor, more });
+    const events = this.#eventsOut(c.n, page, a.version);
+    return reply(200, { events, head: c.head, floor: c.floor, more: rows.length > a.limit });
   }
 
   #eventRows(where, ...args) {
-    return this.sql
-      .exec(
-        `SELECT e.seq, e.id, e.kind, e.at, e.root, e.text, e.data, e.redactedAt, e.previews, m.id AS actor
-         FROM event e JOIN member m ON m.n = e.actor WHERE ${where}`,
-        ...args
-      )
-      .toArray();
+    const columns = 'e.seq, e.id, e.kind, e.at, e.root, e.text, e.data, e.redactedAt, e.previews, m.id AS actor';
+    return this.#rows(`SELECT ${columns} FROM event e JOIN member m ON m.n = e.actor WHERE ${where}`, ...args);
   }
 
-  // Events as devices get them, with what a message carries besides its text: its files and its reactions as they are
-  // now, read for the whole page at once. Its link cards are on its own row. version is the reader's wire version.
+  // Events as devices get them, with each message's files and reactions as they are now, read for the whole page at
+  // once; its link cards are on its own row. version is the reader's wire version.
   #eventsOut(conversation, rows, version) {
     const seqs = rows.filter((row) => row.kind === 'message.posted' && !row.redactedAt).map((row) => row.seq);
     if (!seqs.length) return rows.map((row) => eventOut(row));
-    const from = Math.min(...seqs);
-    const to = Math.max(...seqs);
+    const range = [conversation, Math.min(...seqs), Math.max(...seqs)];
     const files = new Map();
-    for (const row of this.sql.exec(
-      'SELECT * FROM upload WHERE conversation = ? AND seq BETWEEN ? AND ? AND preview = 0 ORDER BY seq, pos',
-      conversation,
-      from,
-      to
-    )) {
+    const attached = 'SELECT * FROM upload WHERE conversation = ? AND seq BETWEEN ? AND ? AND preview = 0 ORDER BY seq, pos';
+    for (const row of this.#rows(attached, ...range)) {
       if (!files.has(row.seq)) files.set(row.seq, []);
       files.get(row.seq).push(fileOut(row));
     }
     // Who reacted, in the order they did; each emoji's group in the order of its first reaction.
     const reactions = new Map();
-    for (const row of this.sql.exec(
+    const reacted = this.#rows(
       'SELECT r.seq, r.emoji, m.id AS actor FROM reaction r JOIN member m ON m.n = r.member WHERE r.conversation = ? AND r.seq BETWEEN ? AND ? ORDER BY r.seq, r.ord',
-      conversation,
-      from,
-      to
-    )) {
+      ...range
+    );
+    for (const row of reacted) {
       if (!reactions.has(row.seq)) reactions.set(row.seq, new Map());
       const groups = reactions.get(row.seq);
       if (!groups.has(row.emoji)) groups.set(row.emoji, []);
@@ -3418,15 +2793,10 @@ export class Workspace extends DurableObject {
 
   // ---- The feed ----
 
-  // What changed for the caller since a cursor: the rooms they are in whose state moved, with their badges, and the
-  // rooms they lost. One latest revision per room, per grant and per eviction is paged in revision order, so a page
-  // that ends early leaves everything it hasn't returned ahead of its cursor, and a cursor that came with more: false
-  // covers everything through its revision. Without a cursor this is the pass a device starts or starts over with.
-  //
-  // A cursor holds two revisions. at is where the scan is. base is the revision the device was brought through when
-  // its last pass finished, or, on a pass from the start, the revision at which that pass began. A room can change
-  // again while a device pages, which moves it ahead of at, so what was redacted in it is listed from base, not from
-  // at: a redaction the scan passed on its way is listed anyway. base is also what the feed must still remember.
+  // What changed for the caller since a cursor: rooms whose state moved, with badges, and rooms lost. Latest revisions
+  // per room, grant and eviction are paged in revision order, so an early page end leaves the rest ahead of its cursor.
+  // A cursor holds at (the scan) and base (where the last finished pass got, or this pass began); redactions are
+  // listed from base so none passed while paging is missed, and base is what the feed must still remember.
   async #changes(me, a) {
     const cursor = a.after ? await this.#open(a.after) : null;
     // Opening the cursor waited, and the caller may have been removed meanwhile.
@@ -3443,20 +2813,14 @@ export class Workspace extends DurableObject {
     }
     const after = cursor ? cursor.at : 0;
     const base = cursor ? cursor.base : ws.rev;
-    const rows = this.sql
-      .exec(
-        `SELECT 0 AS gone, c.id AS id, MAX(c.rev, g.rev) AS rev FROM grants g JOIN conversation c ON c.n = g.conversation
-         WHERE g.member = ? AND MAX(c.rev, g.rev) > ?
-         UNION ALL
-         SELECT 1, conversation, rev FROM evicted WHERE member = ? AND rev > ?
-         ORDER BY rev LIMIT ?`,
-        me.n,
-        after,
-        me.n,
-        after,
-        a.limit + 1
-      )
-      .toArray();
+    const rows = this.#rows(
+      `SELECT 0 AS gone, c.id AS id, MAX(c.rev, g.rev) AS rev FROM grants g JOIN conversation c ON c.n = g.conversation
+       WHERE g.member = ? AND MAX(c.rev, g.rev) > ?
+       UNION ALL
+       SELECT 1, conversation, rev FROM evicted WHERE member = ? AND rev > ?
+       ORDER BY rev LIMIT ?`,
+      me.n, after, me.n, after, a.limit + 1
+    );
     const more = rows.length > a.limit;
     const page = rows.slice(0, a.limit);
     const full = FULL.has(me.role);
@@ -3464,8 +2828,8 @@ export class Workspace extends DurableObject {
       changes: page.filter((row) => !row.gone).map((row) => this.#roomOut(me, row.id, cursor ? base : null)),
       evictions: page.filter((row) => row.gone).map((row) => row.id),
       inlineEvents: [],
-      // Whether to load the member list, the channel directory and the caller's own blocks again. A guest has no
-      // channel directory, and hears of members only when someone they share a room with changed, came or went.
+      // Whether to load the members, the channel directory and the caller's blocks again. A guest has no directory, and
+      // hears of members only when someone they share a room with changed, came or went.
       directory: {
         members: !cursor || (full ? ws.membersRev > base : this.#peersChanged(me, base)),
         channels: full && (!cursor || ws.channelsRev > base),
@@ -3473,12 +2837,11 @@ export class Workspace extends DurableObject {
       },
       more
     };
-    if (a.active) {
-      const c = this.#conversation(a.active);
-      if (c && this.#grant(me, c)) {
-        const from = a.roomAfter ?? Math.max(c.head - INLINE_EVENTS, 0);
-        body.inlineEvents = this.#eventsOut(c.n, this.#eventRows('e.conversation = ? AND e.seq > ? ORDER BY e.seq LIMIT ?', c.n, from, INLINE_EVENTS), a.version);
-      }
+    const active = a.active ? this.#conversation(a.active) : null;
+    if (active && this.#grant(me, active)) {
+      const from = a.roomAfter ?? Math.max(active.head - INLINE_EVENTS, 0);
+      const inline = this.#eventRows('e.conversation = ? AND e.seq > ? ORDER BY e.seq LIMIT ?', active.n, from, INLINE_EVENTS);
+      body.inlineEvents = this.#eventsOut(active.n, inline, a.version);
     }
     body.next = more
       ? await this.#cursor(me, ws.generation, page[page.length - 1].rev, base)
@@ -3486,76 +2849,58 @@ export class Workspace extends DurableObject {
     return reply(200, body);
   }
 
-  // Whether the people a guest can see changed since a revision: someone came into or left one of their rooms,
-  // someone in one of them changed their name or role, the guest lost a room and the people in it, or the guest's
-  // own name or role changed on another device.
+  // Whether the people a guest sees changed since a revision: someone came into or left one of their rooms or changed
+  // name or role, the guest lost a room, or the guest's own name or role changed on another device.
   #peersChanged(me, since) {
-    return (
-      this.sql
-        .exec(
-          `SELECT 1 FROM grants g JOIN conversation c ON c.n = g.conversation WHERE g.member = ? AND c.roster > ?
-           UNION ALL
-           SELECT 1 FROM member m WHERE m.rev > ? AND (m.n = ? OR m.n IN (
-             SELECT member FROM grants WHERE conversation IN (SELECT conversation FROM grants WHERE member = ?)
-           ))
-           UNION ALL
-           SELECT 1 FROM evicted WHERE member = ? AND rev > ?
-           LIMIT 1`,
-          me.n,
-          since,
-          since,
-          me.n,
-          me.n,
-          me.n,
-          since
-        )
-        .toArray().length > 0
+    return this.#any(
+      `SELECT 1 FROM grants g JOIN conversation c ON c.n = g.conversation WHERE g.member = ? AND c.roster > ?
+       UNION ALL
+       SELECT 1 FROM member m WHERE m.rev > ? AND (m.n = ? OR m.n IN (${PEERS}))
+       UNION ALL
+       SELECT 1 FROM evicted WHERE member = ? AND rev > ?
+       LIMIT 1`,
+      me.n, since, since, me.n, me.n, me.n, since
     );
   }
 
-  // One room as the feed shows it. after is the cursor's base, or null on the first page of a pass from the start,
-  // which builds the room's cache from history that already leaves out what was removed. members is how many people
-  // hold the room now and agents how many agents, lastAt when its newest event that is activity happened (reactions
-  // and link cards aren't), or
-  // null once retention took that event. readMark counts the member's marks of unread here. A DM has no name: it names
-  // its people instead, who started it, and why it closed. An agent's row also has lastTrigger, the sequence of the
-  // trigger of its newest reply here or null, which stays when the reply is removed: a runner that lost its state finds
-  // the mentions that reply moved its read position past. A person's row doesn't have it.
+  // One room as the feed shows it. after: the cursor's base, or null on a first page, whose history already omits what
+  // was removed. A DM names its people, starter and close reason instead of a name. An agent's row has lastTrigger,
+  // kept when its reply is removed, so a runner that lost its state finds its place.
   #roomOut(me, id, after) {
     const c = this.#conversation(id);
     const grant = this.#grant(me, c);
-    const unread = this.sql
-      .exec(
-        `SELECT COUNT(*) AS n FROM (SELECT 1 FROM event WHERE conversation = ? AND seq > ? AND kind = 'message.posted'
-         AND actor != ? AND redactedAt IS NULL LIMIT ?)`,
-        c.n,
-        grant.readSeq,
-        me.n,
-        BADGE_CAP
-      )
-      .one().n;
-    const mentions = this.sql
-      .exec('SELECT COUNT(*) AS n FROM (SELECT 1 FROM mention WHERE member = ? AND conversation = ? AND seq > ? LIMIT ?)', me.n, c.n, grant.readSeq, BADGE_CAP)
-      .one().n;
-    const removed =
-      after === null
-        ? []
-        : this.sql.exec('SELECT id FROM removal WHERE conversation = ? AND rev > ? ORDER BY rev LIMIT ?', c.n, after, REMOVED_IDS + 1).toArray();
+    const unread = this.#count(
+      `SELECT COUNT(*) AS n FROM (SELECT 1 FROM event WHERE conversation = ? AND seq > ? AND kind = 'message.posted'
+       AND actor != ? AND redactedAt IS NULL LIMIT ?)`,
+      c.n, grant.readSeq, me.n, BADGE_CAP
+    );
+    const mentions = this.#count(
+      'SELECT COUNT(*) AS n FROM (SELECT 1 FROM mention WHERE member = ? AND conversation = ? AND seq > ? LIMIT ?)',
+      me.n, c.n, grant.readSeq, BADGE_CAP
+    );
+    const removals = 'SELECT id FROM removal WHERE conversation = ? AND rev > ? ORDER BY rev LIMIT ?';
+    const removed = after === null ? [] : this.#rows(removals, c.n, after, REMOVED_IDS + 1);
     const held = this.#held(c.n);
-    const last = this.sql.exec('SELECT at FROM event WHERE conversation = ? AND seq = ?', c.n, c.last).toArray()[0];
+    const last = this.#row('SELECT at FROM event WHERE conversation = ? AND seq = ?', c.n, c.last);
     const dm = c.kind === 'dm';
-    const people = dm ? this.#dmPeople(c) : null;
-    const newest =
-      me.kind === 'agent'
-        ? this.sql.exec('SELECT triggerSeq FROM agent_reply WHERE agent = ? AND conversation = ? ORDER BY seq DESC LIMIT 1', me.n, c.n).toArray()[0]
-        : undefined;
+    const agent = me.kind === 'agent';
+    let people = {};
+    if (dm) {
+      // Member rows outlive a membership, so someone who left or was deleted is still named.
+      const ns = c.dmSet.split(',').map(Number);
+      const rows = this.#rows(`SELECT n, id FROM member WHERE n IN (${marks(ns)}) ORDER BY n`, ...ns);
+      const participants = rows.map((row) => row.id);
+      people = { participants, startedBy: this.#idOf(c.createdBy), closedReason: c.closedWhy ?? null };
+    }
+    const replies = 'SELECT triggerSeq FROM agent_reply WHERE agent = ? AND conversation = ? ORDER BY seq DESC LIMIT 1';
+    const newest = agent && this.#row(replies, me.n, c.n);
     return {
       conversation: c.id,
       kind: c.kind,
       name: dm ? null : c.name,
       visibility: c.visibility,
       archived: c.archivedAt !== null,
-      ...(dm ? { participants: people.ids, startedBy: people.startedBy, closedReason: c.closedWhy ?? null } : {}),
+      ...people,
       grant: grant.id,
       role: grant.role,
       members: held.people,
@@ -3569,93 +2914,61 @@ export class Workspace extends DurableObject {
       mentions,
       removed: removed.slice(0, REMOVED_IDS).map((row) => eventId(row.id)),
       removedMore: removed.length > REMOVED_IDS,
-      ...(me.kind === 'agent' ? { lastTrigger: newest ? newest.triggerSeq : null } : {})
+      ...(agent ? { lastTrigger: newest ? newest.triggerSeq : null } : {})
     };
-  }
-
-  // A DM's people as member ids, in the order of their keys, and the id of whoever started it. Member rows outlive a
-  // membership, so someone who left or was deleted is still named.
-  #dmPeople(c) {
-    const ns = c.dmSet.split(',').map(Number);
-    const rows = this.sql.exec(`SELECT n, id FROM member WHERE n IN (${ns.map(() => '?').join(', ')}) ORDER BY n`, ...ns).toArray();
-    const starter = this.sql.exec('SELECT id FROM member WHERE n = ?', c.createdBy).toArray()[0];
-    return { ids: rows.map((row) => row.id), startedBy: starter ? starter.id : null };
   }
 
   // A socket ticket: 30 seconds, one use, for the session that asked. The Worker signs it (workspaces.js).
   #ticket(me, session) {
-    const now = Date.now();
-    const nonce = toBase64url(randomBytes(16));
-    this.sql.exec('INSERT INTO ticket (nonce, member, session, expiresAt) VALUES (?, ?, ?, ?)', nonce, me.n, session, now + TICKET_TIME);
-    return { status: 200, body: null, ticket: { nonce, expiresAt: now + TICKET_TIME } };
+    const ticket = { nonce: toBase64url(randomBytes(16)), expiresAt: Date.now() + TICKET_TIME };
+    this.#insert('ticket', { nonce: ticket.nonce, member: me.n, session, expiresAt: ticket.expiresAt });
+    return { status: 200, body: null, ticket };
   }
 
   // ---- Retention ----
 
-  // Removes events older than the cutoff, a batch at a time, and raises each conversation's floor to match. An
-  // archived channel with nothing left is collected: its grants end and its slot is free. Returns whether more is due.
+  // Removes events older than the cutoff, a batch at a time, raising each conversation's floor to match, and collects
+  // archived conversations with nothing left. Returns whether more is due.
   #expire(cutoff, now) {
-    const batch = this.sql
-      .exec(
-        `SELECT conversation, MAX(seq) AS upto, SUM(size) AS bytes FROM (
-           SELECT conversation, seq, size FROM event WHERE at < ? ORDER BY at LIMIT ?
-         ) GROUP BY conversation`,
-        cutoff,
-        SWEEP_BATCH
-      )
-      .toArray();
+    const batch = this.#rows(
+      `SELECT conversation, MAX(seq) AS upto, SUM(size) AS bytes FROM (
+         SELECT conversation, seq, size FROM event WHERE at < ? ORDER BY at LIMIT ?
+       ) GROUP BY conversation`,
+      cutoff, SWEEP_BATCH
+    );
     let count = 0;
     for (const { conversation, upto } of batch) {
-      const freed = this.sql
-        .exec('SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM event WHERE conversation = ? AND seq <= ?', conversation, upto)
-        .one();
-      // With retention shorter than the time a retry may still come, a message can go while its operation id is still
-      // in use. Its receipt stays, so the retry gets the first answer instead of posting again.
+      const range = [conversation, upto];
+      const counted = 'SELECT COUNT(*) AS n, COALESCE(SUM(size), 0) AS bytes FROM event WHERE conversation = ? AND seq <= ?';
+      const freed = this.#one(counted, ...range);
+      // With retention shorter than a retry may take, a message can go while its operation id is in use: its receipt
+      // stays, so the retry gets the first answer instead of posting again.
       this.sql.exec(
         `INSERT OR IGNORE INTO receipt (actor, op, conversation, seq, id, opHash, at)
          SELECT actor, op, conversation, seq, id, opHash, at FROM event
          WHERE conversation = ? AND seq <= ? AND op IS NOT NULL AND at > ?`,
-        conversation,
-        upto,
-        now - RECEIPT_TIME
+        ...range, now - RECEIPT_TIME
       );
-      this.sql.exec('DELETE FROM event WHERE conversation = ? AND seq <= ?', conversation, upto);
-      this.sql.exec('DELETE FROM mention WHERE conversation = ? AND seq <= ?', conversation, upto);
-      // A trigger that is gone can't be answered again, so the slots of its replies aren't needed any more.
-      this.sql.exec('DELETE FROM agent_reply WHERE conversation = ? AND triggerSeq <= ?', conversation, upto);
-      this.#dropRich('conversation = ? AND seq <= ?', conversation, upto);
+      this.sql.exec('DELETE FROM event WHERE conversation = ? AND seq <= ?', ...range);
+      this.sql.exec('DELETE FROM mention WHERE conversation = ? AND seq <= ?', ...range);
+      // A trigger that is gone can't be answered again, so its replies' slots go too.
+      this.sql.exec('DELETE FROM agent_reply WHERE conversation = ? AND triggerSeq <= ?', ...range);
+      this.#dropRich('conversation = ? AND seq <= ?', ...range);
       this.sql.exec('UPDATE workspace SET bytes = MAX(0, bytes - ?) WHERE id = 1', freed.bytes);
       this.sql.exec('UPDATE conversation SET floor = ?, rev = ? WHERE n = ?', upto + 1, this.#rev(), conversation);
       this.#wakeRoom({ n: conversation });
       count += freed.n;
     }
-    for (const c of this.sql.exec('SELECT * FROM conversation WHERE archivedAt IS NOT NULL AND floor > head').toArray()) {
-      for (const g of this.sql.exec('SELECT member FROM grants WHERE conversation = ?', c.n).toArray()) {
-        this.sql.exec('INSERT OR REPLACE INTO evicted (member, conversation, rev, at) VALUES (?, ?, ?, ?)', g.member, c.id, this.#rev(), now);
-        this.wakes.add(g.member);
-      }
-      this.sql.exec('DELETE FROM grants WHERE conversation = ?', c.n);
-      this.sql.exec('DELETE FROM mention WHERE conversation = ?', c.n);
-      this.sql.exec('DELETE FROM removal WHERE conversation = ?', c.n);
-      this.sql.exec('DELETE FROM agent_reply WHERE conversation = ?', c.n);
-      this.#dropRich('conversation = ?', c.n);
-      this.sql.exec('DELETE FROM conversation WHERE n = ?', c.n);
-    }
+    const emptied = this.#rows('SELECT * FROM conversation WHERE archivedAt IS NOT NULL AND floor > head');
+    for (const c of emptied) this.#dropConversation(c, now);
     return count >= SWEEP_BATCH;
   }
 
-  // Forgets evictions and redactions older than the feed keeps them. A cursor from before the newest forgotten one
-  // can no longer be answered exactly, so it starts over.
+  // Forgets evictions and redactions older than the feed keeps them; a cursor from before the newest one forgotten can
+  // no longer be answered exactly, so it starts over.
   #trimFeed(cutoff) {
-    const oldest = this.sql
-      .exec(
-        `SELECT MAX(rev) AS rev FROM (
-           SELECT rev FROM removal WHERE at <= ? UNION ALL SELECT rev FROM evicted WHERE at <= ?
-         )`,
-        cutoff,
-        cutoff
-      )
-      .one().rev;
+    const forgotten = 'SELECT rev FROM removal WHERE at <= ? UNION ALL SELECT rev FROM evicted WHERE at <= ?';
+    const oldest = this.#one(`SELECT MAX(rev) AS rev FROM (${forgotten})`, cutoff, cutoff).rev;
     if (oldest === null) return;
     this.sql.exec('DELETE FROM removal WHERE at <= ?', cutoff);
     this.sql.exec('DELETE FROM evicted WHERE at <= ?', cutoff);
@@ -3663,36 +2976,20 @@ export class Workspace extends DurableObject {
   }
 }
 
-// An invitation as an owner or admin sees it. channels are the ones the viewer may know of; channelCount is how many
-// the invitation leads into.
+// An invitation as an owner or admin sees it: channels the viewer may know of, channelCount how many it leads into.
 function inviteOut(row, channels, channelCount) {
-  return {
-    id: row.id,
-    role: row.role,
-    channels,
-    channelCount,
-    issuer: row.issuerId,
-    createdAt: row.createdAt,
-    expiresAt: row.expiresAt
-  };
+  const { id, role, createdAt, expiresAt } = row;
+  return { id, role, channels, channelCount, issuer: row.issuerId, createdAt, expiresAt };
 }
 
 function channelRow(row) {
-  return {
-    id: row.id,
-    name: row.name,
-    visibility: row.visibility,
-    archived: row.archivedAt !== null,
-    joined: row.grantRole !== null,
-    role: row.grantRole,
-    members: row.members
-  };
+  const { id, name, visibility, members } = row;
+  const role = row.grantRole;
+  return { id, name, visibility, archived: row.archivedAt !== null, joined: role !== null, role, members };
 }
 
-// An event as devices get it. A message carries its files in the order it named them, its link cards and its
-// reactions, each [] when it has none. An agent's reply also carries its trigger, its depth and its origin, the person
-// who started the chain; a person's message has none of them. A redacted message keeps its place, its author and its
-// time, and nothing else.
+// An event as devices get it: a message with its files in order, link cards and reactions ([] when none), plus the
+// trigger, depth and origin of an agent's reply. A redacted one keeps only its place, author and time.
 function eventOut(row, attachments = [], reactions = []) {
   const out = { seq: row.seq, id: eventId(row.id), kind: row.kind, actor: row.actor, at: row.at };
   if (row.kind !== 'message.posted') return { ...out, ...(row.data ? JSON.parse(row.data) : {}) };
@@ -3701,18 +2998,12 @@ function eventOut(row, attachments = [], reactions = []) {
   const data = row.data ? JSON.parse(row.data) : null;
   const reply =
     data && !Array.isArray(data) ? { trigger: data.trigger, depth: data.depth, ...(data.origin ? { origin: data.origin } : {}) } : {};
-  return {
-    ...out,
-    text: row.text,
-    mentions: Array.isArray(data) ? data : (data?.mentions ?? []),
-    attachments,
-    previews: row.previews ? JSON.parse(row.previews) : [],
-    reactions,
-    ...reply
-  };
+  const previews = row.previews ? JSON.parse(row.previews) : [];
+  const mentions = Array.isArray(data) ? data : (data?.mentions ?? []);
+  return { ...out, text: row.text, mentions, attachments, previews, reactions, ...reply };
 }
 
-// A message of files without text, for a reader of wire version 1, which takes no message without text: its text is
+// A message of files without text, for a wire version 1 reader, which takes no message without text: its text becomes
 // a paperclip and the files' names. What is stored doesn't change.
 function namedFiles(event) {
   if (event.kind !== 'message.posted' || event.redacted || event.text !== '' || !event.attachments.length) return event;

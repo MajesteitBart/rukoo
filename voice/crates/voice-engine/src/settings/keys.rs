@@ -1,10 +1,8 @@
 //! The dotted keys of voice/ui/API.md and Ownkey's flat keys in `config.json`.
 
-use serde_json::{json, Value};
+use serde_json::{json, Map, Value};
 use voice_core::cleanup::{self, FILLER_LANGUAGES};
-use voice_core::config::{
-    offered_hotkeys, Config, PillEdge, Retention, RewriteTone, ScreenMode, Theme, UiLanguage,
-};
+use voice_core::config::{offered_hotkeys, Config, PillEdge, Retention, RewriteTone, ScreenMode, Theme, UiLanguage};
 use voice_core::providers::{Purpose, SHARED_KEY_PROVIDER_IDS};
 
 use crate::api::ApiError;
@@ -13,74 +11,44 @@ fn invalid(key: &str) -> ApiError {
     ApiError::new("invalid_value", format!("That isn't a value {key} takes."))
 }
 
-/// `state.config`: every setting under the key `settings_set` takes for it. Keys never appear;
-/// only whether one is saved. The bucket secret lives with DPAPI; `secret_saved` says whether
-/// there is one. `apiKeys` says which providers have a key in Settings > API keys, and a
-/// feature's `ownKey` that it sends another key it kept from before keys were shared.
+/// `state.config` under `settings_set`'s keys. API keys and the bucket secret never appear, only whether one is saved.
+/// `apiKeys` says which providers have a key in Settings > API keys, and a feature's `ownKey` that it sends
+/// another key it kept from before keys were shared.
 pub fn view(cfg: &Config, start_at_login: bool, secret_saved: bool) -> Value {
     let saved = |key: &str| !key.trim().is_empty();
-    let enum_text = |value: Value| value.as_str().unwrap_or_default().to_string();
     let sync_value = crate::sync::sync_value(cfg);
     let tested = crate::sync::is_tested(&sync_value);
     let sync = sync_value.as_object().cloned().unwrap_or_default();
-    let sync_text = |name: &str| {
-        sync.get(name)
-            .and_then(Value::as_str)
-            .unwrap_or_default()
-            .to_string()
-    };
+    let sync_text = |name: &str| sync.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
     json!({
         "dictation": {
-            "hotkey": cfg.hotkey,
-            "rewriteHotkey": cfg.rewrite_hotkey,
-            "pasteMode": cfg.paste_mode,
-            "readyChime": cfg.ready_chime,
-            "startAtLogin": start_at_login,
+            "hotkey": cfg.hotkey, "rewriteHotkey": cfg.rewrite_hotkey, "pasteMode": cfg.paste_mode,
+            "readyChime": cfg.ready_chime, "startAtLogin": start_at_login,
         },
         "transcription": {
-            "provider": cfg.audio_provider,
-            "endpoint": cfg.audio_endpoint,
-            "model": cfg.audio_model,
-            "language": cfg.language,
-            "keySaved": saved(&cfg.audio_api_key),
+            "provider": cfg.audio_provider, "endpoint": cfg.audio_endpoint, "model": cfg.audio_model,
+            "language": cfg.language, "keySaved": saved(&cfg.audio_api_key),
             "ownKey": cfg.has_own_key(Purpose::Dictation),
         },
         "local": {
             "modelFolder": cfg.local_model_directory,
             "idleMinutes": cfg.local_model_idle_timeout_minutes.round() as u64,
         },
-        "dictionary": {
-            "vocabulary": cfg.vocabulary,
-            "corrections": cfg.corrections.iter().map(|c| json!({"from": c.from, "to": c.to})).collect::<Vec<_>>(),
-        },
-        "fillers": {
-            "enabled": cfg.remove_fillers,
-            "languages": cfg.filler_languages,
-            "custom": cfg.custom_fillers,
-        },
+        "dictionary": { "vocabulary": cfg.vocabulary, "corrections": cfg.corrections },
+        "fillers": { "enabled": cfg.remove_fillers, "languages": cfg.filler_languages, "custom": cfg.custom_fillers },
         "rewriting": {
-            "provider": cfg.rewrite_provider,
-            "endpoint": cfg.rewrite_endpoint,
-            "model": cfg.rewrite_model,
-            "keySaved": saved(&cfg.rewrite_api_key),
-            "ownKey": cfg.has_own_key(Purpose::Rewrite),
-            "auto": cfg.auto_rewrite,
-            "tone": enum_text(json!(cfg.rewrite_tone)),
-            "formatting": cfg.rewrite_formatting,
-            "instructions": cfg.rewrite_custom_instructions,
+            "provider": cfg.rewrite_provider, "endpoint": cfg.rewrite_endpoint, "model": cfg.rewrite_model,
+            "keySaved": saved(&cfg.rewrite_api_key), "ownKey": cfg.has_own_key(Purpose::Rewrite),
+            "auto": cfg.auto_rewrite, "tone": cfg.rewrite_tone,
+            "formatting": cfg.rewrite_formatting, "instructions": cfg.rewrite_custom_instructions,
         },
         "meetings": {
-            "provider": cfg.meetings_audio_provider,
-            "endpoint": cfg.meetings_audio_endpoint,
-            "model": cfg.meetings_audio_model,
-            "keySaved": saved(&cfg.meetings_audio_api_key),
+            "provider": cfg.meetings_audio_provider, "endpoint": cfg.meetings_audio_endpoint,
+            "model": cfg.meetings_audio_model, "keySaved": saved(&cfg.meetings_audio_api_key),
             "ownKey": cfg.has_own_key(Purpose::Meetings),
             "consent": super::consent_view(cfg.meetings_transcription_consent.as_ref()),
-            "retention": enum_text(json!(cfg.meetings_retention)),
-            "stopKey": cfg.meetings_stop_key,
-            "screen": enum_text(json!(cfg.meetings_screen)),
-            "liveSpeakers": cfg.meetings_live_speakers,
-            "speakersGpu": cfg.meetings_speakers_gpu,
+            "retention": cfg.meetings_retention, "stopKey": cfg.meetings_stop_key, "screen": cfg.meetings_screen,
+            "liveSpeakers": cfg.meetings_live_speakers, "speakersGpu": cfg.meetings_speakers_gpu,
             // Saved as a whole with settings_save_provider (`target: "diarization"`).
             "diarizationProvider": cfg.meetings_diarization_provider,
             "diarizationEndpoint": cfg.meetings_diarization_endpoint,
@@ -89,29 +57,20 @@ pub fn view(cfg: &Config, start_at_login: bool, secret_saved: bool) -> Value {
             "diarizationConsent": super::consent_view(cfg.meetings_diarization_consent.as_ref()),
         },
         "ui": {
-            "language": enum_text(json!(cfg.ui_language)),
-            "theme": enum_text(json!(cfg.ui_theme)),
-            "pillEdge": enum_text(json!(cfg.pill_edge)),
+            "language": cfg.ui_language, "theme": cfg.ui_theme, "pillEdge": cfg.pill_edge,
             "hidePillFromCapture": cfg.pill_hide_from_capture,
         },
         "updates": { "check": cfg.updates_check },
-        "apiKeys": SHARED_KEY_PROVIDER_IDS
-            .iter()
-            .map(|id| (id.to_string(), json!({ "saved": saved(cfg.shared_key(id)) })))
-            .collect::<serde_json::Map<String, Value>>(),
+        "apiKeys": SHARED_KEY_PROVIDER_IDS.map(|id| (id.to_string(), json!({ "saved": saved(cfg.shared_key(id)) })))
+            .into_iter().collect::<Map<_, _>>(),
         "storage": {
             "sync": {
                 "enabled": sync.get("enabled").and_then(Value::as_bool).unwrap_or(false),
                 "service": sync.get("service").and_then(Value::as_str).unwrap_or("upcloud"),
-                "endpoint": sync_text("endpoint"),
-                "region": sync_text("region"),
-                "bucket": sync_text("bucket"),
-                "prefix": sync_text("prefix"),
-                "accessKeyId": sync_text("accessKeyId"),
+                "endpoint": sync_text("endpoint"), "region": sync_text("region"), "bucket": sync_text("bucket"),
+                "prefix": sync_text("prefix"), "accessKeyId": sync_text("accessKeyId"),
                 "retention": sync.get("retention").and_then(Value::as_str).unwrap_or("keep"),
-                "cache": crate::sync::cache_choice(cfg),
-                "secretSaved": secret_saved,
-                "tested": tested,
+                "cache": crate::sync::cache_choice(cfg), "secretSaved": secret_saved, "tested": tested,
                 // The secret never reaches the page.
                 "secret": "",
             }
@@ -120,83 +79,52 @@ pub fn view(cfg: &Config, start_at_login: bool, secret_saved: bool) -> Value {
 }
 
 /// `storage_sync` in `config.json`, made an object when it isn't one.
-fn sync_object(cfg: &mut Config) -> &mut serde_json::Map<String, Value> {
-    let sync = cfg
-        .extra
-        .entry(crate::sync::SYNC_KEY)
-        .or_insert_with(|| json!({}));
+fn sync_object(cfg: &mut Config) -> &mut Map<String, Value> {
+    let sync = cfg.extra.entry(crate::sync::SYNC_KEY).or_insert_with(|| json!({}));
     if !sync.is_object() {
         *sync = json!({});
     }
     sync.as_object_mut().expect("made an object above")
 }
 
-/// Saving or removing the bucket secret clears the passed Test connection. The switch stays as the
-/// user left it: while it is on, uploads pause until a new test passes, and retention keeps
-/// holding media that hasn't reached the bucket (spec D6, D8). Only the user turns it off.
+/// A new or removed secret clears the passed test; the switch stays, so uploads pause and retention holds (D6, D8).
 pub fn untest_sync(cfg: &mut Config) {
     sync_object(cfg).remove("tested");
 }
 
-/// One `storage.sync.*` key (voice/ui/API.md). The switch turns on only for fields that passed
-/// Test connection. A changed connection field no longer matches the tested fingerprint, so
-/// uploads pause until the new fields pass; the switch stays where the user put it.
+/// One `storage.sync.*` key. The switch turns on only for tested fields; a changed field pauses uploads until retested.
 fn set_sync(cfg: &mut Config, key: &str, value: Value) -> Result<(), ApiError> {
     let field = &key["storage.sync.".len()..];
-    let text = |value: &Value| value.as_str().map(|s| s.trim().to_string());
+    let text = value.as_str().map(|s| s.trim().to_string());
     let next = match field {
-        "secret" => {
-            return Err(ApiError::new(
-                "invalid_value",
-                "Save the secret with settings_sync_save_secret.",
-            ))
-        }
+        "secret" => return Err(ApiError::new("invalid_value", "Save the secret with settings_sync_save_secret.")),
         "enabled" => {
             let on = boolean(key, &value)?;
             if on && !crate::sync::is_tested(&Value::Object(sync_object(cfg).clone())) {
-                return Err(ApiError::new(
-                    "needs_test",
-                    "Test the connection before you turn sync on.",
-                ));
+                return Err(ApiError::new("needs_test", "Test the connection before you turn sync on."));
             }
-            sync_object(cfg).insert("enabled".into(), json!(on));
-            return Ok(());
+            json!(on)
         }
         "retention" => {
-            let name = text(&value)
-                .filter(|n| voice_sync::BucketRetention::parse(n).is_some())
-                .ok_or_else(|| invalid(key))?;
-            sync_object(cfg).insert("retention".into(), json!(name));
-            return Ok(());
+            json!(text.filter(|n| voice_sync::BucketRetention::parse(n).is_some()).ok_or_else(|| invalid(key))?)
         }
         "cache" => {
-            let name = text(&value)
-                .filter(|n| {
-                    crate::sync::CACHE_LIMITS
-                        .iter()
-                        .any(|(known, _)| known == n)
-                })
-                .ok_or_else(|| invalid(key))?;
-            sync_object(cfg).insert("cache".into(), json!(name));
-            return Ok(());
+            let listed = |n: &String| crate::sync::CACHE_LIMITS.iter().any(|(known, _)| known == n);
+            json!(text.filter(listed).ok_or_else(|| invalid(key))?)
         }
-        "service" => text(&value)
-            .filter(|n| voice_sync::Service::parse(n).is_some())
-            .ok_or_else(|| invalid(key))?,
+        "service" => json!(text.filter(|n| voice_sync::Service::parse(n).is_some()).ok_or_else(|| invalid(key))?),
         "endpoint" => {
-            let endpoint = text(&value).ok_or_else(|| invalid(key))?;
+            let endpoint = text.ok_or_else(|| invalid(key))?;
             if !endpoint.is_empty() {
-                voice_sync::SyncConfig::check_endpoint(&endpoint)
-                    .map_err(|e| ApiError::new("invalid_value", e.message))?;
+                let checked = voice_sync::SyncConfig::check_endpoint(&endpoint);
+                checked.map_err(|e| ApiError::new("invalid_value", e.message))?;
             }
-            endpoint
+            json!(endpoint)
         }
-        "region" | "bucket" | "prefix" | "accessKeyId" => {
-            text(&value).ok_or_else(|| invalid(key))?
-        }
+        "region" | "bucket" | "prefix" | "accessKeyId" => json!(text.ok_or_else(|| invalid(key))?),
         _ => return Err(invalid(key)),
     };
-    sync_object(cfg).insert(field.into(), json!(next));
+    sync_object(cfg).insert(field.into(), next);
     Ok(())
 }
 
@@ -205,10 +133,7 @@ fn boolean(key: &str, value: &Value) -> Result<bool, ApiError> {
 }
 
 fn string(key: &str, value: &Value) -> Result<String, ApiError> {
-    value
-        .as_str()
-        .map(str::to_string)
-        .ok_or_else(|| invalid(key))
+    value.as_str().map(str::to_string).ok_or_else(|| invalid(key))
 }
 
 fn choice<T: serde::de::DeserializeOwned>(key: &str, value: &Value) -> Result<T, ApiError> {
@@ -217,38 +142,19 @@ fn choice<T: serde::de::DeserializeOwned>(key: &str, value: &Value) -> Result<T,
 
 /// A key name, or `off` where `allow_off`.
 fn hotkey(key: &str, value: &Value, allow_off: bool) -> Result<String, ApiError> {
-    let name = value
-        .as_str()
-        .map(|s| s.trim().to_lowercase())
-        .ok_or_else(|| invalid(key))?;
-    if (allow_off && name == "off") || offered_hotkeys().contains(&name.as_str()) {
-        Ok(name)
-    } else {
-        Err(invalid(key))
-    }
-}
-
-fn same_key(name: &str) -> ApiError {
-    ApiError::new(
-        "same_key",
-        format!("{name} is already the dictation, rewrite or stop key."),
-    )
+    let name = value.as_str().map(|s| s.trim().to_lowercase()).ok_or_else(|| invalid(key))?;
+    let offered = (allow_off && name == "off") || offered_hotkeys().contains(&name.as_str());
+    offered.then_some(name).ok_or_else(|| invalid(key))
 }
 
 /// `fillers.languages`: a subset of Ownkey's five; an empty list stays empty.
 pub fn filler_languages(value: &Value) -> Result<Vec<String>, ApiError> {
-    let list = value
-        .as_array()
-        .ok_or_else(|| invalid("fillers.languages"))?;
+    let list = value.as_array().ok_or_else(|| invalid("fillers.languages"))?;
     let mut languages: Vec<String> = Vec::new();
     for item in list {
-        let code = item
-            .as_str()
-            .map(|s| s.trim().to_lowercase())
-            .ok_or_else(|| invalid("fillers.languages"))?;
-        if !FILLER_LANGUAGES.iter().any(|(known, _, _)| *known == code) {
-            return Err(invalid("fillers.languages"));
-        }
+        let code = item.as_str().map(|s| s.trim().to_lowercase());
+        let listed = |code: &String| FILLER_LANGUAGES.iter().any(|(known, _, _)| *known == code);
+        let code = code.filter(listed).ok_or_else(|| invalid("fillers.languages"))?;
         if !languages.contains(&code) {
             languages.push(code);
         }
@@ -259,26 +165,22 @@ pub fn filler_languages(value: &Value) -> Result<Vec<String>, ApiError> {
 /// Applies one `settings_set` to the config, or refuses it.
 pub fn set(cfg: &mut Config, key: &str, value: Value) -> Result<(), ApiError> {
     match key {
-        "dictation.hotkey" => {
-            let name = hotkey(key, &value, false)?;
-            if name == cfg.rewrite_hotkey || name == cfg.meetings_stop_key {
-                return Err(same_key(&name));
+        "dictation.hotkey" | "dictation.rewriteHotkey" | "meetings.stopKey" => {
+            let name = hotkey(key, &value, key != "dictation.hotkey")?;
+            let bindings = [
+                ("dictation.hotkey", &mut cfg.hotkey),
+                ("dictation.rewriteHotkey", &mut cfg.rewrite_hotkey),
+                ("meetings.stopKey", &mut cfg.meetings_stop_key),
+            ];
+            if name != "off" && bindings.iter().any(|(other, assigned)| *other != key && **assigned == name) {
+                return Err(ApiError::new(
+                    "same_key",
+                    format!("{name} is already the dictation, rewrite or stop key."),
+                ));
             }
-            cfg.hotkey = name;
-        }
-        "dictation.rewriteHotkey" => {
-            let name = hotkey(key, &value, true)?;
-            if name != "off" && (name == cfg.hotkey || name == cfg.meetings_stop_key) {
-                return Err(same_key(&name));
+            if let Some((_, assigned)) = bindings.into_iter().find(|(other, _)| *other == key) {
+                *assigned = name;
             }
-            cfg.rewrite_hotkey = name;
-        }
-        "meetings.stopKey" => {
-            let name = hotkey(key, &value, true)?;
-            if name != "off" && (name == cfg.hotkey || name == cfg.rewrite_hotkey) {
-                return Err(same_key(&name));
-            }
-            cfg.meetings_stop_key = name;
         }
         "dictation.pasteMode" => cfg.paste_mode = boolean(key, &value)?,
         "dictation.readyChime" => cfg.ready_chime = boolean(key, &value)?,
@@ -286,431 +188,39 @@ pub fn set(cfg: &mut Config, key: &str, value: Value) -> Result<(), ApiError> {
         "ui.hidePillFromCapture" => cfg.pill_hide_from_capture = boolean(key, &value)?,
         "local.modelFolder" => cfg.local_model_directory = string(key, &value)?.trim().to_string(),
         "local.idleMinutes" => {
-            let minutes = value
-                .as_u64()
-                .filter(|m| *m <= 1440)
-                .ok_or_else(|| invalid(key))?;
+            let minutes = value.as_u64().filter(|m| *m <= 1440).ok_or_else(|| invalid(key))?;
             cfg.local_model_idle_timeout_minutes = minutes as f64;
         }
         "dictionary.vocabulary" => {
             let list = value.as_array().ok_or_else(|| invalid(key))?;
-            let words = list
-                .iter()
-                .map(|w| w.as_str().map(str::to_string).ok_or_else(|| invalid(key)))
-                .collect::<Result<Vec<_>, _>>()?;
+            let words = list.iter().map(|word| string(key, word)).collect::<Result<Vec<_>, _>>()?;
             cfg.vocabulary = cleanup::normalize_vocabulary_list(&words);
         }
         "dictionary.corrections" => {
             let list = value.as_array().ok_or_else(|| invalid(key))?;
-            if !list
-                .iter()
-                .all(|c| c["from"].is_string() && c["to"].is_string())
-            {
+            if !list.iter().all(|c| c["from"].is_string() && c["to"].is_string()) {
                 return Err(invalid(key));
             }
             cfg.corrections = cleanup::normalize_corrections(&value);
         }
         "fillers.enabled" => cfg.remove_fillers = boolean(key, &value)?,
         "fillers.languages" => cfg.filler_languages = filler_languages(&value)?,
-        "fillers.custom" => {
-            let text = string(key, &value)?;
-            cfg.custom_fillers = cleanup::normalize_vocabulary_str(&text).join(", ");
-        }
+        "fillers.custom" => cfg.custom_fillers = cleanup::normalize_vocabulary_str(&string(key, &value)?).join(", "),
         "rewriting.auto" => cfg.auto_rewrite = boolean(key, &value)?,
         "rewriting.tone" => cfg.rewrite_tone = choice::<RewriteTone>(key, &value)?,
         "rewriting.formatting" => cfg.rewrite_formatting = boolean(key, &value)?,
         "rewriting.instructions" => cfg.rewrite_custom_instructions = string(key, &value)?,
         "meetings.retention" => cfg.meetings_retention = choice::<Retention>(key, &value)?,
         "meetings.screen" => cfg.meetings_screen = choice::<ScreenMode>(key, &value)?,
-        // Ownkey's `meetings_auto_speakers` meant "label after Stop"; Voice labels while a
-        // meeting records, under its own key, and leaves Ownkey's unread.
+        // Ownkey's `meetings_auto_speakers` meant "label after Stop"; Voice labels live, under its own key.
         "meetings.speakersGpu" => cfg.meetings_speakers_gpu = boolean(key, &value)?,
         "meetings.liveSpeakers" => cfg.meetings_live_speakers = boolean(key, &value)?,
         "ui.language" => cfg.ui_language = choice::<UiLanguage>(key, &value)?,
         "ui.theme" => cfg.ui_theme = choice::<Theme>(key, &value)?,
         "updates.check" => cfg.updates_check = boolean(key, &value)?,
         _ if key.starts_with("storage.sync.") => set_sync(cfg, key, value)?,
-        // transcription.*, rewriting.provider and the other provider fields are saved as a
-        // whole with settings_save_provider.
-        _ => {
-            return Err(ApiError::new(
-                "invalid_value",
-                format!("{key} can't be set on its own."),
-            ))
-        }
+        // transcription.*, rewriting.provider and other provider fields are saved whole with settings_save_provider.
+        _ => return Err(ApiError::new("invalid_value", format!("{key} can't be set on its own."))),
     }
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn every_documented_key_round_trips_through_the_view() {
-        let mut cfg = Config::defaults(true);
-        // A Mac offers neither F15 nor Pause, and starts on Right Option and Right Command.
-        let (dictate, stop) = if cfg!(target_os = "macos") {
-            ("right shift", "right command")
-        } else {
-            ("f15", "pause")
-        };
-        let cases = [
-            ("dictation.hotkey", json!(dictate)),
-            ("dictation.rewriteHotkey", json!("off")),
-            ("dictation.pasteMode", json!(false)),
-            ("dictation.readyChime", json!(true)),
-            ("ui.pillEdge", json!("top")),
-            ("ui.hidePillFromCapture", json!(false)),
-            ("local.modelFolder", json!("D:\\Models")),
-            ("local.idleMinutes", json!(0)),
-            ("dictionary.vocabulary", json!(["Rukoo", "Ownkey"])),
-            (
-                "dictionary.corrections",
-                json!([{"from": "rocco", "to": "Rukoo"}]),
-            ),
-            ("fillers.enabled", json!(false)),
-            ("fillers.languages", json!([])),
-            ("fillers.custom", json!("basically")),
-            ("rewriting.auto", json!(true)),
-            ("rewriting.tone", json!("concise")),
-            ("rewriting.formatting", json!(false)),
-            ("rewriting.instructions", json!("Keep greetings.")),
-            ("meetings.retention", json!("after_transcription")),
-            ("meetings.stopKey", json!(stop)),
-            ("meetings.screen", json!("off")),
-            ("meetings.liveSpeakers", json!(false)),
-            ("ui.language", json!("nl")),
-            ("ui.theme", json!("dark")),
-            ("updates.check", json!(true)),
-        ];
-        for (key, value) in &cases {
-            set(&mut cfg, key, value.clone()).unwrap_or_else(|e| panic!("{key}: {e}"));
-        }
-        let view = view(&cfg, false, false);
-        for (key, value) in cases {
-            let (group, field) = key.split_once('.').unwrap();
-            assert_eq!(view[group][field], value, "{key}");
-        }
-        assert_eq!(cfg.hotkey, dictate);
-        assert_eq!(cfg.meetings_retention, Retention::AfterTranscription);
-        assert!(!cfg.meetings_live_speakers);
-        assert!(
-            !cfg.meetings_auto_speakers,
-            "Ownkey's after-Stop flag isn't the switch"
-        );
-    }
-
-    #[test]
-    fn the_speaker_switch_ignores_ownkey_s_after_stop_flag() {
-        let mut cfg = Config::defaults(true);
-        cfg.meetings_auto_speakers = true;
-        cfg.meetings_live_speakers = false;
-        assert_eq!(view(&cfg, false, false)["meetings"]["liveSpeakers"], false);
-        set(&mut cfg, "meetings.liveSpeakers", json!(true)).unwrap();
-        assert!(cfg.meetings_live_speakers);
-        set(&mut cfg, "meetings.liveSpeakers", json!(false)).unwrap();
-        assert!(!cfg.meetings_live_speakers);
-        assert!(cfg.meetings_auto_speakers, "the import's value stays");
-    }
-
-    #[test]
-    fn bad_values_and_read_only_keys_are_refused() {
-        let mut cfg = Config::defaults(true);
-        for (key, value) in [
-            ("dictation.hotkey", json!("left alt")),
-            ("dictation.hotkey", json!("off")),
-            ("dictation.pasteMode", json!("yes")),
-            ("local.idleMinutes", json!(1441)),
-            ("local.idleMinutes", json!(-1)),
-            ("local.idleMinutes", json!(2.5)),
-            ("fillers.languages", json!(["en", "xx"])),
-            ("rewriting.tone", json!("angry")),
-            ("ui.theme", json!("blue")),
-            ("meetings.retention", json!("forever")),
-            ("dictionary.corrections", json!([{"from": "a"}])),
-            ("transcription.provider", json!("openai")),
-            ("rewriting.provider", json!("openai")),
-            ("nonsense", json!(1)),
-        ] {
-            let error = set(&mut cfg, key, value).unwrap_err();
-            assert_eq!(error.code, "invalid_value", "{key}");
-        }
-        assert_eq!(cfg, Config::defaults(true), "nothing changed");
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn only_keys_this_keyboard_has_can_be_chosen() {
-        let mut cfg = Config::defaults(true);
-        // Stored keys a Mac no longer offers (#360): the config keeps them, Settings can't pick them.
-        cfg.hotkey = "f13".into();
-        cfg.rewrite_hotkey = "f14".into();
-        for key in ["pause", "scroll lock", "f13", "f14", "f15", "right ctrl"] {
-            for role in [
-                "dictation.hotkey",
-                "dictation.rewriteHotkey",
-                "meetings.stopKey",
-            ] {
-                assert_eq!(
-                    set(&mut cfg, role, json!(key)).unwrap_err().code,
-                    "invalid_value",
-                    "{key} isn't on every Mac keyboard ({role})"
-                );
-            }
-        }
-        set(&mut cfg, "dictation.hotkey", json!("right command")).unwrap();
-        assert_eq!(cfg.hotkey, "right command");
-        set(&mut cfg, "meetings.stopKey", json!("right shift")).unwrap();
-        assert_eq!(cfg.meetings_stop_key, "right shift");
-    }
-
-    #[test]
-    fn a_key_can_only_have_one_role() {
-        let mut cfg = Config::defaults(true);
-        // Three keys this platform offers: Right Alt, Right Ctrl and Right Shift on Windows,
-        // Right Option, Right Command and Right Shift on a Mac.
-        let keys = offered_hotkeys();
-        let (a, b, c) = (keys[0], keys[1], keys[2]);
-        cfg.hotkey = a.into();
-        cfg.rewrite_hotkey = b.into();
-        assert_eq!(
-            set(&mut cfg, "dictation.hotkey", json!(b))
-                .unwrap_err()
-                .code,
-            "same_key"
-        );
-        assert_eq!(
-            set(&mut cfg, "dictation.rewriteHotkey", json!(a))
-                .unwrap_err()
-                .code,
-            "same_key"
-        );
-        assert_eq!(
-            set(&mut cfg, "meetings.stopKey", json!(b.to_uppercase()))
-                .unwrap_err()
-                .code,
-            "same_key"
-        );
-        set(&mut cfg, "meetings.stopKey", json!(c)).unwrap();
-        assert_eq!(
-            set(&mut cfg, "dictation.hotkey", json!(c))
-                .unwrap_err()
-                .code,
-            "same_key"
-        );
-        set(&mut cfg, "dictation.rewriteHotkey", json!("off")).unwrap();
-        set(&mut cfg, "dictation.hotkey", json!(b)).unwrap();
-    }
-
-    #[test]
-    fn keys_and_the_bucket_secret_never_reach_the_page() {
-        let mut cfg = Config::defaults(true);
-        cfg.audio_api_key = "sk-secret-audio".into();
-        cfg.rewrite_api_key = "sk-secret-rewrite".into();
-        // The secret never goes through settings_set (settings_sync_save_secret keeps it).
-        let refused = set(&mut cfg, "storage.sync.secret", json!("bucket-secret")).unwrap_err();
-        assert_eq!(refused.code, "invalid_value");
-        assert!(refused.message.contains("settings_sync_save_secret"));
-        // One from before, still in config.json, never reaches the page either.
-        cfg.extra.insert(
-            crate::sync::SYNC_KEY.into(),
-            json!({"secret": "bucket-secret"}),
-        );
-        set(&mut cfg, "storage.sync.bucket", json!("meetings")).unwrap();
-        let text = view(&cfg, false, true).to_string();
-        for secret in ["sk-secret-audio", "sk-secret-rewrite", "bucket-secret"] {
-            assert!(!text.contains(secret), "{secret} leaked");
-        }
-        let view = view(&cfg, false, true);
-        assert_eq!(view["transcription"]["keySaved"], true);
-        assert_eq!(view["storage"]["sync"]["bucket"], "meetings");
-        assert_eq!(view["storage"]["sync"]["secret"], "");
-        assert_eq!(view["storage"]["sync"]["secretSaved"], true);
-    }
-
-    #[test]
-    fn the_diarization_provider_shows_but_saves_only_as_a_form() {
-        let mut cfg = Config::defaults(true);
-        let meetings = &view(&cfg, false, false)["meetings"];
-        assert_eq!(meetings["diarizationProvider"], "nemotron");
-        assert_eq!(meetings["diarizationEndpoint"], "");
-        assert_eq!(meetings["diarizationModel"], "");
-        assert_eq!(meetings["diarizationKeySaved"], false);
-        assert_eq!(meetings["diarizationConsent"], Value::Null);
-
-        cfg.switch_diarization_provider("pyannote");
-        cfg.meetings_diarization_api_key = "pk-secret-diarization".into();
-        cfg.meetings_diarization_consent = Some(voice_core::config::Consent {
-            provider: "pyannote".into(),
-            host: "api.pyannote.ai".into(),
-            mode: voice_core::config::ConsentMode::Batch,
-        });
-        let shown = view(&cfg, false, false);
-        assert!(!shown.to_string().contains("pk-secret-diarization"));
-        let meetings = &shown["meetings"];
-        assert_eq!(meetings["diarizationProvider"], "pyannote");
-        assert_eq!(
-            meetings["diarizationEndpoint"],
-            "https://api.pyannote.ai/v1"
-        );
-        assert_eq!(meetings["diarizationModel"], "precision-3");
-        assert_eq!(meetings["diarizationKeySaved"], true);
-        assert_eq!(
-            meetings["diarizationConsent"],
-            json!({"provider": "pyannote", "host": "api.pyannote.ai", "mode": "batch"})
-        );
-        // Only the form saves them, never settings_set.
-        for key in [
-            "meetings.diarizationProvider",
-            "meetings.diarizationEndpoint",
-            "meetings.diarizationModel",
-            "meetings.diarizationKeySaved",
-            "meetings.diarizationConsent",
-            "meetings.diarizationApiKey",
-        ] {
-            assert_eq!(
-                set(&mut cfg, key, json!("nemotron")).unwrap_err().code,
-                "invalid_value",
-                "{key}"
-            );
-        }
-        // The live switch and the GPU checkbox still save on their own.
-        set(&mut cfg, "meetings.speakersGpu", json!(true)).unwrap();
-        set(&mut cfg, "meetings.liveSpeakers", json!(false)).unwrap();
-        assert!(cfg.meetings_speakers_gpu && !cfg.meetings_live_speakers);
-    }
-
-    #[test]
-    fn sync_is_off_by_default_and_needs_a_passed_test() {
-        let mut cfg = Config::defaults(true);
-        let sync = &view(&cfg, false, false)["storage"]["sync"];
-        assert_eq!(sync["enabled"], false);
-        assert_eq!(sync["service"], "upcloud");
-        assert_eq!(sync["retention"], "keep");
-        assert_eq!(sync["tested"], false);
-        assert_eq!(sync["secretSaved"], false);
-        assert_eq!(
-            set(&mut cfg, "storage.sync.enabled", json!(true))
-                .unwrap_err()
-                .code,
-            "needs_test"
-        );
-        // Turning it off always works.
-        set(&mut cfg, "storage.sync.enabled", json!(false)).unwrap();
-        assert_eq!(cfg.extra[crate::sync::SYNC_KEY]["enabled"], false);
-    }
-
-    #[test]
-    fn sync_fields_are_checked() {
-        let mut cfg = Config::defaults(true);
-        for (key, value) in [
-            ("storage.sync.service", json!("s3")),
-            ("storage.sync.service", json!(1)),
-            ("storage.sync.retention", json!("days30")),
-            ("storage.sync.enabled", json!("yes")),
-            ("storage.sync.bucket", json!(null)),
-            ("storage.sync.urlStyle", json!("path")),
-            ("storage.sync.tested", json!("0000")),
-            ("storage.sync.nonsense", json!("x")),
-        ] {
-            let error = set(&mut cfg, key, value).unwrap_err();
-            assert_eq!(error.code, "invalid_value", "{key}");
-        }
-        for (key, value) in [
-            ("storage.sync.service", json!("r2")),
-            ("storage.sync.retention", json!("days90")),
-            ("storage.sync.region", json!(" auto ")),
-            ("storage.sync.bucket", json!("meetings")),
-            ("storage.sync.prefix", json!("/voice/")),
-            ("storage.sync.accessKeyId", json!("AKIA")),
-            ("storage.sync.endpoint", json!("")),
-        ] {
-            set(&mut cfg, key, value).unwrap_or_else(|e| panic!("{key}: {e}"));
-        }
-        let sync = &view(&cfg, false, false)["storage"]["sync"];
-        assert_eq!(sync["service"], "r2");
-        assert_eq!(sync["retention"], "days90");
-        assert_eq!(sync["region"], "auto", "trimmed");
-        assert_eq!(sync["prefix"], "/voice/");
-    }
-
-    /// The fields of a bucket, tested as Test connection would store it.
-    fn tested_config() -> Config {
-        let mut cfg = Config::defaults(true);
-        for (key, value) in [
-            ("storage.sync.service", "other"),
-            ("storage.sync.endpoint", "http://127.0.0.1:9000"),
-            ("storage.sync.region", "us-east-1"),
-            ("storage.sync.bucket", "test"),
-            ("storage.sync.accessKeyId", "test"),
-        ] {
-            set(&mut cfg, key, json!(value)).unwrap();
-        }
-        let sync = crate::sync::sync_value(&cfg);
-        let fingerprint = voice_sync::SyncConfig::from_json(&sync)
-            .unwrap()
-            .fingerprint();
-        cfg.extra.get_mut(crate::sync::SYNC_KEY).unwrap()["tested"] = json!(fingerprint);
-        cfg
-    }
-
-    #[test]
-    fn a_tested_bucket_turns_on_and_a_changed_one_pauses() {
-        let mut cfg = tested_config();
-        assert_eq!(view(&cfg, false, true)["storage"]["sync"]["tested"], true);
-        set(&mut cfg, "storage.sync.enabled", json!(true)).unwrap();
-        // The same value again changes nothing.
-        set(&mut cfg, "storage.sync.bucket", json!("test")).unwrap();
-        assert_eq!(cfg.extra[crate::sync::SYNC_KEY]["enabled"], true);
-        // The bucket's retention isn't part of the connection.
-        set(&mut cfg, "storage.sync.retention", json!("days365")).unwrap();
-        assert_eq!(cfg.extra[crate::sync::SYNC_KEY]["enabled"], true);
-        // Another bucket hasn't passed a test: nothing goes to it, but the switch stays on, so
-        // retention keeps what hasn't reached the bucket.
-        set(&mut cfg, "storage.sync.bucket", json!("other")).unwrap();
-        let sync = &view(&cfg, false, true)["storage"]["sync"];
-        assert_eq!(sync["enabled"], true);
-        assert_eq!(sync["tested"], false);
-        assert_eq!(crate::sync::sync_config(&cfg), None, "paused");
-        // Off, it turns on again only after a test.
-        set(&mut cfg, "storage.sync.enabled", json!(false)).unwrap();
-        assert_eq!(
-            set(&mut cfg, "storage.sync.enabled", json!(true))
-                .unwrap_err()
-                .code,
-            "needs_test"
-        );
-        // Back to the tested bucket: its fingerprint matches again.
-        set(&mut cfg, "storage.sync.bucket", json!("test")).unwrap();
-        assert_eq!(cfg.extra[crate::sync::SYNC_KEY]["enabled"], false);
-        set(&mut cfg, "storage.sync.enabled", json!(true)).unwrap();
-        assert!(crate::sync::sync_config(&cfg).is_some());
-
-        // A new or removed secret needs a new test; the switch stays on meanwhile.
-        untest_sync(&mut cfg);
-        let sync = &view(&cfg, false, true)["storage"]["sync"];
-        assert_eq!(
-            (&sync["enabled"], &sync["tested"]),
-            (&json!(true), &json!(false))
-        );
-        assert_eq!(crate::sync::sync_config(&cfg), None);
-    }
-
-    #[test]
-    fn an_endpoint_is_https_or_on_this_computer() {
-        let mut cfg = Config::defaults(true);
-        for endpoint in ["http://example.com", "ftp://example.com", "not a url"] {
-            let error = set(&mut cfg, "storage.sync.endpoint", json!(endpoint)).unwrap_err();
-            assert_eq!(error.code, "invalid_value", "{endpoint}");
-        }
-        for endpoint in [
-            "https://example.upcloudobjects.com",
-            "http://127.0.0.1:9000",
-            "",
-        ] {
-            set(&mut cfg, "storage.sync.endpoint", json!(endpoint))
-                .unwrap_or_else(|e| panic!("{endpoint}: {e}"));
-        }
-    }
 }

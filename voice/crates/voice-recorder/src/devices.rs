@@ -12,11 +12,8 @@ pub fn list() -> Result<Value, String> {
 
     let host = cpal::default_host();
     let id_of = |d: &cpal::Device| d.id().ok().map(|id| id.to_string());
-    let default_input = if crate::source::no_microphone() {
-        None
-    } else {
-        host.default_input_device().as_ref().and_then(id_of)
-    };
+    let default_input =
+        if crate::source::no_microphone() { None } else { host.default_input_device().as_ref().and_then(id_of) };
     let default_output = host.default_output_device().as_ref().and_then(id_of);
     let describe = |devices: Vec<cpal::Device>, default: &Option<String>| -> Vec<Value> {
         devices
@@ -24,16 +21,10 @@ pub fn list() -> Result<Value, String> {
             .filter_map(|d| {
                 let id = id_of(d)?;
                 #[cfg(windows)]
-                let name = d
-                    .description()
-                    .map(|desc| desc.name().to_string())
-                    .unwrap_or_else(|_| d.to_string());
+                let name = d.description().map(|desc| desc.name().to_string()).unwrap_or_else(|_| d.to_string());
                 // `to_string` can panic on a macOS device whose name can't be read.
                 #[cfg(target_os = "macos")]
-                let name = d
-                    .description()
-                    .map(|desc| desc.name().to_string())
-                    .unwrap_or_else(|_| id.clone());
+                let name = d.description().map(|desc| desc.name().to_string()).unwrap_or_else(|_| id.clone());
                 Some(json!({ "id": id, "name": name, "default": default.as_ref() == Some(&id) }))
             })
             .collect()

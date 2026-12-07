@@ -23,8 +23,8 @@ pub use error::{SyncError, SyncErrorKind};
 pub use pull::{PullHooks, PullInfo, PullOrigin};
 pub use scan::{NoScreen, ScreenFile, ScreenFileKind, ScreenFiles};
 pub use sync::{
-    BucketSync, KeyInfo, LastError, RemoteMeeting, RestoreState, SyncOptions, SyncState,
-    SyncStatus, SyncTiming, TestReport,
+    BucketSync, KeyInfo, LastError, RemoteMeeting, RestoreState, SyncOptions, SyncState, SyncStatus, SyncTiming,
+    TestReport,
 };
 /// The wrapper the key and the secret come back in, so callers need no `zeroize` dependency.
 pub use zeroize::Zeroizing;

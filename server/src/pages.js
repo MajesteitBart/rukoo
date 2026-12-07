@@ -2,16 +2,13 @@
 // gathers the data and answers the requests; this file only writes markup.
 //
 // Every host and guest string goes through escape(), every link is built here from checked values, and the pages
-// work without JavaScript: days, times, the zone and the clock are links and forms. booker.js only
-// switches to the browser's zone before times show, remembers the clock and loads days without a full reload.
+// work without JavaScript: days, times, the zone and the clock are links and forms. booker.js only switches to the
+// browser's zone before times show, remembers the clock and loads days without a full reload.
 //
-// The look follows Rukoo's design skill (.agents/skills/rukoo-design): the app's colour tokens for both themes, Inter,
-// the app's line icons, hairline rings, one ink-coloured primary button, radii by role and a 4px grid. The booker
-// is one card in three columns, like the app's event card beside a month: the host and the meeting, the month, and
-// the chosen day's times. Nothing is loaded from elsewhere; the font and the tab's icon come from this server (fonts.js,
-// icons.js).
-//
-// Assistants get the page's llms.txt, linked in the head and in the footer; the page itself carries no text for them.
+// The look follows Rukoo's design skill (.agents/skills/rukoo-design): the app's tokens for both themes, Inter, its
+// line icons, hairline rings, one ink-coloured primary button and a 4px grid. The booker is one card in three
+// columns: the host and the meeting, the month, and the chosen day's times. Nothing is loaded from elsewhere (fonts.js,
+// icons.js). Assistants get the page's llms.txt, linked in the head and the footer.
 
 import { LANGUAGES, LANGUAGE_NAMES } from './booking-text.js';
 import { MAIN_FONT, fontFaces } from './fonts.js';
@@ -62,19 +59,17 @@ p{margin:0;text-wrap:pretty}
 .host a{color:inherit}
 .avatar{--h:220;flex:none;display:grid;place-items:center;width:28px;height:28px;border-radius:50%;font-size:11px;font-weight:650;letter-spacing:.01em;background:hsl(var(--h) var(--avatar-sat) var(--avatar-bg));color:hsl(var(--h) var(--avatar-ink-sat) var(--avatar-ink))}
 .avatar.lg{width:48px;height:48px;font-size:17px}
-.info{padding:20px;min-width:0}
+.info,.month,.side{padding:20px;min-width:0}
 @media (min-width:640px){.info{padding:24px}}
 .info h1{margin-top:14px;font-size:20px;line-height:1.3;font-weight:650;letter-spacing:-.02em;overflow-wrap:anywhere}
 .details{list-style:none;margin:12px 0 0;padding:0;display:grid;gap:8px;font-size:13.5px;color:var(--text-2)}
 .details li{display:flex;align-items:flex-start;gap:8px;min-width:0;overflow-wrap:anywhere}
-.details .ic{margin-top:2px}
+.details .ic,.when-row .ic{margin-top:2px}
 .details.inline{display:flex;flex-wrap:wrap;gap:4px 16px;margin-top:6px;font-size:13px}
 .details li.pick .ic{margin-top:6px}
 .lengths{display:flex;flex-wrap:wrap;gap:6px}
 .lengths a{display:inline-flex;align-items:center;height:28px;padding:0 10px;border-radius:9999px;background:var(--chip);color:var(--text-2);font-size:12.5px;font-weight:500;font-variant-numeric:tabular-nums;white-space:nowrap;transition:background-color 120ms ease,color 120ms ease}
 .lengths a:hover{background:var(--active);color:var(--text);text-decoration:none}
-.lengths a:active{scale:.96}
-.lengths a[aria-current]{background:var(--primary);color:var(--on-primary)}
 @media (pointer:coarse){.lengths a{height:36px;padding:0 14px}.details li.pick .ic{margin-top:10px}}
 .quote{margin:14px 0 0;padding:0 0 0 10px;border-left:2px solid var(--border-strong);color:var(--text-2);font-size:13.5px;white-space:pre-line;overflow-wrap:anywhere}
 .intro{margin:10px 0 0;color:var(--text-2);font-size:13.5px;white-space:pre-line;overflow-wrap:anywhere}
@@ -97,14 +92,13 @@ p{margin:0;text-wrap:pretty}
 .seg a:hover{color:var(--text-2);text-decoration:none}
 .seg a[aria-current]{background:var(--thumb);color:var(--text);box-shadow:var(--shadow-btn)}
 .booker-card{display:grid;grid-template-columns:minmax(0,1fr)}
-.booker-card>.info{border-bottom:1px solid var(--border)}
+.booker-card>.info,.split>.info{border-bottom:1px solid var(--border)}
 #booker{display:grid;grid-template-columns:minmax(0,1fr)}
 #booker[aria-busy=true]>*{opacity:.55;transition:opacity 120ms ease}
-.month{padding:20px;min-width:0}
 .month-bar{display:flex;align-items:center;gap:4px;margin-bottom:12px}
 .month-bar h2{flex:1;font-size:14px;font-weight:600}
 .nav{display:inline-flex;align-items:center;justify-content:center;width:28px;height:28px;border-radius:var(--radius);color:var(--text-2)}
-.nav .ic{color:inherit}
+.nav .ic,.btn .ic{color:inherit}
 a.nav:hover{background:var(--hover);color:var(--text)}
 span.nav{opacity:.4}
 .grid{width:100%;border-collapse:collapse;table-layout:fixed}
@@ -113,12 +107,12 @@ span.nav{opacity:.4}
 .day{position:relative;display:flex;align-items:center;justify-content:center;height:40px;border-radius:var(--radius);font-size:13.5px;font-variant-numeric:tabular-nums;color:var(--text-3)}
 a.day{background:var(--chip);color:var(--text);font-weight:600;transition:background-color 120ms ease}
 a.day:hover{background:var(--active);text-decoration:none}
-a.day:active,.slot:active,.btn:active{scale:.96}
-a.day[aria-current]{background:var(--primary);color:var(--on-primary)}
+.lengths a:active,a.day:active,.slot:active,.btn:active{scale:.96}
+.lengths a[aria-current],a.day[aria-current]{background:var(--primary);color:var(--on-primary)}
 .day.today::after{content:'';position:absolute;bottom:5px;left:50%;width:4px;height:4px;margin-left:-2px;border-radius:50%;background:currentColor}
 .times{padding:20px 0;border-top:1px solid var(--border);min-width:0}
 .times-head{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-between;gap:8px;min-height:28px;padding:0 20px 10px}
-.times-head h2{font-size:14px;font-weight:600}
+.times-head h2,.changes h2{font-size:14px;font-weight:600}
 .times-body{padding:0 20px}
 .slots{list-style:none;margin:0;padding:0;display:grid;grid-template-columns:repeat(auto-fill,minmax(92px,1fr));gap:8px}
 .slots.wide{grid-template-columns:repeat(auto-fill,minmax(168px,1fr))}
@@ -138,8 +132,6 @@ a.day[aria-current]{background:var(--primary);color:var(--on-primary)}
 .booker-card{grid-template-columns:288px minmax(0,1fr)}
 .booker-card>.info{border-bottom:0;border-right:1px solid var(--border)}}
 .split{display:grid;grid-template-columns:minmax(0,1fr)}
-.split>.info{border-bottom:1px solid var(--border)}
-.side{padding:20px;min-width:0}
 .side>:first-child{margin-top:0}
 @media (min-width:760px){
 .split{grid-template-columns:300px minmax(0,1fr)}
@@ -147,9 +139,8 @@ a.day[aria-current]{background:var(--primary);color:var(--on-primary)}
 .side{padding:24px 28px 28px}}
 .when{margin-top:16px}
 .when-row{display:flex;align-items:flex-start;gap:8px}
-.when-row .ic{margin-top:2px}
 .when-main{font-size:14px;font-weight:600;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
-.zone-note{font-size:12.5px;color:var(--text-3)}
+.zone-note,.hint{font-size:12.5px;color:var(--text-3)}
 .facts{display:grid;grid-template-columns:max-content minmax(0,1fr);gap:4px 16px;margin:12px 0 0;font-size:13.5px}
 .facts dt{color:var(--text-2)}
 .facts dd{margin:0;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
@@ -164,7 +155,6 @@ a.day[aria-current]{background:var(--primary);color:var(--on-primary)}
 .notice+form.book{margin-top:20px}
 .field{display:grid;gap:6px;margin-top:16px}
 .field label{font-size:13px;font-weight:500}
-.hint{font-size:12.5px;color:var(--text-3)}
 input[type=text],input[type=email],textarea,select{width:100%;min-height:36px;padding:7px 10px;border:1px solid var(--border-strong);border-radius:var(--radius);background:var(--panel);color:var(--text);font:14px/1.4 var(--font);letter-spacing:-.01em;transition:border-color 120ms ease,box-shadow 120ms ease}
 textarea{min-height:96px;resize:vertical}
 input:focus-visible,textarea:focus-visible,select:focus-visible{outline:1px solid transparent;border-color:var(--accent);box-shadow:0 0 0 3px var(--accent-soft)}
@@ -177,7 +167,6 @@ input[aria-invalid=true]:focus-visible,textarea[aria-invalid=true]:focus-visible
 .actions form{margin:0}
 .btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:36px;padding:0 14px;border:0;border-radius:var(--radius);font:500 13.5px/1 var(--font);letter-spacing:-.01em;text-decoration:none;white-space:nowrap;cursor:pointer;transition:background-color 120ms ease,filter 120ms ease}
 .btn:hover{text-decoration:none}
-.btn .ic{color:inherit}
 @media (pointer:coarse){.btn{height:44px}}
 .btn.primary{background:var(--primary);color:var(--on-primary);box-shadow:inset 0 1px 0 rgba(255,255,255,.14)}
 .btn.primary:hover{filter:var(--press)}
@@ -203,7 +192,6 @@ input[aria-invalid=true]:focus-visible,textarea[aria-invalid=true]:focus-visible
 .lead{margin-top:8px;font-size:14px;color:var(--text-2)}
 .small{margin-top:12px;font-size:13px;color:var(--text-2)}
 .changes{margin-top:24px;padding-top:20px;border-top:1px solid var(--border)}
-.changes h2{font-size:14px;font-weight:600}
 .changes .actions{margin-top:12px}
 .message{margin:16px 0 0}
 .message figcaption{font-size:12.5px;color:var(--text-2)}
@@ -218,7 +206,7 @@ input[aria-invalid=true]:focus-visible,textarea[aria-invalid=true]:focus-visible
 .type h3 a{color:var(--text)}
 .label{margin:16px 0 8px;font-size:12px;font-weight:500;color:var(--text-3)}
 .more{display:inline-flex;align-items:center;gap:2px;margin-top:14px;font-size:13px;font-weight:500}
-.more .ic{width:14px;height:14px;color:inherit}
+.more .ic,.foot .ic{width:14px;height:14px;color:inherit}
 .foot{width:100%;max-width:var(--w);margin:0 auto;padding:0 16px 32px;font-size:12.5px;color:var(--text-3)}
 @media (min-width:640px){.foot{padding:0 28px 40px}}
 .foot p{margin-bottom:8px}
@@ -227,11 +215,10 @@ input[aria-invalid=true]:focus-visible,textarea[aria-invalid=true]:focus-visible
 .foot a{display:inline-flex;align-items:center;gap:4px;color:var(--text-2);overflow-wrap:anywhere}
 .foot a:hover{color:var(--text)}
 .foot a[aria-current]{color:var(--text);font-weight:500;text-decoration:none}
-.foot .ic{width:14px;height:14px;color:inherit}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
 `.trim();
 
-// ---- Icons ----
+// ---- Icons and small pieces ----
 
 // Rukoo's own line icons (src/renderer/icons.js): a 24px grid with 1.6px round strokes.
 const ICONS = {
@@ -254,13 +241,14 @@ function icon(name) {
 
 const LOCATION_ICONS = { googleMeet: 'video', link: 'video', phone: 'phone', inPerson: 'pin' };
 
-// ---- The host's monogram ----
+// aria-current on the link, day or setting that is picked now.
+const current = (on, value = 'true') => (on ? ` aria-current="${value}"` : '');
 
 // The app's monogram (src/renderer/ui.js): initials on a tint of a hue that follows from the name.
-function hue(text) {
-  let h = 7;
-  for (const c of String(text || '').toLowerCase()) h = (h * 31 + c.charCodeAt(0)) % 360;
-  return h;
+function avatarHtml(name, size = '') {
+  let hue = 7;
+  for (const c of String(name || '').toLowerCase()) hue = (hue * 31 + c.charCodeAt(0)) % 360;
+  return `<span class="avatar${size}" style="--h:${hue}" aria-hidden="true">${esc(initials(name))}</span>`;
 }
 
 function initials(name) {
@@ -274,14 +262,36 @@ function initials(name) {
   return (first[0] + (last[0] || first[1] || '')).toUpperCase();
 }
 
-function avatarHtml(name, size = '') {
-  return `<span class="avatar${size}" style="--h:${hue(name)}" aria-hidden="true">${esc(initials(name))}</span>`;
-}
-
 // The host's monogram and name; link: the host's landing page, when the name leads back to it.
 function hostHtml(profile, link = null) {
   const name = link ? `<a href="${esc(link)}">${esc(profile.name)}</a>` : `<span>${esc(profile.name)}</span>`;
   return `<p class="host">${avatarHtml(profile.name)}${name}</p>`;
+}
+
+// Host text with a quote bar, or as the host's 'intro' right under their name, which needs no bar to say whose it is.
+function quoteHtml(text, kind = 'quote') {
+  return text ? `<blockquote class="${kind}">${esc(text)}</blockquote>` : '';
+}
+
+// A message from the host, under a caption that says whose it is.
+function messageHtml(caption, text) {
+  return `<figure class="message"><figcaption>${esc(caption)}</figcaption>${quoteHtml(text)}</figure>`;
+}
+
+function contactHtml(ctx, profile) {
+  return profile?.contact ? messageHtml(ctx.T('off.contact', { host: profile.name }), profile.contact) : '';
+}
+
+function smallLink(link, label) {
+  return `<p class="small"><a href="${esc(link)}">${esc(label)}</a></p>`;
+}
+
+// lines: markup, each a paragraph unless it is an element already. focus: the page opens with focus on the notice, so
+// a screen reader reads it and the keyboard starts there (an alert already in the page at load isn't announced).
+function noticeHtml(lines, { error = false, alert = false, id = '', focus = false } = {}) {
+  if (!lines.length) return '';
+  const attrs = `${alert ? ' role="alert"' : ''}${id ? ` id="${id}"` : ''}${focus ? ' tabindex="-1" autofocus' : ''}`;
+  return `<div class="notice${error ? ' error' : ''}"${attrs}>${lines.map((l) => (l.startsWith('<') ? l : `<p>${l}</p>`)).join('')}</div>`;
 }
 
 // ---- Links ----
@@ -298,11 +308,6 @@ export function href(path, params = {}) {
   return parts.length ? `${path}?${parts.join('&')}` : path;
 }
 
-// The guest's fields as query parameters, for links that keep what was filled in.
-function fieldParams(fields) {
-  return { name: fields.name, email: fields.email, notes: fields.notes, via: fields.via };
-}
-
 function hiddenInputs(values) {
   return Object.entries(values)
     .filter(([, value]) => value !== null && value !== undefined && value !== '')
@@ -310,18 +315,22 @@ function hiddenInputs(values) {
     .join('');
 }
 
+// Open times as links to their form, written with the day; sep: '\n' where the list has a line per time.
+function slotList(ctx, path, params, starts, sep = '') {
+  const items = starts.map((s) => `<li><a class="slot" href="${esc(href(path, { ...params, slot: slotParam(s) }))}">${esc(ctx.f.short(s))}</a></li>`);
+  return ['<ul class="slots wide">', ...items, '</ul>'].join(sep);
+}
+
 // ---- Times ----
 
 const formats = new Map();
 function dtf(locale, timeZone, options) {
   const key = `${locale}|${timeZone}|${JSON.stringify(options)}`;
-  let f = formats.get(key);
-  if (!f) {
+  if (!formats.has(key)) {
     if (formats.size > 500) formats.clear();
-    f = new Intl.DateTimeFormat(locale, { ...options, timeZone });
-    formats.set(key, f);
+    formats.set(key, new Intl.DateTimeFormat(locale, { ...options, timeZone }));
   }
-  return f;
+  return formats.get(key);
 }
 
 function cap(text, locale) {
@@ -339,6 +348,7 @@ export function formatter(locale, zone, hour12) {
   // Capitalised for the start of a line or a heading; the *Text forms go inside sentences ("op donderdag 29 oktober").
   const whenText = (a, b, z = zone) => dtf(locale, z, { ...day, year: 'numeric', ...clock }).formatRange(a, b);
   const dateText = (date) => dtf(locale, 'UTC', day).format(noon(date));
+  const monthText = (month) => dtf(locale, 'UTC', { month: 'long', year: 'numeric' }).format(noon(`${month}-01`));
   return {
     locale,
     zone,
@@ -349,8 +359,8 @@ export function formatter(locale, zone, hour12) {
     momentText: (ms) => dtf(locale, zone, { ...day, ...clock }).format(ms),
     date: (date) => cap(dateText(date), locale),
     dateText,
-    month: (month) => cap(dtf(locale, 'UTC', { month: 'long', year: 'numeric' }).format(noon(`${month}-01`)), locale),
-    monthText: (month) => dtf(locale, 'UTC', { month: 'long', year: 'numeric' }).format(noon(`${month}-01`)),
+    month: (month) => cap(monthText(month), locale),
+    monthText,
     // 2026-01-04 was a Sunday: weekday n is that date plus n days.
     weekday: (n, style) => dtf(locale, 'UTC', { weekday: style }).format(Date.UTC(2026, 0, 4 + n, 12))
   };
@@ -361,20 +371,29 @@ function zoneText(zone, ms) {
   return `${zone} (${offsetText(ms, zone)})`;
 }
 
+// A time in a list of facts: the label, the time, and the zone with its offset.
+function timeFact(label, when, zone, at) {
+  return `<dt>${esc(label)}</dt><dd>${esc(when)}<div class="zone-note">${esc(zoneText(zone, at))}</div></dd>`;
+}
+
+// The time on the host's clock, where it differs from the page's.
+function hostTime(ctx, { start, end, hostZone, host }) {
+  if (hostZone === ctx.zone) return '';
+  return timeFact(ctx.T('form.hostTime', { host }), ctx.f.when(start, end, hostZone), hostZone, start);
+}
+
 // ---- The page around the content ----
 
 // ctx: what web.js context() returns. main: the markup in <main>. switchable: a page opened with GET, which booker.js
-// may load again in the browser's zone or with the remembered clock. width: 'wide' for the booker, 'mid' for pages
-// in two columns or a list, 'narrow' for a single card.
-//
-// The icons (icons.js): the .ico holds 16 and 32 pixels but says 32x32, because Chromium takes an exact 16x16 for a tab
-// over the SVG, which follows the browser's light or dark theme.
-export function documentHtml(ctx, { title, main, switchable = false, footer = 'full', width = 'narrow' }) {
+// may load again in the browser's zone or with the remembered clock. width: 'wide' for the booker, 'mid' for two
+// columns or a list, 'narrow' for a single card. The .ico (icons.js) holds 16 and 32 pixels but says 32x32, because
+// Chromium takes an exact 16x16 for a tab over the SVG, which follows the browser's light or dark theme.
+function documentHtml(ctx, { title, main, switchable = false, footer = 'full', width = 'narrow' }) {
   const attrs = [`lang="${ctx.lang}"`, `data-zone="${esc(ctx.zone)}"`, `data-clock="${ctx.clock}"`];
   if (switchable) attrs.push('data-switch');
   if (ctx.zoneAuto) attrs.push('data-auto-zone');
   if (ctx.clockAuto) attrs.push('data-auto-clock');
-  const guide = ctx.guide ? `\n<link rel="alternate" type="text/markdown" href="${esc(ctx.guide)}" title="${esc(ctx.T('page.assistants'))}">` : '';
+  const guide = ctx.guide ? `\n<link rel="alternate" type="text/markdown" href="${esc(ctx.guide)}" title="${ctx.E('page.assistants')}">` : '';
   return `<!doctype html>
 <html ${attrs.join(' ')}>
 <head>
@@ -404,30 +423,32 @@ ${footerHtml(ctx, footer, width)}
 
 // footer: 'full' on public pages; 'keyed' on pages whose address holds a manage key, which link nowhere else.
 function footerHtml(ctx, footer, width) {
-  const out = [`<footer class="foot ${width}">`];
+  const { operator } = ctx;
   const links = [];
+  let madeBy = '';
   if (footer === 'full') {
     // Always shown: the host chooses their own name, so it can't decide whether the page says who made it.
-    const operator = ctx.operator.name || ctx.T('page.operator');
-    if (ctx.host) out.push(`<p>${ctx.H('page.madeBy', { host: esc(ctx.host), operator: esc(operator) })}</p>`);
-    if (ctx.operator.privacy) links.push(`<a href="${esc(ctx.operator.privacy)}" rel="noreferrer">${esc(ctx.T('page.privacy'))}</a>`);
+    const by = { host: esc(ctx.host), operator: esc(operator.name || ctx.T('page.operator')) };
+    if (ctx.host) madeBy = `\n<p>${ctx.H('page.madeBy', by)}</p>`;
+    if (operator.privacy) links.push(`<a href="${esc(operator.privacy)}" rel="noreferrer">${ctx.E('page.privacy')}</a>`);
     const report = reportLink(ctx);
-    if (report) links.push(`<a href="${esc(report)}" rel="noreferrer">${esc(ctx.T('page.report'))}</a>`);
+    if (report) links.push(`<a href="${esc(report)}" rel="noreferrer">${ctx.E('page.report')}</a>`);
     // The one thing on the page for assistants: their guide, with the open times and how to book.
-    if (ctx.guide) links.push(`<a href="${esc(ctx.guide)}">${icon('sparkle')}${esc(ctx.T('page.assistants'))}</a>`);
-  } else if (ctx.operator.privacy && sameOrigin(ctx.operator.privacy, ctx.url)) {
-    links.push(`<a href="${esc(ctx.operator.privacy)}">${esc(ctx.T('page.privacy'))}</a>`);
+    if (ctx.guide) links.push(`<a href="${esc(ctx.guide)}">${icon('sparkle')}${ctx.E('page.assistants')}</a>`);
+  } else if (operator.privacy && sameOrigin(operator.privacy, ctx.url)) {
+    links.push(`<a href="${esc(operator.privacy)}">${ctx.E('page.privacy')}</a>`);
   }
-  const langs = LANGUAGES.map((l) => {
-    const current = l === ctx.lang ? ' aria-current="true"' : '';
-    return `<a href="${esc(ctx.languageLink(l))}" lang="${l}" hreflang="${l}"${current}>${esc(LANGUAGE_NAMES[l])}</a>`;
-  });
-  out.push('<div class="foot-row">');
-  out.push(links.length ? `<nav>${links.join('\n')}</nav>` : '<span></span>');
-  // booker.js swaps this nav with the booker, so a language link keeps the day and length picked since the page loaded.
-  out.push(`<nav id="languages" aria-label="${esc(ctx.T('page.language'))}">${langs.join('\n')}</nav>`);
-  out.push('</div>', '</footer>');
-  return out.join('\n');
+  const langs = LANGUAGES.map(
+    (l) => `<a href="${esc(ctx.languageLink(l))}" lang="${l}" hreflang="${l}"${current(l === ctx.lang)}>${esc(LANGUAGE_NAMES[l])}</a>`
+  );
+  // booker.js swaps the languages with the booker, so a language link keeps the day and length picked since the page
+  // loaded.
+  return `<footer class="foot ${width}">${madeBy}
+<div class="foot-row">
+${links.length ? `<nav>${links.join('\n')}</nav>` : '<span></span>'}
+<nav id="languages" aria-label="${ctx.E('page.language')}">${langs.join('\n')}</nav>
+</div>
+</footer>`;
 }
 
 function sameOrigin(link, url) {
@@ -473,10 +494,8 @@ function lengthsText(ctx, durations) {
 // The lengths a guest picks from on the booker, as links to the same month and day at each length, the current one
 // marked. booker.js loads them without a full reload, and swaps this row along with the times.
 function lengthsHtml(ctx, links) {
-  const items = links.map(
-    (l) => `<a href="${esc(l.href)}" data-swap="length-${l.minutes}"${l.current ? ' aria-current="true"' : ''}>${esc(lengthText(ctx, l.minutes))}</a>`
-  );
-  return `<div class="lengths" id="lengths" role="group" aria-label="${esc(ctx.T('booker.length'))}">${items.join('')}</div>`;
+  const items = links.map((l) => `<a href="${esc(l.href)}" data-swap="length-${l.minutes}"${current(l.current)}>${esc(lengthText(ctx, l.minutes))}</a>`);
+  return `<div class="lengths" id="lengths" role="group" aria-label="${ctx.E('booker.length')}">${items.join('')}</div>`;
 }
 
 // A type's length, place and whether the host confirms each booking, each with its icon. lengthLinks: the picker in
@@ -484,61 +503,39 @@ function lengthsHtml(ctx, links) {
 // a time is chosen and type has the one it is for (single).
 function detailsHtml(ctx, type, approval, { inline = false, lengthLinks = null, single = false } = {}) {
   const offered = Array.isArray(type.durations) && type.durations.length > 1 && !single ? type.durations : [type.duration];
-  const length = lengthLinks ? lengthsHtml(ctx, lengthLinks) : `<span>${esc(offered.length > 1 ? lengthsText(ctx, offered) : lengthText(ctx, type.duration))}</span>`;
+  const length = lengthLinks
+    ? lengthsHtml(ctx, lengthLinks)
+    : `<span>${esc(offered.length > 1 ? lengthsText(ctx, offered) : lengthText(ctx, type.duration))}</span>`;
   const items = [['clock', length, lengthLinks ? ' class="pick"' : '']];
   const where = locationText(ctx, type.location);
   if (where) items.push([LOCATION_ICONS[type.location.kind] ?? 'pin', `<span>${esc(where)}</span>`, '']);
-  if (approval) items.push(['person', `<span>${esc(ctx.T('type.approval', { host: ctx.host }))}</span>`, '']);
+  if (approval) items.push(['person', `<span>${ctx.E('type.approval', { host: ctx.host })}</span>`, '']);
   return `<ul class="details${inline ? ' inline' : ''}">${items.map(([name, markup, attrs]) => `<li${attrs}>${icon(name)}${markup}</li>`).join('')}</ul>`;
 }
 
-function quoteHtml(text) {
-  return text ? `<blockquote class="quote">${esc(text)}</blockquote>` : '';
-}
-
-// The host's intro, right under their name, so it needs no quote bar to say whose it is.
-function introHtml(text) {
-  return text ? `<blockquote class="intro">${esc(text)}</blockquote>` : '';
-}
-
-// lines: markup, each a paragraph unless it is an element already. focus: the page opens with focus on the notice, so
-// a screen reader reads it and the keyboard starts there (an alert already in the page at load isn't announced).
-function noticeHtml(lines, { error = false, alert = false, id = '', focus = false } = {}) {
-  if (!lines.length) return '';
-  const attrs = `${alert ? ' role="alert"' : ''}${id ? ` id="${id}"` : ''}${focus ? ' tabindex="-1" autofocus' : ''}`;
-  return `<div class="notice${error ? ' error' : ''}"${attrs}>${lines.map((l) => (l.startsWith('<') ? l : `<p>${l}</p>`)).join('')}</div>`;
-}
-
-function contactHtml(ctx, profile) {
-  if (!profile?.contact) return '';
-  return `<figure class="message"><figcaption>${esc(ctx.T('off.contact', { host: profile.name }))}</figcaption>${quoteHtml(profile.contact)}</figure>`;
-}
-
-// The zone line with its picker; the offset never breaks at its minus. params: the page's own query, kept by the form. booker.js swaps #zone along with
-// the booker, so the form keeps the month and day the guest went to.
+// The zone line with its picker; the offset never breaks at its minus. params: the page's own query, kept by the form,
+// whose select sends tz. booker.js swaps #zone along with the booker, so the form keeps the month and day picked.
 function zoneHtml(ctx, { path, params, at }) {
-  const hidden = hiddenInputs(Object.fromEntries(Object.entries(params).filter(([k]) => k !== 'tz' && k !== 'clock')));
-  const clockHidden = hiddenInputs({ clock: params.clock });
+  const { tz, clock, ...kept } = params;
   const options = zoneList(ctx.zone)
     .map((z) => `<option value="${esc(z)}"${z === ctx.zone ? ' selected' : ''}>${esc(z.replace(/_/g, ' '))}</option>`)
     .join('');
+  const zone = ctx.H('booker.zone', { zone: esc(ctx.zone), offset: `<span class="nowrap">${offsetText(at, ctx.zone)}</span>` });
   return `<details class="zone" id="zone">
-<summary>${icon('globe')}<span><span>${ctx.H('booker.zone', { zone: esc(ctx.zone), offset: `<span class="nowrap">${offsetText(at, ctx.zone)}</span>` })}</span><span class="change">${esc(ctx.T('booker.change'))}</span></span></summary>
+<summary>${icon('globe')}<span><span>${zone}</span><span class="change">${ctx.E('booker.change')}</span></span></summary>
 <form method="get" action="${esc(path)}">
-<label for="tz">${esc(ctx.T('booker.zoneLabel'))}</label>
-<select id="tz" name="tz">${options}</select>${hidden}${clockHidden}
-<button class="btn secondary" type="submit">${esc(ctx.T('booker.zoneSubmit'))}</button>
+<label for="tz">${ctx.E('booker.zoneLabel')}</label>
+<select id="tz" name="tz">${options}</select>${hiddenInputs({ ...kept, clock })}
+<button class="btn secondary" type="submit">${ctx.E('booker.zoneSubmit')}</button>
 </form>
 </details>`;
 }
 
 // The 12/24 h switch, as links that keep the page's own query.
 function clockHtml(ctx, { path, params }) {
-  const link = (c) => {
-    const current = c === ctx.clock ? ' aria-current="true"' : '';
-    return `<a href="${esc(href(path, { ...params, clock: c }))}" data-clock="${c}"${current}>${esc(ctx.T(`booker.clock${c}`))}</a>`;
-  };
-  return `<div class="seg" role="group" aria-label="${esc(ctx.T('booker.clock'))}">${link('24')}${link('12')}</div>`;
+  const link = (c) =>
+    `<a href="${esc(href(path, { ...params, clock: c }))}" data-clock="${c}"${current(c === ctx.clock)}>${ctx.E(`booker.clock${c}`)}</a>`;
+  return `<div class="seg" role="group" aria-label="${ctx.E('booker.clock')}">${link('24')}${link('12')}</div>`;
 }
 
 // The zone and the clock side by side, for pages without a booker.
@@ -547,30 +544,23 @@ function barHtml(ctx, { path, params, at }) {
 }
 
 let ZONES = null;
-function zoneList(current) {
+function zoneList(zone) {
   if (!ZONES) {
     const all = typeof Intl.supportedValuesOf === 'function' ? Intl.supportedValuesOf('timeZone') : [];
     ZONES = [...new Set(['UTC', ...all])].sort();
   }
-  return ZONES.includes(current) ? ZONES : [current, ...ZONES];
+  return ZONES.includes(zone) ? ZONES : [zone, ...ZONES];
 }
 
 // The chosen time in the page's zone, then the host's and UTC where they differ.
 function whenHtml(ctx, { start, end, hostZone, host }) {
-  const out = ['<section class="when" aria-labelledby="when-title">', `<h2 id="when-title" class="sr-only">${esc(ctx.T('form.when'))}</h2>`];
-  out.push(
-    `<div class="when-row">${icon('calendar')}<div><p class="when-main">${esc(ctx.f.when(start, end))}</p><p class="zone-note">${esc(zoneText(ctx.zone, start))}</p></div></div>`
-  );
-  const facts = [];
-  if (hostZone !== ctx.zone) {
-    facts.push(
-      `<dt>${esc(ctx.T('form.hostTime', { host }))}</dt><dd>${esc(ctx.f.when(start, end, hostZone))}<div class="zone-note">${esc(zoneText(hostZone, start))}</div></dd>`
-    );
-  }
-  if (ctx.zone !== 'UTC') facts.push(`<dt>${esc(ctx.T('form.utc'))}</dt><dd>${esc(ctx.f.when(start, end, 'UTC'))}</dd>`);
-  if (facts.length) out.push(`<dl class="facts">${facts.join('')}</dl>`);
-  out.push('</section>');
-  return out.join('\n');
+  const utc = ctx.zone !== 'UTC' ? `<dt>${ctx.E('form.utc')}</dt><dd>${esc(ctx.f.when(start, end, 'UTC'))}</dd>` : '';
+  const facts = hostTime(ctx, { start, end, hostZone, host }) + utc;
+  const main = `<p class="when-main">${esc(ctx.f.when(start, end))}</p><p class="zone-note">${esc(zoneText(ctx.zone, start))}</p>`;
+  return `<section class="when" aria-labelledby="when-title">
+<h2 id="when-title" class="sr-only">${ctx.E('form.when')}</h2>
+<div class="when-row">${icon('calendar')}<div>${main}</div></div>${facts ? `\n<dl class="facts">${facts}</dl>` : ''}
+</section>`;
 }
 
 // The left column of a page about one type: the host, the type, and the chosen time when there is one.
@@ -582,41 +572,49 @@ function infoHtml(ctx, { profile, type, back, approval, when = null }) {
   return out.join('\n');
 }
 
+// A page about one type in two columns: infoHtml() with info on the left, the lines of side on the right.
+function splitPage(ctx, { profile, type }, info, side, options = {}) {
+  const sideHtml = ['<div class="side">', ...side, '</div>'].join('\n');
+  const main = ['<div class="card split">', infoHtml(ctx, { profile, type, ...info }), sideHtml, '</div>'].join('\n');
+  return documentHtml(ctx, { title: `${type.title} · ${profile.name}`, main, width: 'mid', ...options });
+}
+
+// A page with one short message: the host's monogram when there is a host, and the name or the page's.
+function plainPage(ctx, profile, lines, footer = 'full') {
+  const name = profile ? profile.name : ctx.T('page.anon');
+  const head = `<header class="head">${profile ? avatarHtml(profile.name, ' lg') : ''}<h1>${esc(name)}</h1></header>`;
+  const main = ['<div class="card pad">', head, ...lines, '</div>'].filter(Boolean).join('\n');
+  return documentHtml(ctx, { title: name, main, footer });
+}
+
 // ---- Pages ----
 
 // The landing page with several visible types (or none): the host, their intro, each type with its next open times.
 export function landingHtml(ctx, { profile, types, slots, approval }) {
-  const parts = ['<div class="card">', '<header class="profile">', avatarHtml(profile.name, ' lg'), `<h1>${esc(profile.name)}</h1>`, introHtml(profile.intro)];
+  const parts = ['<div class="card">', '<header class="profile">', avatarHtml(profile.name, ' lg'), `<h1>${esc(profile.name)}</h1>`];
+  parts.push(quoteHtml(profile.intro, 'intro'));
   if (!types.length) {
-    parts.push(noticeHtml([esc(ctx.T('landing.noTypes'))]), '</header>');
+    parts.push(noticeHtml([ctx.E('landing.noTypes')]), '</header>');
   } else {
     parts.push(barHtml(ctx, { path: ctx.base, params: { ...ctx.keep }, at: Date.now() }), '</header>');
-    parts.push(`<h2 class="sr-only">${esc(ctx.T('landing.pick'))}</h2>`, '<ul class="types">');
+    parts.push(`<h2 class="sr-only">${ctx.E('landing.pick')}</h2>`, '<ul class="types">');
     for (const t of types) {
       const typePath = `${ctx.base}/${t.slug}`;
       const next = (slots[t.slug] ?? []).slice(0, 3);
-      parts.push('<li class="type">');
-      parts.push(`<h3><a href="${esc(href(typePath, ctx.keep))}">${esc(t.title)}</a></h3>`);
-      parts.push(detailsHtml(ctx, t, approval(t), { inline: true }));
-      parts.push(quoteHtml(t.description));
+      parts.push('<li class="type">', `<h3><a href="${esc(href(typePath, ctx.keep))}">${esc(t.title)}</a></h3>`);
+      parts.push(detailsHtml(ctx, t, approval(t), { inline: true }), quoteHtml(t.description));
       if (next.length) {
-        parts.push(`<p class="label">${esc(ctx.T('landing.next'))}</p>`, '<ul class="slots wide">');
-        for (const s of next) {
-          const link = href(typePath, { ...ctx.keep, slot: slotParam(s) });
-          parts.push(`<li><a class="slot" href="${esc(link)}">${esc(ctx.f.short(s))}</a></li>`);
-        }
-        parts.push('</ul>');
+        parts.push(`<p class="label">${ctx.E('landing.next')}</p>`, slotList(ctx, typePath, ctx.keep, next, '\n'));
       } else {
-        parts.push(`<p class="small">${esc(ctx.T('landing.noWeek', { days: 7 }))}</p>`);
-        parts.push(contactHtml(ctx, profile));
+        parts.push(`<p class="small">${ctx.E('landing.noWeek', { days: 7 })}</p>`, contactHtml(ctx, profile));
       }
-      parts.push(`<a class="more" href="${esc(href(typePath, ctx.keep))}">${esc(ctx.T('landing.all'))}${icon('next')}</a>`);
-      parts.push('</li>');
+      parts.push(`<a class="more" href="${esc(href(typePath, ctx.keep))}">${ctx.E('landing.all')}${icon('next')}</a>`, '</li>');
     }
     parts.push('</ul>');
   }
   parts.push('</div>');
-  return documentHtml(ctx, { title: ctx.T('page.title', { host: profile.name }), main: parts.filter(Boolean).join('\n'), switchable: true, width: 'mid' });
+  const main = parts.filter(Boolean).join('\n');
+  return documentHtml(ctx, { title: ctx.T('page.title', { host: profile.name }), main, switchable: true, width: 'mid' });
 }
 
 // The booker: the host and the type, a month with the days that have open times, and the times of the chosen day.
@@ -627,14 +625,14 @@ export function bookerHtml(ctx, v) {
   // The host's name leads back to the landing page, except on it and while a guest moves a booking.
   const back = landing || reschedule ? null : href(ctx.base, ctx.keep);
   const notices = [];
-  if (reschedule) notices.push(esc(ctx.T('reschedule.pick', { time: ctx.f.whenText(reschedule.booking.start, reschedule.booking.end) })));
-  if (v.badSlot) notices.push(esc(ctx.T('form.badSlot')));
-  if (v.badLength) notices.push(esc(ctx.T('form.badLength')));
+  if (reschedule) notices.push(ctx.E('reschedule.pick', { time: ctx.f.whenText(reschedule.booking.start, reschedule.booking.end) }));
+  if (v.badSlot) notices.push(ctx.E('form.badSlot'));
+  if (v.badLength) notices.push(ctx.E('form.badLength'));
   const at = v.date ? zonedInstant(v.date, '12:00', ctx.zone) : Date.now();
   const info = [
     '<header class="info">',
     hostHtml(profile, back),
-    landing ? introHtml(profile.intro) : '',
+    landing ? quoteHtml(profile.intro, 'intro') : '',
     `<h1>${esc(type.title)}</h1>`,
     detailsHtml(ctx, type, v.approval, { lengthLinks: v.lengthLinks, single: Boolean(reschedule) }),
     quoteHtml(type.description),
@@ -649,29 +647,24 @@ export function bookerHtml(ctx, v) {
 
 // The part of the booker that booker.js swaps when a day or month changes: the month and the day's times.
 function bookerBody(ctx, v) {
-  const { month, days, date, times, first, prevMonth, nextMonth, path, keep } = v;
-  const monthTitle = ctx.f.month(month);
+  const { month, days, date, times, first, path, keep } = v;
   const nav = (dir, target) => {
-    const label = esc(ctx.T(dir === 'prev' ? 'booker.prev' : 'booker.next'));
+    const label = ctx.E(dir === 'prev' ? 'booker.prev' : 'booker.next');
     if (!target) return `<span class="nav" aria-hidden="true">${icon(dir)}</span>`;
     return `<a class="nav" href="${esc(href(path, { ...keep, month: target }))}" data-swap="${dir}" aria-label="${label}" title="${label}">${icon(dir)}</a>`;
   };
   const head = Array.from({ length: 7 }, (_, i) => (v.weekStart + i) % 7)
     .map((d) => `<th scope="col" abbr="${esc(ctx.f.weekday(d, 'long'))}">${esc(ctx.f.weekday(d, 'short'))}</th>`)
     .join('');
-  const cells = [];
-  const lead = (weekday(`${month}-01`) - v.weekStart + 7) % 7;
-  for (let i = 0; i < lead; i++) cells.push('<td></td>');
+  const cells = Array.from({ length: (weekday(`${month}-01`) - v.weekStart + 7) % 7 }, () => '<td></td>');
   for (const d of days) {
     const n = Number(d.date.slice(8));
     const today = d.today ? ' today' : '';
     const label = d.today ? `${ctx.f.date(d.date)}, ${ctx.T('booker.today')}` : ctx.f.date(d.date);
     if (d.open) {
-      const current = d.date === date ? ' aria-current="date"' : '';
-      const link = href(path, { ...keep, month, date: d.date });
-      cells.push(
-        `<td><a class="day${today}" href="${esc(link)}" data-swap="${d.date}"${current} aria-label="${esc(ctx.T('booker.open', { date: label }))}">${n}</a></td>`
-      );
+      const link = esc(href(path, { ...keep, month, date: d.date }));
+      const aria = ctx.E('booker.open', { date: label });
+      cells.push(`<td><a class="day${today}" href="${link}" data-swap="${d.date}"${current(d.date === date, 'date')} aria-label="${aria}">${n}</a></td>`);
     } else {
       // A plain span can't carry an aria-label (screen readers skip it), so the full date is hidden text instead.
       cells.push(`<td><span class="day${today}"><span aria-hidden="true">${n}</span><span class="sr-only">${esc(label)}</span></span></td>`);
@@ -684,29 +677,29 @@ function bookerBody(ctx, v) {
   // The day's heading carries the clock switch, which only matters while there are times to read.
   const dayHead = (clock) =>
     `<div class="times-head"><h2 id="times-title">${esc(ctx.f.date(date))}</h2>${clock ? clockHtml(ctx, { path, params: { ...keep, month, date } }) : ''}</div>`;
-  let day;
+  const empty = (text, extra = '') => `<div class="times-body"><p class="empty">${esc(text)}</p>${extra}</div>`;
   let status;
+  let day;
   if (first === null) {
     status = ctx.T('booker.none');
-    day = `<div class="times-body"><p class="empty">${esc(status)}</p>${contactHtml(ctx, v.profile)}</div>`;
+    day = empty(status, contactHtml(ctx, v.profile));
   } else if (!date) {
     status = ctx.T('booker.noMonth', { month: ctx.f.monthText(month) });
-    day = `<div class="times-body"><p class="empty">${esc(status)}</p></div>`;
+    day = empty(status);
   } else if (!times.length) {
     status = ctx.T('booker.noDay', { date: ctx.f.dateText(date) });
-    day = `${dayHead(false)}<div class="times-body"><p class="empty">${esc(status)}</p></div>`;
+    day = dayHead(false) + empty(status);
   } else {
     status = ctx.T(times.length === 1 ? 'booker.timesOne' : 'booker.timesMany', { count: times.length, date: ctx.f.dateText(date) });
     const items = times.map((s) => {
       const link = href(v.slotPath ?? path, { ...keep, slot: slotParam(s) });
-      const label = `${ctx.f.date(date)}, ${ctx.f.time(s)}`;
-      return `<li><a class="slot" href="${esc(link)}" aria-label="${esc(label)}">${esc(ctx.f.time(s))}</a></li>`;
+      return `<li><a class="slot" href="${esc(link)}" aria-label="${esc(`${ctx.f.date(date)}, ${ctx.f.time(s)}`)}">${esc(ctx.f.time(s))}</a></li>`;
     });
-    day = `${dayHead(true)}<div class="times-body"><ul class="slots" aria-label="${esc(ctx.T('booker.times'))}">${items.join('')}</ul></div>`;
+    day = `${dayHead(true)}<div class="times-body"><ul class="slots" aria-label="${ctx.E('booker.times')}">${items.join('')}</ul></div>`;
   }
   return `<section class="month" aria-labelledby="month-title">
-<div class="month-bar"><h2 id="month-title">${esc(monthTitle)}</h2>${nav('prev', prevMonth)}${nav('next', nextMonth)}</div>
-<table class="grid"><caption class="sr-only">${esc(ctx.T('booker.days'))}</caption><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table>
+<div class="month-bar"><h2 id="month-title">${esc(ctx.f.month(month))}</h2>${nav('prev', v.prevMonth)}${nav('next', v.nextMonth)}</div>
+<table class="grid"><caption class="sr-only">${ctx.E('booker.days')}</caption><thead><tr>${head}</tr></thead><tbody>${rows.join('')}</tbody></table>
 </section>
 <section class="times" data-status="${esc(status)}">
 ${day}
@@ -718,37 +711,29 @@ ${day}
 // that length when it isn't the default, which links carry on; duration: the length the form posts, when the type
 // has several.
 export function formHtml(ctx, v) {
-  const { profile, type, start, end, fields } = v;
-  const path = `${ctx.base}/${type.slug}`;
-  const info = infoHtml(ctx, { profile, type, back: href(v.multiple ? ctx.base : path, ctx.keep), approval: v.approval, when: { start, end } });
-  const side = ['<div class="side">'];
-  if (v.filled && v.open && !v.error) side.push(noticeHtml([esc(ctx.T('form.filled'))]));
+  const path = `${ctx.base}/${v.type.slug}`;
+  const side = [];
+  if (v.filled && v.open && !v.error) side.push(noticeHtml([ctx.E('form.filled')]));
   // Focus goes to the field that was wrong, or to the notice when no field was.
   const onField = v.open && FIELDS.includes(v.error?.field);
   if (v.error) side.push(noticeHtml([esc(v.error.message)], { error: true, alert: true, id: 'form-error', focus: !onField }));
   const keep = { ...ctx.keep, duration: v.picked ?? null };
   const other = href(path, keep);
-  if (!v.open) {
-    side.push(alternativesHtml(ctx, { path, alternatives: v.alternatives, params: { ...keep, ...fieldParams(fields) }, gone: !v.error }));
-    side.push(`<p class="small"><a href="${esc(other)}">${esc(ctx.T('form.other'))}</a></p>`);
-  } else {
+  if (v.open) {
     side.push(bookFormHtml(ctx, v, path, other));
+  } else {
+    side.push(alternativesHtml(ctx, { path, alternatives: v.alternatives, params: { ...keep, ...v.fields }, gone: !v.error }));
+    side.push(smallLink(other, ctx.T('form.other')));
   }
-  side.push('</div>');
-  const main = ['<div class="card split">', info, side.join('\n'), '</div>'];
-  return documentHtml(ctx, { title: `${type.title} · ${profile.name}`, main: main.join('\n'), switchable: v.switchable, width: 'mid' });
+  const info = { back: href(v.multiple ? ctx.base : path, ctx.keep), approval: v.approval };
+  return splitPage(ctx, v, { ...info, when: { start: v.start, end: v.end } }, side, { switchable: v.switchable });
 }
 
 function alternativesHtml(ctx, { path, alternatives, params, gone }) {
   const lines = [];
-  if (gone) lines.push(esc(ctx.T('form.gone')));
-  if (alternatives.length) {
-    lines.push(esc(ctx.T('form.nearest')));
-    const items = alternatives.map((s) => `<li><a class="slot" href="${esc(href(path, { ...params, slot: slotParam(s) }))}">${esc(ctx.f.short(s))}</a></li>`);
-    lines.push(`<ul class="slots wide">${items.join('')}</ul>`);
-  } else if (gone) {
-    lines.push(esc(ctx.T('form.noNearest')));
-  }
+  if (gone) lines.push(ctx.E('form.gone'));
+  if (alternatives.length) lines.push(ctx.E('form.nearest'), slotList(ctx, path, params, alternatives));
+  else if (gone) lines.push(ctx.E('form.noNearest'));
   return noticeHtml(lines);
 }
 
@@ -784,8 +769,8 @@ function bookFormHtml(ctx, v, path, other) {
   // The server's own statement opens at its part about guests, in the page's language.
   const own = sameOrigin(ctx.operator.privacy, ctx.url) && new URL(ctx.operator.privacy, ctx.url).pathname === '/privacy';
   const privacyHref = own ? `/privacy?lang=${ctx.lang}#booking-pages` : ctx.operator.privacy;
-  const privacy = ctx.operator.privacy ? ` <a href="${esc(privacyHref)}" rel="noreferrer">${esc(ctx.T('page.privacy'))}</a>` : '';
-  const out = [`<form class="book" method="post" action="${esc(path)}">`, `<h2>${esc(ctx.T('form.title'))}</h2>`, inputs];
+  const privacy = ctx.operator.privacy ? ` <a href="${esc(privacyHref)}" rel="noreferrer">${ctx.E('page.privacy')}</a>` : '';
+  const out = [`<form class="book" method="post" action="${esc(path)}">`, `<h2>${ctx.E('form.title')}</h2>`, inputs];
   out.push(fieldHtml(v, { name: 'name', label: ctx.T('form.name'), required: true, max: 80, autocomplete: 'name' }));
   out.push(fieldHtml(v, { name: 'email', type: 'email', label: ctx.T('form.email'), required: true, max: 254, autocomplete: 'email' }));
   out.push(fieldHtml(v, { name: 'notes', label: ctx.T('form.notes'), hint: ctx.T('form.notesHint', { host }), max: 1000, area: true }));
@@ -793,79 +778,66 @@ function bookFormHtml(ctx, v, path, other) {
   if (v.fields.via || v.error?.field === 'via') {
     out.push(fieldHtml(v, { name: 'via', label: ctx.T('form.via'), hint: ctx.T('form.viaHint', { host }), max: 80 }));
   }
-  if (v.approval) out.push(`<p class="small">${esc(ctx.T(v.profile.invites === false ? 'form.approvalNoInvitation' : 'form.approval', { host }))}</p>`);
+  if (v.approval) out.push(`<p class="small">${ctx.E(v.profile.invites === false ? 'form.approvalNoInvitation' : 'form.approval', { host })}</p>`);
   out.push(`<p class="privacy-line">${ctx.H('form.privacy', { host: esc(host), operator: esc(operator) })}${privacy}</p>`);
-  out.push(
-    `<div class="actions"><a class="btn ghost" href="${esc(other)}">${esc(ctx.T('form.other'))}</a><button class="btn primary" type="submit">${esc(ctx.T('form.book'))}</button></div>`,
-    '</form>'
-  );
+  const book = `<button class="btn primary" type="submit">${ctx.E('form.book')}</button>`;
+  out.push(`<div class="actions"><a class="btn ghost" href="${esc(other)}">${ctx.E('form.other')}</a>${book}</div>`, '</form>');
   return out.join('\n');
 }
 
 // After a booking for the same time and email as an active one: no key comes back, so the page says where it is.
 // type is at the length of the booking already there; picked, the length the form was for, when it differs, is named.
 export function alreadyHtml(ctx, { profile, type, picked = null, start, end, email }) {
-  const path = `${ctx.base}/${type.slug}`;
-  const notice = [esc(ctx.T(profile.invites === false ? 'form.alreadyNoInvitation' : 'form.already', { email, host: profile.name }))];
+  const notice = [ctx.E(profile.invites === false ? 'form.alreadyNoInvitation' : 'form.already', { email, host: profile.name })];
   if (picked !== null && picked !== type.duration) {
-    notice.push(esc(ctx.T('form.alreadyLength', { length: lengthText(ctx, type.duration), picked: lengthText(ctx, picked) })));
+    notice.push(ctx.E('form.alreadyLength', { length: lengthText(ctx, type.duration), picked: lengthText(ctx, picked) }));
   }
-  const main = [
-    '<div class="card split">',
-    infoHtml(ctx, { profile, type, back: href(ctx.base, ctx.keep), approval: false, when: { start, end } }),
-    '<div class="side">',
-    noticeHtml(notice),
-    `<p class="small"><a href="${esc(href(path, ctx.keep))}">${esc(ctx.T('form.other'))}</a></p>`,
-    '</div>',
-    '</div>'
-  ];
-  return documentHtml(ctx, { title: `${type.title} · ${profile.name}`, main: main.join('\n'), width: 'mid' });
+  const side = [noticeHtml(notice), smallLink(href(`${ctx.base}/${type.slug}`, ctx.keep), ctx.T('form.other'))];
+  const info = { back: href(ctx.base, ctx.keep), approval: false, when: { start, end } };
+  return splitPage(ctx, { profile, type }, info, side);
 }
 
 // Moving a booking: the old and the new time, and one button that moves it.
 export function rescheduleHtml(ctx, v) {
-  const { profile, type, booking, key, start, end } = v;
-  const manage = href(`${ctx.base}/booking/${booking.id}`, { k: key, ...ctx.keep });
-  const typePath = `${ctx.base}/${type.slug}`;
-  const side = ['<div class="side">'];
+  const { booking, key, start, end } = v;
+  const action = `${ctx.base}/booking/${booking.id}`;
+  const typePath = `${ctx.base}/${v.type.slug}`;
+  const moving = { ...ctx.keep, reschedule: booking.id, k: key };
+  const side = [];
   if (v.error) side.push(noticeHtml([esc(v.error.message)], { error: true, alert: true, focus: true }));
   if (!v.open) {
-    side.push(alternativesHtml(ctx, { path: typePath, alternatives: v.alternatives, params: { ...ctx.keep, reschedule: booking.id, k: key }, gone: !v.error }));
+    side.push(alternativesHtml(ctx, { path: typePath, alternatives: v.alternatives, params: moving, gone: !v.error }));
   } else {
-    side.push(`<h2 class="when">${esc(ctx.T('reschedule.confirm'))}</h2>`);
-    side.push(
-      `<dl class="facts table"><dt>${esc(ctx.T('reschedule.now'))}</dt><dd>${esc(ctx.f.when(booking.start, booking.end))}</dd><dt>${esc(ctx.T('reschedule.new'))}</dt><dd><strong>${esc(ctx.f.when(start, end))}</strong></dd></dl>`,
-      `<p class="zone-note">${esc(zoneText(ctx.zone, start))}</p>`
-    );
     const inputs = hiddenInputs({ k: key, action: 'reschedule', start: slotParam(start), tz: ctx.zone, lang: ctx.keep.lang, clock: ctx.keep.clock });
+    const times = `<dt>${ctx.E('reschedule.now')}</dt><dd>${esc(ctx.f.when(booking.start, booking.end))}</dd><dt>${ctx.E('reschedule.new')}</dt><dd><strong>${esc(ctx.f.when(start, end))}</strong></dd>`;
+    const move = `<form method="post" action="${esc(action)}">${inputs}<button class="btn primary" type="submit">${ctx.E('reschedule.move')}</button></form>`;
     side.push(
-      `<div class="actions"><a class="btn ghost" href="${esc(manage)}">${esc(ctx.T('reschedule.keep'))}</a><form method="post" action="${esc(`${ctx.base}/booking/${booking.id}`)}">${inputs}<button class="btn primary" type="submit">${esc(ctx.T('reschedule.move'))}</button></form></div>`
+      `<h2 class="when">${ctx.E('reschedule.confirm')}</h2>`,
+      `<dl class="facts table">${times}</dl>`,
+      `<p class="zone-note">${esc(zoneText(ctx.zone, start))}</p>`,
+      `<div class="actions"><a class="btn ghost" href="${esc(href(action, { k: key, ...ctx.keep }))}">${ctx.E('reschedule.keep')}</a>${move}</div>`
     );
   }
-  side.push(`<p class="small"><a href="${esc(href(typePath, { ...ctx.keep, reschedule: booking.id, k: key }))}">${esc(ctx.T('form.other'))}</a></p>`, '</div>');
-  const main = ['<div class="card split">', infoHtml(ctx, { profile, type, back: null, approval: false }), side.join('\n'), '</div>'];
-  return documentHtml(ctx, { title: `${type.title} · ${profile.name}`, main: main.join('\n'), switchable: v.switchable, footer: 'keyed', width: 'mid' });
+  side.push(smallLink(href(typePath, moving), ctx.T('form.other')));
+  return splitPage(ctx, v, { back: null, approval: false }, side, { switchable: v.switchable, footer: 'keyed' });
 }
 
 const STATUS_TONE = { confirmed: 'ok', pending: 'wait' };
 
-// invites: false when the host's calendar sends no invitations; this page is then the guest's only record.
-function statusLines(ctx, booking, host, over, invites = true) {
-  switch (booking.status) {
-    case 'confirmed':
-      return [over ? ctx.T('manage.over') : ctx.T(invites ? 'manage.invitation' : 'manage.noInvitation', { host })];
-    case 'pending': {
-      const lines = [ctx.T(invites ? 'manage.pending' : 'manage.pendingNoInvitation', { host })];
-      if (booking.expiresAt) lines.push(ctx.T('manage.lapses', { host, time: `${ctx.f.momentText(booking.expiresAt)} (${ctx.zone})` }));
-      return lines;
-    }
-    case 'cancelled':
-      return [booking.cancelledBy === 'host' ? ctx.T('manage.cancelledHost', { host }) : ctx.T('manage.cancelledGuest', { host })];
-    case 'declined':
-      return [ctx.T('manage.declined', { host })];
-    default:
-      return [ctx.T('manage.expired', { host })];
+// The lines under a booking's status. invites: false when the host's calendar sends no invitations; this page is then
+// the guest's only record.
+function statusLines(ctx, booking, host, over, invites) {
+  const keys = {
+    confirmed: over ? 'manage.over' : invites ? 'manage.invitation' : 'manage.noInvitation',
+    pending: invites ? 'manage.pending' : 'manage.pendingNoInvitation',
+    cancelled: booking.cancelledBy === 'host' ? 'manage.cancelledHost' : 'manage.cancelledGuest',
+    declined: 'manage.declined'
+  };
+  const lines = [ctx.T(keys[booking.status] ?? 'manage.expired', { host })];
+  if (booking.status === 'pending' && booking.expiresAt) {
+    lines.push(ctx.T('manage.lapses', { host, time: `${ctx.f.momentText(booking.expiresAt)} (${ctx.zone})` }));
   }
+  return lines;
 }
 
 // The guest's own page for a booking: confirmation after booking, and where to move or cancel it.
@@ -873,96 +845,68 @@ export function manageHtml(ctx, v) {
   const { profile, booking, type, key, now } = v;
   const host = profile?.name ?? ctx.T('page.anon');
   const path = `${ctx.base}/booking/${booking.id}`;
-  const active = booking.status === 'confirmed' || booking.status === 'pending';
   const over = booking.end <= now;
+  const { start, end } = booking;
   const parts = ['<div class="card pad">'];
   if (v.error) parts.push(noticeHtml([esc(v.error.message)], { error: true, alert: true, focus: true }));
-  parts.push('<header class="head">');
-  parts.push(`<p class="pill ${STATUS_TONE[booking.status] ?? 'gone'}">${esc(ctx.T(`manage.status.${booking.status}`, { host }))}</p>`);
-  parts.push(`<h1>${esc(ctx.T('manage.with', { type: type?.title ?? booking.type, host }))}</h1>`);
-  parts.push('</header>');
   parts.push(
+    '<header class="head">',
+    `<p class="pill ${STATUS_TONE[booking.status] ?? 'gone'}">${ctx.E(`manage.status.${booking.status}`, { host })}</p>`,
+    `<h1>${ctx.E('manage.with', { type: type?.title ?? booking.type, host })}</h1>`,
+    '</header>',
     statusLines(ctx, booking, host, over, profile?.invites !== false)
       .map((l, i) => `<p class="${i ? 'small' : 'lead'}">${esc(l)}</p>`)
-      .join('\n')
+      .join('\n'),
+    barHtml(ctx, { path, params: { k: key, ...ctx.keep }, at: start })
   );
-
-  parts.push(barHtml(ctx, { path, params: { k: key, ...ctx.keep }, at: booking.start }));
-  const facts = [
-    `<dt>${esc(ctx.T('manage.yourTime'))}</dt><dd>${esc(ctx.f.when(booking.start, booking.end))}<div class="zone-note">${esc(zoneText(ctx.zone, booking.start))}</div></dd>`
-  ];
-  if (profile && profile.timeZone !== ctx.zone) {
-    facts.push(
-      `<dt>${esc(ctx.T('form.hostTime', { host }))}</dt><dd>${esc(ctx.f.when(booking.start, booking.end, profile.timeZone))}<div class="zone-note">${esc(zoneText(profile.timeZone, booking.start))}</div></dd>`
-    );
-  }
   // The location's name only: this page links nowhere outside the server, a meeting link included.
   const where = type ? locationText(ctx, { ...type.location, value: '' }) : '';
-  if (where) facts.push(`<dt>${esc(ctx.T('manage.where'))}</dt><dd>${esc(where)}</dd>`);
+  const facts = [
+    timeFact(ctx.T('manage.yourTime'), ctx.f.when(start, end), ctx.zone, start),
+    profile ? hostTime(ctx, { start, end, hostZone: profile.timeZone, host }) : '',
+    where ? `<dt>${ctx.E('manage.where')}</dt><dd>${esc(where)}</dd>` : ''
+  ];
   parts.push(`<dl class="facts table">${facts.join('')}</dl>`);
-
-  if (booking.message) {
-    parts.push(`<figure class="message"><figcaption>${esc(ctx.T('manage.message', { host }))}</figcaption>${quoteHtml(booking.message)}</figure>`);
-  }
+  if (booking.message) parts.push(messageHtml(ctx.T('manage.message', { host }), booking.message));
   if (booking.status === 'confirmed' && !over) {
-    parts.push(`<div class="actions"><a class="btn secondary" href="${esc(href(`${path}.ics`, { k: key }))}">${icon('calendar')}${esc(ctx.T('manage.ics'))}</a></div>`);
+    const ics = esc(href(`${path}.ics`, { k: key }));
+    parts.push(`<div class="actions"><a class="btn secondary" href="${ics}">${icon('calendar')}${ctx.E('manage.ics')}</a></div>`);
   }
-
-  if (active && !over) {
-    parts.push(`<section class="changes" aria-labelledby="changes-title"><h2 id="changes-title">${esc(ctx.T('manage.changes'))}</h2>`);
-    parts.push(`<p class="small">${esc(ctx.T('manage.keep'))}</p>`);
-    const actions = [];
-    if (v.canMove) {
-      const link = href(`${ctx.base}/${booking.type}`, { ...ctx.keep, reschedule: booking.id, k: key });
-      actions.push(`<a class="btn secondary" href="${esc(link)}">${esc(ctx.T('manage.reschedule'))}</a>`);
-    }
+  if ((booking.status === 'confirmed' || booking.status === 'pending') && !over) {
+    const move = esc(href(`${ctx.base}/${booking.type}`, { ...ctx.keep, reschedule: booking.id, k: key }));
     const inputs = hiddenInputs({ k: key, action: 'cancel', tz: ctx.keep.tz, lang: ctx.keep.lang, clock: ctx.keep.clock });
-    actions.push(`<form method="post" action="${esc(path)}">${inputs}<button class="btn danger" type="submit">${esc(ctx.T('manage.cancel'))}</button></form>`);
-    parts.push(`<div class="actions">${actions.join('')}</div>`);
-    if (booking.reschedules >= 2 && booking.start > now) parts.push(`<p class="small">${esc(ctx.T('manage.noMoves'))}</p>`);
+    const cancel = `<form method="post" action="${esc(path)}">${inputs}<button class="btn danger" type="submit">${ctx.E('manage.cancel')}</button></form>`;
+    parts.push(
+      `<section class="changes" aria-labelledby="changes-title"><h2 id="changes-title">${ctx.E('manage.changes')}</h2>`,
+      `<p class="small">${ctx.E('manage.keep')}</p>`,
+      `<div class="actions">${v.canMove ? `<a class="btn secondary" href="${move}">${ctx.E('manage.reschedule')}</a>` : ''}${cancel}</div>`
+    );
+    if (booking.reschedules >= 2 && start > now) parts.push(`<p class="small">${ctx.E('manage.noMoves')}</p>`);
     parts.push('</section>');
   } else if (profile) {
-    parts.push(`<p class="small"><a href="${esc(href(ctx.base, ctx.keep))}">${esc(ctx.T('manage.again'))}</a></p>`);
+    parts.push(smallLink(href(ctx.base, ctx.keep), ctx.T('manage.again')));
   }
   parts.push('</div>');
   return documentHtml(ctx, { title: `${ctx.T('manage.title')} · ${host}`, main: parts.join('\n'), switchable: v.switchable, footer: 'keyed' });
 }
 
-// The top of a page with one short message: the host's monogram when there is a host, and the name or the page's.
-function plainHead(ctx, profile) {
-  return ['<header class="head">', profile ? avatarHtml(profile.name, ' lg') : '', `<h1>${esc(profile ? profile.name : ctx.T('page.anon'))}</h1>`, '</header>']
-    .filter(Boolean)
-    .join('');
-}
-
 // A page that isn't taking bookings: off, or deleted with its handle still reserved. With a profile it names the host
 // and shows their contact line.
 export function offHtml(ctx, profile) {
-  const main = ['<div class="card pad">', plainHead(ctx, profile)];
-  main.push(`<p class="lead">${esc(profile ? ctx.T('off.host', { host: profile.name }) : ctx.T('off.anon'))}</p>`, contactHtml(ctx, profile), '</div>');
-  return documentHtml(ctx, { title: profile ? profile.name : ctx.T('page.anon'), main: main.filter(Boolean).join('\n') });
+  const lead = `<p class="lead">${esc(profile ? ctx.T('off.host', { host: profile.name }) : ctx.T('off.anon'))}</p>`;
+  return plainPage(ctx, profile, [lead, contactHtml(ctx, profile)]);
 }
 
 // A page, type or booking that isn't there. Unknown, reserved and blocked handles all get the same page.
 export function missingHtml(ctx, { kind = 'page', profile = null } = {}) {
-  const text = { page: 'off.anon', type: 'missing.type', booking: 'missing.booking' }[kind];
-  const main = ['<div class="card pad">', plainHead(ctx, profile)];
-  main.push(`<p class="lead">${esc(ctx.T(text))}</p>`);
-  if (kind === 'type' && profile) main.push(`<p class="small"><a href="${esc(href(ctx.base, ctx.keep))}">${esc(ctx.T('missing.allTypes'))}</a></p>`);
-  main.push('</div>');
-  return documentHtml(ctx, { title: profile ? profile.name : ctx.T('page.anon'), main: main.join('\n'), footer: kind === 'booking' ? 'keyed' : 'full' });
+  const lines = [`<p class="lead">${ctx.E({ page: 'off.anon', type: 'missing.type', booking: 'missing.booking' }[kind])}</p>`];
+  if (kind === 'type' && profile) lines.push(smallLink(href(ctx.base, ctx.keep), ctx.T('missing.allTypes')));
+  return plainPage(ctx, profile, lines, kind === 'booking' ? 'keyed' : 'full');
 }
 
 // A form post refused before its page was read: from another website, too big, or the wrong kind of body.
 export function refusedHtml(ctx, message) {
-  const main = ['<div class="card pad">', plainHead(ctx, null), noticeHtml([esc(message)], { error: true, alert: true, focus: true }), '</div>'];
-  return documentHtml(ctx, { title: ctx.T('page.anon'), main: main.join('\n'), footer: 'keyed' });
-}
-
-// The body of a page's redirect to its new handle, for clients that show it instead of following.
-export function movedHtml(ctx, to) {
-  const main = `<div class="card pad"><p class="lead">${ctx.H('page.moved', { url: `<a href="${esc(to)}">${esc(to)}</a>` })}</p></div>`;
-  return documentHtml(ctx, { title: ctx.T('page.anon'), main, footer: 'keyed' });
+  return plainPage(ctx, null, [noticeHtml([esc(message)], { error: true, alert: true, focus: true })], 'keyed');
 }
 
 // ---- The month ----

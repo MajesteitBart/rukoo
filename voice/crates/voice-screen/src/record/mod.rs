@@ -1,16 +1,8 @@
-//! `rukoo-voice-screen record`: one process per meeting, next to the recorder.
-//!
-//! This module starts the session: it refuses a live `screen.json`, a journal with `stop` or one
-//! without `--resume`, opens the journal, repairs what a dead session left open, waits for the
-//! recorder's `session` line, binds the control port, chooses the monitor and hands the running
-//! session to `screen::Screen`. The session's own loop, journal and drop rules are there.
-//!
-//! Startup order (spec 4.2): refuse a live `screen.json` (4), a journal with `stop` (3) or a
-//! journal without `--resume` (3); open the journal; on `--resume` repair the open video file,
-//! write its `video_end crash` and journal orphan JPEGs; wait up to 5 s for a `session` line in
-//! the timeline (else exit 1); bind the control port; write `session` (and `crash`); write
-//! `screen.json`; choose the monitor and write `monitor`; start capturing, writing `capture` on
-//! the first frame.
+//! `rukoo-voice-screen record`: one process per meeting, next to the recorder. Startup order (spec 4.2):
+//! refuse a live `screen.json` (4), a journal with `stop` (3) or one without `--resume` (3); open the
+//! journal; on `--resume` repair the open video file and journal orphan JPEGs; wait up to 5 s for the
+//! timeline's `session` line (else 1); bind the control port; write `session` (and `crash`) and
+//! `screen.json`; choose the monitor and write `monitor`; start capturing. `screen::Screen` runs the rest.
 
 use std::fs;
 use std::sync::mpsc;
@@ -21,7 +13,7 @@ use voice_screen_files::clock::ScreenClock;
 use voice_screen_files::control::{self, Request};
 use voice_screen_files::frames::Saver;
 use voice_screen_files::gate::VideoGate;
-use voice_screen_files::journal::{self, History, JournalWriter, Line, OpenError, FORMAT_VERSION};
+use voice_screen_files::journal::{Line, FORMAT_VERSION};
 use voice_screen_files::monitors::{self, MonitorInfo};
 use voice_screen_files::paths;
 use voice_screen_files::policy::{DropState, Part};
@@ -39,27 +31,6 @@ mod screen;
 pub use self::screen::{CaptureStop, Ev};
 use self::screen::{Screen, EVENT_QUEUE, HEARTBEAT, MEMORY_LOG};
 
-/// What the timeline said before the screen process started.
-#[derive(Default)]
-struct TimelineState {
-    sessions: u64,
-    paused: bool,
-    stop: Option<u64>,
-}
-
-impl TimelineState {
-    fn read(&mut self, line: &TimelineLine) {
-        match line {
-            TimelineLine::Session { .. } => self.sessions += 1,
-            TimelineLine::Pause { .. } => self.paused = true,
-            TimelineLine::Resume { .. } => self.paused = false,
-            TimelineLine::Stop { t, .. } => self.stop = Some(*t),
-            _ => {}
-        }
-    }
-}
-
-/// How long to wait for the recorder's `session` line at startup.
 const SESSION_WAIT: Duration = Duration::from_secs(5);
 /// No new timeline line and no status request for this long, awake: the recorder is gone.
 const ORPHAN: Duration = Duration::from_secs(60);
@@ -68,45 +39,30 @@ const ORPHAN: Duration = Duration::from_secs(60);
 pub fn record<P: Platform>(platform: P, opts: RecordOptions) -> Result<(), ExitError> {
     platform.init();
     let dir = opts.meeting.clone();
-    if !dir.is_dir() {
-        return Err(ExitError::usage(format!(
-            "meeting folder {} doesn't exist",
-            dir.display()
-        )));
-    }
-    if screenfile::live(&dir).is_some() {
-        return Err(ExitError::busy());
-    }
-    let lines = journal::read_all(&dir)
-        .map_err(|e| ExitError::failed(format!("can't read the screen journal: {e}")))?;
-    let history = History::from_lines(&lines);
+    let (lines, history) = finalize::read_journal(&dir)?;
+    let failed = |what: &'static str| move |e: std::io::Error| ExitError::failed(format!("{what}: {e}"));
     if history.stopped.is_some() {
         return Err(ExitError::conflict(
             "the meeting's screen recording has stopped; nothing can follow its stop line",
         ));
     }
     if (!lines.is_empty() || finalize::has_media(&dir)) && !opts.resume {
-        return Err(ExitError::conflict(
-            "the meeting already has a screen recording; continue it with --resume",
-        ));
+        return Err(ExitError::conflict("the meeting already has a screen recording; continue it with --resume"));
     }
     let monitor_list = platform.displays().list(opts.test.as_ref());
-    let pinned = match &opts.monitor {
-        Some(id) => Some(
-            monitor_list
-                .iter()
-                .find(|m| &m.id == id)
-                .cloned()
-                .ok_or_else(|| ExitError::failed(format!("monitor {id} isn't there")))?,
-        ),
-        None => None,
-    };
+    let pinned = opts
+        .monitor
+        .as_ref()
+        .map(|id| {
+            let found = monitor_list.iter().find(|m| &m.id == id).cloned();
+            found.ok_or_else(|| ExitError::failed(format!("monitor {id} isn't there")))
+        })
+        .transpose()?;
     if monitor_list.is_empty() {
         return Err(ExitError::failed("there is no monitor to record"));
     }
     if opts.test.is_none() {
-        // The grant comes first: a Mac that can capture but isn't allowed to is told apart, so
-        // Voice names the setting instead of retrying a start that can't work.
+        // The grant comes first, so Voice names the setting instead of retrying a start that can't work.
         if let Some(why) = platform.displays().missing_permission() {
             return Err(ExitError::no_permission(why));
         }
@@ -114,19 +70,8 @@ pub fn record<P: Platform>(platform: P, opts: RecordOptions) -> Result<(), ExitE
             return Err(ExitError::failed("this Windows can't capture the screen"));
         }
     }
-    let frames_dir = paths::screen_dir(&dir).join("frames");
-    fs::create_dir_all(&frames_dir)
-        .map_err(|e| ExitError::failed(format!("can't create the screen folder: {e}")))?;
-    let mut journal = match JournalWriter::open(&dir) {
-        Ok(journal) => journal,
-        Err(OpenError::Busy) => return Err(ExitError::busy()),
-        Err(OpenError::Io(e)) => {
-            return Err(ExitError::failed(format!(
-                "can't open the screen journal: {e}"
-            )))
-        }
-    };
-
+    fs::create_dir_all(paths::screen_dir(&dir).join("frames")).map_err(failed("can't create the screen folder"))?;
+    let mut journal = finalize::open_journal(&dir)?;
     // A resumed session first closes what the dead one left open.
     let resumed = history.sessions > 0;
     let mut last_seen = history.last_seen;
@@ -134,26 +79,26 @@ pub fn record<P: Platform>(platform: P, opts: RecordOptions) -> Result<(), ExitE
         let (_, video_end) = finalize::close_open_video(&dir, &mut journal, &lines, &history);
         last_seen = last_seen.max(video_end);
         let reader = platform.reader();
-        last_seen = last_seen.max(finalize::journal_orphans(
-            &dir,
-            &mut journal,
-            &history,
-            reader.as_ref(),
-        ));
+        last_seen = last_seen.max(finalize::journal_orphans(&dir, &mut journal, &history, reader.as_ref()));
     }
     finalize::remove_temp_files(&dir);
-
-    // The recorder's clock: its `session` and `heartbeat` lines anchor ours.
+    // The recorder's `session` and `heartbeat` lines anchor the meeting clock.
     let mut follower = TimelineFollower::new(&dir);
     let mut clock = ScreenClock::new();
-    let mut timeline = TimelineState::default();
+    let (mut sessions, mut paused, mut stop) = (0u64, false, None);
     let deadline = Instant::now() + SESSION_WAIT;
     loop {
         for line in follower.poll().unwrap_or_default() {
-            timeline.read(&line);
+            match line {
+                TimelineLine::Session { .. } => sessions += 1,
+                TimelineLine::Pause { .. } => paused = true,
+                TimelineLine::Resume { .. } => paused = false,
+                TimelineLine::Stop { t, .. } => stop = Some(t),
+                _ => {}
+            }
             clock.feed(&line, platform.clocks().now());
         }
-        if timeline.sessions > 0 && clock.at(platform.clocks().now()).is_some() {
+        if sessions > 0 && clock.at(platform.clocks().now()).is_some() {
             break;
         }
         if Instant::now() >= deadline {
@@ -163,13 +108,8 @@ pub fn record<P: Platform>(platform: P, opts: RecordOptions) -> Result<(), ExitE
         }
         std::thread::sleep(Duration::from_millis(50));
     }
-
-    let listener = control::bind()
-        .map_err(|e| ExitError::failed(format!("can't open the control port: {e}")))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| ExitError::failed(e.to_string()))?
-        .port();
+    let listener = control::bind().map_err(failed("can't open the control port"))?;
+    let port = listener.local_addr().map_err(|e| ExitError::failed(e.to_string()))?.port();
     let token = control::new_token().map_err(|e| ExitError::failed(e.to_string()))?;
     let now = platform.clocks().now();
     let t0 = clock.at(now).unwrap_or(0);
@@ -186,38 +126,25 @@ pub fn record<P: Platform>(platform: P, opts: RecordOptions) -> Result<(), ExitE
         anchor: if clock.uses_boot() { "boot" } else { "wall" }.into(),
         screen: VERSION.into(),
     };
-    journal
-        .write(&line)
-        .map_err(|e| ExitError::failed(format!("can't write the screen journal: {e}")))?;
-    if !resumed
-        && opts.mode != Mode::Off
-        && fs::read(dir.join("meeting.json"))
-            .ok()
-            .and_then(|bytes| serde_json::from_slice::<Value>(&bytes).ok())
-            .is_some_and(|meeting| meeting["screen"] == "off")
-    {
+    journal.write(&line).map_err(failed("can't write the screen journal"))?;
+    let screen_was_off = || {
+        let meeting = fs::read(dir.join("meeting.json")).ok().and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        meeting.is_some_and(|meeting| meeting["screen"] == "off")
+    };
+    if !resumed && opts.mode != Mode::Off && screen_was_off() {
+        let (id, mode) = (format!("screen-mode-{session}-0"), opts.mode.as_str().into());
         journal
-            .write(&Line::Mode {
-                t: t0,
-                id: format!("screen-mode-{session}-0"),
-                mode: opts.mode.as_str().into(),
-                reason: "user".into(),
-            })
-            .map_err(|e| ExitError::failed(format!("can't write the screen mode: {e}")))?;
+            .write(&Line::Mode { t: t0, id, mode, reason: "user".into() })
+            .map_err(failed("can't write the screen mode"))?;
     }
     if resumed {
-        let _ = journal.write(&Line::Crash {
-            t: t0,
-            last_seen: last_seen.min(t0),
-        });
+        let _ = journal.write(&Line::Crash { t: t0, last_seen: last_seen.min(t0) });
     }
     journal.sync();
     let drops = DropState::from_history(&history, opts.mode == Mode::Video);
-
     let (events, rx) = mpsc::sync_channel::<Ev<P::Picture>>(EVENT_QUEUE);
     let (requests, request_rx) = mpsc::sync_channel::<Request>(16);
-    control::serve(listener, token.clone(), requests)
-        .map_err(|e| ExitError::failed(format!("can't start the control port: {e}")))?;
+    control::serve(listener, token.clone(), requests).map_err(failed("can't start the control port"))?;
     let forward = events.clone();
     std::thread::Builder::new()
         .name("control-forward".into())
@@ -228,46 +155,24 @@ pub fn record<P: Platform>(platform: P, opts: RecordOptions) -> Result<(), ExitE
                 }
             }
         })
-        .map_err(|e| ExitError::failed(format!("can't start the control thread: {e}")))?;
-    screenfile::write(
-        &dir,
-        &ScreenFile {
-            pid: std::process::id(),
-            port,
-            token,
-            session,
-            started_at: now.wall,
-        },
-    )
-    .map_err(|e| ExitError::failed(format!("can't write screen.json: {e}")))?;
-
+        .map_err(failed("can't start the control thread"))?;
+    screenfile::write(&dir, &ScreenFile { pid: std::process::id(), port, token, session, started_at: now.wall })
+        .map_err(failed("can't write screen.json"))?;
     let previous_monitor = lines.iter().rev().find_map(|line| match line {
         Line::Monitor { id, .. } => monitor_list.iter().find(|m| m.id == *id).cloned(),
         _ => None,
     });
-    let monitor = pinned.or(previous_monitor).unwrap_or_else(|| {
-        choose_monitor(
-            &platform,
-            opts.test.as_ref(),
-            &monitor_list,
-            &opts.exclude_pids,
-        )
-    });
-    let video_seq = history
-        .last_video_seq
-        .max(finalize::highest_video_seq(&dir));
+    let monitor = pinned
+        .or(previous_monitor)
+        .unwrap_or_else(|| choose_monitor(&platform, opts.test.as_ref(), &monitor_list, &opts.exclude_pids));
+    let video_seq = history.last_video_seq.max(finalize::highest_video_seq(&dir));
     let write_fail_frames = match opts.test.as_ref().and_then(|t| t.write_fail) {
         Some((Part::Frames, at)) => Some(at),
         _ => None,
     };
-    let worker = FrameWorker::start(
-        dir.clone(),
-        events.clone(),
-        write_fail_frames,
-        platform.frame_io(),
-    );
+    let worker = FrameWorker::start(dir.clone(), events.clone(), write_fail_frames, platform.frame_io());
     let awake = platform.clocks().awake_100ns();
-    let orphan = orphan_after();
+    let orphan = test_wait("VOICE_SCREEN_TEST_ORPHAN_MS", 500, ORPHAN);
     let mut screen = Screen {
         platform,
         dir,
@@ -300,11 +205,11 @@ pub fn record<P: Platform>(platform: P, opts: RecordOptions) -> Result<(), ExitE
         rebuild_at: None,
         capture_retry_at: None,
         capture_failures: 0,
-        capture_retry: capture_retry(),
+        capture_retry: test_wait("VOICE_SCREEN_TEST_CAPTURE_RETRY_MS", 1, screen::CAPTURE_RETRY),
         capture_since: None,
         no_monitor: false,
-        paused: timeline.paused,
-        timeline_paused: timeline.paused,
+        paused,
+        timeline_paused: paused,
         pause_from: None,
         locked: false,
         frames_saved: 0,
@@ -327,18 +232,13 @@ pub fn record<P: Platform>(platform: P, opts: RecordOptions) -> Result<(), ExitE
         session,
         mode_changes: 0,
     };
-    log(format_args!(
-        "session {session}: recording {} of {} ({}x{}){}",
-        screen.mode.as_str(),
-        screen.monitor.id,
-        screen.monitor.width,
-        screen.monitor.height,
-        if resumed { ", resumed" } else { "" }
-    ));
+    let (mode, m) = (screen.mode.as_str(), &screen.monitor);
+    let resumed_note = if resumed { ", resumed" } else { "" };
+    log(format_args!("session {session}: recording {mode} of {} ({}x{}){resumed_note}", m.id, m.width, m.height));
     screen.write_monitor(if resumed { "resume" } else { "start" });
     // At capture start in video mode, a disk already under the floor drops the video at once.
     screen.check_disk();
-    if let Some(t) = timeline.stop {
+    if let Some(t) = stop {
         screen.request_stop(t, "meeting", None);
     }
     screen.start_capture();
@@ -346,49 +246,25 @@ pub fn record<P: Platform>(platform: P, opts: RecordOptions) -> Result<(), ExitE
     Ok(())
 }
 
-/// The 60 s orphan rule; a development copy's tests shorten it with
-/// `VOICE_SCREEN_TEST_ORPHAN_MS`.
-fn orphan_after() -> Duration {
-    if crate::dev_mode() {
-        if let Some(ms) = std::env::var("VOICE_SCREEN_TEST_ORPHAN_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            return Duration::from_millis(ms.max(500));
-        }
-    }
-    ORPHAN
+/// `default`, or in a development copy the ms in `var` (at least `min`), so tests shorten the 60 s orphan
+/// rule (`VOICE_SCREEN_TEST_ORPHAN_MS`) and the capture retry.
+fn test_wait(var: &str, min: u64, default: Duration) -> Duration {
+    let ms = crate::dev_mode().then(|| std::env::var(var).ok()?.parse::<u64>().ok()).flatten();
+    ms.map_or(default, |ms| Duration::from_millis(ms.max(min)))
 }
 
-/// The first wait before a failed capture starts again; a development copy's tests shorten it
-/// with `VOICE_SCREEN_TEST_CAPTURE_RETRY_MS`.
-fn capture_retry() -> Duration {
-    if crate::dev_mode() {
-        if let Some(ms) = std::env::var("VOICE_SCREEN_TEST_CAPTURE_RETRY_MS")
-            .ok()
-            .and_then(|v| v.parse::<u64>().ok())
-        {
-            return Duration::from_millis(ms.max(1));
-        }
-    }
-    screen::CAPTURE_RETRY
-}
-
-/// The monitor that shows the call (spec 2.7): the topmost real window's, else the cursor's,
-/// else the primary.
+/// The monitor that shows the call (spec 2.7): the topmost real window's, else the cursor's, else the
+/// primary.
 fn choose_monitor<P: Platform>(
     platform: &P,
     test: Option<&TestSpec>,
     list: &[MonitorInfo],
     exclude_pids: &[u32],
 ) -> MonitorInfo {
+    let displays = platform.displays();
     let id = match test {
         Some(_) => monitors::choose(&[], None, list),
-        None => monitors::choose(
-            &platform.displays().z_order(exclude_pids),
-            platform.displays().cursor_monitor().as_deref(),
-            list,
-        ),
+        None => monitors::choose(&displays.z_order(exclude_pids), displays.cursor_monitor().as_deref(), list),
     };
     id.and_then(|id| list.iter().find(|m| m.id == id).cloned())
         .or_else(|| list.iter().find(|m| m.primary).cloned())

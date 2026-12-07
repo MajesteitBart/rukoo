@@ -1,10 +1,15 @@
+// @ts-check
 'use strict';
 
 // The bridge protocol with Rukoo Voice, version 2: voice/PROTOCOL.md is the contract, and
 // voice/fixtures/protocol-vectors.json holds the examples both sides test against. Pure, no Electron.
 //
 // validate() implements "Checking messages". A message that breaks a rule is dropped; the result names the field,
-// as the fixture's "reason" does, so both sides can be held to the same examples.
+// as the fixture's "reason" does, so both sides can be held to the same examples. The message types are in
+// src/contracts/voice-protocol.d.ts.
+
+/** @typedef {import('../../contracts/voice-protocol').Untrusted} Untrusted */
+/** @typedef {(fields: Untrusted) => void} Rule */
 
 const PROTOCOL = 2;
 const MIN_PROTOCOL = 1;
@@ -22,50 +27,74 @@ const MEETING_ID = /^m-[0-9]{8}-[0-9]{6}-[0-9a-f]{4}$/;
 const TOKEN = /^[A-Za-z0-9_-]{43}$/;
 const INSTANCE = /^[A-Za-z0-9_-]{22}$/;
 
+/** @type {import('../../contracts/voice-protocol').Track[]} */
 const TRACKS = ['mic', 'call'];
+/** @type {import('../../contracts/voice-protocol').Screen[]} */
 const SCREENS = ['off', 'frames', 'video'];
+/** @type {import('../../contracts/voice-protocol').MeetingState[]} */
 const STATES = ['recording', 'paused', 'processing', 'done', 'failed'];
 const ENDED = new Set(['processing', 'done', 'failed']);
 const WITH_REASON = new Set(['processing', 'failed']);
+/** @type {import('../../contracts/voice-protocol').MarkTrack[]} */
 const MARK_TRACKS = ['mic', 'call', 'screen'];
 const MEETING_EVENTS = new Set(['meeting.started', 'meeting.starting', 'meeting.state', 'speaker', 'speaker.removed', 'passage', 'passage.removed', 'mark', 'frame', 'meeting.removed', 'meeting.data']);
+/** @type {import('../../contracts/voice-protocol').ErrorCode[]} */
 const ERROR_CODES = ['bad_request', 'unknown_command', 'not_found', 'not_recording', 'busy', 'not_available', 'failed'];
 
 // media.open and media.read: what Voice prepares, its ids, the longest range and the most bytes one read returns.
+/** @type {import('../../contracts/voice-protocol').MediaKind[]} */
 const MEDIA_KINDS = ['audio', 'frame', 'video'];
 // What media.prefetch fetches ahead.
+/** @type {import('../../contracts/voice-protocol').PrefetchKind[]} */
 const PREFETCH_KINDS = ['frames'];
 const MEDIA_ID = /^md-[A-Za-z0-9_-]{22}$/;
 const MEDIA_SPAN_MAX = 3600000;
 const MEDIA_READ_MAX = 1024 * 1024;
 // The tracks speakers.split splits. speakers.diarize labels the voices of either track (TRACKS).
+/** @type {import('../../contracts/voice-protocol').SplitTrack[]} */
 const SPLIT_TRACKS = ['mic'];
 // status.diarization: the speaker labelling Voice's Settings chose, as its provider and model name.
 const DIARIZATION_PROVIDER_MAX = 64;
 const DIARIZATION_MODEL_MAX = 128;
 // sync.settings.*: the bucket's settings with its secret and the recovery code. Each field is text of at most this
 // many characters; the required ones aren't blank.
+/** @type {import('../../contracts/voice-protocol').SyncField[]} */
 const SYNC_FIELDS = ['service', 'endpoint', 'region', 'bucket', 'prefix', 'accessKeyId', 'urlStyle', 'retention', 'secret', 'key'];
 const SYNC_REQUIRED = new Set(['bucket', 'accessKeyId', 'secret', 'key']);
 const SYNC_FIELD_MAX = 1024;
 
+// A message broke a rule; reason names the field.
 class Invalid extends Error {
+  /** @param {string} reason */
   constructor(reason) {
     super(`invalid ${reason}`);
     this.reason = reason;
   }
 }
 
+/** @type {(v: unknown) => v is Untrusted} */
 const isObj = (v) => Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+/** @type {(o: Untrusted, k: string) => boolean} */
 const has = (o, k) => Object.prototype.hasOwnProperty.call(o, k) && o[k] !== undefined;
 // An optional field that is null counts as left out, as Voice reads it (voice/fixtures/protocol-vectors.json).
+/** @type {(o: Untrusted, k: string) => boolean} */
 const given = (o, k) => has(o, k) && o[k] !== null;
 
+/**
+ * @param {unknown} ok
+ * @param {string} reason
+ * @returns {asserts ok}
+ */
 function check(ok, reason) {
   if (!ok) throw new Invalid(reason);
 }
 
 // "Integers are JSON numbers without a fraction."
+/**
+ * @param {Untrusted} o
+ * @param {string} k
+ * @returns {number}
+ */
 function int(o, k, min = 0) {
   check(has(o, k) && Number.isInteger(o[k]) && o[k] >= min, k);
   return o[k];
@@ -73,12 +102,36 @@ function int(o, k, min = 0) {
 
 // Lengths count characters (code points), as Voice counts them, not UTF-16 units: an emoji is one character. Counts
 // no further than one past `upTo`, so a long passage isn't walked for a short limit.
+/**
+ * @param {string} s
+ * @param {number} upTo
+ */
 function chars(s, upTo) {
   let n = 0;
   for (const _ of s) if (++n > upTo) break;
   return n;
 }
 
+/**
+ * @overload
+ * @param {Untrusted} o
+ * @param {string} k
+ * @param {{ min?: number, max?: number, nullable: true }} rule
+ * @returns {string | null}
+ */
+/**
+ * @overload
+ * @param {Untrusted} o
+ * @param {string} k
+ * @param {{ min?: number, max?: number, nullable?: false }} [rule]
+ * @returns {string}
+ */
+/**
+ * @param {Untrusted} o
+ * @param {string} k
+ * @param {{ min?: number, max?: number, nullable?: boolean }} [rule]
+ * @returns {string | null}
+ */
 function str(o, k, { min = 0, max = Infinity, nullable = false } = {}) {
   if (nullable && has(o, k) && o[k] === null) return null;
   check(has(o, k) && typeof o[k] === 'string', k);
@@ -87,29 +140,88 @@ function str(o, k, { min = 0, max = Infinity, nullable = false } = {}) {
   return o[k];
 }
 
+/**
+ * @template {string} T
+ * @overload
+ * @param {Untrusted} o
+ * @param {string} k
+ * @param {readonly T[]} values
+ * @param {{ nullable: true }} rule
+ * @returns {T | null}
+ */
+/**
+ * @template {string} T
+ * @overload
+ * @param {Untrusted} o
+ * @param {string} k
+ * @param {readonly T[]} values
+ * @param {{ nullable?: false }} [rule]
+ * @returns {T}
+ */
+/**
+ * @template {string} T
+ * @param {Untrusted} o
+ * @param {string} k
+ * @param {readonly T[]} values
+ * @param {{ nullable?: boolean }} [rule]
+ * @returns {T | null}
+ */
 function oneOf(o, k, values, { nullable = false } = {}) {
   if (nullable && has(o, k) && o[k] === null) return null;
   check(has(o, k) && values.includes(o[k]), k);
   return o[k];
 }
 
+/**
+ * @overload
+ * @param {Untrusted} o
+ * @param {string} k
+ * @param {RegExp} re
+ * @param {{ nullable: true }} rule
+ * @returns {string | null}
+ */
+/**
+ * @overload
+ * @param {Untrusted} o
+ * @param {string} k
+ * @param {RegExp} re
+ * @param {{ nullable?: false }} [rule]
+ * @returns {string}
+ */
+/**
+ * @param {Untrusted} o
+ * @param {string} k
+ * @param {RegExp} re
+ * @param {{ nullable?: boolean }} [rule]
+ * @returns {string | null}
+ */
 function pattern(o, k, re, { nullable = false } = {}) {
   if (nullable && has(o, k) && o[k] === null) return null;
   check(has(o, k) && typeof o[k] === 'string' && re.test(o[k]), k);
   return o[k];
 }
 
+/**
+ * @param {Untrusted} o
+ * @param {string} k
+ * @returns {boolean}
+ */
 function bool(o, k) {
   check(has(o, k) && typeof o[k] === 'boolean', k);
   return o[k];
 }
 
+/**
+ * @param {Untrusted} o
+ * @returns {import('../../contracts/voice-protocol').Track[]}
+ */
 function tracks(o, k = 'tracks') {
   const v = o[k];
   check(Array.isArray(v) && v.length > 0 && v.every((t) => TRACKS.includes(t)) && new Set(v).size === v.length, k);
   return v;
 }
 
+/** @param {Untrusted} o */
 function diarization(o) {
   check(isObj(o.diarization), 'diarization');
   const d = o.diarization;
@@ -118,6 +230,7 @@ function diarization(o) {
   check(typeof d.ready === 'boolean', 'diarization');
 }
 
+/** @param {Untrusted} o */
 function status(o) {
   pattern(o, 'recording', MEETING_ID, { nullable: true });
   bool(o, 'dictating');
@@ -129,6 +242,10 @@ function status(o) {
 
 // status.diarization as Rukoo keeps it: {provider, model, ready}, or null when Voice didn't say or said something
 // that doesn't pass the checks. For a status.get answer too, which no check reads on its way in.
+/**
+ * @param {unknown} v
+ * @returns {import('../../contracts/voice-protocol').Diarization | null}
+ */
 function diarizationOf(v) {
   if (!isObj(v)) return null;
   try {
@@ -142,6 +259,7 @@ function diarizationOf(v) {
 
 // ---------- messages from Rukoo ----------
 
+/** @param {Untrusted} m */
 function hello(m) {
   int(m, 'protocol', 1);
   pattern(m, 'token', TOKEN);
@@ -154,6 +272,7 @@ function hello(m) {
 }
 
 // sync.settings.set's settings, and the settings in sync.settings.get's result.
+/** @param {Untrusted} o */
 function syncSettings(o) {
   for (const k of SYNC_FIELDS) {
     str(o, k, { max: SYNC_FIELD_MAX });
@@ -162,16 +281,21 @@ function syncSettings(o) {
 }
 
 // sync.settings.get's result: the settings, or null while sync is off on that computer. Throws Invalid.
+/**
+ * @param {unknown} result
+ * @returns {import('../../contracts/voice-protocol').SyncSettings | null}
+ */
 function syncSettingsResult(result) {
   check(isObj(result) && has(result, 'settings'), 'settings');
   if (result.settings === null) return null;
   check(isObj(result.settings), 'settings');
   syncSettings(result.settings);
-  const out = {};
+  const out = /** @type {import('../../contracts/voice-protocol').SyncSettings} */ ({});
   for (const k of SYNC_FIELDS) out[k] = result.settings[k];
   return out;
 }
 
+/** @type {Record<string, Rule | undefined>} */
 const COMMAND_ARGS = {
   'meeting.start': (a) => {
     if (given(a, 'title')) str(a, 'title', { max: TITLE_MAX });
@@ -273,6 +397,10 @@ const COMMAND_ARGS = {
   }
 };
 
+/**
+ * @param {Untrusted} m
+ * @returns {Untrusted}
+ */
 function command(m) {
   str(m, 'id', { min: 1, max: 64 });
   str(m, 'command', { min: 1 });
@@ -285,6 +413,7 @@ function command(m) {
 
 // ---------- messages from Voice ----------
 
+/** @param {Untrusted} m */
 function welcome(m) {
   int(m, 'protocol', 1);
   str(m, 'voiceVersion');
@@ -296,11 +425,13 @@ function welcome(m) {
   status(m.status);
 }
 
+/** @param {Untrusted} m */
 function errorMessage(m) {
   str(m, 'code', { min: 1 });
   str(m, 'message');
 }
 
+/** @type {Record<string, Rule | undefined>} */
 const EVENT_DATA = {
   status,
   'meeting.started': (d) => {
@@ -367,6 +498,7 @@ const EVENT_DATA = {
   }
 };
 
+/** @param {Untrusted} m */
 function event(m) {
   int(m, 'seq', 1);
   str(m, 'event', { min: 1 });
@@ -377,6 +509,7 @@ function event(m) {
   if (data) data(m.data);
 }
 
+/** @param {Untrusted} m */
 function reply(m) {
   str(m, 'id', { min: 1, max: 64 });
   bool(m, 'ok');
@@ -390,6 +523,7 @@ function reply(m) {
   }
 }
 
+/** @type {Record<string, Record<string, (message: Untrusted) => Untrusted | void> | undefined>} */
 const FROM = {
   rukoo: { hello, command },
   voice: { welcome, error: errorMessage, event, reply }
@@ -397,13 +531,18 @@ const FROM = {
 
 // from: who sent it, 'rukoo' or 'voice'. {ok: true, message} with a command's args defaulted to {}, or
 // {ok: false, reason}.
+/**
+ * @param {string} from
+ * @param {unknown} message
+ * @returns {import('../../contracts/voice-protocol').Checked<'message', import('../../contracts/voice-protocol').RukooMessage | import('../../contracts/voice-protocol').VoiceMessage>}
+ */
 function validate(from, message) {
   try {
     check(isObj(message), 'type');
     const kinds = FROM[from];
     const kind = kinds && typeof message.type === 'string' && Object.prototype.hasOwnProperty.call(kinds, message.type) ? kinds[message.type] : null;
     check(kind, 'type');
-    return { ok: true, message: kind(message) || message };
+    return { ok: true, message: /** @type {import('../../contracts/voice-protocol').RukooMessage | import('../../contracts/voice-protocol').VoiceMessage} */ (kind(message) || message) };
   } catch (err) {
     if (err instanceof Invalid) return { ok: false, reason: err.reason };
     throw err;
@@ -412,6 +551,7 @@ function validate(from, message) {
 
 // Where a cloud speaker labelling stands while it runs (a running result's stage): Voice uploads the track, waits in
 // the service's queue, then the service labels it. Nemotron measures its progress in at and end and sends no stage.
+/** @type {import('../../contracts/voice-protocol').SplitStage[]} */
 const SPLIT_STAGES = ['uploading', 'queued', 'running'];
 
 // A speakers.split, speakers.diarize or speakers.status reply's result, which a reply doesn't name, so the side that
@@ -419,6 +559,10 @@ const SPLIT_STAGES = ['uploading', 'queued', 'running'];
 // speakers.status answers none (no run and no stored result for the track); the caller of the other two refuses it.
 // generation: which completed labelling of the track a done result is, counting from 1, so a run that changed no
 // voice can still be told apart from the result the track had before. An older Voice leaves it out.
+/**
+ * @param {unknown} result
+ * @returns {import('../../contracts/voice-protocol').Checked<'result', import('../../contracts/voice-protocol').SplitResult>}
+ */
 function validateSplitResult(result) {
   try {
     check(isObj(result), 'result');
@@ -431,6 +575,7 @@ function validateSplitResult(result) {
       return { ok: true, result: { state, at, end, ...(stage ? { stage } : {}) } };
     }
     const voices = int(result, 'voices', 1);
+    /** @type {Extract<import('../../contracts/voice-protocol').SplitResult, { state: 'done' }>} */
     const out = { state, voices };
     if (given(result, 'engine')) out.engine = str(result, 'engine');
     if (given(result, 'model')) out.model = str(result, 'model');
@@ -445,6 +590,10 @@ function validateSplitResult(result) {
 // A media.open reply's result, which a reply doesn't name, so the side that sent the command checks it: {ok: true,
 // result} with more false when left out, or {ok: false, reason}. more is true when Voice ended a piece at a segment
 // boundary and audio follows; an older Voice never sends it.
+/**
+ * @param {unknown} result
+ * @returns {import('../../contracts/voice-protocol').Checked<'result', import('../../contracts/voice-protocol').MediaOpenResult>}
+ */
 function validateMediaOpen(result) {
   try {
     check(isObj(result), 'result');
@@ -456,7 +605,7 @@ function validateMediaOpen(result) {
     int(result, 'end', 0);
     check(result.end >= result.start, 'end');
     if (given(result, 'more')) bool(result, 'more');
-    return { ok: true, result: { ...result, more: result.more === true } };
+    return { ok: true, result: /** @type {import('../../contracts/voice-protocol').MediaOpenResult} */ ({ ...result, more: result.more === true }) };
   } catch (err) {
     if (err instanceof Invalid) return { ok: false, reason: err.reason };
     throw err;
@@ -464,6 +613,10 @@ function validateMediaOpen(result) {
 }
 
 // The discovery file, parsed.
+/**
+ * @param {unknown} file
+ * @returns {import('../../contracts/voice-protocol').Checked<'discovery', import('../../contracts/voice-protocol').Discovery>}
+ */
 function validateDiscovery(file) {
   try {
     check(isObj(file), 'file');
@@ -477,7 +630,7 @@ function validateDiscovery(file) {
     pattern(file, 'instance', INSTANCE);
     str(file, 'voiceVersion');
     int(file, 'startedAt', 0);
-    return { ok: true, discovery: file };
+    return { ok: true, discovery: /** @type {import('../../contracts/voice-protocol').Discovery} */ (file) };
   } catch (err) {
     if (err instanceof Invalid) return { ok: false, reason: err.reason };
     throw err;
@@ -485,6 +638,11 @@ function validateDiscovery(file) {
 }
 
 // The highest version both ranges hold, or null. Ranges are [min, max].
+/**
+ * @param {[number, number]} rukoo
+ * @param {[number, number]} voice
+ * @returns {number | null}
+ */
 function negotiate(rukoo, voice) {
   const top = Math.min(rukoo[1], voice[1]);
   return top >= Math.max(rukoo[0], voice[0]) ? top : null;
@@ -492,12 +650,21 @@ function negotiate(rukoo, voice) {
 
 // Which events Voice sends after welcome ("Connecting", the replay table). Voice's own logic; Rukoo's tests and the
 // fake Voice use it.
+/**
+ * @param {string | null} helloInstance
+ * @param {number} after
+ * @param {string} instance
+ * @param {number} head
+ * @param {number} oldest
+ * @returns {import('../../contracts/voice-protocol').ReplayPlan}
+ */
 function replayPlan(helloInstance, after, instance, head, oldest) {
   if (helloInstance !== instance || after > head) return { replay: 'full', from: oldest };
   if (after < oldest - 1) return { replay: 'gap', from: oldest };
   return { replay: 'partial', from: after + 1 };
 }
 
+/** @type {(v: unknown) => v is string} */
 const isMeetingId = (v) => typeof v === 'string' && MEETING_ID.test(v);
 
 module.exports = {

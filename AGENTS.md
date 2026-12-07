@@ -98,7 +98,7 @@ Run focused checks during development and before pushing finished work. Run both
 - **Browser app:** `npm run serve` serves only static files and can't run `/app`. From `website/`, run `npm test` and `npm run test:browser`, which build the app and run both Workers locally; `npm run app:dev` runs them for a look by hand (see [website/README.md](website/README.md)).
 - **Documentation only:** check referenced files, links and commands. Application suites are not required.
 
-Add or update focused tests for changed behavior. Check the actual outcome of asynchronous work, such as the saved draft, synchronized state or completed agent turn. Report failures, skipped tests and unavailable live integrations separately from passing checks. Use the commands in `package.json`; this repo has no lint or typecheck script to borrow from RevenueOS.
+Add or update focused tests for changed behavior. Check the actual outcome of asynchronous work, such as the saved draft, synchronized state or completed agent turn. Report failures, skipped tests and unavailable live integrations separately from passing checks. Use `npm run typecheck` (at the root and in `server/`) and the test scripts in `package.json`.
 
 ## Test it like a user
 

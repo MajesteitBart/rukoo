@@ -1,30 +1,12 @@
-// The workspace routes, /v1/workspaces and everything under it (WORKSPACES.md, Gate 1 routes). This file checks the
-// shape of what a client sends and hands it to the workspace's Durable Object (workspace.js), which decides who may
-// do what. Making a workspace and listing an account's workspaces happen here, because they span the account, the
-// registry and the workspace.
+// @ts-check
+// Team chat's routes, /v1/workspaces and below (WORKSPACES.md, Gate 1 routes). Shapes are checked here; the
+// workspace's Durable Object (workspace.js) decides who may do what. Making and listing workspaces span objects.
 
 import { fromBase64url, hmac, randomBytes, sameBytes, sha256, toBase64url, utf8 } from './bytes.js';
-import {
-  ACCOUNT_NAME,
-  accountObject,
-  agentLimits,
-  agentsOn,
-  filesOn,
-  filesOrigin,
-  limitRate,
-  previewsOn,
-  registryObject,
-  signups,
-  workspaceLimits,
-  workspaceObject,
-  workspaceOrigin,
-  workspaceSignups,
-  workspacesOn
-} from './config.js';
+import * as config from './config.js';
 import { downloadable, fileRoute, filesOff, needFiles, reserved } from './files.js';
 import { json, send } from './http.js';
-import * as input from './input.js';
-import { HttpError, invalid } from './input.js';
+import { HttpError, bool, given, integer, invalid, readJson } from './input.js';
 import { schedulePreviews } from './previews.js';
 
 // The wire versions this server speaks. A client names the one it uses in Rukoo-Workspace-Version; none means 1.
@@ -37,30 +19,28 @@ const TOKEN = /^Bearer ([A-Za-z0-9_-]{43})\.[A-Za-z0-9_-]{43}$/i;
 // An agent's key: "rka_", the 22 characters of its member id after "u_", a dot and 43 characters of secret. Workspace
 // routes take it; the account routes never do, as their TOKEN wants a name of 43 characters.
 const AGENT_KEY = /^Bearer (rka_[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})$/;
-const ID = (prefix) => new RegExp(`^${prefix}_[A-Za-z0-9_-]{22}$`);
-const WORKSPACE_ID = ID('w');
-const CONVERSATION_ID = ID('c');
-const MEMBER_ID = ID('u');
-const EVENT_ID = ID('e');
-const INVITE_ID = ID('i');
-const GRANT_ID = ID('g');
-const FILE_ID = ID('f');
+const ID = (/** @type {string} */ prefix) => new RegExp(`^${prefix}_[A-Za-z0-9_-]{22}$`);
+const [WORKSPACE_ID, CONVERSATION_ID, MEMBER_ID, EVENT_ID] = ['w', 'c', 'u', 'e'].map(ID);
+const [INVITE_ID, GRANT_ID, FILE_ID] = ['i', 'g', 'f'].map(ID);
 const GENERATION = /^[A-Za-z0-9_-]{22}$/;
 const UUID_V7 = /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
+const MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
+// A reaction is one emoji as Unicode recommends it for general interchange, skin tones and sequences included.
+const EMOJI = /^\p{RGI_Emoji}$/v;
+// Names hold no control characters, line breaks or characters that turn the direction of text around, which would
+// let one name be drawn as another, or make the file "gpj.exe" read as "exe.jpg".
+const NOT_IN_NAME = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u;
+const NOT_IN_FILE_NAME = /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069/\\]/u;
 
 const NAME_LENGTH = 80;
 const TEXT_BYTES = 16384;
 const MENTIONS = 32;
 const INVITE_CHANNELS = 20;
-// The other people in a DM: a DM holds 2 to 8, the one starting it included.
+// The others in a DM, which holds 2 to 8 people; the files one message carries; the longest file name and MIME type.
 const DM_OTHERS = 7;
-// Files one message carries, and the longest file name and MIME type an upload may have.
 const ATTACHMENTS = 10;
 const FILE_NAME = 255;
 const FILE_TYPE = 127;
-const MIME = /^[a-z0-9][a-z0-9!#$&^_.+-]*\/[a-z0-9][a-z0-9!#$&^_.+-]*$/;
-// A reaction is one emoji as Unicode recommends it for general interchange, skin tones and sequences included.
-const EMOJI = /^\p{RGI_Emoji}$/v;
 const EMOJI_BYTES = 64;
 // The members an agent that answers 'members' may name, and the parts one trigger's reply may have.
 const AGENT_MEMBERS = 50;
@@ -68,27 +48,24 @@ const REPLY_PARTS = 5;
 
 const encoder = new TextEncoder();
 
-// What GET /v1/info says about workspaces, or null while they are off.
-let installations = new Map();
+const installations = new Map();
+/** What GET /v1/info says about workspaces, or null while they are off. @param {ServerEnv} env @param {URL} url */
 export async function workspaceInfo(env, url) {
-  if (!workspacesOn(env)) return null;
-  const registry = registryObject(env);
+  if (!config.workspacesOn(env)) return null;
+  const registry = config.registryObject(env);
   const where = String(env.JURISDICTION ?? '');
   if (registry && !installations.has(where)) installations.set(where, await registry.installation());
-  const limits = workspaceLimits(env);
+  const limits = config.workspaceLimits(env);
+  const files = { maxBytes: limits.fileBytes, workspaceBytes: limits.filesBytes, origin: config.filesOrigin(env, url) };
   return {
     versions: VERSIONS,
-    home: { origin: workspaceOrigin(env) ?? url.origin, installation: installations.get(where) ?? null },
-    // Reactions and marking unread come with this server. files needs the bucket and previews the operator's
-    // WORKSPACE_PREVIEWS. runner, mcp, protected-recovery and push-wake are named here once this server has them.
+    home: { origin: config.workspaceOrigin(env) ?? url.origin, installation: installations.get(where) ?? null },
+    // runner, mcp, protected-recovery and push-wake are named here once this server has them.
     capabilities: capabilities(env),
-    ...(filesOn(env) ? { files: { maxBytes: limits.fileBytes, workspaceBytes: limits.filesBytes, origin: filesOrigin(env, url) } } : {}),
-    // With the agents capability: how many agents a workspace may have, how deep agents answer each other, and how
-    // many replies one agent posts in an hour.
-    ...(agentsOn(env) ? { agents: agentInfo(env) } : {}),
+    ...(config.filesOn(env) ? { files } : {}),
+    ...(config.agentsOn(env) ? { agents: agentInfo(env) } : {}),
     recovery: 'basic',
-    // Whether someone without an account can sign up with a workspace invitation (POST /v1/signup, workspaceInvite),
-    // and whether that sign-up also needs a code sent to the address (emailCode).
+    // Whether a workspace invitation can make an account (POST /v1/signup, workspaceInvite), and with emailCode.
     inviteSignups: inviteSignups(env),
     inviteSignupsNeedCode: inviteSignupsNeedCode(env),
     limits: {
@@ -99,56 +76,216 @@ export async function workspaceInfo(env, url) {
       conversations: limits.conversations,
       textBytes: limits.textBytes
     },
-    // contentDays: how long messages are kept. feedDays: how long a device can stay away before it loads a
-    // workspace again. platformHistoryDays: how far back the hosting provider can restore a workspace's database,
-    // which includes messages that were removed since.
+    // feedDays: how long a device may stay away before it reloads; platformHistoryDays: how far back backups reach.
     retention: { contentDays: limits.retentionDays, feedDays: 14, platformHistoryDays: 30 }
   };
 }
 
+/** @param {ServerEnv} env */
 export function capabilities(env) {
-  return ['reactions', 'unread', ...(filesOn(env) ? ['files'] : []), ...(previewsOn(env) ? ['previews'] : []), ...(agentsOn(env) ? ['agents'] : [])];
+  const extra = [config.filesOn(env) && 'files', config.previewsOn(env) && 'previews', config.agentsOn(env) && 'agents'];
+  return ['reactions', 'unread', ...extra.filter(Boolean)];
 }
 
+/** How many agents a workspace may have, how deep they answer each other and how often. @param {ServerEnv} env */
 function agentInfo(env) {
-  const limits = agentLimits(env);
+  const limits = config.agentLimits(env);
   return { max: limits.agents, depth: limits.depth, repliesPerHour: limits.replies };
 }
 
-// A workspace invitation stands in for the operator's invite code only on a server that takes accounts by invite
-// code, or by invite code or emailed code (verified), with team chat on and WORKSPACE_SIGNUPS not off. Without the
-// registry nothing would hold an invitation to one account, so none counts. On a verified server the sign-up still
-// needs a code sent to the address (inviteSignupsNeedCode): anyone with an account can make invitations, and an
-// invitation shows nothing about who reads the address's mail. A server set to verified that can't send codes takes
-// the operator's invite codes alone, so a lost mail key doesn't let invitations make accounts for unchecked addresses.
+// An invitation stands in for an invite code only with team chat on, WORKSPACE_SIGNUPS not off, the registry (which
+// holds each invitation to one account) and sign-ups by invite or verified. Anyone with an account can invite, so a
+// verified sign-up still needs a code from the address; one set to verified that can't send codes takes invite codes
+// alone, so a lost mail key doesn't let invitations make accounts for unchecked addresses.
+/** @param {ServerEnv} env */
 export function inviteSignups(env) {
-  const mode = signups(env);
+  const mode = config.signups(env);
   const unchecked = mode === 'invite' && String(env.SIGNUPS ?? '').trim().toLowerCase() === 'verified';
-  return workspacesOn(env) && (mode === 'invite' || mode === 'verified') && !unchecked && workspaceSignups(env) && Boolean(env.REGISTRY);
+  const takes = mode === 'invite' || mode === 'verified';
+  return config.workspacesOn(env) && takes && !unchecked && config.workspaceSignups(env) && Boolean(env.REGISTRY);
 }
 
-// Whether a sign-up with a workspace invitation also needs an emailed code for its address: on a verified server.
+/** @param {ServerEnv} env */
 export function inviteSignupsNeedCode(env) {
-  return inviteSignups(env) && signups(env) === 'verified';
+  return inviteSignups(env) && config.signups(env) === 'verified';
 }
 
-// For POST /v1/signup without a good invite code: the code under which the registry counts a sign-up with this
-// workspace invitation, or null when it can't be used. The registry lets each such code make one account. Any shape
-// that isn't { workspace, invite } is null too, so a sign-up learns only what a wrong invite code tells it.
+// For POST /v1/signup without a good invite code: the code the registry counts this invitation's one account under,
+// or null. Any other shape is null too, so a sign-up learns only what a wrong invite code tells it.
+/** @param {ServerEnv} env @param {any} value */
 export async function signupInvite(env, value) {
   if (!inviteSignups(env) || typeof value !== 'object' || value === null) return null;
   const { workspace, invite } = value;
-  if (typeof workspace !== 'string' || !WORKSPACE_ID.test(workspace) || typeof invite !== 'string') return null;
-  const bytes = fromBase64url(invite);
-  if (!bytes || bytes.length !== 32) return null;
-  if (!(await workspaceObject(env, workspace).inviteOpen(invite))) return null;
+  if (!isId(workspace, WORKSPACE_ID) || typeof invite !== 'string' || fromBase64url(invite)?.length !== 32) return null;
+  if (!(await config.workspaceObject(env, workspace).inviteOpen(invite))) return null;
   return `workspace:${toBase64url(await sha256(utf8(invite)))}`;
 }
 
-// ctx is the request's ExecutionContext: link cards are made in its waitUntil after a post, and an upload finishes in
-// it when the device hangs up.
+/**
+ * What a route below one workspace gets: call asks the workspace and gives its answer, ask sends that answer on.
+ * @typedef {{ request: Request, env: ServerEnv, url: URL, ctx: ExecutionContext, id: string, wire: number,
+ *   agent: boolean, call: (op: string, args?: object) => Promise<any>,
+ *   ask: (op: string, args?: object) => Promise<Response>, body: () => Promise<Record<string, any>> }} Call
+ */
+
+// The routes below /v1/workspaces/{w} that take a session. PARAMS checks the segments it names, in path order; a
+// route checks other named segments itself, after what must answer first (agents off: 404, files off: 403).
+/** @type {Record<string, (c: Call, ...params: string[]) => Promise<Response>>} */
+const ROUTES = {
+  'GET /': (c) => c.ask('workspace.get'),
+  'DELETE /': async (c) => remove(c.env, c.id, await c.call('workspace.delete')),
+  'POST /join': async (c) => {
+    await config.limitRate(c.request, c.env.RATE_LIMITER);
+    const body = await c.body();
+    return c.ask('join', { invite: secret(body.invite), name: name(body.name, 'name') });
+  },
+  'POST /invites/preview': async (c) => {
+    await config.limitRate(c.request, c.env.RATE_LIMITER);
+    return c.ask('invite.preview', { invite: secret((await c.body()).invite) });
+  },
+  'GET /invites': (c) => c.ask('invites.list'),
+  'POST /invites': async (c) => c.ask('invite.create', invite(await c.body())),
+  'DELETE /invites/:invite': (c, invite) => c.ask('invite.revoke', { invite }),
+  'GET /members': (c) => c.ask('members.list', { version: c.wire }),
+  'DELETE /members/:memberOrMe': (c, member) => c.ask('member.remove', { member }),
+  'PATCH /members/:memberOrMe': async (c, member) => {
+    const body = await c.body();
+    if (member === 'me') return c.ask('member.rename', { name: name(body.name, 'name') });
+    return c.ask('member.role', { member, role: oneOf(body.role, ['owner', 'admin', 'member', 'guest'], 'role') });
+  },
+  'GET /channels': (c) => c.ask('channels.list'),
+  'POST /channels': async (c) => {
+    const body = await c.body();
+    const channel = name(body.name, 'name');
+    const visibility = oneOf(body.visibility, ['workspace', 'private'], 'visibility');
+    return c.ask('channel.create', { name: channel, visibility });
+  },
+  'PATCH /channels/:conversation': async (c, conversation) => {
+    const body = await c.body();
+    if (body.archived === true) return c.ask('channel.archive', { conversation });
+    return c.ask('channel.rename', { conversation, name: name(body.name, 'name') });
+  },
+  'POST /channels/:conversation/join': (c, conversation) => c.ask('channel.join', { conversation }),
+  'GET /channels/:conversation/members': (c, conversation) => c.ask('channel.members', { conversation }),
+  'POST /channels/:conversation/members': async (c, conversation) =>
+    c.ask('channel.admit', { conversation, member: match((await c.body()).member, MEMBER_ID, 'member') }),
+  'DELETE /channels/:conversation/members/:memberOrMe': (c, conversation, member) => {
+    const successor = c.url.searchParams.get('successor');
+    const next = successor ? match(successor, MEMBER_ID, 'successor') : null;
+    return c.ask('channel.remove', { conversation, member, successor: next });
+  },
+  // Nobody sets their own role in a channel: 'me' is no member id, so it is a 404.
+  'PATCH /channels/:conversation/members/:member': async (c, conversation, member) =>
+    c.ask('channel.role', { conversation, member, role: oneOf((await c.body()).role, ['manager', 'member'], 'role') }),
+  'GET /changes': (c) => c.ask('changes', { ...changesQuery(c.url), version: c.wire }),
+  'POST /socket-ticket': async (c) => ticket(c.env, c.id, await c.call('ticket')),
+  // The people a DM is started with, besides the caller, each once. Who they are is the workspace's to check.
+  'POST /dms': async (c) => {
+    const { members } = await c.body();
+    if (!ids(members, MEMBER_ID, 1, DM_OTHERS, true)) {
+      throw invalid(`members must be a list of 1 to ${DM_OTHERS} member ids, each named once.`, 'members');
+    }
+    return c.ask('dm.start', { members });
+  },
+  'POST /dms/:conversation/leave': (c, conversation) => c.ask('dm.leave', { conversation }),
+  'GET /blocks': (c) => c.ask('blocks.list'),
+  'POST /blocks': async (c) => c.ask('block', { member: match((await c.body()).member, MEMBER_ID, 'member') }),
+  'DELETE /blocks/:member': (c, member) => c.ask('unblock', { member }),
+  'GET /agents': (c) => needAgents(c, () => c.ask('agents.list')),
+  'POST /agents': (c) => needAgents(c, async () => c.ask('agent.create', agentSettings(await c.body(), true))),
+  'GET /agents/me': (c) => needAgents(c, () => c.ask('agent.me')),
+  'PATCH /agents/:member': (c, agent) =>
+    needAgents(c, async () => c.ask('agent.update', { agent, ...agentSettings(await c.body(), false) })),
+  'DELETE /agents/:member': (c, agent) => needAgents(c, () => c.ask('agent.remove', { agent })),
+  'POST /agents/:member/key': (c, agent) => needAgents(c, () => c.ask('agent.key', { agent })),
+  'POST /conversations/:conversation/messages': async (c, conversation) => {
+    const args = message(conversation, await c.body(), c.agent);
+    if (args.attachments.length && !config.filesOn(c.env)) throw filesOff();
+    const result = await c.call('post', args);
+    // A message that was just posted gets its link cards made after the answer; a retry's 200 doesn't.
+    const posted = { workspace: c.id, conversation, message: result.body?.messageId };
+    if (result.status === 201) schedulePreviews(c.ctx, c.env, c.url, posted, args.text);
+    return send(result);
+  },
+  'GET /conversations/:conversation/events': (c, conversation) => {
+    const before = number(c.url, 'before', null);
+    const after = number(c.url, 'after', 0);
+    if (before !== null && c.url.searchParams.has('after')) throw invalid('Give after or before, not both.', 'before');
+    return c.ask('events', { conversation, after, before, limit: number(c.url, 'limit', 50, 100), version: c.wire });
+  },
+  // readMark: the room's readMark the device knew when it read, so a read from before a mark of unread moves nothing.
+  'POST /conversations/:conversation/read': async (c, conversation) => {
+    const body = await c.body();
+    const seq = whole(body.seq, 'seq');
+    const readMark = given(body.readMark) ? whole(body.readMark, 'readMark') : null;
+    return c.ask('read', { conversation, seq, readMark });
+  },
+  'POST /conversations/:conversation/unread': async (c, conversation) =>
+    c.ask('unread', { conversation, message: event((await c.body()).message, 'message') }),
+  'POST /conversations/:conversation/uploads': async (c, conversation) => {
+    needFiles(c.env);
+    const fields = upload(await c.body(), c.env);
+    return reserved(c.env, c.url, c.id, await c.call('upload.reserve', { conversation, ...fields }));
+  },
+  'DELETE /conversations/:conversation/uploads/:upload': (c, conversation, upload) => {
+    needFiles(c.env);
+    return c.ask('upload.cancel', { conversation, upload: match(upload, FILE_ID) });
+  },
+  'GET /conversations/:conversation/operations/:operationId': (c, conversation, operationId) =>
+    c.ask('operation', { conversation, operationId, op: operation(operationId).bytes }),
+  'POST /conversations/:conversation/files/:file/download': async (c, conversation, file) => {
+    needFiles(c.env);
+    const args = { conversation, file: match(file, FILE_ID) };
+    return downloadable(c.env, c.url, c.id, await c.call('file.download', args));
+  },
+  'POST /conversations/:conversation/messages/:message/redact': (c, conversation, message) =>
+    c.ask('redact', { conversation, message }),
+  'POST /conversations/:conversation/messages/:message/react': async (c, conversation, message) => {
+    const { emoji, on } = await c.body();
+    if (typeof emoji !== 'string' || !emoji.isWellFormed() || encoder.encode(emoji).length > EMOJI_BYTES || !EMOJI.test(emoji)) {
+      throw invalid('emoji must be one emoji.', 'emoji');
+    }
+    return c.ask('react', { conversation, message, emoji, on: bool(on, 'on') });
+  },
+  // remove is the address of a link card, as the card names it.
+  'POST /conversations/:conversation/messages/:message/previews': async (c, conversation, message) => {
+    const { remove } = await c.body();
+    if (typeof remove !== 'string' || remove.length < 1 || remove.length > TEXT_BYTES) {
+      throw invalid('remove must be the address of a link card.', 'remove');
+    }
+    return c.ask('previews.remove', { conversation, message, remove });
+  }
+};
+
+// A malformed id in the path is a 404, like any other address that isn't there.
+/** @type {Record<string, (segment: string) => string>} */
+const PARAMS = {
+  ':conversation': (segment) => match(segment, CONVERSATION_ID),
+  ':member': (segment) => match(segment, MEMBER_ID),
+  ':memberOrMe': (segment) => (segment === 'me' ? 'me' : match(segment, MEMBER_ID)),
+  ':invite': (segment) => match(segment, INVITE_ID),
+  ':message': (segment) => event(segment)
+};
+
+/** The route for a method and the segments after the workspace's id. @param {string} method @param {string[]} rest */
+function findRoute(method, rest) {
+  const segments = `/${rest.join('/')}`.split('/');
+  for (const [key, handler] of Object.entries(ROUTES)) {
+    const [verb, path] = key.split(' ');
+    const parts = path.split('/');
+    if (verb !== method || parts.length !== segments.length) continue;
+    if (parts.some((part, i) => !part.startsWith(':') && part !== segments[i])) continue;
+    const check = (/** @type {string} */ part, /** @type {number} */ i) => PARAMS[part]?.(segments[i]) ?? segments[i];
+    return { handler, params: parts.flatMap((part, i) => (part.startsWith(':') ? [check(part, i)] : [])) };
+  }
+  return null;
+}
+
+// ctx is the request's ExecutionContext: link cards are made in its waitUntil, and an upload finishes in it when the
+// device hangs up.
+/** @param {Request} request @param {ServerEnv} env @param {URL} url @param {ExecutionContext} ctx */
 export async function workspaces(request, env, url, ctx) {
-  if (!workspacesOn(env)) throw notFound();
+  if (!config.workspacesOn(env)) throw notFound();
   const version = request.headers.get('rukoo-workspace-version');
   if (version !== null && !VERSIONS.includes(Number(version))) {
     throw new HttpError(426, 'upgrade_required', 'This server does not speak that version of the workspace protocol.', {}, {
@@ -156,8 +293,6 @@ export async function workspaces(request, env, url, ctx) {
       scope: 'workspace'
     });
   }
-  // The workspace shapes the events it serves for this version.
-  const wire = version === null ? 1 : Number(version);
   const method = request.method;
   const parts = url.pathname.slice('/v1/workspaces'.length).split('/').slice(1);
   if (parts.length === 0) {
@@ -167,185 +302,47 @@ export async function workspaces(request, env, url, ctx) {
   }
   const [id, ...rest] = parts;
   if (!WORKSPACE_ID.test(id)) throw notFound();
-  const route = `${method} /${rest.join('/')}`;
-  if (route === 'GET /socket') return socket(request, env, id);
+  if (method === 'GET' && rest.length === 1 && rest[0] === 'socket') return socket(request, env, id);
   // A file link carries its own capability and no session (files.js).
   if (rest[0] === 'files' && rest.length === 2 && (method === 'PUT' || method === 'GET')) return fileRoute(request, env, id, rest[1], ctx);
-
+  // The session comes first, so an address that isn't there answers 401 to someone signed out.
   const { token, agent } = workspaceSession(request, env);
-  const stub = workspaceObject(env, id);
+  const stub = config.workspaceObject(env, id);
+  const route = findRoute(method, rest);
+  if (!route) throw notFound();
+  // The workspace shapes the events it serves for this version.
+  const wire = version === null ? 1 : Number(version);
+  // call passes on only the arguments it gets; ask always sends args, as the workspace has always received them.
+  /** @type {Call['call']} */
+  const call = (...args) => stub.request(token, ...args);
+  /** @type {Call['ask']} */
   const ask = async (op, args) => send(await stub.request(token, op, args));
-  const body = () => input.readJson(request);
-
-  switch (route) {
-    case 'GET /':
-      return ask('workspace.get');
-    case 'DELETE /':
-      return remove(env, id, await stub.request(token, 'workspace.delete'));
-    case 'POST /join': {
-      await limitRate(request, env.RATE_LIMITER);
-      const b = await body();
-      return ask('join', { invite: secret(b.invite), name: name(b.name, 'name') });
-    }
-    case 'POST /invites/preview': {
-      await limitRate(request, env.RATE_LIMITER);
-      return ask('invite.preview', { invite: secret((await body()).invite) });
-    }
-    case 'GET /invites':
-      return ask('invites.list');
-    case 'POST /invites':
-      return ask('invite.create', invite(await body()));
-    case 'GET /members':
-      return ask('members.list', { version: wire });
-    case 'GET /channels':
-      return ask('channels.list');
-    case 'POST /channels': {
-      const b = await body();
-      return ask('channel.create', { name: name(b.name, 'name'), visibility: oneOf(b.visibility, ['workspace', 'private'], 'visibility') });
-    }
-    case 'GET /changes':
-      return ask('changes', { ...changesQuery(url), version: wire });
-    case 'POST /socket-ticket':
-      return ticket(env, id, await stub.request(token, 'ticket'));
-    case 'POST /dms':
-      return ask('dm.start', { members: dmMembers((await body()).members) });
-    case 'GET /blocks':
-      return ask('blocks.list');
-    case 'POST /blocks':
-      return ask('block', { member: match((await body()).member, MEMBER_ID, 'member') });
-    case 'GET /agents':
-      needAgents(env);
-      return ask('agents.list');
-    case 'POST /agents':
-      needAgents(env);
-      return ask('agent.create', agentSettings(await body(), true));
-    case 'GET /agents/me':
-      needAgents(env);
-      return ask('agent.me');
-  }
-
-  const [area, a, b, c, d] = rest;
-  if (area === 'agents' && (rest.length === 2 || rest.length === 3)) {
-    needAgents(env);
-    const target = match(a, MEMBER_ID);
-    if (rest.length === 2 && method === 'PATCH') return ask('agent.update', { agent: target, ...agentSettings(await body(), false) });
-    if (rest.length === 2 && method === 'DELETE') return ask('agent.remove', { agent: target });
-    if (rest.length === 3 && b === 'key' && method === 'POST') return ask('agent.key', { agent: target });
-  }
-  if (area === 'invites' && rest.length === 2 && method === 'DELETE') {
-    return ask('invite.revoke', { invite: match(a, INVITE_ID) });
-  }
-  if (area === 'members' && rest.length === 2) {
-    const member = a === 'me' ? 'me' : match(a, MEMBER_ID);
-    if (method === 'DELETE') return ask('member.remove', { member });
-    if (method === 'PATCH') {
-      const fields = await body();
-      if (member === 'me') return ask('member.rename', { name: name(fields.name, 'name') });
-      return ask('member.role', { member, role: oneOf(fields.role, ['owner', 'admin', 'member', 'guest'], 'role') });
-    }
-  }
-  if (area === 'channels' && rest.length >= 2) {
-    const conversation = match(a, CONVERSATION_ID);
-    if (rest.length === 2 && method === 'PATCH') {
-      const fields = await body();
-      if (fields.archived === true) return ask('channel.archive', { conversation });
-      return ask('channel.rename', { conversation, name: name(fields.name, 'name') });
-    }
-    if (rest.length === 3 && b === 'join' && method === 'POST') return ask('channel.join', { conversation });
-    if (rest.length === 3 && b === 'members' && method === 'GET') return ask('channel.members', { conversation });
-    if (rest.length === 3 && b === 'members' && method === 'POST') {
-      return ask('channel.admit', { conversation, member: match((await body()).member, MEMBER_ID, 'member') });
-    }
-    if (rest.length === 4 && b === 'members') {
-      const member = c === 'me' ? 'me' : match(c, MEMBER_ID);
-      if (method === 'DELETE') {
-        const successor = url.searchParams.get('successor');
-        return ask('channel.remove', { conversation, member, successor: successor ? match(successor, MEMBER_ID, 'successor') : null });
-      }
-      if (method === 'PATCH' && member !== 'me') {
-        return ask('channel.role', { conversation, member, role: oneOf((await body()).role, ['manager', 'member'], 'role') });
-      }
-    }
-  }
-  if (area === 'dms' && rest.length === 3 && b === 'leave' && method === 'POST') {
-    return ask('dm.leave', { conversation: match(a, CONVERSATION_ID) });
-  }
-  if (area === 'blocks' && rest.length === 2 && method === 'DELETE') {
-    return ask('unblock', { member: match(a, MEMBER_ID) });
-  }
-  if (area === 'conversations' && rest.length >= 3) {
-    const conversation = match(a, CONVERSATION_ID);
-    if (rest.length === 3 && b === 'messages' && method === 'POST') {
-      const args = message(conversation, await body(), agent);
-      if (args.attachments.length && !filesOn(env)) throw filesOff();
-      const result = await stub.request(token, 'post', args);
-      // A message that was just posted gets its link cards made after the answer; a retry's 200 doesn't.
-      if (result.status === 201) schedulePreviews(ctx, env, url, { workspace: id, conversation, message: result.body.messageId }, args.text);
-      return send(result);
-    }
-    if (rest.length === 3 && b === 'events' && method === 'GET') return ask('events', { ...eventsQuery(conversation, url), version: wire });
-    if (rest.length === 3 && b === 'read' && method === 'POST') {
-      // readMark: the room's readMark the device knew when it read, so a read from before a mark of unread moves nothing.
-      const fields = await body();
-      const seq = whole(fields.seq, 'seq');
-      const readMark = fields.readMark === undefined || fields.readMark === null ? null : whole(fields.readMark, 'readMark');
-      return ask('read', { conversation, seq, readMark });
-    }
-    if (rest.length === 3 && b === 'unread' && method === 'POST') {
-      return ask('unread', { conversation, message: event((await body()).message, 'message') });
-    }
-    if (rest.length === 3 && b === 'uploads' && method === 'POST') {
-      needFiles(env);
-      const fields = upload(await body(), env);
-      return reserved(env, url, id, await stub.request(token, 'upload.reserve', { conversation, ...fields }));
-    }
-    if (rest.length === 4 && b === 'uploads' && method === 'DELETE') {
-      needFiles(env);
-      return ask('upload.cancel', { conversation, upload: match(c, FILE_ID) });
-    }
-    if (rest.length === 4 && b === 'operations' && method === 'GET') {
-      return ask('operation', { conversation, operationId: c, op: operation(c).bytes });
-    }
-    if (rest.length === 5 && b === 'files' && d === 'download' && method === 'POST') {
-      needFiles(env);
-      return downloadable(env, url, id, await stub.request(token, 'file.download', { conversation, file: match(c, FILE_ID) }));
-    }
-    if (rest.length === 5 && b === 'messages' && d === 'redact' && method === 'POST') {
-      return ask('redact', { conversation, message: event(c) });
-    }
-    if (rest.length === 5 && b === 'messages' && d === 'react' && method === 'POST') {
-      return ask('react', { conversation, message: event(c), ...reaction(await body()) });
-    }
-    if (rest.length === 5 && b === 'messages' && d === 'previews' && method === 'POST') {
-      return ask('previews.remove', { conversation, message: event(c), remove: previewAddress((await body()).remove) });
-    }
-  }
-  throw notFound();
+  const body = () => readJson(request);
+  return route.handler({ request, env, url, ctx, id, wire, agent, call, ask, body }, ...route.params);
 }
 
 // ---- Routes that span objects ----
 
-// An account object's answer, with the scope a device reads when its session has ended.
+/** An account object's answer, with the scope a device reads when its session has ended. @param {any} result */
 function scoped(result) {
   return result.status === 401 ? { ...result, body: { ...result.body, scope: 'account' } } : result;
 }
 
-// The workspaces an account is in. The account knows which it may be in, at most MAX_WORKSPACE_MEMBERSHIPS; each
-// workspace says whether it is. A reference old enough to be settled is put right here: one whose workspace doesn't
-// know the account, left by a join that failed, is given back, and one whose workspace knows it as a former member
-// is marked as left. Both name the version they saw, so a join that recorded the reference again meanwhile keeps it.
-// A workspace the account made and left is never listed; its reference goes once the workspace is gone (settleMade).
+// The workspaces an account is in, as each confirms. A stale reference it doesn't know (a failed join) is given back
+// and one it knows as former is marked left, at the version seen, so a join that recorded it again meanwhile keeps it.
+/** @param {Request} request @param {ServerEnv} env */
 async function list(request, env) {
-  const { stub, token } = session(request, env);
+  const { account, token } = session(request);
+  const stub = config.accountObject(env, account);
   const mine = await stub.workspaces(token);
   if (mine.status !== 200) return send(scoped(mine));
   const found = await Promise.all(
-    mine.workspaces.map(async (ref) => {
+    mine.workspaces.map(async (/** @type {any} */ ref) => {
       if (ref.former) {
         await settleMade(env, stub, mine.incarnation, ref);
         return null;
       }
-      const here = await workspaceObject(env, ref.id).membership(mine.incarnation);
+      const here = await config.workspaceObject(env, ref.id).membership(mine.incarnation);
       if (here.state === 'active') return { id: here.id, name: here.name, role: here.role };
       if (ref.stale && here.state === 'former') await stub.leftWorkspace(mine.incarnation, ref.id, ref.version);
       if (ref.stale && here.state === 'none') await stub.dropWorkspace(mine.incarnation, ref.id, ref.version);
@@ -355,49 +352,54 @@ async function list(request, env) {
   return json(200, { workspaces: found.filter(Boolean) });
 }
 
-// A workspace the account made and then left keeps its reference, so the workspace hears when the account is deleted,
-// and the reference counts against the limit on making workspaces. Once the workspace no longer knows the account, as
-// after someone else deleted it, the reference is given back. A failure leaves it for the next time.
-async function settleMade(env, stub, incarnation, ref) {
+/** Logs a failure that a later request settles by asking again. @param {string} what @param {() => any} work */
+async function orLog(what, work) {
   try {
-    const here = await workspaceObject(env, ref.id).membership(incarnation);
-    if (here.state === 'none') await stub.dropWorkspace(incarnation, ref.id, ref.version);
+    await work();
   } catch (err) {
-    console.error('Could not settle the reference of a workspace this account made:', err?.message || err);
+    console.error(`Could not ${what}:`, /** @type {any} */ (err)?.message || err);
   }
 }
 
-// Makes a workspace. Its place under MAX_WORKSPACES and the account's reference come first. They are given back
-// when the workspace says it wasn't made, and only then.
+// A workspace the account made and left keeps its reference, so it hears of the account's deletion, and it counts
+// against the limit on making workspaces until the workspace no longer knows the account.
+/** @param {ServerEnv} env @param {any} stub @param {unknown} incarnation @param {any} ref */
+async function settleMade(env, stub, incarnation, ref) {
+  await orLog('settle the reference of a workspace this account made', async () => {
+    const here = await config.workspaceObject(env, ref.id).membership(incarnation);
+    if (here.state === 'none') await stub.dropWorkspace(incarnation, ref.id, ref.version);
+  });
+}
+
+// The place under MAX_WORKSPACES and the account's reference come first, given back only if it says it wasn't made.
+/** @param {Request} request @param {ServerEnv} env */
 async function create(request, env) {
-  const { stub, token } = session(request, env);
-  await limitRate(request, env.RATE_LIMITER);
-  const body = await input.readJson(request);
+  const { account, token } = session(request);
+  const stub = config.accountObject(env, account);
+  await config.limitRate(request, env.RATE_LIMITER);
+  const body = await readJson(request);
   const fields = { id: `w_${toBase64url(randomBytes(16))}`, name: name(body.name, 'name'), displayName: name(body.displayName, 'displayName') };
   const who = await stub.principal(token);
   if (who.status !== 200) return send(scoped(who));
   if (who.class !== 'full') {
     throw new HttpError(403, 'workspace_account_scope', 'This account cannot make workspaces on this server.');
   }
-  const limits = workspaceLimits(env);
-  const registry = registryObject(env);
+  const limits = config.workspaceLimits(env);
+  const registry = config.registryObject(env);
   if (registry && (await registry.reserveWorkspace(fields.id, limits.max)) === 'full') {
     throw new HttpError(403, 'workspaces_full', 'This server has no room for another workspace.');
   }
-  const release = async () => {
-    if (registry) await registry.releaseWorkspace(fields.id);
-  };
+  const release = async () => registry?.releaseWorkspace(fields.id);
   let ref;
   try {
     const add = () => stub.addWorkspace(token, fields.id, { created: true, max: limits.perAccount, most: limits.memberships });
     ref = await add();
-    // At the limit, a workspace the account made, left and someone else deleted may still count. Its reference is
-    // settled, and the account tries once more.
+    // At the limit, a workspace the account made, left and someone else deleted may still count: settle, try again.
     if (ref.status === 403 && ref.body?.error === 'workspace_limit') {
       const mine = await stub.workspaces(token);
       if (mine.status === 200) {
-        const made = mine.workspaces.filter((r) => r.former);
-        await Promise.all(made.map((r) => settleMade(env, stub, mine.incarnation, r)));
+        const made = mine.workspaces.filter((/** @type {any} */ r) => r.former);
+        await Promise.all(made.map((/** @type {any} */ r) => settleMade(env, stub, mine.incarnation, r)));
         if (made.length) ref = await add();
       }
     }
@@ -409,33 +411,25 @@ async function create(request, env) {
     await release();
     if (ref.status === 200) await stub.dropWorkspace(who.incarnation, fields.id, ref.ref);
   };
-  // A confirmation that fails is made up for later: the registry asks the workspace about a place nobody settled.
-  const confirm = async () => {
-    if (registry) await registry.confirmWorkspace(fields.id).catch(() => {});
-  };
+  // A failed confirmation is made up for: the registry asks the workspace about a place nobody settled.
+  const confirm = async () => registry?.confirmWorkspace(fields.id).catch(() => {});
   if (ref.status !== 200) {
     await undo();
     return send(scoped(ref));
   }
   let result;
   try {
-    result = await workspaceObject(env, fields.id).create({ ...who, ref: ref.ref }, fields);
+    result = await config.workspaceObject(env, fields.id).create({ ...who, ref: ref.ref }, fields);
   } catch (err) {
-    // The answer got lost, which says nothing about whether the workspace was made. The workspace knows, and is asked
-    // through a new stub, since the failure may have broken the first. If it can't be asked either, nothing is undone:
-    // the registry settles the place later and the account's list settles the reference, both by asking again.
-    let made;
-    try {
-      made = await workspaceObject(env, fields.id).exists();
-    } catch {
-      throw err;
-    }
+    // A lost answer says nothing about whether it was made, so a new stub asks the workspace. If that fails too,
+    // nothing is undone: the registry and the account's list settle the place and the reference by asking later.
+    const made = await config.workspaceObject(env, fields.id).exists().catch(() => Promise.reject(err));
     if (!made) {
       await undo();
       throw err;
     }
     await confirm();
-    const got = await workspaceObject(env, fields.id).request(token, 'workspace.get');
+    const got = await config.workspaceObject(env, fields.id).request(token, 'workspace.get');
     return got.status === 200 ? json(201, got.body) : send(got);
   }
   if (result.status === 201) await confirm();
@@ -443,31 +437,24 @@ async function create(request, env) {
   return send(result);
 }
 
-// A workspace its owner deleted: the owner's account gives its reference back, which frees the slot the account's
-// limit on making workspaces counts, and the registry frees its place under MAX_WORKSPACES. Either can fail without
-// undoing the delete: the account's list settles the reference the next time it asks, and the registry asks the
-// workspace about its place once the server is full.
+// A deleted workspace's reference goes back to its owner's account, freeing a slot of its limit, and the registry
+// frees its place. A failure doesn't undo the delete: the account's list, and the registry once full, settle it later.
+/** @param {ServerEnv} env @param {string} id @param {any} result */
 async function remove(env, id, result) {
   if (result.status === 204) {
-    try {
-      await accountObject(env, result.account).dropWorkspace(result.incarnation, id, result.ref);
-    } catch (err) {
-      console.error('Could not give back the reference of a deleted workspace:', err?.message || err);
-    }
-    const registry = registryObject(env);
-    try {
-      if (registry) await registry.forgetWorkspace(id);
-    } catch (err) {
-      console.error('Could not free the place of a deleted workspace:', err?.message || err);
-    }
+    await orLog('give back the reference of a deleted workspace', () =>
+      config.accountObject(env, result.account).dropWorkspace(result.incarnation, id, result.ref)
+    );
+    const registry = config.registryObject(env);
+    if (registry) await orLog('free the place of a deleted workspace', () => registry.forgetWorkspace(id));
   }
   return send(result);
 }
 
 // ---- Sockets ----
 
-// A ticket as the client gets it: what the workspace issued, signed with a key from the server's secret, so the
-// upgrade below can turn away anything else without waking a workspace.
+// The workspace's ticket, signed so the upgrade turns away anything else without waking a workspace.
+/** @param {ServerEnv} env @param {string} id @param {any} result */
 async function ticket(env, id, result) {
   if (result.status !== 200) return send(result);
   const payload = toBase64url(utf8(JSON.stringify({ w: id, n: result.ticket.nonce, e: result.ticket.expiresAt })));
@@ -475,8 +462,9 @@ async function ticket(env, id, result) {
   return json(200, { ticket: `${payload}.${mac}`, expiresAt: result.ticket.expiresAt, protocol: PROTOCOL });
 }
 
-// The upgrade. The ticket comes in the Authorization header ("Ticket <ticket>"), or, for a client that can't set
-// one, as an entry in Sec-WebSocket-Protocol next to the protocol's own name. Never in the address.
+// The ticket comes in the Authorization header ("Ticket <ticket>"), or, for a client that can't set one, as an entry
+// in Sec-WebSocket-Protocol next to the protocol's own name. Never in the address.
+/** @param {Request} request @param {ServerEnv} env @param {string} id */
 async function socket(request, env, id) {
   if (request.headers.get('upgrade')?.toLowerCase() !== 'websocket') {
     throw new HttpError(426, 'upgrade_required', 'This address takes a WebSocket.');
@@ -496,12 +484,12 @@ async function socket(request, env, id) {
   if (!sameBytes(signature, await hmac(env.PEPPER, `workspace-ticket\n${payload}`))) throw refused;
   let claims;
   try {
-    claims = JSON.parse(new TextDecoder().decode(fromBase64url(payload)));
+    claims = JSON.parse(new TextDecoder().decode(fromBase64url(payload) ?? undefined));
   } catch {
     throw refused;
   }
   if (claims.w !== id || !(claims.e > Date.now())) throw refused;
-  const response = await workspaceObject(env, id).fetch(
+  const response = await config.workspaceObject(env, id).fetch(
     new Request('https://workspace.internal/socket', {
       headers: { upgrade: 'websocket', 'x-ticket': String(claims.n), 'x-protocol': offered.includes(PROTOCOL) ? '1' : '' }
     })
@@ -516,98 +504,90 @@ async function socket(request, env, id) {
 
 // ---- Input ----
 
-// The account object a bearer token points at, and the token.
-function session(request, env) {
+/** The account name in a bearer token, and the token. @param {Request} request */
+function session(request) {
   const found = (request.headers.get('authorization') || '').match(TOKEN);
-  if (!found || !ACCOUNT_NAME.test(found[1])) throw new HttpError(401, 'unauthorized', 'Sign in first.', {}, { scope: 'account' });
-  return { stub: env ? accountObject(env, found[1]) : null, token: found[0].slice('Bearer '.length) };
+  if (!found || !config.ACCOUNT_NAME.test(found[1])) {
+    throw new HttpError(401, 'unauthorized', 'Sign in first.', {}, { scope: 'account' });
+  }
+  return { account: found[1], token: found[0].slice('Bearer '.length) };
 }
 
-// The token a route under one workspace takes: an account's session token, or, while agents are on, an agent's key.
-// agent says which; the workspace checks either.
+// An account's session token, or, while agents are on, an agent's key; agent says which.
+/** @param {Request} request @param {ServerEnv} env */
 function workspaceSession(request, env) {
   const key = (request.headers.get('authorization') || '').match(AGENT_KEY);
   if (!key) return { token: session(request).token, agent: false };
-  if (!agentsOn(env)) throw new HttpError(401, 'unauthorized', 'This agent key is not valid here.', {}, { scope: 'agent' });
+  if (!config.agentsOn(env)) {
+    throw new HttpError(401, 'unauthorized', 'This agent key is not valid here.', {}, { scope: 'agent' });
+  }
   return { token: key[1], agent: true };
 }
 
-function notFound() {
-  return new HttpError(404, 'not_found', 'There is nothing here.');
+const notFound = () => new HttpError(404, 'not_found', 'There is nothing here.');
+
+/** The agent routes exist only while agents are on. @param {Call} c @param {() => Promise<Response>} route */
+function needAgents(c, route) {
+  if (!config.agentsOn(c.env)) throw notFound();
+  return route();
 }
 
-// The agent routes exist only while agents are on.
-function needAgents(env) {
-  if (!agentsOn(env)) throw notFound();
-}
+/** @param {unknown} value @param {RegExp} pattern @returns {value is string} */
+const isId = (value, pattern) => typeof value === 'string' && pattern.test(value);
 
-// An agent's name and reply settings, as POST /agents makes them (creating) or PATCH /agents/{u} changes them. answers
-// is everyone, sponsor or members; members are member ids, which the workspace checks; agents is whether a mention by
-// another agent is a trigger.
-function agentSettings(body, creating) {
-  const out = {};
-  if (creating || body.name !== undefined) out.name = name(body.name, 'name');
-  if (creating || body.answers !== undefined) out.answers = oneOf(body.answers, ['everyone', 'sponsor', 'members'], 'answers');
-  if (body.members !== undefined && body.members !== null) {
-    const list = body.members;
-    const ok = Array.isArray(list) && list.length <= AGENT_MEMBERS && list.every((id) => typeof id === 'string' && MEMBER_ID.test(id));
-    if (!ok) throw invalid(`members must be a list of at most ${AGENT_MEMBERS} member ids.`, 'members');
-    out.members = [...new Set(list)];
-  }
-  if (body.agents !== undefined) {
-    if (typeof body.agents !== 'boolean') throw invalid('agents must be true or false.', 'agents');
-    out.agents = body.agents;
-  } else if (creating) out.agents = false;
-  return out;
-}
+/** A malformed id in the path is a 404; one in a body or query is a 400 naming its field. @param {string} [field] */
+const wrongId = (field) => (field ? invalid(`${field} is not an id of the right kind.`, field) : notFound());
 
+/** @param {unknown} value @param {RegExp} pattern @param {string} [field] */
 function match(value, pattern, field) {
-  if (typeof value !== 'string' || !pattern.test(value)) {
-    if (field) throw invalid(`${field} is not an id of the right kind.`, field);
-    throw notFound();
-  }
+  if (!isId(value, pattern)) throw wrongId(field);
   return value;
 }
 
 // An event id in its one spelling: the 16 bytes behind it, in canonical base64url.
+/** @param {unknown} value @param {string} [field] */
 function event(value, field) {
-  const bytes = typeof value === 'string' && EVENT_ID.test(value) ? fromBase64url(value.slice(2)) : null;
-  if (!bytes || bytes.length !== 16) {
-    if (field) throw invalid(`${field} is not an id of the right kind.`, field);
-    throw notFound();
-  }
+  if (!isId(value, EVENT_ID) || fromBase64url(value.slice(2))?.length !== 16) throw wrongId(field);
   return value;
 }
 
+// Whether list holds min to max ids of one kind, each once when distinct.
+/** @param {unknown} list @param {RegExp} pattern @param {number} min @param {number} max @param {boolean} distinct */
+function ids(list, pattern, min, max, distinct) {
+  if (!Array.isArray(list) || list.length < min || list.length > max) return false;
+  return list.every((id) => isId(id, pattern)) && (!distinct || new Set(list).size === list.length);
+}
+
+/** @param {any} value @param {string[]} options @param {string} field */
 function oneOf(value, options, field) {
   if (!options.includes(value)) throw invalid(`${field} must be one of: ${options.join(', ')}.`, field);
   return value;
 }
 
+/** @param {any} value @param {string} field @returns {number} */
 function whole(value, field) {
   if (!Number.isSafeInteger(value) || value < 0) throw invalid(`${field} must be a whole number of 0 or more.`, field);
   return value;
 }
 
-// A name people see: a workspace's, a channel's or a member's. One line, trimmed, at most 80 characters. Emoji made
-// of several joined characters are fine. The characters that turn the direction of text around are not, because they
-// let one name be drawn as another.
+// A name people see: one line, trimmed, at most 80 characters, joined emoji welcome.
+/** @param {unknown} value @param {string} field */
 function name(value, field) {
   if (typeof value !== 'string') throw invalid(`${field} must be a string.`, field);
   const trimmed = value.trim();
-  if (!trimmed || Array.from(trimmed).length > NAME_LENGTH || /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069]/u.test(trimmed)) {
+  if (!trimmed || Array.from(trimmed).length > NAME_LENGTH || NOT_IN_NAME.test(trimmed)) {
     throw invalid(`${field} must be one line of 1 to ${NAME_LENGTH} characters.`, field);
   }
   return trimmed;
 }
 
-// An invitation's secret: 32 random bytes in base64url.
+/** An invitation's secret: 32 random bytes in base64url. @param {unknown} value */
 function secret(value) {
-  const bytes = fromBase64url(value);
-  if (!bytes || bytes.length !== 32) throw invalid('invite must be an invitation secret.', 'invite');
+  if (fromBase64url(value)?.length !== 32) throw invalid('invite must be an invitation secret.', 'invite');
   return value;
 }
 
+/** @param {Record<string, any>} body */
 function invite(body) {
   const channels = body.channels === undefined ? [] : body.channels;
   if (!Array.isArray(channels) || channels.length > INVITE_CHANNELS) {
@@ -624,20 +604,27 @@ function invite(body) {
   };
 }
 
-// The people a DM is started with, besides the caller: 1 to 7 member ids, each once. Who they are, and whether the
-// caller is among them, is the workspace's to check.
-function dmMembers(list) {
-  const ok =
-    Array.isArray(list) &&
-    list.length >= 1 &&
-    list.length <= DM_OTHERS &&
-    list.every((id) => typeof id === 'string' && MEMBER_ID.test(id)) &&
-    new Set(list).size === list.length;
-  if (!ok) throw invalid(`members must be a list of 1 to ${DM_OTHERS} member ids, each named once.`, 'members');
-  return list;
+// An agent's settings as POST /agents makes them (creating) or PATCH /agents/{u} changes them. members are ids the
+// workspace checks; agents says whether another agent's mention is a trigger.
+/** @param {Record<string, any>} body @param {boolean} creating */
+function agentSettings(body, creating) {
+  /** @type {Record<string, unknown>} */
+  const out = {};
+  if (creating || body.name !== undefined) out.name = name(body.name, 'name');
+  if (creating || body.answers !== undefined) out.answers = oneOf(body.answers, ['everyone', 'sponsor', 'members'], 'answers');
+  if (given(body.members)) {
+    if (!ids(body.members, MEMBER_ID, 0, AGENT_MEMBERS, false)) {
+      throw invalid(`members must be a list of at most ${AGENT_MEMBERS} member ids.`, 'members');
+    }
+    out.members = [...new Set(body.members)];
+  }
+  if (body.agents !== undefined) out.agents = bool(body.agents, 'agents');
+  else if (creating) out.agents = false;
+  return out;
 }
 
 // The 16 bytes and the time of a UUIDv7, which a device makes once per message and sends again on every retry.
+/** @param {unknown} value */
 function operation(value) {
   if (typeof value !== 'string' || !UUID_V7.test(value)) {
     throw invalid('operationId must be a UUIDv7 in lowercase.', 'operationId');
@@ -648,104 +635,80 @@ function operation(value) {
   return { bytes, time: parseInt(hex.slice(0, 12), 16) };
 }
 
-// A message as the workspace stores it: the text exactly as sent, and mentions as byte ranges in that text. grant
-// and generation say under which access, and in which life of the workspace, the device wrote it. attachments are
-// uploads that are ready, in the order the message shows them; a message with files may have no text. An agent's post
-// is a reply: it names its trigger and the part of the reply it is, 0 to 4, and carries no files.
-function message(conversation, body, agent = false) {
+// A message as the workspace stores it: the text as sent, mentions as byte ranges in it, the grant and generation it
+// was written under, and ready uploads in the order shown (with files, the text may be empty). An agent's post is part
+// 0 to 4 of a reply to its trigger, and carries no files.
+/** @param {string} conversation @param {Record<string, any>} body @param {boolean} agent */
+function message(conversation, body, agent) {
   const { bytes: op, time: opTime } = operation(body.operationId);
   const grant = match(body.grant, GRANT_ID, 'grant');
-  if (typeof body.generation !== 'string' || !GENERATION.test(body.generation)) {
+  if (!isId(body.generation, GENERATION)) {
     throw invalid('generation must be the generation the workspace answered with.', 'generation');
   }
   const reply = {};
   if (agent) {
-    reply.trigger = event(body.trigger, 'trigger');
-    const part = body.part === undefined || body.part === null ? 0 : body.part;
-    if (!Number.isSafeInteger(part) || part < 0 || part >= REPLY_PARTS) {
-      throw invalid(`part must be a whole number from 0 to ${REPLY_PARTS - 1}.`, 'part');
-    }
-    reply.part = part;
+    const trigger = event(body.trigger, 'trigger');
+    const part = integer(given(body.part) ? body.part : 0, 'part', 0, REPLY_PARTS - 1);
     if (Array.isArray(body.attachments) && body.attachments.length) {
       throw new HttpError(400, 'agent_attachments', 'An agent posts text only.', {}, { field: 'attachments' });
     }
+    Object.assign(reply, { trigger, part });
   }
   const attachments = body.attachments === undefined ? [] : body.attachments;
-  const files =
-    Array.isArray(attachments) &&
-    attachments.length <= ATTACHMENTS &&
-    attachments.every((id) => typeof id === 'string' && FILE_ID.test(id)) &&
-    new Set(attachments).size === attachments.length;
-  if (!files) throw invalid(`attachments must be a list of at most ${ATTACHMENTS} different file ids.`, 'attachments');
+  if (!ids(attachments, FILE_ID, 0, ATTACHMENTS, true)) {
+    throw invalid(`attachments must be a list of at most ${ATTACHMENTS} different file ids.`, 'attachments');
+  }
   if (typeof body.text !== 'string') throw invalid('text must be a string.', 'text');
   const utf8Text = encoder.encode(body.text);
+  const size = utf8Text.length;
   const least = attachments.length ? 0 : 1;
-  if (utf8Text.length < least || utf8Text.length > TEXT_BYTES || !body.text.isWellFormed()) {
+  if (size < least || size > TEXT_BYTES || !body.text.isWellFormed()) {
     throw invalid(`text must be ${least} to ${TEXT_BYTES} bytes of UTF-8.`, 'text');
   }
   const list = body.mentions === undefined ? [] : body.mentions;
   if (!Array.isArray(list) || list.length > MENTIONS) throw invalid(`mentions must be a list of at most ${MENTIONS}.`, 'mentions');
   // A range starts and ends between characters, never inside one, and ranges come in order without overlapping.
-  const boundary = (at) => at === utf8Text.length || (utf8Text[at] & 0xc0) !== 0x80;
+  const boundary = (/** @type {number} */ at) => at === size || (utf8Text[at] & 0xc0) !== 0x80;
   let from = 0;
   const mentions = list.map((item) => {
-    const ok =
-      typeof item === 'object' &&
-      item !== null &&
-      typeof item.actor === 'string' &&
-      MEMBER_ID.test(item.actor) &&
-      Number.isSafeInteger(item.start) &&
-      Number.isSafeInteger(item.end) &&
-      item.start >= from &&
-      item.end > item.start &&
-      item.end <= utf8Text.length &&
-      boundary(item.start) &&
-      boundary(item.end);
-    if (!ok) throw invalid('Each mention needs an actor and a start and end in bytes of the text.', 'mentions');
-    from = item.end;
-    return { actor: item.actor, start: item.start, end: item.end };
+    const { actor, start, end } = item ?? {};
+    const ok = Number.isSafeInteger(start) && Number.isSafeInteger(end) && start >= from && end > start && end <= size;
+    if (!isId(actor, MEMBER_ID) || !ok || !boundary(start) || !boundary(end)) {
+      throw invalid('Each mention needs an actor and a start and end in bytes of the text.', 'mentions');
+    }
+    from = end;
+    return { actor, start, end };
   });
-  const root = body.root === undefined || body.root === null ? null : event(body.root, 'root');
-  return {
-    conversation,
-    operationId: body.operationId,
-    op,
-    opTime,
-    grant,
-    generation: body.generation,
-    text: body.text,
-    size: utf8Text.length,
-    mentions,
-    root,
-    attachments,
-    ...reply
-  };
+  const root = given(body.root) ? event(body.root, 'root') : null;
+  const { operationId, generation, text } = body;
+  return { conversation, operationId, op, opTime, grant, generation, text, size, mentions, root, attachments, ...reply };
 }
 
-// A file to reserve an upload for. The name is shown and saved as it is, so it is one line without path separators or
-// characters that turn the direction of text around, which could make "gpj.exe" read as "exe.jpg". width and height
-// are an image's, for the apps to lay it out before they have it.
+// A file to reserve an upload for. Its name is shown and saved as it is, so it is one line without path separators.
+// width and height are an image's, for the apps to lay it out before they have it.
+/** @param {Record<string, any>} body @param {ServerEnv} env */
 function upload(body, env) {
   if (typeof body.name !== 'string') throw invalid('name must be a string.', 'name');
   const name = body.name.trim();
   const length = Array.from(name).length;
-  if (!length || length > FILE_NAME || !name.isWellFormed() || /[\p{Cc}\p{Zl}\p{Zp}\u202a-\u202e\u2066-\u2069/\\]/u.test(name)) {
+  if (!length || length > FILE_NAME || !name.isWellFormed() || NOT_IN_FILE_NAME.test(name)) {
     throw invalid(`name must be a file name of 1 to ${FILE_NAME} characters, without / or \\.`, 'name');
   }
-  const type = body.type === undefined || body.type === null ? 'application/octet-stream' : body.type;
+  const type = given(body.type) ? body.type : 'application/octet-stream';
   if (typeof type !== 'string' || type.length > FILE_TYPE || !MIME.test(type)) {
     throw invalid('type must be a MIME type in lowercase, such as image/png.', 'type');
   }
   if (!Number.isSafeInteger(body.size) || body.size < 1) throw invalid("size must be the file's size in bytes.", 'size');
-  const most = workspaceLimits(env).fileBytes;
+  const most = config.workspaceLimits(env).fileBytes;
   if (body.size > most) throw new HttpError(413, 'too_large', `A file can be at most ${most} bytes.`, {}, { limit: 'fileBytes' });
   if (typeof body.sha256 !== 'string' || !/^[0-9a-f]{64}$/.test(body.sha256)) {
     throw invalid("sha256 must be the file's SHA-256 in lowercase hex.", 'sha256');
   }
+  /** @type {Record<string, number>} */
   const size = {};
   for (const field of ['width', 'height']) {
     const value = body[field];
-    if (value === undefined || value === null) continue;
+    if (!given(value)) continue;
     if (!type.startsWith('image/') || !Number.isSafeInteger(value) || value < 1 || value > 65535) {
       throw invalid(`${field} must be a whole number from 1 to 65535, for an image.`, field);
     }
@@ -757,21 +720,7 @@ function upload(body, env) {
   return { name, type, size: body.size, sha256: body.sha256, width: size.width ?? null, height: size.height ?? null };
 }
 
-function reaction(body) {
-  const { emoji, on } = body;
-  if (typeof emoji !== 'string' || !emoji.isWellFormed() || encoder.encode(emoji).length > EMOJI_BYTES || !EMOJI.test(emoji)) {
-    throw invalid('emoji must be one emoji.', 'emoji');
-  }
-  if (typeof on !== 'boolean') throw invalid('on must be true or false.', 'on');
-  return { emoji, on };
-}
-
-// The address of a link card, as the card names it.
-function previewAddress(value) {
-  if (typeof value !== 'string' || value.length < 1 || value.length > TEXT_BYTES) throw invalid('remove must be the address of a link card.', 'remove');
-  return value;
-}
-
+/** @template F @param {URL} url @param {string} key @param {F} fallback @param {number} [max] */
 function number(url, key, fallback, max) {
   const raw = url.searchParams.get(key);
   if (raw === null) return fallback;
@@ -782,13 +731,7 @@ function number(url, key, fallback, max) {
   return n;
 }
 
-function eventsQuery(conversation, url) {
-  const before = number(url, 'before', null);
-  const after = number(url, 'after', 0);
-  if (before !== null && url.searchParams.has('after')) throw invalid('Give after or before, not both.', 'before');
-  return { conversation, after, before, limit: number(url, 'limit', 50, 100) };
-}
-
+/** @param {URL} url */
 function changesQuery(url) {
   const after = url.searchParams.get('after');
   if (after !== null && (after.length > 400 || !/^[A-Za-z0-9_-]+$/.test(after))) throw invalid('after is not a cursor.', 'after');

@@ -1,14 +1,12 @@
-// Rukoo in the browser: the app under /app and the invitation links at /join.
+// Rukoo in the browser: the app under /app and the invitation links at /join (README.md, "Rukoo in the browser").
 //
-// /app/* comes from site/app/, which tools/build-app.mjs assembles from the desktop renderer. It is answered from the
-// site's files only, so a file the build left out is a 404 the app can see. The account server would otherwise take
-// the path for a booking page and redirect it to meet.rukoo.io (BOOKING_FORMER_ROOTS).
+// /app/* is answered from site/app/ (tools/build-app.mjs) only, so a file the build left out is a 404 the app can see.
+// The account server would otherwise take the path for a booking page and redirect it to meet.rukoo.io.
 //
-// A workspace invitation link is <server>/join#w=…&i=…. The account server answers /join with a plain page, and marks
-// it with X-Rukoo-Workspace-Invite: 1 when it is the invitation page (server/src/index.js). Only then does this send
-// the browser to /app/; the browser carries the fragment over to the new address (RFC 9110 §10.2.2), where the app
-// reads the invitation. Anything else at /join, such as a booking page under the handle join, a server deployed before
-// the header, or team chat being off, passes through untouched.
+// The account server marks its invitation page at /join with X-Rukoo-Workspace-Invite: 1 (server/src/index.js). Only
+// then does this send the browser to /app/, which keeps the link's #w=…&i=… fragment (RFC 9110 §10.2.2) for the app
+// to read. Anything else at /join, such as a booking page under the handle join, a server deployed before the header,
+// or team chat being off, passes through untouched.
 
 export const APP = '/app/';
 

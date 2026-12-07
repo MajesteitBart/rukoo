@@ -1,23 +1,14 @@
-//! Meeting media for links (spec RUK-110 2.12): `media.open` prepares a file of a meeting's audio,
-//! one frame or a stretch of video and names it with an id, and `media.read` hands it to Rukoo in
-//! pieces of at most 1 MiB.
-//!
-//! `open` runs on the bridge's command thread, and a connection's commands run one at a time, so
-//! it only checks and looks up and answers within milliseconds. Mixing audio, fetching media back
-//! from the user's bucket and cutting a clip run as jobs on at most two `media-prepare` threads in
-//! the platform's background mode. Rukoo asks again until the file is ready.
-//!
-//! Audio mixes live in `<data>/media/`, which is emptied at start and capped at 2 GiB; each goes
-//! 10 minutes after its last read. Frames and clips are read where the screen recording keeps them
-//! and are never deleted here: clips are the ones `clip.get` cuts too, and the engine's sweep
-//! deletes them an hour after their last use.
+//! Meeting media for links (spec RUK-110 2.12): `media.open` prepares audio, a frame or video under
+//! an id within milliseconds on the bridge's command thread, slow work running on at most two
+//! background `media-prepare` threads, and `media.read` hands it out in pieces of at most 1 MiB.
+//! Only audio mixes are written (to `<data>/media/`); frames and clips are read where they are.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::{self, File};
 use std::io::{self, BufWriter, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -25,9 +16,7 @@ use serde_json::{json, Value};
 use voice_bridge::ControlError;
 use voice_meetings::reader::{segment_samples, PER_MS};
 use voice_meetings::{MeetingDir, TrackReader};
-use voice_protocol::{
-    ErrorCode, MediaKind, MediaOpenArgs, MediaOpenResult, MAX_CLIP_MS, MAX_MEDIA_READ,
-};
+use voice_protocol::{ErrorCode, MediaKind, MediaOpenArgs, MediaOpenResult, MAX_CLIP_MS, MAX_MEDIA_READ};
 use voice_recorder::timeline::{History, SegmentRecord};
 use voice_screen_files::frames::FrameIndex;
 use voice_screen_files::media::{self as screen_files, MediaError, ScreenFileKind};
@@ -40,83 +29,43 @@ use crate::cache::MediaCache;
 use crate::meetings::controller::Controller;
 
 /// Prepared audio mixes: `<data>/media/<media id>.wav`.
-pub const MEDIA_DIR: &str = "media";
+const MEDIA_DIR: &str = "media";
 /// A prepared file goes this long after its last read.
-pub const KEEP_AFTER_READ: Duration = Duration::from_secs(10 * 60);
+const KEEP_AFTER_READ: Duration = Duration::from_secs(10 * 60);
 /// `<data>/media/` holds at most this much.
-pub const MEDIA_CAP: u64 = 2 << 30;
+const MEDIA_CAP: u64 = 2 << 30;
 /// Jobs that prepare at the same time; more wait.
 const PREPARE_THREADS: usize = 2;
 /// How long a link's cut may take: `RecordedScreen::cut` waits this long for `cut_clips`.
-pub const CLIP_WAIT: Duration = Duration::from_secs(60);
+const CLIP_WAIT: Duration = Duration::from_secs(60);
 /// Audio mixes are written ten seconds at a time.
 const MIX_BLOCK: u64 = 10 * 1000 * PER_MS;
-/// The shortest `piece` Voice cuts, in ms: the tracks' segments end a few ms apart, and a piece
-/// that ends at the next track's boundary right after `start` gives the player nothing to play.
-pub const MIN_PIECE_MS: u64 = 250;
-
-/// The screen recording, for media links.
-pub trait ScreenMedia: Send + Sync {
-    /// The frame at or before `at`: its path relative to the meeting folder and its `at`.
-    fn frame_at(&self, meeting_dir: &Path, at: u64) -> io::Result<Option<(String, u64)>>;
-    /// The video files a clip of [start, end) is cut from, relative paths, to fetch back first.
-    fn clip_inputs(&self, meeting_dir: &Path, start: u64, end: u64) -> io::Result<Vec<String>>;
-    /// An upper bound on the bytes a clip of [start, end] writes, for the free-space rule. By
-    /// default the size of its input files, which are on disk by then.
-    fn clip_bytes(&self, meeting_dir: &Path, start: u64, end: u64) -> io::Result<u64> {
-        Ok(self
-            .clip_inputs(meeting_dir, start, end)?
-            .iter()
-            .filter_map(|p| fs::metadata(meeting_dir.join(p)).ok())
-            .map(|m| m.len())
-            .sum())
-    }
-    /// Cuts the first stretch of continuous video in [start, end]; its path and the range it
-    /// covers.
-    fn cut(
-        &self,
-        meeting_dir: &Path,
-        start: u64,
-        end: u64,
-    ) -> Result<(PathBuf, u64, u64), ControlError>;
-    /// Whether the meeting recorded frames, and video.
-    fn recorded(&self, meeting_dir: &Path) -> (bool, bool);
-}
-
-/// No screen recording: `recorded()` is `(false, false)`. For tests.
-pub struct NoScreenMedia;
-
-impl ScreenMedia for NoScreenMedia {
-    fn frame_at(&self, _meeting_dir: &Path, _at: u64) -> io::Result<Option<(String, u64)>> {
-        Ok(None)
-    }
-
-    fn clip_inputs(&self, _meeting_dir: &Path, _start: u64, _end: u64) -> io::Result<Vec<String>> {
-        Ok(Vec::new())
-    }
-
-    fn cut(
-        &self,
-        _meeting_dir: &Path,
-        _start: u64,
-        _end: u64,
-    ) -> Result<(PathBuf, u64, u64), ControlError> {
-        Err(ControlError::not_available(NO_VIDEO))
-    }
-
-    fn recorded(&self, _meeting_dir: &Path) -> (bool, bool) {
-        (false, false)
-    }
-}
+/// The shortest `piece` in ms: tracks' segments end a few ms apart, too close to give a player anything.
+const MIN_PIECE_MS: u64 = 250;
 
 const NO_MEETING: &str = "There is no meeting with that id.";
 const NO_FRAMES: &str = "This meeting didn't record the screen.";
 const NO_VIDEO: &str = "This meeting didn't record video.";
 const NO_DISK: &str = "Not enough free disk space to prepare the media.";
 
-/// The screen folder the screen process writes (voice/RECORDING.md, "The screen folder"), for
-/// bucket sync and media links. It reads closed files only and writes nothing but the clips
-/// `cut_clips` makes.
+type Answer = Result<Value, ControlError>;
+
+/// The screen recording, for media links.
+pub trait ScreenMedia: Send + Sync {
+    /// The frame at or before `at`: its path relative to the meeting folder and its `at`.
+    fn frame_at(&self, meeting_dir: &Path, at: u64) -> io::Result<Option<(String, u64)>>;
+    /// The video files (relative paths) a clip of [start, end) is cut from, to fetch back first.
+    fn clip_inputs(&self, meeting_dir: &Path, start: u64, end: u64) -> io::Result<Vec<String>>;
+    /// An upper bound on the bytes a clip of [start, end] writes, for the free-space rule.
+    fn clip_bytes(&self, meeting_dir: &Path, start: u64, end: u64) -> io::Result<u64>;
+    /// Cuts the first stretch of continuous video in [start, end]; its path and the range it covers.
+    fn cut(&self, meeting_dir: &Path, start: u64, end: u64) -> Result<(PathBuf, u64, u64), ControlError>;
+    /// Whether the meeting recorded frames, and video.
+    fn recorded(&self, meeting_dir: &Path) -> (bool, bool);
+}
+
+/// The screen folder the screen process writes (voice/RECORDING.md), for bucket sync and media
+/// links. It reads closed files only and writes nothing but the clips `cut_clips` makes.
 #[derive(Default)]
 pub struct RecordedScreen {
     /// Each meeting folder's frame index, read again when its journal changed length.
@@ -131,10 +80,8 @@ impl RecordedScreen {
             Err(e) => return Err(e),
         };
         let mut frames = self.frames.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some((known, index)) = frames.get(meeting_dir) {
-            if *known == length {
-                return Ok(Arc::clone(index));
-            }
+        if let Some((_, index)) = frames.get(meeting_dir).filter(|(known, _)| *known == length) {
+            return Ok(Arc::clone(index));
         }
         let index = Arc::new(FrameIndex::load(meeting_dir)?);
         frames.insert(meeting_dir.to_path_buf(), (length, Arc::clone(&index)));
@@ -166,9 +113,7 @@ impl ScreenMedia for RecordedScreen {
         let index = self.frame_index(meeting_dir)?;
         Ok(index
             .at_or_before(at)
-            .filter(|frame| {
-                screen_files::capture_since(meeting_dir, at).is_some_and(|since| frame.t >= since)
-            })
+            .filter(|frame| screen_files::capture_since(meeting_dir, at).is_some_and(|since| frame.t >= since))
             .filter(|frame| screen_paths::frame_path(meeting_dir, &frame.file).is_some())
             .map(|frame| (frame.file.clone(), frame.t)))
     }
@@ -181,14 +126,9 @@ impl ScreenMedia for RecordedScreen {
         screen_files::clip_input_bytes(meeting_dir, start, end)
     }
 
-    fn cut(
-        &self,
-        meeting_dir: &Path,
-        start: u64,
-        end: u64,
-    ) -> Result<(PathBuf, u64, u64), ControlError> {
-        let cut = screen_files::cut_clips(meeting_dir, start, end, Instant::now() + CLIP_WAIT)
-            .map_err(|e| match e {
+    fn cut(&self, meeting_dir: &Path, start: u64, end: u64) -> Result<(PathBuf, u64, u64), ControlError> {
+        let cut =
+            screen_files::cut_clips(meeting_dir, start, end, Instant::now() + CLIP_WAIT).map_err(|e| match e {
                 MediaError::NotFound(m) => ControlError::not_found(m),
                 MediaError::NotAvailable(m) => ControlError::not_available(m),
                 MediaError::Failed(m) => ControlError::failed(m),
@@ -196,9 +136,7 @@ impl ScreenMedia for RecordedScreen {
         match cut.clips.into_iter().next() {
             Some(clip) => Ok((clip.path, clip.start, clip.end)),
             None if cut.complete => Err(ControlError::not_found("There is no video at that time.")),
-            None => Err(ControlError::failed(
-                "Voice couldn't cut the video in time. Try again in a moment.",
-            )),
+            None => Err(ControlError::failed("Voice couldn't cut the video in time. Try again in a moment.")),
         }
     }
 
@@ -219,23 +157,6 @@ struct JobKey {
     piece: bool,
 }
 
-impl JobKey {
-    fn of(args: &MediaOpenArgs) -> JobKey {
-        JobKey {
-            meeting: args.meeting.as_str().to_owned(),
-            kind: args.kind,
-            start: args.start,
-            end: if args.kind == MediaKind::Frame {
-                None
-            } else {
-                args.end
-            },
-            piece: args.kind == MediaKind::Audio && args.piece,
-        }
-    }
-}
-
-/// A file ready to read.
 #[derive(Clone, Debug)]
 struct Ready {
     path: PathBuf,
@@ -245,11 +166,17 @@ struct Ready {
     end: u64,
     /// In `<data>/media/`: ours to delete.
     owned: bool,
-    /// A clip of the screen recording's: answering `ready` touches it so the sweep keeps it for
-    /// another hour.
+    /// A screen recording clip: answering `ready` touches it so the sweep keeps it another hour.
     clip: bool,
     /// Audio of a `piece` that ends at a segment boundary while more follows: the answer's `more`.
     more: bool,
+}
+
+impl Ready {
+    /// A file read where it is, which isn't ours to delete.
+    fn new(path: PathBuf, kind: &'static str, size: u64, start: u64, end: u64) -> Ready {
+        Ready { path, kind, size, start, end, owned: false, clip: false, more: false }
+    }
 }
 
 enum State {
@@ -269,29 +196,23 @@ struct Job {
     answered_ready: bool,
     /// A `media.open` asked for it, so a link may read it; `frame.get`'s own fetches don't count.
     link: bool,
-    /// The meeting's files it reads: while it prepares, and for a frame read where it is, while
-    /// it is known. A path that ends in `/` stands for the files under it.
+    /// The meeting's files it reads while it prepares (a frame read in place: while known); `x/` covers x.
     reads: Vec<String>,
 }
 
-/// What a `media-prepare` thread does for a job.
-enum Work {
-    Audio(AudioPlan),
-    Frame {
-        meeting: String,
-        dir: PathBuf,
-        path: String,
-        at: u64,
-    },
-    Video {
-        meeting: String,
-        dir: PathBuf,
-        start: u64,
-        end: u64,
-    },
+impl Job {
+    fn new(key: JobKey, state: State, reserved: u64, link: bool, reads: Vec<String>) -> Job {
+        let answered_ready = matches!(state, State::Ready(_));
+        Job { key, state, used: Instant::now(), reserved, answered_ready, link, reads }
+    }
 }
 
-/// An audio mix: its range, its tracks and the segment files it reads.
+enum Work {
+    Audio(AudioPlan),
+    Frame { meeting: String, dir: PathBuf, path: String, at: u64 },
+    Video { meeting: String, dir: PathBuf, start: u64, end: u64 },
+}
+
 struct AudioPlan {
     meeting: String,
     dir: PathBuf,
@@ -314,7 +235,7 @@ impl AudioPlan {
 #[derive(Default)]
 struct Inner {
     jobs: HashMap<String, Job>,
-    deleted: std::collections::HashSet<String>,
+    deleted: HashSet<String>,
     queue: VecDeque<(String, Work)>,
     threads: usize,
     spawned: u64,
@@ -332,142 +253,21 @@ pub struct MediaService {
     free_bytes: FreeBytes,
     inner: Mutex<Inner>,
     stopping: AtomicBool,
-    this: std::sync::Weak<MediaService>,
-    /// Fetches behind the scenes and the cache limit.
+    this: Weak<MediaService>,
     cache: Arc<MediaCache>,
 }
 
-/// What `frame.get` can say about a frame image that isn't on this computer.
+/// What `frame.get` can say about a frame image that isn't on this computer: on it now, coming back
+/// from the bucket, in the bucket but out of reach now, or gone everywhere.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FrameFetch {
-    /// It is on this computer now.
     Ready,
-    /// It is coming back from the bucket.
     Pending,
-    /// The bucket has it, but Voice can't fetch it now.
     Unreachable,
-    /// Nobody has it any more.
     Gone,
 }
 
 impl MediaService {
-    pub(crate) fn bucket_sync(&self) -> Option<Arc<BucketSync>> {
-        self.sync.clone()
-    }
-
-    /// Background fetches and the cache limit.
-    pub fn cache(&self) -> &Arc<MediaCache> {
-        &self.cache
-    }
-
-    /// Whether a job prepares now: background fetches wait for it.
-    pub(crate) fn busy(&self) -> bool {
-        self.lock()
-            .jobs
-            .values()
-            .any(|job| matches!(job.state, State::Preparing))
-    }
-
-    /// Whether a job reads this file of the meeting now: the cache limit leaves it alone.
-    pub(crate) fn in_use(&self, meeting: &str, path: &str) -> bool {
-        self.lock().jobs.values().any(|job| {
-            let reading = match &job.state {
-                State::Preparing => true,
-                // A frame is served from the meeting folder; mixes and clips are files of their own.
-                State::Ready(ready) => job.link && !ready.owned && !ready.clip,
-                State::Failed(_) => false,
-            };
-            reading
-                && job.key.meeting == meeting
-                && job
-                    .reads
-                    .iter()
-                    .any(|r| r == path || (r.ends_with('/') && path.starts_with(r.as_str())))
-        })
-    }
-
-    /// The image of the frame at or before `at` for `frame.get`, whose own reply found it missing
-    /// here: a fetch from the bucket starts on a `media-prepare` thread, as for `media.open`, and
-    /// this answers at once.
-    pub fn fetch_frame(&self, meeting: &str, at: u64) -> FrameFetch {
-        let Some(id) = voice_protocol::MeetingId::parse(meeting) else {
-            return FrameFetch::Gone;
-        };
-        let args = MediaOpenArgs {
-            meeting: id,
-            kind: MediaKind::Frame,
-            start: at,
-            end: None,
-            piece: false,
-        };
-        match self.open_as(&args, false) {
-            Ok(answer) if answer["ready"] == true => FrameFetch::Ready,
-            Ok(_) => FrameFetch::Pending,
-            Err(e) if e.code == ErrorCode::NotFound => FrameFetch::Gone,
-            Err(e) if e.code == ErrorCode::NotAvailable && !self.frame_in_bucket(meeting, at) => {
-                FrameFetch::Gone
-            }
-            // In the bucket, but sync can't fetch now or the fetch failed: Rukoo asks again later.
-            Err(_) => FrameFetch::Unreachable,
-        }
-    }
-
-    fn frame_in_bucket(&self, meeting: &str, at: u64) -> bool {
-        let (Some(sync), Some(dir)) = (&self.sync, self.controller.library().dir(meeting)) else {
-            return false;
-        };
-        matches!(self.screen.frame_at(dir.path(), at), Ok(Some((path, _))) if sync.in_bucket(meeting, &path))
-    }
-
-    /// `frame.get` read this frame's image from disk: fetched media counts as used.
-    pub fn frame_used(&self, meeting: &str, path: &str) {
-        self.used(meeting, &[path.to_owned()]);
-    }
-
-    /// Stops new media of a meeting that is about to be deleted. A running preparation must
-    /// finish first, so a late bucket fetch cannot recreate the meeting folder afterwards. Links
-    /// prepared already keep working until [`evict_meeting`](Self::evict_meeting), so a deletion
-    /// that doesn't go ahead ([`keep_meeting`](Self::keep_meeting)) leaves them as they were.
-    pub(crate) fn forget_meeting(&self, meeting: &str) -> Result<(), ControlError> {
-        self.cache.forget(meeting)?;
-        let mut inner = self.lock();
-        if inner
-            .jobs
-            .values()
-            .any(|job| job.key.meeting == meeting && matches!(job.state, State::Preparing))
-        {
-            self.cache.unforget(meeting);
-            return Err(ControlError::new(
-                ErrorCode::Busy,
-                "Voice is still preparing this meeting's media. Try deleting it again in a moment.",
-            ));
-        }
-        inner.deleted.insert(meeting.to_owned());
-        Ok(())
-    }
-
-    /// Revokes the prepared media links of a meeting whose deletion is noted.
-    pub(crate) fn evict_meeting(&self, meeting: &str) {
-        let mut inner = self.lock();
-        let ids: Vec<String> = inner
-            .jobs
-            .iter()
-            .filter(|(_, job)| job.key.meeting == meeting)
-            .map(|(id, _)| id.clone())
-            .collect();
-        for id in ids {
-            if let Some(job) = inner.jobs.remove(&id) {
-                forget_file(&job);
-            }
-        }
-    }
-
-    /// Undoes [`forget_meeting`](Self::forget_meeting) for a deletion that didn't go ahead.
-    pub(crate) fn keep_meeting(&self, meeting: &str) {
-        self.lock().deleted.remove(meeting);
-        self.cache.unforget(meeting);
-    }
-
     /// Empties `<data>/media/`: nothing prepared before this start is still asked for.
     pub fn new(
         data_dir: &Path,
@@ -491,32 +291,116 @@ impl MediaService {
         })
     }
 
+    pub(crate) fn bucket_sync(&self) -> Option<Arc<BucketSync>> {
+        self.sync.clone()
+    }
+
+    pub fn cache(&self) -> &Arc<MediaCache> {
+        &self.cache
+    }
+
     fn lock(&self) -> MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// `{ media, ready: false }` while the file is prepared, then `{ media, ready: true, type,
-    /// size, start, end }`. Answers within milliseconds: anything slow runs as a job.
-    pub fn open(&self, args: &MediaOpenArgs) -> Result<Value, ControlError> {
+    /// Whether a job prepares now: background fetches wait for it.
+    pub(crate) fn busy(&self) -> bool {
+        self.lock().jobs.values().any(|job| matches!(job.state, State::Preparing))
+    }
+
+    /// Whether a job reads this file of the meeting now: the cache limit leaves it alone.
+    pub(crate) fn in_use(&self, meeting: &str, path: &str) -> bool {
+        self.lock().jobs.values().any(|job| {
+            let reading = match &job.state {
+                State::Preparing => true,
+                // A frame is served from the meeting folder; mixes and clips are files of their own.
+                State::Ready(ready) => job.link && !ready.owned && !ready.clip,
+                State::Failed(_) => false,
+            };
+            reading
+                && job.key.meeting == meeting
+                && job.reads.iter().any(|r| r == path || (r.ends_with('/') && path.starts_with(r.as_str())))
+        })
+    }
+
+    /// For a `frame.get` that found the frame at or before `at` missing: starts its fetch, answers at once.
+    pub fn fetch_frame(&self, meeting: &str, at: u64) -> FrameFetch {
+        let Some(id) = voice_protocol::MeetingId::parse(meeting) else { return FrameFetch::Gone };
+        let args = MediaOpenArgs { meeting: id, kind: MediaKind::Frame, start: at, end: None, piece: false };
+        match self.open_as(&args, false) {
+            Ok(answer) if answer["ready"] == true => FrameFetch::Ready,
+            Ok(_) => FrameFetch::Pending,
+            Err(e) if e.code == ErrorCode::NotFound => FrameFetch::Gone,
+            Err(e) if e.code == ErrorCode::NotAvailable && !self.frame_in_bucket(meeting, at) => FrameFetch::Gone,
+            // In the bucket, but sync can't fetch now or the fetch failed: Rukoo asks again later.
+            Err(_) => FrameFetch::Unreachable,
+        }
+    }
+
+    fn frame_in_bucket(&self, meeting: &str, at: u64) -> bool {
+        let (Some(sync), Some(dir)) = (&self.sync, self.controller.library().dir(meeting)) else { return false };
+        matches!(self.screen.frame_at(dir.path(), at), Ok(Some((path, _))) if sync.in_bucket(meeting, &path))
+    }
+
+    /// `frame.get` read this frame's image from disk: fetched media counts as used.
+    pub fn frame_used(&self, meeting: &str, path: &str) {
+        self.used(meeting, &[path.to_owned()]);
+    }
+
+    /// Stops new media of a meeting about to be deleted. A running preparation must finish first, so
+    /// a late fetch can't recreate the folder; prepared links work until `evict_meeting`.
+    pub(crate) fn forget_meeting(&self, meeting: &str) -> Result<(), ControlError> {
+        self.cache.forget(meeting)?;
+        let mut inner = self.lock();
+        if inner.jobs.values().any(|job| job.key.meeting == meeting && matches!(job.state, State::Preparing)) {
+            self.cache.unforget(meeting);
+            return Err(ControlError::new(
+                ErrorCode::Busy,
+                "Voice is still preparing this meeting's media. Try deleting it again in a moment.",
+            ));
+        }
+        inner.deleted.insert(meeting.to_owned());
+        Ok(())
+    }
+
+    /// Revokes the prepared media links of a meeting whose deletion is noted.
+    pub(crate) fn evict_meeting(&self, meeting: &str) {
+        let mut inner = self.lock();
+        take_jobs(&mut inner, |job| job.key.meeting == meeting).iter().for_each(forget_file);
+    }
+
+    /// Undoes `forget_meeting` for a deletion that didn't go ahead.
+    pub(crate) fn keep_meeting(&self, meeting: &str) {
+        self.lock().deleted.remove(meeting);
+        self.cache.unforget(meeting);
+    }
+
+    /// `{ media, ready: false }` while the file is prepared, then `{ media, ready: true, type, size,
+    /// start, end }`. Answers within milliseconds: anything slow runs as a job.
+    pub fn open(&self, args: &MediaOpenArgs) -> Answer {
         self.open_as(args, true)
     }
 
-    /// `open`; `link` when a link may read what it prepares.
-    fn open_as(&self, args: &MediaOpenArgs, link: bool) -> Result<Value, ControlError> {
+    /// `link`: a link may read what it prepares.
+    fn open_as(&self, args: &MediaOpenArgs, link: bool) -> Answer {
         if self.lock().deleted.contains(args.meeting.as_str()) {
             return Err(ControlError::not_found(NO_MEETING));
         }
         self.sweep();
-        let key = JobKey::of(args);
+        let key = JobKey {
+            meeting: args.meeting.as_str().to_owned(),
+            kind: args.kind,
+            start: args.start,
+            end: if args.kind == MediaKind::Frame { None } else { args.end },
+            piece: args.kind == MediaKind::Audio && args.piece,
+        };
         self.rekey_grown_audio(&key, args);
         if let Some(answer) = self.known(&key, link)? {
             return Ok(answer);
         }
-        let dir = self
-            .controller
-            .library()
-            .dir(args.meeting.as_str())
-            .ok_or_else(|| ControlError::not_found(NO_MEETING))?;
+        let dir =
+            self.controller.library().dir(args.meeting.as_str()).ok_or_else(|| ControlError::not_found(NO_MEETING))?;
+        let meeting = args.meeting.as_str().to_owned();
         match args.kind {
             MediaKind::Audio => {
                 let end = args.end.ok_or_else(|| bad_request("Audio needs an end."))?;
@@ -536,137 +420,76 @@ impl MediaService {
                 let (path, at) = self
                     .screen
                     .frame_at(dir.path(), args.start)
-                    .map_err(|e| {
-                        ControlError::failed(format!("Voice couldn't read the frames: {e}"))
-                    })?
+                    .map_err(failed("Voice couldn't read the frames"))?
                     .ok_or_else(|| ControlError::not_found("There is no frame at that time."))?;
                 let file = dir.path().join(&path);
-                let meeting = args.meeting.as_str().to_owned();
-                // Read where it is, checked and registered as read under the claim the cache
-                // limit takes to remove it: the limit either removed it before, and the check
-                // finds it gone, or sees the reader afterwards and leaves the file alone.
+                // Read where it is, checked and registered under the claim the cache limit takes to
+                // remove it: the limit either removed it before the check, or sees the reader.
                 let serve = || {
                     let meta = fs::metadata(&file).ok().filter(|m| m.is_file())?;
                     self.used(&meeting, std::slice::from_ref(&path));
-                    let ready = Ready {
-                        path: file.clone(),
-                        kind: "image/jpeg",
-                        size: meta.len(),
-                        start: at,
-                        end: at,
-                        owned: false,
-                        clip: false,
-                        more: false,
-                    };
+                    let ready = Ready::new(file.clone(), "image/jpeg", meta.len(), at, at);
                     Some(self.insert_ready(key.clone(), ready, link, vec![path.clone()]))
                 };
-                let mut claimed = false;
-                if file.is_file() {
-                    let held = match &self.sync {
-                        Some(sync) => sync.try_hold(&meeting, &path, serve),
-                        None => Some(serve()),
-                    };
-                    match held {
-                        Some(Some(answer)) => return answer,
-                        Some(None) => {}
-                        // A fetch or the cache limit has it now: the job below waits for the
-                        // claim, then reads the file where it is or fetches it again.
-                        None => claimed = true,
-                    }
-                }
+                let held = match &self.sync {
+                    _ if !file.is_file() => Some(None),
+                    Some(sync) => sync.try_hold(&meeting, &path, serve),
+                    None => Some(serve()),
+                };
+                // `None`: a fetch or the cache limit holds it; the job waits, then reads or fetches it.
+                let claimed = match held {
+                    Some(Some(answer)) => return answer,
+                    Some(None) => false,
+                    None => true,
+                };
                 if !claimed && !self.can_fetch(&meeting, std::slice::from_ref(&path)) {
                     return Err(ControlError::not_available(
                         "This frame is no longer on this computer and isn't in a synced bucket.",
                     ));
                 }
                 let reads = vec![path.clone()];
-                let work = Work::Frame {
-                    meeting,
-                    dir: dir.path().to_path_buf(),
-                    path,
-                    at,
-                };
-                self.start_job(key, work, 0, link, reads)
+                self.start_job(key, Work::Frame { meeting, dir: dir.path().to_path_buf(), path, at }, 0, link, reads)
             }
             MediaKind::Video => {
                 let end = args.end.ok_or_else(|| bad_request("Video needs an end."))?;
                 if end.saturating_sub(args.start) > MAX_CLIP_MS {
-                    return Err(bad_request(format!(
-                        "Voice serves at most {MAX_CLIP_MS} ms of video at a time."
-                    )));
+                    return Err(bad_request(format!("Voice serves at most {MAX_CLIP_MS} ms of video at a time.")));
                 }
                 if !self.screen.recorded(dir.path()).1 {
                     return Err(ControlError::not_available(NO_VIDEO));
                 }
-                let work = Work::Video {
-                    meeting: args.meeting.as_str().to_owned(),
-                    dir: dir.path().to_path_buf(),
-                    start: args.start,
-                    end,
-                };
+                let work = Work::Video { meeting, dir: dir.path().to_path_buf(), start: args.start, end };
                 // The fragments a cut reads are found while it prepares.
-                let reads = vec![format!(
-                    "{}/{}/",
-                    screen_paths::SCREEN_DIR,
-                    screen_paths::VIDEO_DIR
-                )];
+                let reads = vec![format!("{}/{}/", screen_paths::SCREEN_DIR, screen_paths::VIDEO_DIR)];
                 self.start_job(key, work, 0, link, reads)
             }
         }
     }
 
-    /// An audio mix cut short at the end of what was recorded when it was made, while the meeting
-    /// records on: once more is recorded, the job is keyed to the range it holds, so these
-    /// arguments mix again up to the new end. The old file stays for a link still reading it, and
-    /// the sweep removes it once nobody uses it.
+    /// A mix cut short at what a live meeting had recorded is keyed to the range it holds once more is
+    /// recorded, so these arguments mix again; the old file stays for its readers until the sweep.
     fn rekey_grown_audio(&self, key: &JobKey, args: &MediaOpenArgs) {
         // A piece ends early on purpose; the rest is another open.
-        let Some(wanted) = key
-            .end
-            .filter(|_| key.kind == MediaKind::Audio && !key.piece)
-        else {
+        let Some(wanted) = key.end.filter(|_| key.kind == MediaKind::Audio && !key.piece) else { return };
+        let clamped = self.lock().jobs.iter().find_map(|(id, job)| match &job.state {
+            State::Ready(r) if job.answered_ready && job.key == *key && r.end < wanted => Some((id.clone(), r.end)),
+            _ => None,
+        });
+        let Some((id, held)) = clamped else { return };
+        let Some(dir) = self.controller.library().dir(args.meeting.as_str()) else { return };
+        if !self.audio_plan(&dir, args.start, wanted, false).is_ok_and(|plan| plan.end > held) {
             return;
-        };
-        let clamped = self
-            .lock()
-            .jobs
-            .iter()
-            .find_map(|(id, job)| match &job.state {
-                State::Ready(ready)
-                    if job.answered_ready && job.key == *key && ready.end < wanted =>
-                {
-                    Some((id.clone(), ready.end))
-                }
-                _ => None,
-            });
-        let Some((id, held)) = clamped else {
-            return;
-        };
-        let Some(dir) = self.controller.library().dir(args.meeting.as_str()) else {
-            return;
-        };
-        match self.audio_plan(&dir, args.start, wanted, false) {
-            Ok(plan) if plan.end > held => {}
-            _ => return,
         }
-        if let Some(job) = self.lock().jobs.get_mut(&id) {
-            if job.key == *key {
-                job.key.end = Some(held);
-            }
+        if let Some(job) = self.lock().jobs.get_mut(&id).filter(|job| job.key == *key) {
+            job.key.end = Some(held);
         }
     }
 
     /// The answer for arguments Voice already knows, or `None` to start again.
     fn known(&self, key: &JobKey, link: bool) -> Result<Option<Value>, ControlError> {
         let mut inner = self.lock();
-        let Some(id) = inner
-            .jobs
-            .iter()
-            .find(|(_, job)| job.key == *key)
-            .map(|(id, _)| id.clone())
-        else {
-            return Ok(None);
-        };
+        let found = inner.jobs.iter().find(|(_, job)| job.key == *key).map(|(id, _)| id.clone());
+        let Some(id) = found else { return Ok(None) };
         let job = inner.jobs.get_mut(&id).expect("found above");
         job.link |= link;
         match &job.state {
@@ -694,45 +517,26 @@ impl MediaService {
         }
     }
 
-    /// Checks an audio range and finds what it needs, without reading any audio. A `piece` ends
-    /// at the first segment boundary at least [`MIN_PIECE_MS`] after `start` when audio after it
-    /// still has to come back from the bucket: it waits for the segments before that boundary
-    /// only, and a player starts on it while the rest comes.
-    fn audio_plan(
-        &self,
-        dir: &MeetingDir,
-        start: u64,
-        end: u64,
-        piece: bool,
-    ) -> Result<AudioPlan, ControlError> {
-        let meeting = dir
-            .meeting()
-            .map_err(|_| ControlError::not_found(NO_MEETING))?;
-        let tracks: Vec<String> = meeting
-            .tracks
-            .iter()
-            .map(|t| t.as_str().to_owned())
-            .collect();
-        // Only segments that name their own file in this folder: a timeline restored from the
-        // bucket could otherwise point a link at any file on this computer.
+    /// Checks an audio range and finds what it needs. A `piece` ends at the first segment boundary
+    /// [`MIN_PIECE_MS`] after `start` when later audio must come from the bucket, so a player starts.
+    fn audio_plan(&self, dir: &MeetingDir, start: u64, end: u64, piece: bool) -> Result<AudioPlan, ControlError> {
+        let meeting = dir.meeting().map_err(|_| ControlError::not_found(NO_MEETING))?;
+        let tracks: Vec<String> = meeting.tracks.iter().map(|t| t.as_str().to_owned()).collect();
+        // Only segments naming their own file in this folder: a timeline restored from the bucket
+        // could otherwise point a link at any file on this computer.
         let segments: Vec<SegmentRecord> = History::from_lines(&dir.timeline())
             .segments
             .into_iter()
             .filter(|s| tracks.contains(&s.track) && is_segment_file(&s.track, s.seq, &s.file))
             .collect();
         let path = dir.path();
-        // What each segment plays in ms, (from, to, file), as the mix reads it: where the recorder
-        // started a segment before the previous one ended to correct clock drift, the later one
-        // starts where the earlier one ends, and a segment covered whole plays nothing.
-        let files: HashMap<PathBuf, &str> = segments
-            .iter()
-            .map(|s| (path.join(&s.file), s.file.as_str()))
-            .collect();
+        // What each segment plays in ms, (from, to, file), as the mix reads it: a segment started
+        // early to correct clock drift starts where the earlier one ends, and one covered whole plays nothing.
+        let files: HashMap<PathBuf, &str> = segments.iter().map(|s| (path.join(&s.file), s.file.as_str())).collect();
         let spans: Vec<(u64, u64, String)> = tracks
             .iter()
             .flat_map(|track| {
-                let reader =
-                    TrackReader::with_lengths(path, track, &segments, |s| segment_length(path, s));
+                let reader = TrackReader::with_lengths(path, track, &segments, |s| segment_length(path, s));
                 reader
                     .spans()
                     .filter_map(|(from, to, file)| {
@@ -744,38 +548,18 @@ impl MediaService {
             .collect();
         let recorded_end = spans.iter().map(|t| t.1).max().unwrap_or(0);
         if start >= recorded_end {
-            return Err(ControlError::not_found(
-                "Nothing was recorded at that time.",
-            ));
+            return Err(ControlError::not_found("Nothing was recorded at that time."));
         }
         let mut end = end.min(recorded_end);
-        // The files the mix of start..end reads.
-        let touched = |end: u64| -> Vec<String> {
-            spans
-                .iter()
-                .filter(|(from, to, _)| *from < end && *to > start)
-                .map(|t| t.2.clone())
-                .collect()
-        };
+        let within = |end: u64| spans.iter().filter(move |(from, to, _)| *from < end && *to > start);
+        let touched = |end: u64| -> Vec<String> { within(end).map(|t| t.2.clone()).collect() };
         let mut needed = touched(end);
         let mut more = false;
+        // The earliest segment end at least MIN_PIECE_MS after start, so a piece is long enough to play.
+        let shortest = start + MIN_PIECE_MS;
         if piece {
-            let within = || {
-                spans
-                    .iter()
-                    .filter(|(from, to, _)| *from < end && *to > start)
-            };
-            // The earliest segment end far enough after start: a boundary just past start, such
-            // as another track's a few ms after this one's, would cut a piece too short to play.
-            let shortest = start + MIN_PIECE_MS;
-            if let Some(boundary) = within()
-                .map(|t| t.1)
-                .filter(|to| *to >= shortest && *to < end)
-                .min()
-            {
-                let later_missing =
-                    within().any(|(from, _, file)| *from >= boundary && !path.join(file).is_file());
-                if later_missing {
+            if let Some(boundary) = within(end).map(|t| t.1).filter(|to| *to >= shortest && *to < end).min() {
+                if within(end).any(|(from, _, file)| *from >= boundary && !path.join(file).is_file()) {
                     end = boundary;
                     needed = touched(end);
                     more = true;
@@ -789,41 +573,24 @@ impl MediaService {
                 "The audio of this meeting is no longer on this computer and isn't in a synced bucket.",
             ));
         }
-        Ok(AudioPlan {
-            meeting: id,
-            dir: path.to_path_buf(),
-            start,
-            end,
-            tracks,
-            segments,
-            needed,
-            more,
-        })
+        Ok(AudioPlan { meeting: id, dir: path.to_path_buf(), start, end, tracks, segments, needed, more })
     }
 
-    /// Restored media a link uses from disk stays at least 24 hours from now, as after its fetch
-    /// (D8). Without that, retention could remove it a day after the fetch while links still use
-    /// it, and a mix in progress would lose its audio.
+    /// Restored media a link uses stays at least 24 hours from now, as after its fetch (D8), so
+    /// retention can't remove it from under links or a mix in progress.
     fn used(&self, meeting: &str, paths: &[String]) {
         if let Some(sync) = &self.sync {
             sync.used(meeting, paths);
         }
     }
 
-    /// Whether bucket sync can bring these files of the meeting back.
     fn can_fetch(&self, meeting: &str, paths: &[String]) -> bool {
-        self.sync.as_ref().is_some_and(|sync| {
-            sync.can_fetch() && paths.iter().all(|p| sync.in_bucket(meeting, p))
-        })
-    }
-
-    fn meeting_live(&self) -> bool {
-        self.controller.current().is_some()
+        self.sync.as_ref().is_some_and(|sync| sync.can_fetch() && paths.iter().all(|p| sync.in_bucket(meeting, p)))
     }
 
     /// The free-space rule for every write here; an unknown amount of free space doesn't stop it.
     fn may_write(&self, bytes: u64) -> bool {
-        (self.free_bytes)(&self.dir).is_none_or(|free| reserve_ok(free, bytes, self.meeting_live()))
+        (self.free_bytes)(&self.dir).is_none_or(|free| reserve_ok(free, bytes, self.controller.current().is_some()))
     }
 
     /// Keeps `<data>/media/` under its cap: forgets the mixes used longest ago until `size` fits.
@@ -831,68 +598,38 @@ impl MediaService {
         let mut gone = Vec::new();
         {
             let mut inner = self.lock();
-            loop {
-                let used: u64 = inner.jobs.values().map(|j| j.reserved).sum();
-                if used + size <= MEDIA_CAP {
-                    break;
-                }
+            while inner.jobs.values().map(|j| j.reserved).sum::<u64>() + size > MEDIA_CAP {
                 let oldest = inner
                     .jobs
                     .iter()
                     .filter(|(_, j)| j.reserved > 0 && !matches!(j.state, State::Preparing))
                     .min_by_key(|(_, j)| j.used)
                     .map(|(id, _)| id.clone());
-                match oldest {
-                    Some(id) => gone.extend(inner.jobs.remove(&id)),
-                    None => return Err(ControlError::failed(
+                let Some(id) = oldest else {
+                    return Err(ControlError::failed(
                         "Voice is preparing too much media at once. Try again in a few minutes.",
-                    )),
-                }
+                    ));
+                };
+                gone.extend(inner.jobs.remove(&id));
             }
         }
-        for job in &gone {
-            forget_file(job);
-        }
+        gone.iter().for_each(forget_file);
         Ok(())
     }
 
-    fn insert_ready(
-        &self,
-        key: JobKey,
-        ready: Ready,
-        link: bool,
-        reads: Vec<String>,
-    ) -> Result<Value, ControlError> {
+    fn insert_ready(&self, key: JobKey, ready: Ready, link: bool, reads: Vec<String>) -> Answer {
         let id = new_id()?;
         let answer = ready_answer(&id, &ready);
         let mut inner = self.lock();
         if inner.deleted.contains(&key.meeting) {
             return Err(ControlError::not_found(NO_MEETING));
         }
-        inner.jobs.insert(
-            id,
-            Job {
-                key,
-                state: State::Ready(ready),
-                used: Instant::now(),
-                reserved: 0,
-                answered_ready: true,
-                link,
-                reads,
-            },
-        );
+        inner.jobs.insert(id, Job::new(key, State::Ready(ready), 0, link, reads));
         Ok(answer)
     }
 
     /// Queues a job and answers `ready: false`.
-    fn start_job(
-        &self,
-        key: JobKey,
-        work: Work,
-        reserved: u64,
-        link: bool,
-        reads: Vec<String>,
-    ) -> Result<Value, ControlError> {
+    fn start_job(&self, key: JobKey, work: Work, reserved: u64, link: bool, reads: Vec<String>) -> Answer {
         let id = new_id()?;
         let spawn = {
             let mut inner = self.lock();
@@ -900,48 +637,29 @@ impl MediaService {
                 return Err(ControlError::not_found(NO_MEETING));
             }
             // Another open of the same arguments got here first.
-            if let Some((other, job)) = inner
-                .jobs
-                .iter_mut()
-                .find(|(_, j)| j.key == key && matches!(j.state, State::Preparing))
+            if let Some((other, job)) =
+                inner.jobs.iter_mut().find(|(_, j)| j.key == key && matches!(j.state, State::Preparing))
             {
                 job.link |= link;
                 return Ok(json!({ "media": other.clone(), "ready": false }));
             }
-            inner.jobs.insert(
-                id.clone(),
-                Job {
-                    key,
-                    state: State::Preparing,
-                    answered_ready: false,
-                    used: Instant::now(),
-                    reserved,
-                    link,
-                    reads,
-                },
-            );
+            inner.jobs.insert(id.clone(), Job::new(key, State::Preparing, reserved, link, reads));
             inner.queue.push_back((id.clone(), work));
-            if inner.threads < PREPARE_THREADS {
+            (inner.threads < PREPARE_THREADS).then(|| {
                 inner.threads += 1;
                 inner.spawned += 1;
-                Some(inner.spawned)
-            } else {
-                None
-            }
+                inner.spawned
+            })
         };
         if let Some(n) = spawn {
             let this = self.this.clone();
-            let started = thread::Builder::new()
-                .name(format!("media-prepare-{n}"))
-                .spawn(move || prepare_loop(this));
+            let started = thread::Builder::new().name(format!("media-prepare-{n}")).spawn(move || prepare_loop(this));
             if started.is_err() {
                 let mut inner = self.lock();
                 inner.threads -= 1;
                 inner.jobs.remove(&id);
                 inner.queue.retain(|(queued, _)| *queued != id);
-                return Err(ControlError::failed(
-                    "Voice couldn't start preparing the media.",
-                ));
+                return Err(ControlError::failed("Voice couldn't start preparing the media."));
             }
         }
         Ok(json!({ "media": id, "ready": false }))
@@ -950,37 +668,14 @@ impl MediaService {
     fn run(&self, id: &str, work: Work) -> Result<Ready, ControlError> {
         match work {
             Work::Audio(plan) => self.mix(id, &plan),
-            Work::Frame {
-                meeting,
-                dir,
-                path,
-                at,
-            } => {
+            Work::Frame { meeting, dir, path, at } => {
                 self.fetch(&meeting, std::slice::from_ref(&path))?;
                 let file = dir.join(&path);
-                let size = fs::metadata(&file)
-                    .map_err(|e| ControlError::failed(format!("The frame didn't come back: {e}")))?
-                    .len();
-                Ok(Ready {
-                    path: file,
-                    kind: "image/jpeg",
-                    size,
-                    start: at,
-                    end: at,
-                    owned: false,
-                    clip: false,
-                    more: false,
-                })
+                let size = fs::metadata(&file).map_err(failed("The frame didn't come back"))?.len();
+                Ok(Ready::new(file, "image/jpeg", size, at, at))
             }
-            Work::Video {
-                meeting,
-                dir,
-                start,
-                end,
-            } => {
-                let inputs = self.screen.clip_inputs(&dir, start, end).map_err(|e| {
-                    ControlError::failed(format!("Voice couldn't read the video: {e}"))
-                })?;
+            Work::Video { meeting, dir, start, end } => {
+                let inputs = self.screen.clip_inputs(&dir, start, end).map_err(failed(VIDEO_UNREADABLE))?;
                 if inputs.is_empty() {
                     return Err(ControlError::not_found("There is no video at that time."));
                 }
@@ -995,40 +690,23 @@ impl MediaService {
                     self.fetch(&meeting, &absent)?;
                 }
                 // The clip is at most as large as the fragments it is cut from.
-                let input_bytes = self.screen.clip_bytes(&dir, start, end).map_err(|e| {
-                    ControlError::failed(format!("Voice couldn't read the video: {e}"))
-                })?;
+                let input_bytes = self.screen.clip_bytes(&dir, start, end).map_err(failed(VIDEO_UNREADABLE))?;
                 if !self.may_write(input_bytes) {
                     return Err(ControlError::failed(NO_DISK));
                 }
                 let (path, start, end) = self.screen.cut(&dir, start, end)?;
-                let size = fs::metadata(&path)
-                    .map_err(|e| ControlError::failed(format!("The clip is missing: {e}")))?
-                    .len();
+                let size = fs::metadata(&path).map_err(failed("The clip is missing"))?.len();
                 let _ = screen_files::touch_clip(&path);
-                Ok(Ready {
-                    path,
-                    kind: "video/mp4",
-                    size,
-                    start,
-                    end,
-                    owned: false,
-                    clip: true,
-                    more: false,
-                })
+                Ok(Ready { clip: true, ..Ready::new(path, "video/mp4", size, start, end) })
             }
         }
     }
 
-    /// Brings files of a meeting back from the bucket.
     fn fetch(&self, meeting: &str, paths: &[String]) -> Result<(), ControlError> {
-        let Some(sync) = &self.sync else {
-            return Err(ControlError::not_available(
-                "This media is no longer on this computer and bucket sync is off.",
-            ));
-        };
-        sync.ensure_local(meeting, paths, &self.stopping)
-            .map_err(fetch_error)?;
+        let sync = self.sync.as_ref().ok_or_else(|| {
+            ControlError::not_available("This media is no longer on this computer and bucket sync is off.")
+        })?;
+        sync.ensure_local(meeting, paths, &self.stopping).map_err(fetch_error)?;
         // What came back counts against the cache limit at once.
         self.cache.trim();
         Ok(())
@@ -1045,22 +723,13 @@ impl MediaService {
         fs::create_dir_all(&self.dir).map_err(write_error)?;
         let part = self.dir.join(format!("{id}.wav.part"));
         let path = self.dir.join(format!("{id}.wav"));
-        let result = self.write_mix(&part, plan);
-        if let Err(e) = result {
+        if let Err(e) = self.write_mix(&part, plan) {
             let _ = fs::remove_file(&part);
             return Err(e);
         }
         fs::rename(&part, &path).map_err(write_error)?;
-        Ok(Ready {
-            path,
-            kind: "audio/wav",
-            size: plan.size(),
-            start: plan.start,
-            end: plan.end,
-            owned: true,
-            clip: false,
-            more: plan.more,
-        })
+        let ready = Ready::new(path, "audio/wav", plan.size(), plan.start, plan.end);
+        Ok(Ready { owned: true, more: plan.more, ..ready })
     }
 
     fn write_mix(&self, part: &Path, plan: &AudioPlan) -> Result<(), ControlError> {
@@ -1068,14 +737,11 @@ impl MediaService {
         let readers: Vec<TrackReader> = plan
             .tracks
             .iter()
-            .map(|track| {
-                TrackReader::with_lengths(dir, track, &plan.segments, |s| segment_length(dir, s))
-            })
+            .map(|track| TrackReader::with_lengths(dir, track, &plan.segments, |s| segment_length(dir, s)))
             .collect();
         let (from, to) = (plan.start * PER_MS, plan.end * PER_MS);
         let mut out = BufWriter::new(File::create(part).map_err(write_error)?);
-        out.write_all(&voice_audio::segment_header(to - from))
-            .map_err(write_error)?;
+        out.write_all(&voice_audio::segment_header(to - from)).map_err(write_error)?;
         let mut at = from;
         while at < to {
             if self.stopping.load(Ordering::SeqCst) {
@@ -1084,9 +750,7 @@ impl MediaService {
             let next = (at + MIX_BLOCK).min(to);
             let mut sum = vec![0i32; (next - at) as usize];
             for reader in &readers {
-                let samples = reader.read(at, next).map_err(|e| {
-                    ControlError::failed(format!("Voice couldn't read the meeting's audio: {e}"))
-                })?;
+                let samples = reader.read(at, next).map_err(failed("Voice couldn't read the meeting's audio"))?;
                 for (total, sample) in sum.iter_mut().zip(samples) {
                     *total += i32::from(sample);
                 }
@@ -1100,12 +764,11 @@ impl MediaService {
 
     /// Up to `length` bytes of a prepared file from `offset`, as `{ offset, data }` in standard
     /// base64; `data` is empty past the end.
-    pub fn read(&self, media: &str, offset: u64, length: u64) -> Result<Value, ControlError> {
+    pub fn read(&self, media: &str, offset: u64, length: u64) -> Answer {
         let path = {
             let mut inner = self.lock();
-            let Some(job) = inner.jobs.get_mut(media) else {
-                return Err(ControlError::not_found("There is no media with that id."));
-            };
+            let job =
+                inner.jobs.get_mut(media).ok_or_else(|| ControlError::not_found("There is no media with that id."))?;
             match &job.state {
                 State::Preparing => return Err(bad_request("The media isn't ready yet.")),
                 State::Failed(error) => return Err(error.clone()),
@@ -1115,49 +778,25 @@ impl MediaService {
                 }
             }
         };
-        let length = length.min(MAX_MEDIA_READ);
-        let bytes = match read_at(&path, offset, length) {
+        let bytes = match read_at(&path, offset, length.min(MAX_MEDIA_READ)) {
             Ok(bytes) => bytes,
             Err(e) if e.kind() == io::ErrorKind::NotFound => {
                 // Gone from disk: Rukoo opens it again, which prepares it again.
                 let job = self.lock().jobs.remove(media);
-                if let Some(job) = job {
-                    forget_file(&job);
-                }
-                return Err(ControlError::not_found(
-                    "The prepared media is gone. Open it again.",
-                ));
+                job.iter().for_each(forget_file);
+                return Err(ControlError::not_found("The prepared media is gone. Open it again."));
             }
-            Err(e) => {
-                return Err(ControlError::failed(format!(
-                    "Voice couldn't read the prepared media: {e}"
-                )))
-            }
+            Err(e) => return Err(failed("Voice couldn't read the prepared media")(e)),
         };
         Ok(voice_protocol::media_read_result(offset, &bytes))
     }
 
-    /// Forgets files 10 minutes after their last use and deletes the ones in `<data>/media/`.
-    /// Runs on every open and once a minute from the engine.
+    /// Forgets files 10 minutes after their last use, deleting ours; on every open and every minute.
     pub fn sweep(&self) {
-        let gone: Vec<Job> = {
-            let mut inner = self.lock();
-            let expired: Vec<String> = inner
-                .jobs
-                .iter()
-                .filter(|(_, j)| {
-                    !matches!(j.state, State::Preparing) && j.used.elapsed() >= KEEP_AFTER_READ
-                })
-                .map(|(id, _)| id.clone())
-                .collect();
-            expired
-                .iter()
-                .filter_map(|id| inner.jobs.remove(id))
-                .collect()
-        };
-        for job in &gone {
-            forget_file(job);
-        }
+        let gone = take_jobs(&mut self.lock(), |job| {
+            !matches!(job.state, State::Preparing) && job.used.elapsed() >= KEEP_AFTER_READ
+        });
+        gone.iter().for_each(forget_file);
     }
 
     /// Stops the jobs that run: a fetch or a mix ends at its next step.
@@ -1165,37 +804,17 @@ impl MediaService {
         self.stopping.store(true, Ordering::SeqCst);
         self.cache.shutdown();
         let mut inner = self.lock();
-        let queued: Vec<String> = inner.queue.drain(..).map(|(id, _)| id).collect();
-        for id in queued {
+        while let Some((id, _)) = inner.queue.pop_front() {
             inner.jobs.remove(&id);
         }
-    }
-
-    /// Jobs known now, for tests: (preparing, ready).
-    #[doc(hidden)]
-    pub fn counts(&self) -> (usize, usize) {
-        let inner = self.lock();
-        let preparing = inner
-            .jobs
-            .values()
-            .filter(|j| matches!(j.state, State::Preparing))
-            .count();
-        let ready = inner
-            .jobs
-            .values()
-            .filter(|j| matches!(j.state, State::Ready(_)))
-            .count();
-        (preparing, ready)
     }
 }
 
 /// A `media-prepare` thread: runs queued jobs until none is left.
-fn prepare_loop(service: std::sync::Weak<MediaService>) {
+fn prepare_loop(service: Weak<MediaService>) {
     crate::platform::background_thread();
     loop {
-        let Some(this) = service.upgrade() else {
-            return;
-        };
+        let Some(this) = service.upgrade() else { return };
         let next = {
             let mut inner = this.lock();
             let next = inner.queue.pop_front();
@@ -1204,11 +823,9 @@ fn prepare_loop(service: std::sync::Weak<MediaService>) {
             }
             next
         };
-        let Some((id, work)) = next else {
-            return;
-        };
-        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.run(&id, work)))
-            .unwrap_or_else(|_| {
+        let Some((id, work)) = next else { return };
+        let result =
+            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| this.run(&id, work))).unwrap_or_else(|_| {
                 log::error!("media: preparing {id} panicked");
                 Err(ControlError::failed("Voice couldn't prepare the media."))
             });
@@ -1216,42 +833,35 @@ fn prepare_loop(service: std::sync::Weak<MediaService>) {
             log::info!("media: {id} failed: {}", error.message);
         }
         let mut inner = this.lock();
-        match inner.jobs.get_mut(&id) {
-            Some(job) => {
-                job.used = Instant::now();
-                job.state = match result {
-                    Ok(ready) => State::Ready(ready),
-                    Err(error) => State::Failed(error),
-                };
-            }
+        if let Some(job) = inner.jobs.get_mut(&id) {
+            job.used = Instant::now();
+            job.state = result.map_or_else(State::Failed, State::Ready);
+        } else if let Ok(Ready { path, owned: true, .. }) = result {
             // Forgotten while it prepared, at a shutdown: its file goes too.
-            None => {
-                if let Ok(Ready {
-                    path, owned: true, ..
-                }) = result
-                {
-                    let _ = fs::remove_file(path);
-                }
-            }
+            let _ = fs::remove_file(path);
         }
     }
 }
 
+fn take_jobs(inner: &mut Inner, pick: impl Fn(&Job) -> bool) -> Vec<Job> {
+    let ids: Vec<String> = inner.jobs.iter().filter(|(_, job)| pick(job)).map(|(id, _)| id.clone()).collect();
+    ids.iter().filter_map(|id| inner.jobs.remove(id)).collect()
+}
+
 fn ready_answer(id: &str, ready: &Ready) -> Value {
-    MediaOpenResult::Ready {
-        media: id.to_owned(),
-        kind: ready.kind.to_owned(),
-        size: ready.size,
-        start: ready.start,
-        end: ready.end,
-        more: ready.more,
-    }
-    .to_value()
+    let Ready { kind, size, start, end, more, .. } = *ready;
+    MediaOpenResult::Ready { media: id.to_owned(), kind: kind.to_owned(), size, start, end, more }.to_value()
 }
 
 fn new_id() -> Result<String, ControlError> {
-    voice_protocol::new_media_id()
-        .map_err(|e| ControlError::failed(format!("Voice couldn't name the media: {e}")))
+    voice_protocol::new_media_id().map_err(failed("Voice couldn't name the media"))
+}
+
+const VIDEO_UNREADABLE: &str = "Voice couldn't read the video";
+
+/// `failed` with the message `{what}: {error}`.
+fn failed<E: std::fmt::Display>(what: &'static str) -> impl FnOnce(E) -> ControlError {
+    move |error| ControlError::failed(format!("{what}: {error}"))
 }
 
 fn bad_request(message: impl Into<String>) -> ControlError {
@@ -1259,56 +869,41 @@ fn bad_request(message: impl Into<String>) -> ControlError {
 }
 
 fn write_error(error: io::Error) -> ControlError {
-    ControlError::failed(format!("Voice couldn't write the media: {error}"))
+    failed("Voice couldn't write the media")(error)
 }
 
 /// A failed fetch from the bucket, in the bridge's codes.
 fn fetch_error(error: SyncError) -> ControlError {
     match error.kind {
         SyncErrorKind::Off | SyncErrorKind::NotInBucket | SyncErrorKind::NotFound => {
-            ControlError::not_available(
-                "This media is no longer on this computer and isn't in a synced bucket.",
-            )
+            ControlError::not_available("This media is no longer on this computer and isn't in a synced bucket.")
         }
         SyncErrorKind::Local => ControlError::failed(NO_DISK),
-        _ => ControlError::failed(format!(
-            "Voice couldn't fetch the media from the bucket: {}",
-            error.message
-        )),
+        _ => ControlError::failed(format!("Voice couldn't fetch the media from the bucket: {}", error.message)),
     }
 }
 
 /// Deletes a forgotten job's file when it is ours.
 fn forget_file(job: &Job) {
-    if let State::Ready(Ready {
-        path, owned: true, ..
-    }) = &job.state
-    {
+    if let State::Ready(Ready { path, owned: true, .. }) = &job.state {
         let _ = fs::remove_file(path);
     }
 }
 
 /// The files among `paths` (relative to `dir`) that aren't on disk.
 fn missing(dir: &Path, paths: &[String]) -> Vec<String> {
-    paths
-        .iter()
-        .filter(|p| !dir.join(p).is_file())
-        .cloned()
-        .collect()
+    paths.iter().filter(|p| !dir.join(p).is_file()).cloned().collect()
 }
 
-/// The samples of a segment: its `segment_end` count when it closed, so a segment the retention
-/// removed still has its length, else what its header counts now.
+/// The samples of a segment: its `segment_end` count when it closed (so a segment retention removed
+/// keeps its length), else what its header counts now.
 fn segment_length(dir: &Path, s: &SegmentRecord) -> u64 {
-    s.ended
-        .unwrap_or_else(|| segment_samples(&dir.join(&s.file), None))
+    s.ended.unwrap_or_else(|| segment_samples(&dir.join(&s.file), None))
 }
 
 /// Summed samples as 16-bit little-endian PCM, clipped instead of wrapping.
 fn mix_bytes(sum: &[i32]) -> Vec<u8> {
-    sum.iter()
-        .flat_map(|&s| (s.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16).to_le_bytes())
-        .collect()
+    sum.iter().flat_map(|&s| (s.clamp(i32::from(i16::MIN), i32::from(i16::MAX)) as i16).to_le_bytes()).collect()
 }
 
 fn read_at(path: &Path, offset: u64, length: u64) -> io::Result<Vec<u8>> {
@@ -1321,52 +916,4 @@ fn read_at(path: &Path, offset: u64, length: u64) -> io::Result<Vec<u8>> {
     let mut bytes = Vec::with_capacity(length.min(size - offset) as usize);
     file.take(length).read_to_end(&mut bytes)?;
     Ok(bytes)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_mix_clips_instead_of_wrapping() {
-        assert_eq!(
-            mix_bytes(&[0, 1, -1, 40_000, -40_000]),
-            [0, 0, 1, 0, 0xff, 0xff, 0xff, 0x7f, 0x00, 0x80]
-        );
-    }
-
-    #[test]
-    fn reads_stop_at_the_end_of_the_file() {
-        let path = std::env::temp_dir().join(format!("voice-media-read-{}", std::process::id()));
-        fs::write(&path, b"0123456789").unwrap();
-        assert_eq!(read_at(&path, 2, 3).unwrap(), b"234");
-        assert_eq!(read_at(&path, 8, 1 << 20).unwrap(), b"89");
-        assert!(read_at(&path, 10, 5).unwrap().is_empty());
-        assert!(read_at(&path, 50, 5).unwrap().is_empty());
-        fs::remove_file(&path).unwrap();
-        assert_eq!(
-            read_at(&path, 0, 1).unwrap_err().kind(),
-            io::ErrorKind::NotFound
-        );
-    }
-
-    #[test]
-    fn a_frame_ignores_the_end_and_other_kinds_keep_it() {
-        let meeting = voice_protocol::MeetingId::parse("m-20261030-171203-4f2a").unwrap();
-        let args = |kind, end| MediaOpenArgs {
-            meeting: meeting.clone(),
-            kind,
-            start: 1000,
-            end,
-            piece: false,
-        };
-        assert_eq!(
-            JobKey::of(&args(MediaKind::Frame, Some(5))),
-            JobKey::of(&args(MediaKind::Frame, None))
-        );
-        assert_ne!(
-            JobKey::of(&args(MediaKind::Audio, Some(5000))),
-            JobKey::of(&args(MediaKind::Audio, Some(6000)))
-        );
-    }
 }

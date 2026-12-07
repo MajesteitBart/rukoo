@@ -1,20 +1,17 @@
-//! Helpers for the screen process's own tests. The test binary plays two roles besides running
-//! the tests: with `VOICE_SCREEN_TEST_ROLE=recorder` it is `rukoo-voice-recorder`, with
-//! `VOICE_SCREEN_TEST_ROLE=screen` it is `rukoo-voice-screen`. So each test runs the real
-//! recorder and the real screen process as separate processes, as the app does, and can kill
-//! either.
+//! Launch this test executable as the recorder or screen worker so crash scenarios can kill the real processes.
 #![allow(dead_code)]
 
 use std::cell::Cell;
 use std::fs::{self, File, OpenOptions};
 use std::io::Write;
-use std::ops::{Deref, DerefMut};
 use std::panic::{self, AssertUnwindSafe};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, ExitStatus, Stdio};
+use std::process::{Command, ExitStatus, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::{json, Value};
+#[cfg(any(windows, target_os = "macos"))]
+use voice_screen_files::mp4;
 
 pub const ROLE: &str = "VOICE_SCREEN_TEST_ROLE";
 pub const MEETING_ID: &str = "m-20261102-120000-abcd";
@@ -51,20 +48,13 @@ pub fn play_role() {
 #[cfg(target_os = "macos")]
 pub fn warm_vision() {
     let m = TempMeeting::new("vision", "frames");
-    let wall = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap()
-        .as_millis() as u64;
+    let wall = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_millis() as u64;
     let session = json!({
         "kind": "session", "t": 0, "wall": wall, "session": 1, "pid": std::process::id(),
         "resumed": false, "version": 1, "recorder": "0.1.0",
     });
     fs::write(m.dir.join("timeline.jsonl"), format!("{session}\n")).unwrap();
-    let mut screen = m.screen(
-        "frames",
-        Some("synthetic:1280x720,change-every=1000,text=Slide"),
-        &[],
-    );
+    let mut screen = m.screen("frames", Some("synthetic:1280x720,change-every=1000,text=Slide"), &[]);
     let deadline = Instant::now() + Duration::from_secs(120);
     while Instant::now() < deadline && !m.journal().iter().any(|l| l["ocr"] == "ok") {
         std::thread::sleep(Duration::from_millis(200));
@@ -106,14 +96,7 @@ pub fn run_tests(tests: &[Test]) -> ! {
     let selected: Vec<&Test> = tests
         .iter()
         .filter(|t| {
-            filters.is_empty()
-                || filters.iter().any(|f| {
-                    if exact {
-                        t.name == f
-                    } else {
-                        t.name.contains(f.as_str())
-                    }
-                })
+            filters.is_empty() || filters.iter().any(|f| if exact { t.name == f } else { t.name.contains(f.as_str()) })
         })
         .filter(|t| !skips.iter().any(|s| t.name.contains(s.as_str())))
         .collect();
@@ -126,11 +109,7 @@ pub fn run_tests(tests: &[Test]) -> ! {
     println!("\nrunning {} tests", selected.len());
     let (mut passed, mut failed, mut ignored) = (0, Vec::new(), 0);
     for t in selected {
-        let runs = if ignored_only {
-            t.ignored
-        } else {
-            include_ignored || !t.ignored
-        };
+        let runs = if ignored_only { t.ignored } else { include_ignored || !t.ignored };
         if !runs {
             println!("test {} ... ignored", t.name);
             ignored += 1;
@@ -140,11 +119,7 @@ pub fn run_tests(tests: &[Test]) -> ! {
         println!("test {} ...", t.name);
         match panic::catch_unwind(AssertUnwindSafe(t.run)) {
             Ok(()) => {
-                println!(
-                    "test {} ... ok ({:.1} s)",
-                    t.name,
-                    started.elapsed().as_secs_f64()
-                );
+                println!("test {} ... ok ({:.1} s)", t.name, started.elapsed().as_secs_f64());
                 passed += 1;
             }
             Err(_) => {
@@ -160,50 +135,13 @@ pub fn run_tests(tests: &[Test]) -> ! {
             println!("    {name}");
         }
     }
-    println!(
-        "\ntest result: {result}. {passed} passed; {} failed; {ignored} ignored\n",
-        failed.len()
-    );
+    println!("\ntest result: {result}. {passed} passed; {} failed; {ignored} ignored\n", failed.len());
     std::process::exit(if failed.is_empty() { 0 } else { 101 })
 }
 
-/// A child process killed and reaped when the test ends, whatever happened.
-pub struct Proc(pub Child);
-
-impl Deref for Proc {
-    type Target = Child;
-    fn deref(&self) -> &Child {
-        &self.0
-    }
-}
-
-impl DerefMut for Proc {
-    fn deref_mut(&mut self) -> &mut Child {
-        &mut self.0
-    }
-}
-
-impl Drop for Proc {
-    fn drop(&mut self) {
-        if matches!(self.0.try_wait(), Ok(None)) {
-            let _ = self.0.kill();
-            let _ = self.0.wait();
-        }
-    }
-}
-
-impl Proc {
-    /// Waits for the process to end on its own.
-    pub fn wait_exit(&mut self, timeout: Duration) -> ExitStatus {
-        wait_until(timeout, || self.0.try_wait().unwrap())
-    }
-
-    /// Kills it now: TerminateProcess, nothing runs after it.
-    pub fn hard_kill(&mut self) {
-        self.0.kill().unwrap();
-        self.0.wait().unwrap();
-    }
-}
+#[path = "../../../voice-recorder/tests/common/process.rs"]
+mod process;
+pub use process::{of_kind, t, wait_until, Proc};
 
 /// A data folder with one meeting folder in it. It's removed after a passing test and kept
 /// after a failing one, unless it holds captures of the real screen: those always go.
@@ -219,20 +157,14 @@ impl TempMeeting {
         TempMeeting::new_in(&std::env::temp_dir(), name, screen, false)
     }
 
-    /// For captures of the real screen: under `base`, removed even when the test fails.
+    #[cfg(windows)]
     pub fn real_screen(base: &Path, name: &str, screen: &str) -> TempMeeting {
         TempMeeting::new_in(base, name, screen, true)
     }
 
     fn new_in(base: &Path, name: &str, screen: &str, always_remove: bool) -> TempMeeting {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        let root = base.join(format!(
-            "voice-screen-test-{name}-{}-{nanos}",
-            std::process::id()
-        ));
+        let nanos = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let root = base.join(format!("voice-screen-test-{name}-{}-{nanos}", std::process::id()));
         let dir = root.join("meetings").join(MEETING_ID);
         fs::create_dir_all(&dir).unwrap();
         fs::create_dir_all(root.join("logs")).unwrap();
@@ -249,23 +181,15 @@ impl TempMeeting {
             "version": 1,
         });
         fs::write(dir.join("meeting.json"), meeting.to_string()).unwrap();
-        TempMeeting {
-            root,
-            dir,
-            spawned: Cell::new(0),
-            always_remove,
-        }
+        TempMeeting { root, dir, spawned: Cell::new(0), always_remove }
     }
 
     pub fn arg(&self) -> String {
         self.dir.to_string_lossy().into_owned()
     }
 
-    /// The screen process's log, as the app keeps it.
     pub fn screen_log(&self) -> PathBuf {
-        self.root
-            .join("logs")
-            .join(format!("screen-{MEETING_ID}.log"))
+        self.root.join("logs").join(format!("screen-{MEETING_ID}.log"))
     }
 
     fn spawn(&self, role: &str, args: &[String], envs: &[(&str, &str)], log: File) -> Proc {
@@ -281,14 +205,9 @@ impl TempMeeting {
         for (key, value) in envs {
             command.env(key, value);
         }
-        Proc(
-            command
-                .spawn()
-                .unwrap_or_else(|e| panic!("start the {role}: {e}")),
-        )
+        Proc(command.spawn().unwrap_or_else(|e| panic!("start the {role}: {e}")))
     }
 
-    /// The real recorder with a synthetic microphone.
     pub fn recorder(&self, extra: &[&str]) -> Proc {
         let n = self.spawned.get();
         self.spawned.set(n + 1);
@@ -304,39 +223,21 @@ impl TempMeeting {
         self.spawn("recorder", &args, &[], log)
     }
 
-    /// The screen process: `record --meeting <dir> --mode <mode> [--test <spec>] <extra>`.
     pub fn screen(&self, mode: &str, test: Option<&str>, extra: &[&str]) -> Proc {
         self.screen_with(mode, test, extra, &[])
     }
 
-    pub fn screen_with(
-        &self,
-        mode: &str,
-        test: Option<&str>,
-        extra: &[&str],
-        envs: &[(&str, &str)],
-    ) -> Proc {
-        let mut args = vec![
-            "record".to_string(),
-            "--meeting".into(),
-            self.arg(),
-            "--mode".into(),
-            mode.into(),
-        ];
+    pub fn screen_with(&self, mode: &str, test: Option<&str>, extra: &[&str], envs: &[(&str, &str)]) -> Proc {
+        let mut args = vec!["record".to_string(), "--meeting".into(), self.arg(), "--mode".into(), mode.into()];
         if let Some(spec) = test {
             args.push("--test".into());
             args.push(spec.into());
         }
         args.extend(extra.iter().map(|s| s.to_string()));
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(self.screen_log())
-            .unwrap();
+        let log = OpenOptions::new().create(true).append(true).open(self.screen_log()).unwrap();
         self.spawn("screen", &args, envs, log)
     }
 
-    /// Runs a screen command to its end: its status and stdout.
     pub fn run_screen(&self, args: &[&str]) -> (ExitStatus, String) {
         let out = Command::new(std::env::current_exe().unwrap())
             .args(args)
@@ -345,13 +246,9 @@ impl TempMeeting {
             .stdin(Stdio::null())
             .output()
             .unwrap();
-        (
-            out.status,
-            String::from_utf8_lossy(&out.stdout).into_owned(),
-        )
+        (out.status, String::from_utf8_lossy(&out.stdout).into_owned())
     }
 
-    /// Every complete line of a JSON-lines file, each of which must parse.
     fn read_lines(path: &Path) -> Vec<Value> {
         let text = fs::read_to_string(path).unwrap_or_default();
         let complete = match text.rfind('\n') {
@@ -360,9 +257,7 @@ impl TempMeeting {
         };
         complete
             .lines()
-            .map(|line| {
-                serde_json::from_str(line).unwrap_or_else(|e| panic!("bad line {line:?}: {e}"))
-            })
+            .map(|line| serde_json::from_str(line).unwrap_or_else(|e| panic!("bad line {line:?}: {e}")))
             .collect()
     }
 
@@ -374,7 +269,6 @@ impl TempMeeting {
         Self::read_lines(&self.dir.join("timeline.jsonl"))
     }
 
-    /// Waits until the journal satisfies `done`, and returns it.
     pub fn wait_journal(&self, what: &str, done: impl Fn(&[Value]) -> bool) -> Vec<Value> {
         let deadline = Instant::now() + WAIT_TIMEOUT;
         loop {
@@ -389,23 +283,10 @@ impl TempMeeting {
         }
     }
 
-    /// Waits until the recorder's timeline has a `session` line numbered `session`.
     pub fn wait_recorder(&self, session: u64) {
-        let deadline = Instant::now() + START_TIMEOUT;
-        loop {
-            let lines = Self::read_lines(&self.dir.join("timeline.jsonl"));
-            if lines
-                .iter()
-                .any(|l| l["kind"] == "session" && l["session"] == session)
-            {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "the recorder never wrote session {session}"
-            );
-            std::thread::sleep(Duration::from_millis(20));
-        }
+        wait_until(START_TIMEOUT, || {
+            self.timeline().iter().any(|l| l["kind"] == "session" && l["session"] == session).then_some(())
+        });
     }
 
     pub fn screen_file(&self) -> Option<Value> {
@@ -413,57 +294,32 @@ impl TempMeeting {
         serde_json::from_slice(&bytes).ok()
     }
 
-    /// A request to the live screen process of `session`.
     pub fn screen_request(&self, session: u64, body: Value) -> Value {
-        let deadline = Instant::now() + START_TIMEOUT;
-        loop {
-            if let Some(file) = self.screen_file().filter(|f| f["session"] == session) {
-                let port = file["port"].as_u64().unwrap() as u16;
-                let token = file["token"].as_str().unwrap();
-                if let Ok(reply) = voice_screen_files::control::request(
-                    port,
-                    token,
-                    body.clone(),
-                    Duration::from_secs(15),
-                ) {
-                    return reply;
-                }
-            }
-            assert!(
-                Instant::now() < deadline,
-                "screen process {session} never answered"
-            );
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        wait_until(START_TIMEOUT, || {
+            let file = self.screen_file().filter(|f| f["session"] == session)?;
+            let port = file["port"].as_u64().unwrap() as u16;
+            let token = file["token"].as_str().unwrap();
+            voice_screen_files::control::request(port, token, body.clone(), Duration::from_secs(15)).ok()
+        })
     }
 
-    /// The meeting time of the screen process, from its status.
     pub fn screen_t(&self, session: u64) -> u64 {
         let status = self.screen_request(session, json!({ "cmd": "status" }));
         assert_eq!(status["ok"], true, "{status}");
         status["t"].as_u64().unwrap()
     }
 
-    /// Waits until the screen process's meeting time reaches `t`.
     pub fn wait_screen_t(&self, session: u64, t: u64) -> u64 {
-        let deadline = Instant::now() + WAIT_TIMEOUT;
-        loop {
-            let now = self.screen_t(session);
-            if now >= t {
-                return now;
-            }
-            assert!(Instant::now() < deadline, "the screen clock stays at {now}");
-            std::thread::sleep(Duration::from_millis(50));
-        }
+        wait_until(WAIT_TIMEOUT, || {
+            let at = self.screen_t(session);
+            (at >= t).then_some(at)
+        })
     }
 
-    /// A request to the recorder's control port.
     pub fn recorder_request(&self, body: Value) -> Value {
-        let file: Value =
-            serde_json::from_slice(&fs::read(self.dir.join("recorder.json")).unwrap()).unwrap();
+        let file: Value = serde_json::from_slice(&fs::read(self.dir.join("recorder.json")).unwrap()).unwrap();
         let port = file["port"].as_u64().unwrap() as u16;
-        let mut client =
-            voice_recorder::control::Client::connect(port, Duration::from_secs(5)).unwrap();
+        let mut client = voice_recorder::control::Client::connect(port, Duration::from_secs(5)).unwrap();
         let mut request = body;
         request["token"] = file["token"].clone();
         client.request(&request).unwrap()
@@ -480,27 +336,6 @@ impl Drop for TempMeeting {
     }
 }
 
-pub fn wait_until<T>(timeout: Duration, mut check: impl FnMut() -> Option<T>) -> T {
-    let deadline = Instant::now() + timeout;
-    loop {
-        if let Some(value) = check() {
-            return value;
-        }
-        assert!(Instant::now() < deadline, "timed out after {timeout:?}");
-        std::thread::sleep(Duration::from_millis(20));
-    }
-}
-
-pub fn t(line: &Value) -> u64 {
-    line["t"]
-        .as_u64()
-        .unwrap_or_else(|| panic!("no t in {line}"))
-}
-
-pub fn of_kind<'a>(lines: &'a [Value], kind: &str) -> Vec<&'a Value> {
-    lines.iter().filter(|l| l["kind"] == kind).collect()
-}
-
 pub fn first<'a>(lines: &'a [Value], kind: &str) -> Option<&'a Value> {
     lines.iter().find(|l| l["kind"] == kind)
 }
@@ -512,10 +347,7 @@ pub fn show(lines: &[Value]) -> String {
         .map(|l| {
             let mut l = l.clone();
             if l["kind"] == "frame" {
-                l["text"] = json!(format!(
-                    "<{} chars>",
-                    l["text"].as_str().map_or(0, |s| s.chars().count())
-                ));
+                l["text"] = json!(format!("<{} chars>", l["text"].as_str().map_or(0, |s| s.chars().count())));
             }
             l.to_string()
         })
@@ -523,7 +355,6 @@ pub fn show(lines: &[Value]) -> String {
         .join("\n")
 }
 
-/// The index of the first line matching `kind` and `pred`.
 pub fn position(lines: &[Value], kind: &str, pred: impl Fn(&Value) -> bool) -> Option<usize> {
     lines.iter().position(|l| l["kind"] == kind && pred(l))
 }
@@ -533,26 +364,16 @@ pub fn position(lines: &[Value], kind: &str, pred: impl Fn(&Value) -> bool) -> O
 pub fn assert_timeline_continuous(m: &TempMeeting) {
     let lines = m.timeline();
     for kind in ["crash", "device_lost", "suspend"] {
-        assert!(
-            of_kind(&lines, kind).is_empty(),
-            "the timeline has {kind}:\n{}",
-            show(&lines)
-        );
+        assert!(of_kind(&lines, kind).is_empty(), "the timeline has {kind}:\n{}", show(&lines));
     }
     // By `t`, track by track: the recorder writes a `segment_end` once its segment is on disk,
     // which can be after the track's next `segment` line or a pause.
     let pauses: Vec<u64> = of_kind(&lines, "pause").iter().map(|l| t(l)).collect();
-    let mut tracks: Vec<&str> = of_kind(&lines, "segment")
-        .iter()
-        .filter_map(|l| l["track"].as_str())
-        .collect();
+    let mut tracks: Vec<&str> = of_kind(&lines, "segment").iter().filter_map(|l| l["track"].as_str()).collect();
     tracks.sort_unstable();
     tracks.dedup();
     for track in tracks {
-        let segments: Vec<&Value> = of_kind(&lines, "segment")
-            .into_iter()
-            .filter(|l| l["track"] == track)
-            .collect();
+        let segments: Vec<&Value> = of_kind(&lines, "segment").into_iter().filter(|l| l["track"] == track).collect();
         for pair in segments.windows(2) {
             let Some(end) = of_kind(&lines, "segment_end")
                 .into_iter()
@@ -569,9 +390,101 @@ pub fn assert_timeline_continuous(m: &TempMeeting) {
             assert!(gap <= 30, "a {gap} ms gap in the audio:\n{}", show(&lines));
         }
     }
-    assert!(
-        !of_kind(&lines, "segment").is_empty(),
-        "the timeline has no audio:\n{}",
-        show(&lines)
-    );
+    assert!(!of_kind(&lines, "segment").is_empty(), "the timeline has no audio:\n{}", show(&lines));
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn spec(extra: &str) -> String {
+    with_extra(&format!("{SLIDES},software-encoder"), extra)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn with_extra(base: &str, extra: &str) -> String {
+    let mut spec = base.to_string();
+    for more in [extra.to_string(), std::env::var("VOICE_SCREEN_TEST_SPEC_EXTRA").unwrap_or_default()] {
+        if !more.is_empty() {
+            spec.push(',');
+            spec.push_str(&more);
+        }
+    }
+    spec
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn start(m: &TempMeeting, mode: &str, test: &str, extra: &[&str]) -> (Proc, Proc) {
+    let recorder = m.recorder(&[]);
+    m.wait_recorder(1);
+    let screen = m.screen(mode, Some(test), extra);
+    m.wait_journal("the first capture", |l| first(l, "capture").is_some());
+    (recorder, screen)
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn stop(m: &TempMeeting, recorder: &mut Proc, screen: &mut Proc) -> Vec<Value> {
+    let reply = m.recorder_request(json!({ "cmd": "stop" }));
+    assert_eq!(reply["ok"], true, "{reply}");
+    assert!(recorder.wait_exit(WAIT_TIMEOUT).success());
+    let status = screen.wait_exit(WAIT_TIMEOUT);
+    assert!(status.success(), "the screen process exited with {status}");
+    m.journal()
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+/// Slides change every 1.5 s, so frames keep coming; 1280 x 720 keeps a CI runner's
+/// software encoder light.
+pub const SLIDES: &str = "synthetic:1280x720,change-every=1500,text=Slide";
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn video_path(m: &TempMeeting, video: &Value) -> std::path::PathBuf {
+    m.dir.join(video["file"].as_str().unwrap())
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn media_ms(index: &mp4::Index) -> u64 {
+    index.fragments.last().map_or(0, |f| (f.start + f.duration) * 1000 / u64::from(index.timescale))
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+/// A finished video file's `video_end` is where the media in it ends, to the millisecond, so a
+/// clip request for the file's last moments finds the file and meeting time maps to media time
+/// with the `video` line's `t` alone. The writer keeps each frame's capture time in the file
+/// on every encoder path (`video::writer`); before, Microsoft's video processor laid the
+/// software path's frames on a 15 fps grid, up to a frame off. Files ended by an error or a
+/// full disk are abandoned and hold no more than their journal says.
+pub fn assert_video_ends_cover(m: &TempMeeting, lines: &[Value]) {
+    for video in of_kind(lines, "video") {
+        let Some(end) = lines.iter().find(|l| l["kind"] == "video_end" && l["seq"] == video["seq"]) else {
+            continue;
+        };
+        if ["error", "disk", "crash"].contains(&end["reason"].as_str().unwrap_or("")) {
+            continue;
+        }
+        let index = mp4::index_path(&video_path(m, video)).unwrap();
+        let reached = t(video) + media_ms(&index);
+        assert_eq!(
+            t(end),
+            reached,
+            "video {} holds media to {reached} ms; its video_end says {}:\n{}",
+            video["seq"],
+            t(end),
+            show(lines)
+        );
+    }
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn assert_frames_open(m: &TempMeeting, lines: &[Value]) {
+    let frames = of_kind(lines, "frame");
+    assert!(!frames.is_empty(), "no frames:\n{}", show(lines));
+    for frame in frames {
+        let file = frame["file"].as_str().unwrap();
+        let bytes = fs::read(m.dir.join(file)).unwrap_or_else(|e| panic!("{file}: {e}"));
+        let size =
+            voice_screen::frames::jpeg::decode_size(&bytes).unwrap_or_else(|e| panic!("{file} doesn't open: {e}"));
+        assert_eq!(
+            (u64::from(size.0), u64::from(size.1)),
+            (frame["width"].as_u64().unwrap(), frame["height"].as_u64().unwrap()),
+            "{file}"
+        );
+    }
 }

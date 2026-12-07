@@ -1,33 +1,15 @@
 import { t, getLocale, shortcutLabel } from './i18n.js';
 import { icons } from './icons.js';
 
-// Calls the main process. A failure throws main's message with what main passed on besides it: a code, such as
-// 'auth' for a sign-in the mail server turned down, and that code's details (see windowError in main.js).
 export const api = async (method, ...args) => {
   const { ok, result, error, ...details } = await window.mail.invoke(method, ...args);
   if (!ok) throw Object.assign(new Error(error), details);
   return result;
 };
-
-export function esc(text) {
-  return String(text ?? '')
-    .replace(/&/g, '&amp;')
-    .replace(/</g, '&lt;')
-    .replace(/>/g, '&gt;')
-    .replace(/"/g, '&quot;')
-    .replace(/'/g, '&#39;');
-}
-
-// The wordmark in both colourways; styles.css hides the one that does not match the theme.
-export const brandLogo = (cls) =>
-  `<img class="${cls} brand-dark" src="assets/rukoo-logo-dark.svg" alt="Rukoo Mail"><img class="${cls} brand-light" src="assets/rukoo-logo.svg" alt="Rukoo Mail">`;
-
+export const esc = (text) => String(text ?? '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;').replace(/'/g, '&#39;');
+export const brandLogo = (cls) => `<img class="${cls} brand-dark" src="assets/rukoo-logo-dark.svg" alt="Rukoo Mail"><img class="${cls} brand-light" src="assets/rukoo-logo.svg" alt="Rukoo Mail">`;
 export const $ = (sel, root = document) => root.querySelector(sel);
 export const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
-
-// Calls done() once the drag that has just started is over: dropped, called off, or ended from an element that was
-// drawn again while it was dragged. That element left the page, so its dragend reaches no listener here. The page gets
-// no mouse events during a drag, so the first mouse move with no button down marks the end of such a drag.
 export function afterDrag(done) {
   const end = (e) => {
     if (e.type === 'mousemove' && e.buttons) return;
@@ -38,119 +20,66 @@ export function afterDrag(done) {
   document.addEventListener('dragend', end, true);
   document.addEventListener('mousemove', end, true);
 }
-
-// Whether ts is a date to show. An email whose date Rukoo couldn't read shows without one: Intl throws a RangeError
-// for an invalid date, and one thrown while the list is drawn stops every redraw of that list.
 const isDate = (ts) => ts !== null && ts !== undefined && ts !== '' && Number.isFinite(new Date(ts).getTime());
-
 const dateOptions = {
-  time: { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' },
-  monthDay: { day: 'numeric', month: 'short' },
-  weekday: { weekday: 'long' },
-  longMonthDay: { day: 'numeric', month: 'long' },
-  monthYear: { month: 'long', year: 'numeric' },
-  fullDate: { day: 'numeric', month: 'long', year: 'numeric' },
-  numeric: { day: '2-digit', month: '2-digit', year: 'numeric' },
-  reader: { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' },
+  time: { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }, monthDay: { day: 'numeric', month: 'short' }, weekday: { weekday: 'long' },
+  longMonthDay: { day: 'numeric', month: 'long' }, monthYear: { month: 'long', year: 'numeric' }, fullDate: { day: 'numeric', month: 'long', year: 'numeric' },
+  numeric: { day: '2-digit', month: '2-digit', year: 'numeric' }, reader: { weekday: 'short', day: 'numeric', month: 'short', year: 'numeric' },
   seconds: { hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }
 };
 const formatters = new Map();
 let formatterZone = '';
-
 export function dateFormat(ts, style) {
-  if (ts === null || ts === undefined || ts === '') return '';
-  const d = new Date(ts);
-  if (!Number.isFinite(d.getTime())) return '';
+  if (!isDate(ts)) return '';
   const zone = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
-  if (zone !== formatterZone) {
-    formatters.clear();
-    formatterZone = zone;
-  }
+  if (zone !== formatterZone) { formatters.clear(); formatterZone = zone; }
   const locale = getLocale();
   const key = `${locale}/${style}`;
   if (!formatters.has(key)) formatters.set(key, new Intl.DateTimeFormat(locale, dateOptions[style]));
-  return formatters.get(key).format(d);
+  return formatters.get(key).format(new Date(ts));
 }
-
 const pad = (n) => String(n).padStart(2, '0');
-
-function startOfDay(d) {
-  const x = new Date(d);
-  x.setHours(0, 0, 0, 0);
-  return x.getTime();
-}
-
-export function hhmm(ts) {
-  return dateFormat(ts, 'time');
-}
-
-// List time: "14:45" today, "5 okt." this year, "05-10-2025" before that.
+const startOfDay = (d) => new Date(d).setHours(0, 0, 0, 0);
+const daysAgo = (ts, now) => Math.round((startOfDay(now) - startOfDay(ts)) / 86400000);
+const capital = (s) => s.replace(/^./, (c) => c.toUpperCase());
+export const hhmm = (ts) => dateFormat(ts, 'time');
+export const numericDate = (ts) => dateFormat(ts, 'numeric');
 export function listTime(ts, now = Date.now()) {
   if (!isDate(ts)) return '';
-  const d = new Date(ts);
   if (startOfDay(ts) === startOfDay(now)) return hhmm(ts);
-  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, 'monthDay');
-  return numericDate(ts);
+  return new Date(ts).getFullYear() === new Date(now).getFullYear() ? dateFormat(ts, 'monthDay') : numericDate(ts);
 }
-
-// No heading for an email without a date; it sits under the heading before it.
 export function groupLabel(ts, now = Date.now()) {
   if (!isDate(ts)) return '';
-  const diff = Math.round((startOfDay(now) - startOfDay(ts)) / 86400000);
+  const diff = daysAgo(ts, now);
   if (diff <= 0) return t('common.dates.today');
   if (diff === 1) return t('common.dates.yesterday');
-  const d = new Date(ts);
-  if (diff < 7) return dateFormat(ts, 'weekday').replace(/^./, (c) => c.toUpperCase());
-  if (d.getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, 'longMonthDay');
-  return dateFormat(ts, 'monthYear').replace(/^./, (c) => c.toUpperCase());
+  if (diff < 7) return capital(dateFormat(ts, 'weekday'));
+  if (new Date(ts).getFullYear() === new Date(now).getFullYear()) return dateFormat(ts, 'longMonthDay');
+  return capital(dateFormat(ts, 'monthYear'));
 }
-
-export function longDate(ts) {
-  if (!isDate(ts)) return '';
-  return `${dateFormat(ts, 'fullDate')}  ${hhmm(ts)}`;
-}
-
-export function numericDate(ts) {
-  return dateFormat(ts, 'numeric');
-}
-
+export const longDate = (ts) => (isDate(ts) ? `${dateFormat(ts, 'fullDate')}  ${hhmm(ts)}` : '');
 export function quoteDate(ts) {
   if (!isDate(ts)) return '';
-  const d = new Date(ts);
-  const off = -d.getTimezoneOffset();
-  const sign = off >= 0 ? '+' : '-';
-  return `${numericDate(ts)} ${hhmm(ts)} (GMT${sign}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)})`;
+  const off = -new Date(ts).getTimezoneOffset();
+  return `${numericDate(ts)} ${hhmm(ts)} (GMT${off >= 0 ? '+' : '-'}${pad(Math.floor(Math.abs(off) / 60))}:${pad(Math.abs(off) % 60)})`;
 }
-
 export function fileSize(bytes) {
   if (!bytes && bytes !== 0) return '';
   if (bytes < 1024) return `${bytes} B`;
   if (bytes < 1024 * 1024) return `${new Intl.NumberFormat(getLocale(), { maximumFractionDigits: 0 }).format(bytes / 1024)} kB`;
   return `${new Intl.NumberFormat(getLocale(), { minimumFractionDigits: 1, maximumFractionDigits: 1 }).format(bytes / 1024 / 1024)} MB`;
 }
-
-export function person(a) {
-  if (!a) return '';
-  return a.name || a.address || '';
-}
-
-export function formatAddress(a) {
-  if (!a) return '';
-  return a.name ? `${a.name} <${a.address}>` : a.address;
-}
-
-
-// Reader header: "Vandaag 14:45", "Gisteren 09:12" or "di 6 okt. 2026, 14:45".
+export const person = (a) => (a ? a.name || a.address || '' : '');
+export const formatAddress = (a) => (!a ? '' : a.name ? `${a.name} <${a.address}>` : a.address);
 export function readerDate(ts, now = Date.now()) {
   if (!isDate(ts)) return '';
-  const diff = Math.round((startOfDay(now) - startOfDay(ts)) / 86400000);
+  const diff = daysAgo(ts, now);
   if (diff === 0) return `${t('common.dates.today')} ${hhmm(ts)}`;
   if (diff === 1) return `${t('common.dates.yesterday')} ${hhmm(ts)}`;
   return `${dateFormat(ts, 'reader')}, ${hhmm(ts)}`;
 }
-
 // ---------- previews ----------
-
 // Newsletters open with "view in browser" lines and mail with a greeting; neither says what it is about.
 const PREVIEW_NOISE = [
   /^(bekijk|lees|open|view|read)( (deze|de|het|this|the|onze|our))?( (e-?mail|mail|nieuwsbrief|newsletter|bericht|message))?( (in|online|op|on))?( (je|jouw|uw|de|een|your|a|the))? ?(web)?(browser|versie|version|site|website)\b[.!:]?\s*/i,
@@ -158,129 +87,59 @@ const PREVIEW_NOISE = [
   /^(problemen met (het )?(weergeven|bekijken|lezen)[^.?!]*[.?!]|(wordt|is) deze (e-?mail|nieuwsbrief) niet goed (weergegeven|leesbaar|zichtbaar)[^.?!]*[.?!]?|having trouble (viewing|reading)[^.?!]*[.?!]?|can'?t see (this|the) (e-?mail|images)[^.?!]*[.?!]?)\s*/i,
   /^(beste|hoi|hallo|hi|hey|hello|dear|geachte|goedemorgen|goedemiddag|goedenavond)\b[^,!\n]{0,40}[,!]\s*/i
 ];
-
 export function cleanPreview(text) {
   let out = String(text || '').replace(/\s+/g, ' ').trim();
-  for (let pass = 0; pass < 4; pass++) {
-    const before = out;
-    for (const re of PREVIEW_NOISE) out = out.replace(re, '');
-    if (out === before) break;
-  }
+  for (let pass = 0, before = null; pass < 4 && out !== before; pass++) { before = out; for (const re of PREVIEW_NOISE) out = out.replace(re, ''); }
   return out || String(text || '').trim();
 }
-
-// ---------- avatars ----------
-
 export function initials(a) {
-  const raw = String((a && (a.name || a.address)) || '?')
-    .replace(/\(.*?\)|["'<>[\]]/g, ' ')
-    .trim();
+  const raw = String((a && (a.name || a.address)) || '?').replace(/\(.*?\)|["'<>[\]]/g, ' ').trim();
   const words = a && !a.name && raw.includes('@') ? [raw.split('@')[0]] : raw.split(/[\s._-]+/).filter(Boolean);
   const first = [...(words[0] || '?')];
   const last = words.length > 1 ? [...words[words.length - 1]] : [];
   return (first[0] + (last[0] || first[1] || '')).toUpperCase();
 }
-
 export function hue(text) {
   let h = 7;
   for (const c of String(text || '').toLowerCase()) h = (h * 31 + c.charCodeAt(0)) % 360;
   return h;
 }
-
-export function avatar(a, cls = '') {
-  const key = (a && (a.address || a.name)) || '';
-  return `<span class="avatar ${cls}" style="--h:${hue(key)}" aria-hidden="true">${esc(initials(a))}</span>`;
-}
-
-// ---------- theme ----------
-
+export const avatar = (a, cls = '') => `<span class="avatar ${cls}" style="--h:${hue((a && (a.address || a.name)) || '')}" aria-hidden="true">${esc(initials(a))}</span>`;
 const darkQuery = window.matchMedia('(prefers-color-scheme: dark)');
-
 export function applyTheme(theme = 'system') {
   const light = theme === 'light' || (theme === 'system' && !darkQuery.matches);
   document.documentElement.classList.toggle('light', light);
   return light;
 }
-
-export function onSystemThemeChange(fn) {
-  darkQuery.addEventListener('change', fn);
-}
-
+export const onSystemThemeChange = (fn) => darkQuery.addEventListener('change', fn);
 export const isLight = () => document.documentElement.classList.contains('light');
-
-// ---------- toast ----------
-
-let toastTimer = null;
-let toastAction = null;
-// The toast on screen was one that waits (opts.wait), and the one waiting for the toasts before it to go.
-let toastWaits = false;
-let toastWaiting = null;
-// The tag of the toast on screen (opts.tag), such as a chat alert's id, which dropTaggedToast takes down.
-let toastTag = null;
-// What to do once the toast on screen goes without its action (opts.onGone).
-let toastGone = null;
-// The next step of the countdown in the toast on screen (opts.countdown).
-let toastTick = null;
-
-function toastWent() {
-  const gone = toastGone;
-  toastGone = null;
-  if (gone) {
-    try {
-      gone();
-    } catch (_) {
-      // The toast is gone either way.
-    }
-  }
-}
-
-function showWaiting() {
-  const next = toastWaiting;
-  toastWaiting = null;
-  if (next) toast(next.message, next.opts);
-}
-
+let toastTimer = null, toastAction = null, toastWaits = false, toastWaiting = null, toastTag = null, toastGone = null, toastTick = null;
+function toastWent() { const gone = toastGone; toastGone = null; try { gone?.(); } catch (_) {} }
+function showWaiting() { const next = toastWaiting; toastWaiting = null; if (next) toast(next.message, next.opts); }
 function hideToast({ next = true } = {}) {
   clearTimeout(toastTick);
   toastWent();
   const el = document.getElementById('toast');
   el?.classList.remove('show');
-  // A toast fades out and stays in the page until the next one: its action, such as an Undo that has run out, leaves
-  // the Tab order with it. The next toast draws a new button.
   el?.querySelectorAll('button').forEach((b) => (b.tabIndex = -1));
   toastAction = null;
   toastTag = null;
   if (next) showWaiting();
 }
-
-// opts: a duration in ms, or { ms, action: { label, run, shortcut }, wait }. A toast with an action stays longer
-// and its action also runs on Ctrl+Z (see runToastAction), unless shortcut is false. wait: while a toast with an
-// action is up, such as Undo, this one waits until the toasts before it have gone, instead of taking their place. It
-// does replace a toast that waited itself. tag: a name dropTaggedToast takes the toast down by. onGone: called once
-// when the toast goes without its action having run, by its time, by a newer toast or by dropTaggedToast.
-// countdown: { until, label(seconds) }, the whole seconds left until the time until, shown between the message and the
-// action and drawn again each second. Screen readers hear the message, not every second. At until the toast goes, also
-// with the pointer on it, since what its action offers, such as Undo send, has run out by then.
-// It stays while the pointer is on it, and goes 2.5 s after the pointer leaves, or at ms after it showed when that is
-// later.
+function hideNow() { clearTimeout(toastTimer); hideToast(); }
+const toastShows = () => document.getElementById('toast')?.classList.contains('show');
 export function toast(message, opts = {}) {
   if (typeof opts === 'number') opts = { ms: opts };
   const el = document.getElementById('toast');
   if (!el) return;
-  if (opts.wait) {
-    toastWaiting = toastAction && !toastWaits ? { message, opts } : null;
-    if (toastWaiting) return;
-  }
-  // A toast on screen that this one replaces goes now.
+  if (opts.wait) { toastWaiting = toastAction && !toastWaits ? { message, opts } : null; if (toastWaiting) return; }
   if (el.classList.contains('show')) toastWent();
   toastGone = opts.onGone || null;
   toastWaits = Boolean(opts.wait);
   toastTag = opts.tag ?? null;
   const ms = opts.ms || (opts.action ? 8000 : 2600);
   el.textContent = '';
-  const text = document.createElement('span');
-  text.textContent = message;
-  el.appendChild(text);
+  el.appendChild(Object.assign(document.createElement('span'), { textContent: message }));
   clearTimeout(toastTick);
   let tick = null;
   if (opts.countdown) {
@@ -289,96 +148,48 @@ export function toast(message, opts = {}) {
     count.className = 'toast-count';
     count.setAttribute('aria-hidden', 'true');
     el.appendChild(count);
-    // On each whole second left, so the number changes as the second passes. The first call comes once the toast is
-    // set up below, so a time already past takes it down again at once.
     tick = () => {
       const left = Math.max(0, end - Date.now());
       count.textContent = label(Math.ceil(left / 1000));
-      if (left > 0) {
-        toastTick = setTimeout(tick, left % 1000 || 1000);
-        return;
-      }
-      clearTimeout(toastTimer);
-      hideToast();
+      if (left > 0) toastTick = setTimeout(tick, left % 1000 || 1000); else hideNow();
     };
   }
   toastAction = opts.action || null;
-  if (toastAction) {
-    const b = document.createElement('button');
-    b.textContent = toastAction.label;
-    b.addEventListener('click', () => runToastAction({ click: true }));
-    el.appendChild(b);
-  }
+  if (toastAction) el.appendChild(Object.assign(document.createElement('button'), { textContent: toastAction.label })).addEventListener('click', () => runToastAction({ click: true }));
   el.classList.toggle('has-action', Boolean(toastAction));
   el.classList.add('show');
   clearTimeout(toastTimer);
   toastTimer = setTimeout(hideToast, ms);
   const until = Date.now() + ms;
   el.onmouseenter = () => clearTimeout(toastTimer);
-  el.onmouseleave = () => {
-    clearTimeout(toastTimer);
-    toastTimer = setTimeout(hideToast, Math.max(2500, until - Date.now()));
-  };
-  if (tick) tick();
+  el.onmouseleave = () => { clearTimeout(toastTimer); toastTimer = setTimeout(hideToast, Math.max(2500, until - Date.now())); };
+  tick?.();
 }
-
-// Whether the toast on screen is still the one with action.
-export function showingToast(action) {
-  return Boolean(action) && toastAction === action;
-}
-
-// Takes a toast away before its time, while it still shows action: a newer toast keeps its place.
-export function dropToast(action) {
-  if (!showingToast(action)) return;
-  clearTimeout(toastTimer);
-  hideToast();
-}
-
-// Takes the toast with that tag down while it still shows, and drops it from the wait when it waits there. tag may
-// also be a function that says which tags go, such as every toast of a mode turned off.
+export const showingToast = (action) => Boolean(action) && toastAction === action;
+export function dropToast(action) { if (showingToast(action)) hideNow(); }
 export function dropTaggedToast(tag) {
   if (tag === null || tag === undefined) return;
   const matches = (x) => x !== null && x !== undefined && (typeof tag === 'function' ? Boolean(tag(String(x))) : x === tag);
   if (toastWaiting && matches(toastWaiting.opts.tag)) toastWaiting = null;
-  if (!matches(toastTag) || !document.getElementById('toast')?.classList.contains('show')) return;
-  clearTimeout(toastTimer);
-  hideToast();
+  if (matches(toastTag) && toastShows()) hideNow();
 }
-
-// Ctrl+Z, or click: true for the toast's button. A toast that waits comes after what the action says, such as
-// "Restored", or once the action is done when it says nothing.
 export function runToastAction({ click = false } = {}) {
   const action = toastAction;
   if (!action || (!click && action.shortcut === false)) return false;
-  // The action uses what the toast was for: it didn't go unused.
   toastGone = null;
   hideToast({ next: false });
-  const done = () => {
-    if (!document.getElementById('toast')?.classList.contains('show')) showWaiting();
-  };
+  const done = () => { if (!toastShows()) showWaiting(); };
   Promise.resolve(action.run()).then(done, done);
   return true;
 }
-
-// ---------- popover menu ----------
-
-let openMenu = null;
-let menuReturn = null;
-// How many menus have opened so far. A menu that waits for an answer compares it, so a menu that opened and closed in
-// between still counts as newer.
+let openMenu = null, menuReturn = null;
 let menusOpened = 0;
-
-// What finds the anchor's copy after a redraw: its id, else its data attributes, which say what a button does (the
-// data-i18n ones only name its label), else its tag and classes, as the mail frame has nothing else.
 function sameAs(el) {
   if (el.id) return `#${CSS.escape(el.id)}`;
   const data = [...el.attributes].filter((a) => a.name.startsWith('data-') && !a.name.startsWith('data-i18n'));
   if (data.length) return el.localName + data.map((a) => `[${CSS.escape(a.name)}="${CSS.escape(a.value)}"]`).join('');
   return el.classList.length ? el.localName + [...el.classList].map((c) => `.${CSS.escape(c)}`).join('') : null;
 }
-
-// Noted when a menu opens, because a redraw while it is open, such as a sync or a language change, can replace the
-// button that opened it. Its ancestors are noted too: the one the redraw kept is where its copy would be.
 function returnPoint(anchor) {
   if (!anchor) return null;
   const selector = sameAs(anchor);
@@ -386,26 +197,15 @@ function returnPoint(anchor) {
   for (let el = anchor.parentElement; el && el !== document.body; el = el.parentElement) ancestors.push(el);
   return { anchor, selector, index: selector ? [...document.querySelectorAll(selector)].indexOf(anchor) : -1, ancestors };
 }
-
 const FOCUSABLE = 'button, a[href], input, select, textarea, iframe, [tabindex]:not([tabindex="-1"])';
-const takesFocus = (el) => {
-  el.focus();
-  return document.activeElement === el;
-};
-
-// Back to the button that opened the menu, or else to its copy from a redraw. With no copy, such as the More button
-// for checked emails after a sync removed them, the first thing that takes focus where the button was.
+const takesFocus = (el) => (el.focus(), document.activeElement === el);
 function returnFocus({ anchor, selector, index, ancestors }) {
   if (document.contains(anchor)) return anchor.focus();
   const copies = selector ? document.querySelectorAll(selector) : [];
   const copy = copies[index] || copies[0];
   if (copy && takesFocus(copy)) return;
-  for (const el of ancestors) {
-    if (!document.contains(el)) continue;
-    if ([el, ...el.querySelectorAll(FOCUSABLE)].some((x) => x.matches(FOCUSABLE) && takesFocus(x))) return;
-  }
+  for (const el of ancestors) if (document.contains(el) && [el, ...el.querySelectorAll(FOCUSABLE)].some((x) => x.matches(FOCUSABLE) && takesFocus(x))) return;
 }
-
 export function closeMenu({ refocus = false } = {}) {
   if (!openMenu) return;
   openMenu.remove();
@@ -413,19 +213,9 @@ export function closeMenu({ refocus = false } = {}) {
   if (refocus && menuReturn) returnFocus(menuReturn);
   menuReturn = null;
 }
-
 export const menuOpen = () => Boolean(openMenu);
 export const menuCount = () => menusOpened;
-
-// Closes the menu that opened as number n (menuCount() right after its showMenu) while it is still the one open, such as
-// a calendar menu when Calendar is turned off; a newer menu stays.
-export function closeMenuNumber(n) {
-  if (n && openMenu && menusOpened === n) closeMenu();
-}
-
-// items: [{ label, sub, action, icon, shortcut, danger, checked, disabled }] or { separator: true } or { heading }.
-// sub is an optional quieter second line under the label, such as an account's address under its name.
-// Opens below the anchor element, or at { x, y } for context menus.
+export function closeMenuNumber(n) { if (n && openMenu && menusOpened === n) closeMenu(); }
 export function showMenu(anchor, items, { above = false, at = null, align = 'right' } = {}) {
   closeMenu();
   const menu = document.createElement('div');
@@ -433,37 +223,24 @@ export function showMenu(anchor, items, { above = false, at = null, align = 'rig
   menu.setAttribute('role', 'menu');
   const list = items.filter(Boolean);
   list.forEach((item, i) => {
-    if (item.separator) {
-      if (i > 0 && i < list.length - 1 && !list[i - 1].separator) menu.insertAdjacentHTML('beforeend', '<div class="menu-sep" role="separator"></div>');
-      return;
-    }
-    if (item.heading) {
-      menu.insertAdjacentHTML('beforeend', `<div class="menu-heading">${esc(item.heading)}</div>`);
-      return;
-    }
+    if (item.separator) return void (i > 0 && i < list.length - 1 && !list[i - 1].separator && menu.insertAdjacentHTML('beforeend', '<div class="menu-sep" role="separator"></div>'));
+    if (item.heading) return menu.insertAdjacentHTML('beforeend', `<div class="menu-heading">${esc(item.heading)}</div>`);
     const b = document.createElement('button');
-    b.setAttribute('role', item.checked === undefined ? 'menuitem' : 'menuitemcheckbox');
-    if (item.checked !== undefined) b.setAttribute('aria-checked', String(Boolean(item.checked)));
+    const checks = item.checked !== undefined;
+    b.setAttribute('role', checks ? 'menuitemcheckbox' : 'menuitem');
+    if (checks) b.setAttribute('aria-checked', String(Boolean(item.checked)));
     b.className = `${item.danger ? 'danger' : ''} ${item.current ? 'current' : ''} ${item.sub ? 'two' : ''}`;
     if (item.current) b.setAttribute('aria-current', 'true');
     b.disabled = Boolean(item.disabled);
-    const lead = item.checked !== undefined ? (item.checked ? icons.check : '') : item.icon ? icons[item.icon] || item.icon : '';
+    const lead = checks ? (item.checked ? icons.check : '') : item.icon ? icons[item.icon] || item.icon : '';
     const label = item.sub ? `<span class="mt"><span class="ml">${esc(item.label)}</span><span class="ms">${esc(item.sub)}</span></span>` : `<span class="ml">${esc(item.label)}</span>`;
-    b.innerHTML = `<span class="mi">${lead}</span>${label}${item.hint ? `<span class="mh">${esc(item.hint)}</span>` : ''}${
-      item.shortcut ? `<kbd>${esc(shortcutLabel(item.shortcut))}</kbd>` : ''
-    }`;
-    b.addEventListener('click', (e) => {
-      e.stopPropagation();
-      closeMenu();
-      item.action();
-    });
+    b.innerHTML = `<span class="mi">${lead}</span>${label}${item.hint ? `<span class="mh">${esc(item.hint)}</span>` : ''}${item.shortcut ? `<kbd>${esc(shortcutLabel(item.shortcut))}</kbd>` : ''}`;
+    b.addEventListener('click', (e) => { e.stopPropagation(); closeMenu(); item.action(); });
     menu.appendChild(b);
   });
   document.body.appendChild(menu);
-  const mw = menu.offsetWidth;
-  const mh = menu.offsetHeight;
-  let left;
-  let top;
+  const { offsetWidth: mw, offsetHeight: mh } = menu;
+  let left, top;
   if (at) {
     left = Math.min(at.x, window.innerWidth - mw - 8);
     top = at.y + mh > window.innerHeight - 8 ? Math.max(8, at.y - mh) : at.y;
@@ -478,12 +255,7 @@ export function showMenu(anchor, items, { above = false, at = null, align = 'rig
   menu.style.left = `${Math.max(8, Math.min(left, window.innerWidth - mw - 8))}px`;
   top = Math.max(8, top);
   menu.style.top = `${top}px`;
-  // Taller than the room it has, such as several accounts in a short window at 200 percent: it scrolls instead of
-  // running off the bottom, where nothing could reach its last items.
-  if (top + mh > window.innerHeight - 8) {
-    menu.style.maxHeight = `${window.innerHeight - 8 - top}px`;
-    menu.classList.add('scrolls');
-  }
+  if (top + mh > window.innerHeight - 8) { menu.style.maxHeight = `${window.innerHeight - 8 - top}px`; menu.classList.add('scrolls'); }
   openMenu = menu;
   menusOpened++;
   menuReturn = returnPoint(anchor);
@@ -492,8 +264,7 @@ export function showMenu(anchor, items, { above = false, at = null, align = 'rig
     const i = buttons.indexOf(document.activeElement);
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       e.preventDefault();
-      const step = e.key === 'ArrowDown' ? 1 : -1;
-      buttons[(i + step + buttons.length) % buttons.length]?.focus();
+      buttons[(i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length]?.focus();
     } else if (e.key === 'Home' || e.key === 'End') {
       e.preventDefault();
       buttons[e.key === 'Home' ? 0 : buttons.length - 1]?.focus();
@@ -501,38 +272,18 @@ export function showMenu(anchor, items, { above = false, at = null, align = 'rig
       e.preventDefault();
       e.stopPropagation();
       closeMenu({ refocus: true });
-    } else if (e.key === 'Tab') {
-      // Tab then moves on from the menu's button, not from the end of the page where the menu was.
-      closeMenu({ refocus: true });
-    }
+    } else if (e.key === 'Tab') closeMenu({ refocus: true }); // Tab then moves on from the menu's button.
   });
   menu.querySelector('button:not(:disabled)')?.focus();
 }
-
-document.addEventListener('mousedown', (e) => {
-  if (openMenu && !openMenu.contains(e.target)) closeMenu();
-});
+document.addEventListener('mousedown', (e) => { if (openMenu && !openMenu.contains(e.target)) closeMenu(); });
 window.addEventListener('blur', () => closeMenu());
 window.addEventListener('resize', () => closeMenu());
-
-// ---------- segmented control ----------
-
-// Beautiful UI's SegmentedControl: equal segments with a thumb that slides to the chosen one. name: the data
-// attribute each segment carries its value in. An option's icon shows instead of its label where there is no room.
-export function segmented({ options, value, name, label }) {
+export function segmented({ options, value, name, label }) { // Beautiful UI's SegmentedControl; name: the data attribute holding each value. Icons stand in where labels don't fit.
   const index = Math.max(0, options.findIndex((o) => o.value === value));
   return `<div class="segmented" role="tablist" aria-label="${esc(label)}" style="--n:${options.length};--i:${index}">
-    <span class="seg-thumb" aria-hidden="true"></span>${options
-      .map(
-        (o) =>
-          `<button role="tab" aria-selected="${o.value === value}" data-${name}="${esc(o.value)}" title="${esc(o.title || o.label)}">${
-            o.icon ? `<span class="seg-ic">${icons[o.icon]}</span>` : ''
-          }<span class="seg-label">${esc(o.label)}</span></button>`
-      )
-      .join('')}</div>`;
+    <span class="seg-thumb" aria-hidden="true"></span>${options.map((o) => `<button role="tab" aria-selected="${o.value === value}" data-${name}="${esc(o.value)}" title="${esc(o.title || o.label)}">${o.icon ? `<span class="seg-ic">${icons[o.icon]}</span>` : ''}<span class="seg-label">${esc(o.label)}</span></button>`).join('')}</div>`;
 }
-
-// Moves the thumb of a segmented control that stays on screen, so it slides instead of jumping.
 export function setSegmented(el, value) {
   if (!el) return;
   const buttons = [...el.querySelectorAll('[role="tab"]')];
@@ -541,27 +292,16 @@ export function setSegmented(el, value) {
   el.style.setProperty('--i', String(index));
   buttons.forEach((b, i) => b.setAttribute('aria-selected', String(i === index)));
 }
-
-// ---------- dialogs ----------
-
-// A button value that keeps the dialog open, for a form that found something to fix.
 export const KEEP_OPEN = Symbol('keep-open');
-
 const TABBABLE = 'button, input, textarea, select, summary, a[href], [contenteditable]:not([contenteditable="false"]), [tabindex]';
-
-// beforeClose(value): asked before Escape, a click outside or a button closes the dialog; false, or a promise of
-// false, keeps it open. The done that render gets closes without asking.
 export function dialog({ title, body = '', buttons = [{ get label() { return t('common.actions.ok'); }, value: true }], render, wide = false, beforeClose = null }) {
   return new Promise((resolve) => {
     const before = document.activeElement;
     const scrim = document.createElement('div');
     scrim.className = 'scrim';
     scrim.innerHTML = `<div class="dialog ${wide ? 'wide' : ''}" role="dialog" aria-modal="true" ${title ? 'aria-labelledby="dialog-title"' : ''}>
-      ${title ? `<h2 id="dialog-title">${esc(title)}</h2>` : ''}
-      <div class="dialog-body">${body}</div>
-      <div class="buttons">${buttons
-        .map((b, i) => `<button data-i="${i}" class="${b.danger ? 'danger' : ''} ${b.primary ? 'primary' : ''} ${b.left ? 'left' : ''}">${esc(b.label)}</button>`)
-        .join('')}</div>
+      ${title ? `<h2 id="dialog-title">${esc(title)}</h2>` : ''} <div class="dialog-body">${body}</div>
+      <div class="buttons">${buttons.map((b, i) => `<button data-i="${i}" class="${b.danger ? 'danger' : ''} ${b.primary ? 'primary' : ''} ${b.left ? 'left' : ''}">${esc(b.label)}</button>`).join('')}</div>
     </div>`;
     const done = (value) => {
       scrim.remove();
@@ -574,97 +314,51 @@ export function dialog({ title, body = '', buttons = [{ get label() { return t('
       if (!beforeClose) return done(value);
       if (asking) return;
       asking = true;
-      Promise.resolve(beforeClose(value))
-        .catch(() => false)
-        .then((ok) => {
-          asking = false;
-          if (ok && scrim.isConnected) done(value);
-        });
+      Promise.resolve(beforeClose(value)).catch(() => false).then((ok) => { asking = false; if (ok && scrim.isConnected) done(value); });
     };
     const onKey = (e) => {
-      // A dialog opened from another one, such as a confirmation: each dialog listens on the document, so only the one
-      // on top takes keys, and Escape closes it alone.
       if (scrim !== [...document.querySelectorAll('.scrim')].pop()) return;
-      if (e.key === 'Escape') {
-        e.stopPropagation();
-        tryClose(null);
-      }
-      // Keep Tab inside the dialog, among what Tab can reach now: a step or section that is hidden, and what a closed
-      // <details> holds, take no focus, and a <summary> or a link does.
+      if (e.key === 'Escape') { e.stopPropagation(); tryClose(null); }
       if (e.key === 'Tab') {
         const items = [...scrim.querySelectorAll(TABBABLE)].filter((x) => !x.disabled && x.tabIndex >= 0 && x.getClientRects().length > 0 && !x.closest('[inert]'));
         if (!items.length) return;
-        const first = items[0];
-        const last = items[items.length - 1];
-        if (e.shiftKey && document.activeElement === first) {
-          e.preventDefault();
-          last.focus();
-        } else if (!e.shiftKey && document.activeElement === last) {
-          e.preventDefault();
-          first.focus();
-        }
+        const [first, last] = [items[0], items[items.length - 1]];
+        if (document.activeElement === (e.shiftKey ? first : last)) { e.preventDefault(); (e.shiftKey ? last : first).focus(); }
       }
     };
     document.addEventListener('keydown', onKey, true);
-    scrim.addEventListener('mousedown', (e) => {
-      if (e.target === scrim) tryClose(null);
-    });
-    scrim.querySelectorAll('.buttons button').forEach((b) =>
-      b.addEventListener('click', () => {
-        const btn = buttons[Number(b.dataset.i)];
-        const value = typeof btn.value === 'function' ? btn.value(scrim) : btn.value;
-        if (value !== KEEP_OPEN) tryClose(value);
-      })
-    );
+    scrim.addEventListener('mousedown', (e) => { if (e.target === scrim) tryClose(null); });
+    scrim.querySelectorAll('.buttons button').forEach((b) => b.addEventListener('click', () => {
+      const btn = buttons[Number(b.dataset.i)];
+      const value = typeof btn.value === 'function' ? btn.value(scrim) : btn.value;
+      if (value !== KEEP_OPEN) tryClose(value);
+    }));
     document.body.appendChild(scrim);
     if (render) render(scrim.querySelector('.dialog-body'), done);
     (scrim.querySelector('input, textarea') || scrim.querySelector('.buttons button:last-child'))?.focus();
   });
 }
-
-// message: one paragraph, or a list of them.
 export function confirmDialog(title, message, okLabel = t('common.actions.ok'), danger = false) {
   return dialog({
     title,
     body: [].concat(message).map((p) => `<p>${esc(p)}</p>`).join(''),
-    buttons: [
-      { get label() { return t('common.actions.cancel'); }, value: false },
-      { label: okLabel, value: true, danger, primary: !danger }
-    ]
+    buttons: [{ get label() { return t('common.actions.cancel'); }, value: false }, { label: okLabel, value: true, danger, primary: !danger }]
   });
 }
-
-// stacked: each hint goes under its label instead of beside it, for labels that are sentences.
 export function choiceDialog(title, options, current, { stacked = false } = {}) {
   const hint = (o) => (o.hint ? `<span class="rh">${esc(o.hint)}</span>` : '');
   return dialog({
     title,
     buttons: [{ get label() { return t('common.actions.cancel'); }, value: null }],
     render(body, done) {
-      body.innerHTML = `<div class="choices ${stacked ? 'stacked' : ''}" role="radiogroup">${options
-        .map(
-          (o, i) =>
-            `<button class="radio-row" role="radio" aria-checked="${o.value === current}" data-i="${i}"><span class="radio ${o.value === current ? 'on' : ''}"></span>${
-              stacked ? `<span class="rt"><span class="rl">${esc(o.label)}</span>${hint(o)}</span>` : `<span class="rl">${esc(o.label)}</span>${hint(o)}`
-            }</button>`
-        )
-        .join('')}</div>`;
-      body.querySelectorAll('.radio-row').forEach((b) =>
-        b.addEventListener('click', () => done(options[Number(b.dataset.i)].value))
-      );
+      body.innerHTML = `<div class="choices ${stacked ? 'stacked' : ''}" role="radiogroup">${options.map((o, i) => `<button class="radio-row" role="radio" aria-checked="${o.value === current}" data-i="${i}"><span class="radio ${o.value === current ? 'on' : ''}"></span>${stacked ? `<span class="rt"><span class="rl">${esc(o.label)}</span>${hint(o)}</span>` : `<span class="rl">${esc(o.label)}</span>${hint(o)}`}</button>`).join('')}</div>`;
+      body.querySelectorAll('.radio-row').forEach((b) => b.addEventListener('click', () => done(options[Number(b.dataset.i)].value)));
       setTimeout(() => (body.querySelector('.radio.on')?.parentElement || body.querySelector('.radio-row'))?.focus(), 0);
     }
   });
 }
-
-export function icon(name) {
-  return icons[name] || '';
-}
-
-// Native macOS window controls keep their screen size when page zoom changes.
-// Edit menu commands must preserve mailbox shortcuts while text
-// fields and message frames keep Chromium's own editing and selection behavior.
-window.mail.on(({ type, payload }) => {
+export const icon = (name) => icons[name] || '';
+window.mail.on(({ type, payload }) => { // Native macOS window controls keep their screen size under zoom; Edit menu commands go to Chromium in text fields.
   if (type === 'zoom' && window.mail.platform === 'darwin' && Number.isFinite(payload) && payload > 0) {
     document.documentElement.style.setProperty('--mac-titlebar-inset', `${86 / (payload / 100)}px`);
     return;
@@ -673,16 +367,7 @@ window.mail.on(({ type, payload }) => {
   const action = payload?.action;
   if (!['undo', 'redo', 'selectAll'].includes(action)) return;
   const active = document.activeElement;
-  if (active?.matches('input, textarea, iframe') || active?.isContentEditable) {
-    api('nativeEdit', action).catch((error) => toast(error.message));
-    return;
-  }
-  (active || document).dispatchEvent(new KeyboardEvent('keydown', {
-    key: action === 'selectAll' ? 'a' : 'z',
-    code: action === 'selectAll' ? 'KeyA' : 'KeyZ',
-    metaKey: true,
-    shiftKey: action === 'redo',
-    bubbles: true,
-    cancelable: true
-  }));
+  if (active?.matches('input, textarea, iframe') || active?.isContentEditable) return void api('nativeEdit', action).catch((error) => toast(error.message));
+  const all = action === 'selectAll';
+  (active || document).dispatchEvent(new KeyboardEvent('keydown', { key: all ? 'a' : 'z', code: all ? 'KeyA' : 'KeyZ', metaKey: true, shiftKey: action === 'redo', bubbles: true, cancelable: true }));
 });

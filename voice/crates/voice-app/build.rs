@@ -1,5 +1,4 @@
-// Every command voice/ui/API.md lists. Naming them gives each an `allow-<command>` permission, so the
-// capabilities can give the pill only the pill_* commands and Settings only the settings_* ones.
+// Every command in voice/ui/API.md, each with an `allow-<command>` permission for the capabilities.
 const COMMANDS: &[&str] = &[
     "pill_snapshot",
     "pill_ack",
@@ -28,15 +27,10 @@ const COMMANDS: &[&str] = &[
     "settings_close",
 ];
 
-/// The command only the macOS build has: Settings' Open buttons for the privacy panes. Its
-/// `allow-` permission and its capability (capabilities/settings-macos.json) exist on macOS only.
+/// macOS only: Settings' Open buttons for the privacy panes, with capabilities/settings-macos.json.
 const MACOS_COMMANDS: &[&str] = &["settings_open_permission"];
 
-/// The resource id of the tray icon for a recording meeting. Load it at the tray's size with
-/// `tauri::image::Image::from_icon_resource(32513, cx, cy)`, cx and cy from SM_CXSMICON and SM_CYSMICON, so
-/// Windows picks the matching size from the .ico instead of shrinking a large one. It is a number above the app
-/// icon's 32512 on purpose: Explorer and shortcuts show an exe's first icon, and named resources and lower numbers
-/// come before the app icon.
+/// The recording tray icon's resource id: above the app icon's 32512, which Explorer shows as the exe's.
 const TRAY_RECORDING: u16 = 32513;
 
 fn main() {
@@ -44,27 +38,18 @@ fn main() {
     let tray_recording = std::path::Path::new(&manifest_dir).join("icons/tray-recording.ico");
     println!("cargo:rerun-if-changed=icons/tray-recording.ico");
     // An .rc string doubles its backslashes and quotes.
-    let path = tray_recording
-        .display()
-        .to_string()
-        .replace('\\', "\\\\")
-        .replace('"', "\"\"");
-    let commands: &'static [&'static str] =
-        if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
-            Box::leak([COMMANDS, MACOS_COMMANDS].concat().into_boxed_slice())
-        } else {
-            COMMANDS
-        };
-    tauri_build::try_build(
-        tauri_build::Attributes::new()
-            .app_manifest(tauri_build::AppManifest::new().commands(commands))
-            .windows_attributes(
-                tauri_build::WindowsAttributes::new()
-                    .append_rc_content(format!("{TRAY_RECORDING} ICON \"{path}\""))
-                    // voice/.cargo/config.toml links the whole C runtime statically (+crt-static), as for the
-                    // recorder and the local worker. Tauri's own option would put the UCRT back as a DLL import.
-                    .static_vc_runtime(false),
-            ),
-    )
-    .expect("tauri-build failed");
+    let path = tray_recording.display().to_string().replace('\\', "\\\\").replace('"', "\"\"");
+    let commands: &'static [&'static str] = if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        Box::leak([COMMANDS, MACOS_COMMANDS].concat().into_boxed_slice())
+    } else {
+        COMMANDS
+    };
+    // The C runtime is linked statically (+crt-static); Tauri's option would import the UCRT again.
+    let windows = tauri_build::WindowsAttributes::new()
+        .append_rc_content(format!("{TRAY_RECORDING} ICON \"{path}\""))
+        .static_vc_runtime(false);
+    let attributes = tauri_build::Attributes::new()
+        .app_manifest(tauri_build::AppManifest::new().commands(commands))
+        .windows_attributes(windows);
+    tauri_build::try_build(attributes).expect("tauri-build failed");
 }

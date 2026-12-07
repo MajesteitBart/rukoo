@@ -4842,6 +4842,7 @@ dependencies = [
  "tar",
  "tungstenite",
  "ureq 3.5.0",
+ "voice-worker",
  "windows",
 ]
 
@@ -4898,6 +4899,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sherpa-onnx",
+ "voice-worker",
 ]
 
 [[package]]
@@ -4981,9 +4983,9 @@ version = "0.2.1"
 dependencies = [
  "base64 0.22.1",
  "getrandom 0.4.3",
- "libc",
  "serde",
  "serde_json",
+ "voice-audio",
  "voice-protocol",
  "voice-recorder",
 ]
@@ -4996,6 +4998,7 @@ dependencies = [
  "libc",
  "serde",
  "serde_json",
+ "voice-worker",
  "windows",
 ]
 
@@ -5024,6 +5027,15 @@ dependencies = [
  "voice-screen-files",
  "windows",
  "zeroize",
+]
+
+[[package]]
+name = "voice-worker"
+version = "0.2.1"
+dependencies = [
+ "libc",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

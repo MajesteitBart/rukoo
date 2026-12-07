@@ -6,6 +6,7 @@ members = [
   "crates/voice-recorder",
   "crates/voice-core",
   "crates/voice-input",
+  "crates/voice-worker",
   "crates/voice-local",
   "crates/voice-bridge",
   "crates/voice-meetings",

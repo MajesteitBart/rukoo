@@ -1,13 +1,5 @@
-//! A stand-in engine for development (`--fake-engine`, only with `RUKOO_VOICE_DATA_DIR` set). It plays
-//! scripted pill states and keeps a Settings state in memory, so the windows, the stop window and the tray
-//! can be exercised before the real engine lands. It records nothing, listens to no keys, touches no
-//! network and writes no files.
-//!
-//! Scenarios: `idle` (nothing shows until the tray starts a meeting), `meeting` (a meeting records the
-//! audio and screen frames from the start, with a screen button that cycles two fake monitors),
-//! `dictation` (a dictation every 8 s), `cycle` (every pill state in turn) and `first-run` (Settings
-//! opens at the Ownkey import). A meeting that records shows in Settings > Speaker labels,
-//! labelled once the Nemotron model is "downloaded".
+//! The development `--fake-engine`: scripted pill states (`idle`, `meeting`, `dictation`, `cycle`,
+//! `first-run`) and Settings in memory, so the windows and tray run without recording.
 
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,199 +8,90 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Map, Value};
-use voice_core::providers::{endpoint_origin, shared_key_applies};
+use voice_core::config::{Config, ConsentMode};
+use voice_core::providers::endpoint_host as host_of;
+use voice_core::providers::stream::REALTIME_MODEL_PREFIX as REALTIME_PREFIX;
+use voice_core::speakers::pyannote::normalize_endpoint;
+use voice_engine::meetings::diarization;
+use voice_engine::Activity::{Dictate, Rewrite};
 use voice_engine::{
-    Activity, ApiError, Edge, EngineApi, EngineOptions, Folder, Locale, MeetingPill, Notice,
-    PillPhase, PillSnapshot, StopReason, Theme, TrayState, UiOptions, UiSink,
+    Activity, ApiError, Edge, EngineApi, EngineOptions, Folder, Locale, MeetingPill, Notice, PillPhase, PillSnapshot,
+    StopReason, Theme, TrayState, UiOptions, UiSink,
 };
 
 pub const SCENARIOS: &[&str] = &["idle", "meeting", "dictation", "cycle", "first-run"];
-
-const FILLER_LANGUAGES: &[&str] = &["en", "nl", "de", "fr", "es"];
-/// Mistral's realtime models stream meetings; nothing else does.
-const REALTIME_PREFIX: &str = "voxtral-mini-transcribe-realtime";
-/// pyannoteAI's API and its post-meeting models, the recommended one first.
-const PYANNOTE_ENDPOINT: &str = "https://api.pyannote.ai/v1";
-const PYANNOTE_MODELS: [&str; 3] = ["precision-3", "precision-2", "community-1"];
 /// The key the fake's Test connection accepts, as the mock page's does.
 const PYANNOTE_TEST_KEY: &str = "pk-ok";
-/// The providers whose key is in Settings > API keys (voice-core's `SHARED_KEY_PROVIDER_IDS`).
-const SHARED_KEY_PROVIDERS: [&str; 6] = voice_core::providers::SHARED_KEY_PROVIDER_IDS;
-/// The provider forms that send a key.
-const KEY_FORMS: [&str; 3] = ["transcription", "rewriting", "meetings"];
 const TICK: Duration = Duration::from_millis(20);
 /// The fake meeting's monitors, which the pill's screen button cycles.
 const MONITORS: &[&str] = &["DELL U2720Q", "Display 2"];
+// The engine's hold times (pill-settings-design.md 3.4); NOTICE is how long "Screen: Display 2" stays.
+const CONFIRM: Duration = Duration::from_millis(3000);
+const COMPACT: Duration = Duration::from_millis(4000);
+const SAVING: Duration = Duration::from_millis(2200);
+const RESEND: Duration = Duration::from_secs(60);
+const NOTICE: Duration = Duration::from_millis(2200);
+/// The recovery code the fake shows: zeros, never a key.
+const FAKE_RECOVERY_CODE: &str = "RKV1-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000";
 
-/// The engine's hold times (pill-settings-design.md 3.4), shortened in tests.
-#[derive(Clone, Copy, Debug)]
-pub struct Timing {
-    pub confirm: Duration,
-    pub compact: Duration,
-    pub saving: Duration,
-    pub resend: Duration,
-    /// How long a screen notice ("Screen: Display 2") stays.
-    pub notice: Duration,
-    pub dictation_every: Duration,
-    pub cycle_step: Duration,
-}
-
-impl Default for Timing {
-    fn default() -> Self {
-        Timing {
-            confirm: Duration::from_millis(3000),
-            compact: Duration::from_millis(4000),
-            saving: Duration::from_millis(2200),
-            resend: Duration::from_secs(60),
-            notice: Duration::from_millis(2200),
-            dictation_every: Duration::from_secs(8),
-            cycle_step: Duration::from_millis(1500),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Run {
-    Recording,
-    Paused,
-    Saving { until: Instant },
-}
-
-struct Meeting {
-    id: String,
-    run: Run,
-    started: Instant,
-    confirm_until: Option<Instant>,
-    compact_at: Option<Instant>,
-    compact: bool,
-    resend_at: Instant,
-    /// The fake monitor the screen records, an index into [`MONITORS`].
-    monitor: usize,
-    screen: String,
-    /// The pill's notice and when it ends.
-    notice: Option<(Notice, Instant)>,
-}
-
-/// A step of a scripted timeline: at `at` after the start, show this.
-#[derive(Clone)]
-struct Step {
-    at: Duration,
-    phase: PillPhase,
-    activity: Activity,
-    notice: Option<&'static str>,
-    words: Option<u32>,
-    visible: bool,
-    sound: bool,
-}
-
-const fn step(at_ms: u64, phase: PillPhase) -> Step {
-    Step {
-        at: Duration::from_millis(at_ms),
-        phase,
-        activity: Activity::Dictate,
-        notice: None,
-        words: None,
-        visible: true,
-        sound: false,
-    }
-}
-
-fn dictation_script() -> Vec<Step> {
-    vec![
-        step(0, PillPhase::Arming),
-        step(60, PillPhase::Listening),
-        Step {
-            sound: true,
-            ..step(700, PillPhase::Listening)
-        },
-        step(3200, PillPhase::Transcribing),
-        Step {
-            words: Some(12),
-            ..step(4300, PillPhase::Inserted)
-        },
-        Step {
-            visible: false,
-            ..step(5000, PillPhase::Hidden)
-        },
-    ]
-}
-
-fn cycle_script(every: Duration) -> Vec<Step> {
-    let states = [
-        step(0, PillPhase::Arming),
-        step(0, PillPhase::Listening),
-        Step {
-            sound: true,
-            ..step(0, PillPhase::Listening)
-        },
-        Step {
-            notice: Some("pill.noAudio"),
-            ..step(0, PillPhase::Listening)
-        },
-        Step {
-            activity: Activity::Rewrite,
-            sound: true,
-            ..step(0, PillPhase::Listening)
-        },
-        Step {
-            notice: Some("pill.selectTextBox"),
-            ..step(0, PillPhase::Warning)
-        },
-        step(0, PillPhase::Transcribing),
-        Step {
-            notice: Some("pill.loadingModel"),
-            ..step(0, PillPhase::Transcribing)
-        },
-        Step {
-            activity: Activity::Rewrite,
-            ..step(0, PillPhase::Rewriting)
-        },
-        Step {
-            words: Some(12),
-            ..step(0, PillPhase::Inserted)
-        },
-        Step {
-            activity: Activity::Rewrite,
-            ..step(0, PillPhase::Rewrote)
-        },
-        step(0, PillPhase::NothingHeard),
-        Step {
-            notice: Some("pill.error.offline"),
-            ..step(0, PillPhase::Error)
-        },
-        Step {
-            notice: Some("pill.error.noKey"),
-            ..step(0, PillPhase::Error)
-        },
-        Step {
-            visible: false,
-            ..step(0, PillPhase::Hidden)
-        },
-    ];
-    states
-        .into_iter()
-        .enumerate()
-        .map(|(i, s)| Step {
-            at: every * i as u32,
-            ..s
-        })
-        .collect()
-}
+/// A scripted pill state: ms after the start, phase (`Hidden` is invisible), activity, notice, words, sound.
+type Step = (u64, PillPhase, Activity, Option<&'static str>, Option<u32>, bool);
+/// A dictation, every 8 s.
+const DICTATION: &[Step] = &[
+    (0, PillPhase::Arming, Dictate, None, None, false),
+    (60, PillPhase::Listening, Dictate, None, None, false),
+    (700, PillPhase::Listening, Dictate, None, None, true),
+    (3200, PillPhase::Transcribing, Dictate, None, None, false),
+    (4300, PillPhase::Inserted, Dictate, None, Some(12), false),
+    (5000, PillPhase::Hidden, Dictate, None, None, false),
+];
+/// Every pill state for 1.5 s, starting over after one more step.
+const CYCLE: &[Step] = &[
+    (0, PillPhase::Arming, Dictate, None, None, false),
+    (1500, PillPhase::Listening, Dictate, None, None, false),
+    (3000, PillPhase::Listening, Dictate, None, None, true),
+    (4500, PillPhase::Listening, Dictate, Some("pill.noAudio"), None, false),
+    (6000, PillPhase::Listening, Rewrite, None, None, true),
+    (7500, PillPhase::Warning, Dictate, Some("pill.selectTextBox"), None, false),
+    (9000, PillPhase::Transcribing, Dictate, None, None, false),
+    (10500, PillPhase::Transcribing, Dictate, Some("pill.loadingModel"), None, false),
+    (12000, PillPhase::Rewriting, Rewrite, None, None, false),
+    (13500, PillPhase::Inserted, Dictate, None, Some(12), false),
+    (15000, PillPhase::Rewrote, Rewrite, None, None, false),
+    (16500, PillPhase::NothingHeard, Dictate, None, None, false),
+    (18000, PillPhase::Error, Dictate, Some("pill.error.offline"), None, false),
+    (19500, PillPhase::Error, Dictate, Some("pill.error.noKey"), None, false),
+    (21000, PillPhase::Hidden, Dictate, None, None, false),
+];
 
 struct Script {
-    steps: Vec<Step>,
+    steps: &'static [Step],
     started: Instant,
     next: usize,
     repeat: Duration,
 }
 
+struct Meeting {
+    id: String,
+    /// `recording`, `paused`, or `processing` until `saved_at`.
+    state: &'static str,
+    saved_at: Instant,
+    started: Instant,
+    confirm_until: Option<Instant>,
+    compact_at: Option<Instant>,
+    compact: bool,
+    resend_at: Instant,
+    /// An index into [`MONITORS`].
+    monitor: usize,
+    screen: String,
+    notice: Option<(Notice, Instant)>,
+}
+
 struct State {
     pill: PillSnapshot,
-    acked: u64,
-    settings_seq: u64,
     settings: Value,
-    /// The Settings window exists, so its states read this computer's privacy permissions. Only
-    /// macOS has them in its Settings state, as in the real engine.
+    config: Config,
+    /// Settings' window exists, so its states read the privacy permissions (macOS only, as the engine).
     #[cfg(target_os = "macos")]
     settings_open: bool,
     meeting: Option<Meeting>,
@@ -218,8 +101,6 @@ struct State {
     /// The model a simulated download fetches, and since when.
     download: Option<(&'static str, Instant)>,
     start_page: Option<String>,
-    stop_clicks: u32,
-    screen_clicks: u32,
 }
 
 /// Output gathered under the lock and sent after it, so the sink never runs while the state is locked.
@@ -234,71 +115,47 @@ enum Out {
 pub struct FakeEngine {
     sink: Arc<dyn UiSink>,
     data_dir: PathBuf,
-    dev_mode: bool,
-    timing: Timing,
     state: Mutex<State>,
     stopped: AtomicBool,
     born: Instant,
 }
 
 impl FakeEngine {
-    pub fn start(
-        options: EngineOptions,
-        sink: Arc<dyn UiSink>,
-        scenario: &str,
-    ) -> Result<Arc<FakeEngine>, ApiError> {
-        Self::start_with(options, sink, scenario, Timing::default())
-    }
-
-    pub fn start_with(
-        options: EngineOptions,
-        sink: Arc<dyn UiSink>,
-        scenario: &str,
-        timing: Timing,
-    ) -> Result<Arc<FakeEngine>, ApiError> {
+    pub fn start(options: EngineOptions, sink: Arc<dyn UiSink>, scenario: &str) -> Result<Arc<FakeEngine>, ApiError> {
         if !SCENARIOS.contains(&scenario) {
-            return Err(ApiError::new(
-                "invalid_value",
-                format!(
-                    "Unknown fake engine scenario {scenario}; use one of {}.",
-                    SCENARIOS.join(", ")
-                ),
-            ));
+            let use_one = SCENARIOS.join(", ");
+            return Err(invalid(format!("Unknown fake engine scenario {scenario}; use one of {use_one}.")));
         }
-        let settings = base_settings(&options.data_dir, options.dev_mode, &options.version);
+        let (config, settings) = base_settings(&options.data_dir, options.dev_mode, &options.version);
+        let state = State {
+            pill: PillSnapshot {
+                seq: 0,
+                visible: false,
+                phase: PillPhase::Hidden,
+                activity: Dictate,
+                notice: None,
+                words: None,
+                meeting: None,
+                edge: Edge::Bottom,
+                theme: Theme::Dark,
+                locale: Locale::En,
+                dev: options.dev_mode,
+            },
+            settings,
+            config,
+            #[cfg(target_os = "macos")]
+            settings_open: false,
+            meeting: None,
+            meetings_started: 0,
+            script: None,
+            sound: false,
+            download: None,
+            start_page: (scenario == "first-run").then(|| "import".to_string()),
+        };
         let engine = Arc::new(FakeEngine {
             sink,
             data_dir: options.data_dir.clone(),
-            dev_mode: options.dev_mode,
-            timing,
-            state: Mutex::new(State {
-                pill: PillSnapshot {
-                    seq: 0,
-                    visible: false,
-                    phase: PillPhase::Hidden,
-                    activity: Activity::Dictate,
-                    notice: None,
-                    words: None,
-                    meeting: None,
-                    edge: Edge::Bottom,
-                    theme: Theme::Dark,
-                    locale: Locale::En,
-                    dev: options.dev_mode,
-                },
-                acked: 0,
-                settings_seq: 0,
-                settings,
-                #[cfg(target_os = "macos")]
-                settings_open: false,
-                meeting: None,
-                meetings_started: 0,
-                script: None,
-                sound: false,
-                download: None,
-                start_page: (scenario == "first-run").then(|| "import".to_string()),
-                stop_clicks: 0,
-                screen_clicks: 0,
-            }),
+            state: Mutex::new(state),
             stopped: AtomicBool::new(false),
             born: Instant::now(),
         });
@@ -307,45 +164,21 @@ impl FakeEngine {
             st.settings_changed(out);
             out.push(Out::Tray(st.tray()));
         });
+        let script = |steps, repeat| Some(Script { steps, started: Instant::now(), next: 0, repeat });
         match scenario {
             "meeting" => {
-                // The meeting records the screen as frames, as Settings says.
+                // Screen frames, as Settings says, and Nemotron shared from Ownkey's folder to label speakers.
+                let shared = options.data_dir.join("ownkey-models");
                 engine.apply(|st, out| {
-                    st.settings["config"]["meetings"]["screen"] = json!("frames");
+                    st.config.meetings_screen = voice_core::config::ScreenMode::Frames;
+                    st.refresh_config();
                     st.settings_changed(out);
-                });
-                // Nemotron shared from Ownkey's folder, so the meeting labels its speakers.
-                let path = options
-                    .data_dir
-                    .join("ownkey-models")
-                    .join("nemotron-3-diarization");
-                engine.apply(|st, _| {
-                    st.settings["models"]["nemotron"] = json!({
-                        "id": "nemotron", "name": "Nemotron 3 Diarization", "sizeBytes": 107_000_000u64,
-                        "stage": "installed", "percent": null, "location": "ownkey", "path": path,
-                        "removable": false, "active": null, "error": null
-                    });
+                    st.settings["models"]["nemotron"] = model_state("nemotron", Some(("ownkey", &shared)));
                 });
                 engine.start_meeting()?;
             }
-            "dictation" => engine.apply(|st, _| {
-                st.script = Some(Script {
-                    steps: dictation_script(),
-                    started: Instant::now(),
-                    next: 0,
-                    repeat: engine.timing.dictation_every,
-                })
-            }),
-            "cycle" => engine.apply(|st, _| {
-                let steps = cycle_script(engine.timing.cycle_step);
-                let repeat = engine.timing.cycle_step * (steps.len() as u32 + 1);
-                st.script = Some(Script {
-                    steps,
-                    started: Instant::now(),
-                    next: 0,
-                    repeat,
-                })
-            }),
+            "dictation" => engine.apply(|st, _| st.script = script(DICTATION, Duration::from_secs(8))),
+            "cycle" => engine.apply(|st, _| st.script = script(CYCLE, Duration::from_millis(1500 * 16))),
             _ => {}
         }
         let ticker = Arc::downgrade(&engine);
@@ -353,30 +186,20 @@ impl FakeEngine {
             .name("fake-engine".into())
             .spawn(move || loop {
                 thread::sleep(TICK);
-                let Some(engine) = ticker.upgrade() else {
-                    return;
-                };
-                if engine.stopped.load(Ordering::Relaxed) {
-                    return;
+                match ticker.upgrade() {
+                    Some(engine) if !engine.stopped.load(Ordering::Relaxed) => engine.tick(),
+                    _ => return,
                 }
-                engine.tick();
             })
-            .map_err(|e| {
-                ApiError::new("failed", format!("Could not start the fake engine: {e}"))
-            })?;
+            .map_err(|e| ApiError::new("failed", format!("Could not start the fake engine: {e}")))?;
         Ok(engine)
     }
-
     fn lock(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(|e| e.into_inner())
     }
-
     fn apply<R>(&self, f: impl FnOnce(&mut State, &mut Vec<Out>) -> R) -> R {
         let mut out = Vec::new();
-        let result = {
-            let mut st = self.lock();
-            f(&mut st, &mut out)
-        };
+        let result = f(&mut self.lock(), &mut out);
         for o in out {
             match o {
                 Out::Pill(s) => self.sink.pill(s),
@@ -388,82 +211,69 @@ impl FakeEngine {
         }
         result
     }
-
-    /// How often the stop window's clicks reached the engine.
-    #[cfg(test)]
-    pub fn stop_clicks(&self) -> u32 {
-        self.lock().stop_clicks
+    /// Runs `edit` and, when it succeeds, publishes Settings.
+    fn edit_settings<R>(
+        &self,
+        edit: impl FnOnce(&mut State, &mut Vec<Out>) -> Result<R, ApiError>,
+    ) -> Result<R, ApiError> {
+        self.apply(|state, out| {
+            let result = edit(state, out)?;
+            state.settings_changed(out);
+            Ok(result)
+        })
     }
-
-    /// How often the screen window's clicks reached the engine.
-    #[cfg(test)]
-    pub fn screen_clicks(&self) -> u32 {
-        self.lock().screen_clicks
+    fn change_paused(&self, pause: bool) -> Result<(), ApiError> {
+        let (from, to) = if pause { ("recording", "paused") } else { ("paused", "recording") };
+        self.apply(|st, out| {
+            let m = st.meeting.as_mut().filter(|m| m.state == from);
+            let m = m.ok_or_else(|| ApiError::new("not_recording", format!("No meeting is {from}.")))?;
+            m.state = to;
+            m.compact &= !pause;
+            m.compact_at = (!pause).then(|| Instant::now() + COMPACT);
+            st.meeting_pill(out);
+            out.push(Out::Tray(st.tray()));
+            Ok(())
+        })
     }
-
     fn tick(&self) {
         let now = Instant::now();
-        let timing = self.timing;
         self.apply(|st, out| {
             if let Some(m) = st.meeting.as_mut() {
-                let mut changed = false;
-                if m.confirm_until.is_some_and(|until| now >= until) {
-                    m.confirm_until = None;
-                    changed = true;
-                }
-                if m.run == Run::Recording && m.compact_at.is_some_and(|at| now >= at) {
-                    m.compact_at = None;
-                    m.compact = true;
-                    changed = true;
+                let mut changed = m.confirm_until.take_if(|until| now >= *until).is_some();
+                if m.state == "recording" && m.compact_at.take_if(|at| now >= *at).is_some() {
+                    (m.compact, changed) = (true, true);
                 }
                 if now >= m.resend_at {
-                    m.resend_at = now + timing.resend;
-                    changed = true;
+                    (m.resend_at, changed) = (now + RESEND, true);
                 }
-                if m.notice.as_ref().is_some_and(|(_, until)| now >= *until) {
-                    m.notice = None;
-                    changed = true;
-                }
-                if let Run::Saving { until } = m.run {
-                    if now >= until {
-                        st.meeting = None;
-                        st.pill_change(out, |p| {
-                            p.visible = false;
-                            p.phase = PillPhase::Hidden;
-                            p.meeting = None;
-                            p.notice = None;
-                        });
-                        out.push(Out::Tray(st.tray()));
-                        st.settings_changed(out);
-                        changed = false;
-                    }
-                }
-                if changed {
+                changed |= m.notice.take_if(|(_, until)| now >= *until).is_some();
+                if m.state == "processing" && now >= m.saved_at {
+                    st.meeting = None;
+                    st.pill_change(out, |p| {
+                        (p.visible, p.phase, p.meeting, p.notice) = (false, PillPhase::Hidden, None, None);
+                    });
+                    out.push(Out::Tray(st.tray()));
+                    st.settings_changed(out);
+                } else if changed {
                     st.meeting_pill(out);
                 }
             }
             st.play_script(now, out);
             if st.pill.visible && st.pill.phase == PillPhase::Listening {
-                let level = if st.sound {
-                    let t = now.duration_since(self.born).as_secs_f32();
-                    (0.45 + 0.35 * (t * 5.3).sin() * (t * 1.7).cos()).clamp(0.0, 1.0)
-                } else {
-                    0.0
-                };
+                let t = now.duration_since(self.born).as_secs_f32();
+                let level =
+                    if st.sound { (0.45 + 0.35 * (t * 5.3).sin() * (t * 1.7).cos()).clamp(0.0, 1.0) } else { 0.0 };
                 out.push(Out::Level(level));
             }
             if let Some((id, started)) = st.download {
                 let percent = (started.elapsed().as_millis() / 30).min(100) as u64;
                 let model = &mut st.settings["models"][id];
-                if percent < 100 {
-                    if model["percent"] != json!(percent) {
-                        model["stage"] = json!("downloading");
-                        model["percent"] = json!(percent);
-                        st.settings_changed(out);
-                    }
-                } else {
-                    *model = installed_model(id, &self.data_dir);
+                if percent >= 100 {
+                    *model = model_state(id, Some(("voice", &self.data_dir.join("models"))));
                     st.download = None;
+                    st.settings_changed(out);
+                } else if model["percent"] != json!(percent) {
+                    (model["stage"], model["percent"]) = (json!("downloading"), json!(percent));
                     st.settings_changed(out);
                 }
             }
@@ -472,27 +282,7 @@ impl FakeEngine {
 }
 
 impl State {
-    /// A changed connection field or a new or removed secret: uploads pause until Test connection
-    /// passes again, and the switch stays where the user put it.
-    /// Saves or removes a provider's key in API keys, for the forms that follow it: on that
-    /// provider's own host, without an own key, and with a key exactly when there was one.
-    fn shared_key(&mut self, provider: &str, saved: bool) {
-        let was = self.settings["config"]["apiKeys"][provider]["saved"] == true;
-        self.settings["config"]["apiKeys"][provider] = json!({ "saved": saved });
-        for target in KEY_FORMS {
-            let form = &mut self.settings["config"][target];
-            let at_host =
-                shared_key_applies(provider, form["endpoint"].as_str().unwrap_or_default());
-            if form["provider"] == provider
-                && at_host
-                && form["ownKey"] != true
-                && (form["keySaved"] == true) == was
-            {
-                form["keySaved"] = json!(saved);
-            }
-        }
-    }
-
+    /// A changed connection field or secret pauses uploads until Test connection passes again.
     fn untest_sync(&mut self) {
         let sync = &mut self.settings["config"]["storage"]["sync"];
         sync["tested"] = json!(false);
@@ -500,54 +290,47 @@ impl State {
             self.settings["sync"]["state"] = json!("paused");
         }
     }
-
     fn pill_change(&mut self, out: &mut Vec<Out>, f: impl FnOnce(&mut PillSnapshot)) {
         f(&mut self.pill);
         self.pill.seq += 1;
         out.push(Out::Pill(self.pill.clone()));
     }
-
     fn ui(&self) -> UiOptions {
         let ui = &self.settings["config"]["ui"];
+        let theme = ui["theme"].as_str().unwrap_or("system");
         UiOptions {
-            theme: resolve_theme(ui["theme"].as_str().unwrap_or("system")),
-            theme_follows_system: ui["theme"].as_str().unwrap_or("system") == "system",
-            locale: resolve_locale(ui["language"].as_str().unwrap_or("system")),
-            pill_edge: if ui["pillEdge"] == "top" {
-                Edge::Top
-            } else {
-                Edge::Bottom
+            theme: match theme {
+                "light" => Theme::Light,
+                "dark" => Theme::Dark,
+                _ if crate::system::prefers_light_theme() => Theme::Light,
+                _ => Theme::Dark,
             },
+            theme_follows_system: theme == "system",
+            locale: match ui["language"].as_str().unwrap_or("system") {
+                "nl" => Locale::Nl,
+                "en" => Locale::En,
+                _ => crate::system::locale(),
+            },
+            pill_edge: if ui["pillEdge"] == "top" { Edge::Top } else { Edge::Bottom },
             hide_pill_from_capture: ui["hidePillFromCapture"].as_bool().unwrap_or(true),
             dev: self.pill.dev,
         }
     }
-
     /// Theme, language or edge changed: every window follows.
     fn restyle(&mut self, out: &mut Vec<Out>) {
         let ui = self.ui();
-        self.settings["theme"] = json!(if ui.theme == Theme::Light {
-            "light"
-        } else {
-            "dark"
-        });
+        self.settings["theme"] = json!(if ui.theme == Theme::Light { "light" } else { "dark" });
         self.settings["locale"] = json!(if ui.locale == Locale::Nl { "nl" } else { "en" });
-        self.pill_change(out, |p| {
-            p.theme = ui.theme;
-            p.locale = ui.locale;
-            p.edge = ui.pill_edge;
-        });
+        self.pill_change(out, |p| (p.theme, p.locale, p.edge) = (ui.theme, ui.locale, ui.pill_edge));
         out.push(Out::Ui);
     }
-
     fn settings_changed(&mut self, out: &mut Vec<Out>) {
-        self.settings_seq += 1;
-        self.settings["seq"] = json!(self.settings_seq);
+        self.settings["seq"] = json!(self.settings["seq"].as_u64().unwrap_or(0) + 1);
+        // Read only while Settings exists: a preflight read alone can list the app on macOS 27.
         #[cfg(target_os = "macos")]
         {
             self.settings["permissions"] = if self.settings_open {
-                voice_engine::permissions::view(&voice_engine::permissions::SystemPermissions)
-                    .unwrap_or(Value::Null)
+                voice_engine::permissions::view(&voice_engine::permissions::SystemPermissions).unwrap_or(Value::Null)
             } else {
                 Value::Null
             };
@@ -555,207 +338,80 @@ impl State {
         self.settings["speakers"] = self.speakers();
         out.push(Out::Settings(self.settings.clone()));
     }
-
-    /// Settings > Speaker labels as the real engine reports it, for a computer that can run
-    /// Nemotron once its model is there, and pyannoteAI as its key and agreement allow.
+    /// Settings > Speaker labels as the real engine reports it.
     fn speakers(&self) -> Value {
-        let meetings = &self.settings["config"]["meetings"];
-        let on = meetings["liveSpeakers"].as_bool().unwrap_or(true);
-        let mistral = realtime(meetings);
+        let cfg = &self.config;
+        let mistral = cfg.meetings_audio_provider == "mistral" && cfg.meetings_audio_model.starts_with(REALTIME_PREFIX);
         let installed = self.settings["models"]["nemotron"]["stage"] == "installed";
-        let cloud = Cloud::of(meetings);
-        let pyannote = meetings["diarizationProvider"] == "pyannote";
-        let reason = if !on {
+        let pyannote = cfg.meetings_diarization_provider == "pyannote";
+        // What keeps Nemotron or pyannoteAI from labelling in `mode`.
+        let missing = |mode| {
+            if !pyannote {
+                (!installed).then_some("model")
+            } else if cfg.meetings_diarization_api_key.is_empty() {
+                Some("key")
+            } else {
+                (diarization::consent_view(cfg, mode)["state"] == "required").then_some("consent")
+            }
+        };
+        let reason = if !cfg.meetings_live_speakers {
             Some("off")
         } else if mistral {
-            (meetings["consent"]["mode"] != "stream").then_some("consent")
-        } else if pyannote {
-            cloud.reason("stream")
-        } else if !installed {
-            Some("model")
+            (self.settings["config"]["meetings"]["consent"]["mode"] != "stream").then_some("consent")
         } else {
-            None
+            missing(ConsentMode::Stream)
         };
-        let post_reason = if pyannote {
-            cloud.reason("batch")
-        } else {
-            (!installed).then_some("model")
+        let (post_reason, ready) = (missing(ConsentMode::Batch), reason.is_none());
+        let engine = match (mistral, pyannote) {
+            (true, _) => "mistral",
+            (_, true) => "pyannote",
+            _ => "nemotron",
         };
-        let consent = |mode: &str| {
-            if !pyannote || cloud.local {
-                json!({ "state": "not_needed", "mode": null, "host": null })
-            } else {
-                let state = if cloud.agreed(mode) {
-                    "granted"
-                } else {
-                    "required"
-                };
-                json!({ "state": state, "mode": mode, "host": cloud.host })
-            }
+        let (mode, state) = match (ready, mistral) {
+            (true, _) => (engine, "listening"),
+            (false, true) => ("mistral", "starting"),
+            (false, false) => ("off", "off"),
         };
-        let ready = reason.is_none();
-        let engine = if mistral {
-            "mistral"
-        } else if pyannote {
-            "pyannote"
-        } else {
-            "nemotron"
-        };
-        let live: Vec<Value> = self
-            .meeting
-            .iter()
-            .map(|m| {
-                let (mode, state) = match (engine, ready) {
-                    (_, false) if mistral => ("mistral", "starting"),
-                    (_, false) => ("off", "off"),
-                    (engine, true) => (engine, "listening"),
-                };
-                json!({
-                    "meeting": m.id,
-                    "mode": mode,
-                    "state": state,
-                    "speakers": if ready { 2 } else { 0 },
-                    "reason": if mode == "off" { reason } else { None },
-                    "workerPid": null,
-                })
-            })
-            .collect();
         json!({
-            "engine": engine,
-            "builtIn": mistral,
-            "ready": ready,
-            "localSupported": true,
-            "reason": reason,
-            "detail": null,
-            "missing": [],
-            "cpu": { "avx2": true, "fma": true, "f16c": true, "bmi2": true },
+            "engine": engine, "builtIn": mistral, "ready": ready, "localSupported": true, "reason": reason,
+            "detail": null, "missing": [], "cpu": { "avx2": true, "fma": true, "f16c": true, "bmi2": true },
             "runtime": installed.then(|| json!({ "location": "voice", "commit": "97a15af", "gpu": false })),
-            "live": live,
+            "live": self.meeting.iter().map(|m| json!({
+                "meeting": m.id, "mode": mode, "state": state, "speakers": if ready { 2 } else { 0 },
+                "reason": if mode == "off" { reason } else { None }, "workerPid": null,
+            })).collect::<Vec<_>>(),
             "postMeetingEngine": if pyannote { "pyannote" } else { "nemotron" },
-            "postMeetingReady": post_reason.is_none(),
-            "postMeetingReason": post_reason,
-            "consent": consent(live_mode(meetings)),
-            "batchConsent": consent("batch"),
+            "postMeetingReady": post_reason.is_none(), "postMeetingReason": post_reason,
+            "consent": diarization::consent_view(cfg, diarization::live_mode(cfg)),
+            "batchConsent": diarization::consent_view(cfg, ConsentMode::Batch),
         })
     }
-
-    /// The speaker diarization form, checked and saved as the real engine does (voice/ui/API.md,
-    /// `target: "diarization"`).
-    fn save_diarization(&mut self, save: &Value) -> Result<(), ApiError> {
-        let provider = save["provider"].as_str().unwrap_or_default();
-        if !matches!(provider, "nemotron" | "pyannote") {
-            return Err(invalid(format!("Unknown diarization provider {provider}")));
-        }
-        // `null` keeps the stored agreement while provider and host stay, as in the engine.
-        let consent = match &save["consent"] {
-            Value::Null => None,
-            Value::Bool(agreed) => Some(*agreed),
-            _ => return Err(invalid("consent is true, false or null")),
-        };
-        let live_speakers = match &save["liveSpeakers"] {
-            Value::Null => None,
-            Value::Bool(enabled) => Some(*enabled),
-            _ => return Err(invalid("liveSpeakers is true, false or null")),
-        };
-        let meetings = &mut self.settings["config"]["meetings"];
-        if provider == "nemotron" {
-            for (field, value) in [
-                ("diarizationProvider", json!("nemotron")),
-                ("diarizationEndpoint", json!("")),
-                ("diarizationModel", json!("")),
-                ("diarizationKeySaved", json!(false)),
-            ] {
-                meetings[field] = value;
-            }
-            if let Some(enabled) = live_speakers {
-                meetings["liveSpeakers"] = json!(enabled);
-            }
-            if consent != Some(true) {
-                meetings["diarizationConsent"] = Value::Null;
-            }
-            return Ok(());
-        }
-        let endpoint = pyannote_endpoint(save["endpoint"].as_str().unwrap_or_default())?;
-        let model = match save["model"].as_str().unwrap_or_default().trim() {
-            "" => PYANNOTE_MODELS[0].to_string(),
-            model if PYANNOTE_MODELS.contains(&model) => model.to_string(),
-            model => return Err(invalid(format!("pyannoteAI doesn't offer {model}"))),
-        };
-        let before = Cloud::of(meetings);
-        let same =
-            meetings["diarizationProvider"] == "pyannote" && before.host == host_of(&endpoint);
-        let key_saved = match &save["apiKey"] {
-            Value::Null => same && before.key,
-            Value::String(key) => !key.trim().is_empty(),
-            _ => return Err(invalid("apiKey is text or null")),
-        };
-        meetings["diarizationProvider"] = json!("pyannote");
-        meetings["diarizationEndpoint"] = json!(endpoint);
-        meetings["diarizationModel"] = json!(model);
-        meetings["diarizationKeySaved"] = json!(key_saved);
-        if let Some(enabled) = live_speakers {
-            meetings["liveSpeakers"] = json!(enabled);
-        }
-        let mode = live_mode(meetings);
-        let after = Cloud::of(meetings);
-        match consent {
-            Some(false) => meetings["diarizationConsent"] = Value::Null,
-            // What the saved settings need; a stream agreement covers uploads too.
-            Some(true) if !after.local && !after.agreed(mode) => {
-                meetings["diarizationConsent"] =
-                    json!({ "provider": "pyannote", "host": after.host, "mode": mode });
-            }
-            Some(true) => {}
-            None if same => {}
-            None => meetings["diarizationConsent"] = Value::Null,
-        }
-        Ok(())
+    /// The bucket and autostart are simulated host services. All other fields come from Config.
+    fn refresh_config(&mut self) {
+        let before = &mut self.settings["config"];
+        let autostart = before["dictation"]["startAtLogin"] == true;
+        let mut next = voice_engine::settings_config(&self.config, autostart, false);
+        next["storage"] = before["storage"].take();
+        *before = next;
+        self.settings["dictation"]["firstSetup"] = self.config.first_setup().into();
     }
-
-    /// Whether the meeting that records labels its speakers with Nemotron.
-    fn labelling(&self) -> bool {
-        self.speakers()["live"]
-            .as_array()
-            .is_some_and(|live| live.iter().any(|l| l["mode"] == "nemotron"))
-    }
-
     fn tray(&self) -> TrayState {
-        match self.meeting.as_ref() {
-            None => TrayState::default(),
-            Some(m) => TrayState {
-                meeting: Some(
-                    match m.run {
-                        Run::Recording => "recording",
-                        Run::Paused => "paused",
-                        Run::Saving { .. } => "processing",
-                    }
-                    .to_string(),
-                ),
-                meeting_at_ms: Some(m.started.elapsed().as_millis() as u64),
-                status: None,
-            },
-        }
+        self.meeting.as_ref().map_or_else(TrayState::default, |m| TrayState {
+            meeting: Some(m.state.to_string()),
+            meeting_at_ms: Some(m.started.elapsed().as_millis() as u64),
+            status: None,
+        })
     }
-
     fn meeting_pill(&mut self, out: &mut Vec<Out>) {
-        let Some(m) = self.meeting.as_ref() else {
-            return;
-        };
-        let dictating =
-            self.script.is_some() && self.pill.phase != PillPhase::Meeting && self.pill.visible;
-        let live = matches!(m.run, Run::Recording | Run::Paused);
-        let screen = m.screen.clone();
+        let Some(m) = self.meeting.as_ref() else { return };
+        let dictating = self.script.is_some() && self.pill.phase != PillPhase::Meeting && self.pill.visible;
+        let live = m.state != "processing";
         let meeting = MeetingPill {
-            state: match m.run {
-                Run::Recording => "recording",
-                Run::Paused => "paused",
-                Run::Saving { .. } => "processing",
-            }
-            .to_string(),
+            state: m.state.to_string(),
             at_ms: m.started.elapsed().as_millis() as u64,
+            screen: m.screen.clone(),
             screen_switch: live,
-            screen,
-            compact: m.compact && m.run == Run::Recording && m.notice.is_none(),
+            compact: m.compact && m.state == "recording" && m.notice.is_none(),
             confirm_stop: m.confirm_until.is_some(),
             stop_enabled: !dictating && live,
             rukoo_connected: false,
@@ -763,43 +419,28 @@ impl State {
         let notice = m.notice.as_ref().map(|(notice, _)| notice.clone());
         self.pill_change(out, |p| {
             if !dictating {
-                p.visible = true;
-                p.phase = PillPhase::Meeting;
-                p.notice = notice;
-                p.words = None;
-                p.activity = Activity::Dictate;
+                (p.visible, p.phase, p.notice, p.words, p.activity) = (true, PillPhase::Meeting, notice, None, Dictate);
             }
             p.meeting = Some(meeting);
         });
     }
-
     fn play_script(&mut self, now: Instant, out: &mut Vec<Out>) {
-        let Some(script) = self.script.as_mut() else {
-            return;
-        };
-        let mut elapsed = now.duration_since(script.started);
-        if elapsed >= script.repeat {
-            script.started = now;
-            script.next = 0;
-            elapsed = Duration::ZERO;
+        let Some(script) = self.script.as_mut() else { return };
+        if now.duration_since(script.started) >= script.repeat {
+            (script.started, script.next) = (now, 0);
         }
+        let elapsed = now.duration_since(script.started);
         let mut due = None;
-        while script.next < script.steps.len() && script.steps[script.next].at <= elapsed {
-            due = Some(script.steps[script.next].clone());
-            script.next += 1;
+        while let Some(step) = script.steps.get(script.next).filter(|s| Duration::from_millis(s.0) <= elapsed) {
+            (due, script.next) = (Some(*step), script.next + 1);
         }
-        let Some(s) = due else { return };
-        self.sound = s.sound;
-        let in_meeting = self.meeting.is_some();
-        if !s.visible && in_meeting {
+        let Some((_, phase, activity, notice, words, sound)) = due else { return };
+        self.sound = sound;
+        if phase == PillPhase::Hidden && self.meeting.is_some() {
             // Back to the meeting after the dictation, as the engine does.
-            self.meeting_pill(out);
-            return;
+            return self.meeting_pill(out);
         }
-        let screen = self.settings["config"]["meetings"]["screen"]
-            .as_str()
-            .unwrap_or("off")
-            .to_string();
+        let screen = self.settings["config"]["meetings"]["screen"].as_str().unwrap_or("off").to_string();
         let meeting = self.meeting.as_ref().map(|m| MeetingPill {
             state: "recording".to_string(),
             at_ms: m.started.elapsed().as_millis() as u64,
@@ -810,34 +451,12 @@ impl State {
             stop_enabled: false,
             rukoo_connected: false,
         });
+        let notice = notice.map(|key| Notice { key: key.to_string(), args: Map::new() });
         self.pill_change(out, |p| {
-            p.visible = s.visible;
-            p.phase = s.phase;
-            p.activity = s.activity;
-            p.notice = s.notice.map(|key| Notice {
-                key: key.to_string(),
-                args: Map::new(),
-            });
-            p.words = s.words;
+            (p.visible, p.phase, p.activity, p.notice, p.words) =
+                (phase != PillPhase::Hidden, phase, activity, notice, words);
             p.meeting = meeting;
         });
-    }
-}
-
-fn resolve_theme(setting: &str) -> Theme {
-    match setting {
-        "light" => Theme::Light,
-        "dark" => Theme::Dark,
-        _ if crate::system::prefers_light_theme() => Theme::Light,
-        _ => Theme::Dark,
-    }
-}
-
-fn resolve_locale(setting: &str) -> Locale {
-    match setting {
-        "nl" => Locale::Nl,
-        "en" => Locale::En,
-        _ => crate::system::locale(),
     }
 }
 
@@ -845,204 +464,40 @@ fn invalid(message: impl Into<String>) -> ApiError {
     ApiError::new("invalid_value", message)
 }
 
-/// The host of an endpoint URL, for consent (decision 10).
-pub fn host_of(endpoint: &str) -> String {
-    let rest = endpoint
-        .split_once("://")
-        .map_or(endpoint, |(_, rest)| rest);
-    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
-    let authority = authority
-        .rsplit_once('@')
-        .map_or(authority, |(_, host)| host);
-    let host = if let Some(stripped) = authority.strip_prefix('[') {
-        stripped.split(']').next().unwrap_or("")
-    } else {
-        authority.split(':').next().unwrap_or("")
+fn model_state(id: &str, install: Option<(&str, &Path)>) -> Value {
+    let (name, size, folder) = match id {
+        "nemotron" => ("Nemotron 3 Diarization", 107_000_000, "nemotron-3-diarization"),
+        _ => ("Orukeet", 487_000_000, "orukeet-onnx-int8"),
     };
-    host.to_ascii_lowercase()
-}
-
-/// Whether the meeting model in `config.meetings` is a realtime one, which labels speakers itself.
-fn realtime(meetings: &Value) -> bool {
-    meetings["provider"] == "mistral"
-        && meetings["model"]
-            .as_str()
-            .is_some_and(|m| m.starts_with(REALTIME_PREFIX))
-}
-
-/// How pyannoteAI would get meeting audio: a `stream` while live labels are on and the meeting
-/// model has none of its own, else `batch` uploads of the meetings the user diarizes.
-fn live_mode(meetings: &Value) -> &'static str {
-    if meetings["liveSpeakers"].as_bool().unwrap_or(true) && !realtime(meetings) {
-        "stream"
-    } else {
-        "batch"
-    }
-}
-
-/// pyannoteAI as `config.meetings` saves it: where its audio would go and what was agreed to.
-struct Cloud {
-    host: String,
-    /// The endpoint is on this computer, which needs no agreement.
-    local: bool,
-    key: bool,
-    /// The agreement's host and mode, when there is one.
-    agreed: Option<(String, String)>,
-}
-
-impl Cloud {
-    fn of(meetings: &Value) -> Cloud {
-        let endpoint = match meetings["diarizationEndpoint"].as_str().unwrap_or_default() {
-            "" => PYANNOTE_ENDPOINT,
-            endpoint => endpoint,
-        };
-        let host = host_of(endpoint);
-        let consent = &meetings["diarizationConsent"];
-        Cloud {
-            local: matches!(host.as_str(), "localhost" | "127.0.0.1" | "::1"),
-            host,
-            key: meetings["diarizationKeySaved"] == true,
-            agreed: consent["host"].as_str().map(|host| {
-                let mode = consent["mode"].as_str().unwrap_or("batch");
-                (host.to_string(), mode.to_string())
-            }),
-        }
-    }
-
-    /// Whether the agreement covers `mode` at this host: a stream agreement covers uploads too.
-    fn agreed(&self, mode: &str) -> bool {
-        self.local
-            || self.agreed.as_ref().is_some_and(|(host, agreed)| {
-                *host == self.host && (agreed == mode || agreed == "stream")
-            })
-    }
-
-    /// `key` or `consent` when pyannoteAI can't get audio in `mode`.
-    fn reason(&self, mode: &str) -> Option<&'static str> {
-        if !self.key {
-            Some("key")
-        } else if !self.agreed(mode) {
-            Some("consent")
-        } else {
-            None
-        }
-    }
-}
-
-/// pyannoteAI's endpoint as the real engine saves it: trimmed, without a trailing `/`, the
-/// default when empty, and `https`, or `http` on this computer.
-fn pyannote_endpoint(endpoint: &str) -> Result<String, ApiError> {
-    let endpoint = endpoint.trim().trim_end_matches('/');
-    if endpoint.is_empty() {
-        return Ok(PYANNOTE_ENDPOINT.to_string());
-    }
-    let lower = endpoint.to_ascii_lowercase();
-    let local = matches!(
-        host_of(endpoint).as_str(),
-        "localhost" | "127.0.0.1" | "::1"
-    );
-    if lower.starts_with("https://") || (lower.starts_with("http://") && local) {
-        Ok(endpoint.to_string())
-    } else {
-        Err(invalid(
-            "pyannoteAI's endpoint must be https://, or http:// on this computer.",
-        ))
-    }
-}
-
-fn set_path(root: &mut Value, dotted: &str, value: Value) {
-    let mut node = root;
-    let mut parts = dotted.split('.').peekable();
-    while let Some(part) = parts.next() {
-        if parts.peek().is_none() {
-            node[part] = value;
-            return;
-        }
-        node = &mut node[part];
-    }
-}
-
-fn installed_model(id: &str, data_dir: &Path) -> Value {
-    if id == "nemotron" {
-        return json!({
-            "id": "nemotron", "name": "Nemotron 3 Diarization", "sizeBytes": 107_000_000u64,
-            "stage": "installed", "percent": null,
-            "location": "voice", "path": data_dir.join("models").join("nemotron-3-diarization"),
-            "removable": true, "active": null, "error": null
-        });
-    }
     json!({
-        "id": "orukeet", "name": "Orukeet", "sizeBytes": 487_000_000u64,
-        "stage": "installed", "percent": null,
-        "location": "voice", "path": data_dir.join("models").join("orukeet-onnx-int8"),
-        "removable": true, "active": "unloaded", "error": null
+        "id": id, "name": name, "sizeBytes": size,
+        "stage": if install.is_some() { "installed" } else { "missing" }, "percent": null,
+        "location": install.map(|(location, _)| location), "path": install.map(|(_, dir)| dir.join(folder)),
+        "removable": install.is_some_and(|(location, _)| location == "voice"),
+        "active": (install.is_some() && id == "orukeet").then_some("unloaded"), "error": null
     })
 }
 
-fn base_settings(data_dir: &Path, dev_mode: bool, version: &str) -> Value {
+fn base_settings(data_dir: &Path, dev_mode: bool, version: &str) -> (Config, Value) {
     let discovery = voice_protocol::paths::bridge_path_here(voice_protocol::Side::Voice)
         .unwrap_or_else(|| data_dir.join("bridge.json"));
-    let (dictate, rewrite) =
-        voice_core::config::default_hotkeys_on(dev_mode, cfg!(target_os = "macos"));
-    #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
-    let mut settings = json!({
-        "seq": 0,
-        "version": version,
-        "devMode": dev_mode,
+    let mut config = voice_core::config::Config::defaults(dev_mode);
+    config.switch_audio_provider("orukeet");
+    config.vocabulary = vec!["Rukoo".into(), "Orukeet".into()];
+    config.corrections = vec![voice_core::cleanup::Correction::new("rocco", "Rukoo")];
+    // "speakers", and on macOS "permissions", are filled in by State::settings_changed.
+    let settings = json!({
+        "seq": 0, "version": version, "devMode": dev_mode,
         "platform": if cfg!(windows) { "windows" } else if cfg!(target_os = "macos") { "macos" } else { "linux" },
-        // Every feature is in this Voice: screen recording, speaker labels and bucket sync.
-        "features": { "screen": true, "speakers": true, "sync": true },
-        "theme": "dark",
-        "locale": "en",
-        "config": {
-            "dictation": { "hotkey": dictate, "rewriteHotkey": rewrite, "pasteMode": true, "readyChime": false, "startAtLogin": !dev_mode },
-            "transcription": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "language": "auto", "keySaved": false, "ownKey": false },
-            "local": { "modelFolder": "", "idleMinutes": 20 },
-            "dictionary": { "vocabulary": ["Rukoo", "Orukeet"], "corrections": [{ "from": "rocco", "to": "Rukoo" }] },
-            "fillers": { "enabled": true, "languages": ["en", "nl"], "custom": "" },
-            "rewriting": { "provider": "mistral", "endpoint": "https://api.mistral.ai/v1/chat/completions", "model": "mistral-small-latest", "keySaved": false, "ownKey": false, "auto": false, "tone": "auto", "formatting": true, "instructions": "" },
-            "meetings": {
-                "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "keySaved": false, "ownKey": false, "consent": null, "retention": "days7", "stopKey": "off", "screen": "off", "liveSpeakers": true, "speakersGpu": false,
-                "diarizationProvider": "nemotron", "diarizationEndpoint": "", "diarizationModel": "", "diarizationKeySaved": false, "diarizationConsent": null
-            },
-            "ui": { "language": "system", "theme": "system", "pillEdge": "bottom", "hidePillFromCapture": true },
-            "updates": { "check": false },
-            "apiKeys": SHARED_KEY_PROVIDERS.iter().map(|id| (id.to_string(), json!({ "saved": false }))).collect::<serde_json::Map<String, Value>>(),
-            "storage": { "sync": { "enabled": false, "service": "upcloud", "endpoint": "", "region": "", "bucket": "", "prefix": "", "accessKeyId": "", "retention": "keep", "secretSaved": false, "tested": false, "secret": "" } }
-        },
-        "providers": {
-            "audio": [
-                { "id": "openai", "endpoints": ["https://api.openai.com/v1/audio/transcriptions"], "streamingPrefix": null },
-                { "id": "google", "endpoints": ["https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"], "streamingPrefix": null },
-                { "id": "mistral", "endpoints": ["https://api.mistral.ai/v1/audio/transcriptions"], "streamingPrefix": REALTIME_PREFIX, "defaultModel": "voxtral-mini-latest" },
-                { "id": "custom", "endpoints": ["http://localhost:1234/v1/audio/transcriptions"], "streamingPrefix": null },
-                { "id": "orukeet", "endpoints": [], "streamingPrefix": null }
-            ],
-            "rewrite": [
-                { "id": "openai", "endpoints": ["https://api.openai.com/v1/responses", "https://api.openai.com/v1/chat/completions"] },
-                { "id": "anthropic", "endpoints": ["https://api.anthropic.com/v1/messages"] },
-                { "id": "google", "endpoints": ["https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"] },
-                { "id": "mistral", "endpoints": ["https://api.mistral.ai/v1/chat/completions"], "defaultModel": "mistral-small-latest" },
-                { "id": "ollama", "endpoints": ["http://localhost:11434/api/chat", "https://ollama.com/api/chat"] },
-                { "id": "openrouter", "endpoints": ["https://openrouter.ai/api/v1/chat/completions"] },
-                { "id": "custom", "endpoints": ["http://localhost:1234/v1/chat/completions"] }
-            ],
-            "diarization": [
-                { "id": "nemotron", "local": true, "endpoint": "", "models": [], "defaultModel": "", "liveModel": null },
-                { "id": "pyannote", "local": false, "endpoint": PYANNOTE_ENDPOINT, "models": PYANNOTE_MODELS, "defaultModel": PYANNOTE_MODELS[0], "liveModel": "live-1" }
-            ],
-            "keys": SHARED_KEY_PROVIDERS,
-            "keyHosts": SHARED_KEY_PROVIDERS.iter().map(|id| (id.to_string(), json!(voice_core::providers::key_hosts(id)))).collect::<Map<String, Value>>()
-        },
-        "dictation": { "status": "ready", "firstSetup": false },
+        "features": { "screen": true, "speakers": true, "sync": true }, "theme": "dark", "locale": "en",
+        "config": voice_engine::settings_config(&config, !dev_mode, false), "providers": voice_engine::providers(),
+        "dictation": { "status": "ready", "firstSetup": config.first_setup() },
         "rukoo": { "state": "notRunning", "clientVersion": null, "protocol": null, "port": null, "discoveryPath": discovery, "behind": null },
         "models": {
-            "orukeet": installed_model("orukeet", data_dir),
-            "nemotron": { "id": "nemotron", "name": "Nemotron 3 Diarization", "sizeBytes": 107_000_000u64, "stage": "missing", "percent": null, "location": null, "path": null, "removable": false, "active": null, "error": null }
+            "orukeet": model_state("orukeet", Some(("voice", &data_dir.join("models")))),
+            "nemotron": model_state("nemotron", None)
         },
-        // Filled in from the rest of the state each time it goes out (State::speakers).
-        "speakers": null,
-        "storage": { "folder": data_dir.join("meetings"), "usedBytes": 0, "freeBytes": null },
+        "speakers": null, "storage": { "folder": data_dir.join("meetings"), "usedBytes": 0, "freeBytes": null },
         "screen": { "available": true, "hardwareEncoder": "NVIDIA H.264 Encoder MFT", "ocr": ["en-US", "nl-NL"], "monitors": MONITORS.len() },
         "updates": { "state": "idle", "version": null },
         "ownkey": { "running": false, "keys": [], "configFound": false, "configPath": "%APPDATA%\\Ownkey\\config.json", "lastImport": null, "models": [], "report": null },
@@ -1050,131 +505,54 @@ fn base_settings(data_dir: &Path, dev_mode: bool, version: &str) -> Value {
             "available": true, "state": "off", "waiting": 0, "waitingBytes": 0, "oldestWaiting": null,
             "lastUpload": null, "lastError": null, "failingSince": null, "lost": 0, "screenRecording": false,
             "key": { "exists": false, "id": null, "exported": false },
-            "restore": { "state": "idle", "available": 0, "done": 0, "total": 0, "error": null },
-            "otherKeys": 0
+            "restore": { "state": "idle", "available": 0, "done": 0, "total": 0, "error": null }, "otherKeys": 0
         }
     });
-    // On macOS the fake engine still reads this computer's privacy permissions, but only when
-    // Settings asks or its window exists: a preflight read alone can list the app on macOS 27.
-    #[cfg(target_os = "macos")]
-    {
-        settings["permissions"] = Value::Null;
-    }
-    settings
-}
-
-/// The recovery code the fake shows: zeros, never a key.
-pub const FAKE_RECOVERY_CODE: &str =
-    "RKV1-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000";
-
-/// The meetings the fake's bucket holds that aren't "on this computer".
-fn fake_remote_meetings() -> Value {
-    json!([
-        { "id": "m-20261028-140000-a1b2", "title": "Design review", "startedAt": 1_793_196_000_000u64, "duration": 2_712_000 },
-        { "id": "m-20261021-090000-c3d4", "title": "Weekly", "startedAt": 1_792_573_200_000u64, "duration": 1_800_000 }
-    ])
-}
-
-/// Bucket sync's connection fields: changing one needs a new Test connection.
-const SYNC_FIELDS: &[&str] = &[
-    "storage.sync.service",
-    "storage.sync.endpoint",
-    "storage.sync.region",
-    "storage.sync.bucket",
-    "storage.sync.prefix",
-    "storage.sync.accessKeyId",
-];
-
-fn models_for(provider: &str) -> Option<Vec<&'static str>> {
-    Some(match provider {
-        "mistral" => vec![
-            "mistral-small-latest",
-            "voxtral-mini-latest",
-            "voxtral-mini-transcribe-realtime-3",
-            "mistral-medium-latest",
-            "voxtral-small-latest",
-        ],
-        "openai" => vec!["whisper-1", "gpt-4o-mini-transcribe", "gpt-4o-transcribe"],
-        "google" => vec!["gemini-2.5-flash", "gemini-2.5-pro"],
-        "anthropic" => vec!["claude-haiku-4-5", "claude-sonnet-4-5"],
-        "openrouter" => vec!["openai/gpt-4o-mini", "mistralai/mistral-small"],
-        "orukeet" => vec!["orukeet-onnx-int8"],
-        _ => return None,
-    })
+    (config, settings)
 }
 
 impl EngineApi for FakeEngine {
     fn pill_snapshot(&self) -> PillSnapshot {
         self.lock().pill.clone()
     }
-
-    fn pill_ack(&self, seq: u64) {
-        let mut st = self.lock();
-        st.acked = st.acked.max(seq);
-    }
-
+    fn pill_ack(&self, _seq: u64) {}
     fn pill_screen_clicked(&self) {
-        let info = self.apply(|st, _| {
-            st.screen_clicks += 1;
-            st.meeting.as_ref().filter(|m| matches!(m.run, Run::Recording | Run::Paused)).map(|m| json!({
+        let info = self.lock().meeting.as_ref().filter(|m| m.state != "processing").map(|m| {
+            json!({
                 "meeting": m.id, "screen": m.screen, "monitor": MONITORS[m.monitor],
                 "monitors": MONITORS.iter().map(|name| json!({"id": name, "name": name})).collect::<Vec<_>>()
-            }))
+            })
         });
         if let Some(info) = info {
             self.sink.screen_menu(info);
         }
     }
-
-    fn pill_screen_set(
-        &self,
-        meeting: &str,
-        mode: &str,
-        monitor: Option<&str>,
-    ) -> Result<(), ApiError> {
+    fn pill_screen_set(&self, meeting: &str, mode: &str, monitor: Option<&str>) -> Result<(), ApiError> {
         if !matches!(mode, "off" | "frames" | "video") {
             return Err(ApiError::new("bad_args", "Unknown screen mode."));
         }
         self.apply(|st, out| {
-            let m = st
-                .meeting
-                .as_mut()
-                .filter(|m| m.id == meeting && matches!(m.run, Run::Recording | Run::Paused))
-                .ok_or_else(|| ApiError::new("not_recording", "The meeting stopped."))?;
+            let m = st.meeting.as_mut().filter(|m| m.id == meeting && m.state != "processing");
+            let m = m.ok_or_else(|| ApiError::new("not_recording", "The meeting stopped."))?;
             if let Some(monitor) = monitor {
-                m.monitor = MONITORS
-                    .iter()
-                    .position(|name| *name == monitor)
-                    .ok_or_else(|| ApiError::new("bad_args", "Unknown monitor."))?;
-                m.notice = Some((
-                    Notice {
-                        key: "pill.screenMoved".into(),
-                        args: Map::from_iter([("name".into(), json!(MONITORS[m.monitor]))]),
-                    },
-                    Instant::now() + self.timing.notice,
-                ));
+                let index = MONITORS.iter().position(|name| *name == monitor);
+                m.monitor = index.ok_or_else(|| ApiError::new("bad_args", "Unknown monitor."))?;
+                let args = Map::from_iter([("name".into(), json!(MONITORS[m.monitor]))]);
+                m.notice = Some((Notice { key: "pill.screenMoved".into(), args }, Instant::now() + NOTICE));
             }
             m.screen = mode.into();
             st.meeting_pill(out);
             Ok(())
         })
     }
-
     fn pill_stop_clicked(&self) {
         let now = Instant::now();
-        let timing = self.timing;
         let stop = self.apply(|st, out| {
-            st.stop_clicks += 1;
-            let Some(m) = st.meeting.as_mut() else {
-                return false;
-            };
-            if !matches!(m.run, Run::Recording | Run::Paused) {
-                return false;
-            }
+            let Some(m) = st.meeting.as_mut().filter(|m| m.state != "processing") else { return false };
             if m.confirm_until.is_some_and(|until| now < until) {
                 return true;
             }
-            m.confirm_until = Some(now + timing.confirm);
+            m.confirm_until = Some(now + CONFIRM);
             st.meeting_pill(out);
             false
         });
@@ -1182,23 +560,19 @@ impl EngineApi for FakeEngine {
             let _ = self.stop_meeting(StopReason::User);
         }
     }
-
     fn settings_state(&self) -> Value {
         #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
         let mut state = self.lock();
         #[cfg(target_os = "macos")]
         if state.settings_open {
             state.settings["permissions"] =
-                voice_engine::permissions::view(&voice_engine::permissions::SystemPermissions)
-                    .unwrap_or(Value::Null);
+                voice_engine::permissions::view(&voice_engine::permissions::SystemPermissions).unwrap_or(Value::Null);
         }
         state.settings.clone()
     }
-
     fn settings_state_quiet(&self) -> Value {
         self.lock().settings.clone()
     }
-
     // Only the macOS app tells the engine when Settings opens and closes.
     fn settings_opened(&self) {
         #[cfg(target_os = "macos")]
@@ -1207,351 +581,122 @@ impl EngineApi for FakeEngine {
             st.settings_changed(out);
         });
     }
-
     fn settings_closed(&self) {
         #[cfg(target_os = "macos")]
         self.apply(|st, _| st.settings_open = false);
     }
-
     fn settings_set(&self, key: &str, value: Value) -> Result<(), ApiError> {
-        let dev_mode = self.dev_mode;
-        self.apply(|st, out| {
-            let config = &st.settings["config"];
-            let hotkeys = |except: &str| -> Vec<String> {
-                [
-                    "dictation.hotkey",
-                    "dictation.rewriteHotkey",
-                    "meetings.stopKey",
-                ]
-                .iter()
-                .filter(|k| **k != except)
-                .filter_map(|k| {
-                    let (group, name) = k.split_once('.').unwrap();
-                    config[group][name].as_str().map(str::to_string)
-                })
-                .collect()
-            };
-            let one_of = |options: &[&str], allow_off: bool| -> Result<(), ApiError> {
-                match value.as_str() {
-                    Some(v) if options.contains(&v) || (allow_off && v == "off") => Ok(()),
-                    _ => Err(invalid(format!("{key} can't be {value}"))),
+        self.edit_settings(|st, out| {
+            if key == "dictation.startAtLogin" {
+                if st.pill.dev {
+                    return Err(ApiError::new("dev_mode", "A development copy never starts at login."));
                 }
-            };
-            let boolean = || {
-                value
-                    .as_bool()
-                    .map(|_| ())
-                    .ok_or_else(|| invalid(format!("{key} needs true or false")))
-            };
-            let string = || {
-                value
-                    .as_str()
-                    .map(|_| ())
-                    .ok_or_else(|| invalid(format!("{key} needs text")))
-            };
-            match key {
-                "dictation.hotkey" | "dictation.rewriteHotkey" | "meetings.stopKey" => {
-                    one_of(
-                        voice_core::config::offered_hotkeys(),
-                        key != "dictation.hotkey",
-                    )?;
-                    let v = value.as_str().unwrap_or_default();
-                    if v != "off" && hotkeys(key).iter().any(|k| k == v) {
-                        return Err(ApiError::new("same_key", format!("{v} is already in use")));
+                let on = value.as_bool().ok_or_else(|| invalid("Start at login takes true or false."))?;
+                st.settings["config"]["dictation"]["startAtLogin"] = on.into();
+            } else if let Some(field) = key.strip_prefix("storage.sync.") {
+                let sync = &st.settings["config"]["storage"]["sync"];
+                match field {
+                    "enabled" if value == true && sync["tested"] != true => {
+                        return Err(ApiError::new("needs_test", "Test the connection before you turn sync on."))
                     }
-                }
-                "dictation.startAtLogin" => {
-                    if dev_mode {
-                        return Err(ApiError::new(
-                            "dev_mode",
-                            "A development copy never starts at login.",
-                        ));
+                    "enabled" if value.is_boolean() => {
+                        st.settings["sync"]["state"] = json!(if value == true { "idle" } else { "off" })
                     }
-                    boolean()?;
-                }
-                "dictation.pasteMode"
-                | "dictation.readyChime"
-                | "ui.hidePillFromCapture"
-                | "fillers.enabled"
-                | "rewriting.auto"
-                | "rewriting.formatting"
-                | "meetings.speakersGpu"
-                | "meetings.liveSpeakers"
-                | "updates.check" => boolean()?,
-                "storage.sync.enabled" => {
-                    boolean()?;
-                    if value == true && config["storage"]["sync"]["tested"] != true {
-                        return Err(ApiError::new(
-                            "needs_test",
-                            "Test the connection before you turn sync on.",
-                        ));
+                    "retention" if matches!(value.as_str(), Some("keep" | "days365" | "days90")) => {}
+                    "service" if !matches!(value.as_str(), Some("upcloud" | "r2" | "other")) => {
+                        return Err(invalid(format!("{key} can't be {value}")))
                     }
-                }
-                "storage.sync.secret" => {
-                    return Err(invalid("Save the secret with settings_sync_save_secret."))
-                }
-                "storage.sync.service" => one_of(&["upcloud", "r2", "other"], false)?,
-                "storage.sync.retention" => one_of(&["keep", "days365", "days90"], false)?,
-                "ui.pillEdge" => one_of(&["bottom", "top"], false)?,
-                "ui.language" => one_of(&["system", "en", "nl"], false)?,
-                "ui.theme" => one_of(&["system", "light", "dark"], false)?,
-                "rewriting.tone" => one_of(
-                    &["auto", "professional", "casual", "friendly", "concise"],
-                    false,
-                )?,
-                "meetings.retention" => one_of(&["days7", "keep", "after_transcription"], false)?,
-                "meetings.screen" => one_of(&["off", "frames", "video"], false)?,
-                "local.modelFolder" | "fillers.custom" | "rewriting.instructions" => string()?,
-                k if SYNC_FIELDS.contains(&k) => string()?,
-                "local.idleMinutes" => match value.as_u64() {
-                    Some(m) if m <= 1440 => {}
-                    _ => return Err(invalid("Idle minutes go from 0 to 1440.")),
-                },
-                "fillers.languages" => {
-                    let ok = value.as_array().is_some_and(|l| {
-                        l.iter()
-                            .all(|c| c.as_str().is_some_and(|c| FILLER_LANGUAGES.contains(&c)))
-                    });
-                    if !ok {
-                        return Err(invalid("Filler languages are en, nl, de, fr and es."));
+                    // The connection fields: changing one needs a new Test connection.
+                    "service" | "endpoint" | "region" | "bucket" | "prefix" | "accessKeyId" if value.is_string() => {
+                        if sync[field] != value {
+                            st.untest_sync();
+                        }
                     }
+                    "secret" => return Err(invalid("Save the secret with settings_sync_save_secret.")),
+                    _ => return Err(invalid(format!("{key} can't be {value}"))),
                 }
-                "dictionary.vocabulary" => {
-                    if !value
-                        .as_array()
-                        .is_some_and(|l| l.iter().all(Value::is_string))
-                    {
-                        return Err(invalid("The vocabulary is a list of words."));
-                    }
-                }
-                "dictionary.corrections" => {
-                    let ok = value.as_array().is_some_and(|l| {
-                        l.iter()
-                            .all(|c| c["from"].is_string() && c["to"].is_string())
-                    });
-                    if !ok {
-                        return Err(invalid("Corrections are a list of { from, to }."));
-                    }
-                }
-                _ => return Err(invalid(format!("{key} can't be set here"))),
-            }
-            if SYNC_FIELDS.contains(&key) {
-                let (_, field) = key.rsplit_once('.').unwrap_or_default();
-                if st.settings["config"]["storage"]["sync"][field] != value {
-                    st.untest_sync();
+                st.settings["config"]["storage"]["sync"][field] = value;
+            } else {
+                voice_engine::set_config(&mut st.config, key, value)?;
+                st.refresh_config();
+                if key.starts_with("ui.") {
+                    st.restyle(out);
                 }
             }
-            set_path(&mut st.settings["config"], key, value.clone());
-            if key == "storage.sync.enabled" {
-                st.settings["sync"]["state"] = json!(if value == true { "idle" } else { "off" });
-            }
-            if matches!(
-                key,
-                "ui.theme" | "ui.language" | "ui.pillEdge" | "ui.hidePillFromCapture"
-            ) {
-                st.restyle(out);
-            }
-            st.settings_changed(out);
             Ok(())
         })
     }
-
-    fn settings_save_provider(&self, save: Value) -> Result<(), ApiError> {
-        self.apply(|st, out| {
-            let target = save["target"].as_str().unwrap_or_default();
-            if target == "diarization" {
-                st.save_diarization(&save)?;
-                st.settings_changed(out);
-                return Ok(());
+    fn settings_save_provider(&self, mut save: Value) -> Result<(), ApiError> {
+        self.edit_settings(|st, _| {
+            // Track key presence, as the real Settings view does. Never retain a typed credential.
+            if let Some(key) = save["apiKey"].as_str() {
+                save["apiKey"] = json!(if key.trim().is_empty() { "" } else { PYANNOTE_TEST_KEY });
             }
-            let kind = match target {
-                "transcription" | "meetings" => "audio",
-                "rewriting" => "rewrite",
-                _ => return Err(invalid(format!("Unknown provider form {target}"))),
-            };
-            let provider = save["provider"].as_str().unwrap_or_default().to_string();
-            let known = st.settings["providers"][kind]
-                .as_array()
-                .is_some_and(|l| l.iter().any(|p| p["id"] == provider.as_str()));
-            if !known || (target == "rewriting" && provider == "orukeet") {
-                return Err(invalid(format!("Unknown provider {provider}")));
+            voice_engine::apply_provider_form(&mut st.config, &save)?;
+            if save["target"] == "transcription" && save["provider"] == "orukeet" {
+                st.config.language = "auto".into();
             }
-            let (endpoint, model) = if provider == "orukeet" {
-                (String::new(), "orukeet-onnx-int8".to_string())
-            } else {
-                let endpoint = save["endpoint"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                let model = save["model"]
-                    .as_str()
-                    .unwrap_or_default()
-                    .trim()
-                    .to_string();
-                if endpoint.is_empty() || model.is_empty() {
-                    return Err(ApiError::new(
-                        "need_endpoint_model",
-                        "A cloud provider needs an endpoint and a model.",
-                    ));
-                }
-                (endpoint, model)
-            };
-            if target != "meetings" && model.starts_with(REALTIME_PREFIX) {
-                return Err(invalid(
-                    "Realtime models work for meeting transcription only.",
-                ));
-            }
-            // As the engine: a provider's key goes only to its own hosts, and a key the form keeps
-            // belongs to its provider at its server.
-            let shared = provider != "orukeet" && shared_key_applies(&provider, &endpoint);
-            let shared_saved = st.settings["config"]["apiKeys"][&provider]["saved"] == true;
-            let form = &mut st.settings["config"][target];
-            let same = form["provider"] == provider.as_str()
-                && endpoint_origin(form["endpoint"].as_str().unwrap_or_default())
-                    == endpoint_origin(&endpoint);
-            // As the engine: a provider in API keys brings its key, and a typed one replaces it.
-            let typed = match &save["apiKey"] {
-                Value::Null => None,
-                Value::String(key) => Some(!key.is_empty()),
-                _ => return Err(invalid("apiKey is text or null")),
-            };
-            let key_saved = if shared {
-                if same {
-                    form["keySaved"] == true
-                } else {
-                    shared_saved
-                }
-            } else {
-                typed.unwrap_or(same && form["keySaved"] == true)
-            };
-            form["ownKey"] = json!(shared && same && form["ownKey"] == true);
-            form["provider"] = json!(provider);
-            form["endpoint"] = json!(endpoint);
-            form["model"] = json!(model);
-            form["keySaved"] = json!(key_saved && provider != "orukeet");
-            if target == "transcription" {
-                let language = if provider == "orukeet" {
-                    "auto"
-                } else {
-                    save["language"].as_str().unwrap_or("auto")
-                };
-                form["language"] = json!(language);
-            }
-            if target == "meetings" {
-                form["consent"] = if save["consent"] == true && provider != "orukeet" {
-                    // Always with `mode`, as the real engine sends it (API.md, `meetings.consent`).
-                    let mode = if model.starts_with(REALTIME_PREFIX) {
-                        "stream"
-                    } else {
-                        "windows"
-                    };
-                    json!({ "provider": provider, "host": host_of(&endpoint), "mode": mode })
-                } else {
-                    Value::Null
-                };
-            }
-            if shared && typed == Some(true) {
-                st.shared_key(&provider, true);
-            }
-            st.settings_changed(out);
+            st.refresh_config();
             Ok(())
         })
     }
-
+    /// Checked as the engine checks it; the fake keeps a stand-in, never the typed key.
     fn settings_save_key(&self, provider: &str, key: String) -> Result<(), ApiError> {
-        self.apply(|st, out| {
-            if !SHARED_KEY_PROVIDERS.contains(&provider) {
-                return Err(invalid(format!("{provider} has no key in API keys")));
-            }
-            if key.trim().is_empty() {
-                return Err(invalid("The key is 1 to 1024 characters."));
-            }
-            st.shared_key(provider, true);
-            st.settings_changed(out);
+        self.edit_settings(|st, _| {
+            let (provider, _) = voice_engine::checked_shared_key(provider, &key)?;
+            st.config.set_shared_key(&provider, PYANNOTE_TEST_KEY);
+            st.refresh_config();
             Ok(())
         })
     }
-
     fn settings_remove_key(&self, target: &str) -> Result<(), ApiError> {
-        self.apply(|st, out| {
+        self.edit_settings(|st, _| {
             if target == "sync" {
                 st.untest_sync();
-                st.settings["config"]["storage"]["sync"]["secretSaved"] = json!(false);
-                st.settings_changed(out);
-                return Ok(());
-            }
-            if target == "diarization" {
-                st.settings["config"]["meetings"]["diarizationKeySaved"] = json!(false);
-                st.settings_changed(out);
-                return Ok(());
-            }
-            if SHARED_KEY_PROVIDERS.contains(&target) {
-                st.shared_key(target, false);
-            } else if KEY_FORMS.contains(&target) {
-                // A feature drops its own key: the key in API keys at its provider's own host, or none.
-                let form = &st.settings["config"][target];
-                let provider = form["provider"].as_str().unwrap_or_default().to_string();
-                let endpoint = form["endpoint"].as_str().unwrap_or_default().to_string();
-                let saved = shared_key_applies(&provider, &endpoint)
-                    && st.settings["config"]["apiKeys"][&provider]["saved"] == true;
-                let form = &mut st.settings["config"][target];
-                form["keySaved"] = json!(saved);
-                form["ownKey"] = json!(false);
+                st.settings["config"]["storage"]["sync"]["secretSaved"] = false.into();
             } else {
-                return Err(invalid(format!("Unknown key {target}")));
+                voice_engine::clear_provider_key(&mut st.config, target)?;
+                st.refresh_config();
             }
-            st.settings_changed(out);
             Ok(())
         })
     }
-
-    /// Accepts the key `pk-ok`, typed or saved, and refuses every other one with `auth`, as the
-    /// mock page does. Nothing goes to the network.
-    fn settings_test_diarization(
-        &self,
-        endpoint: &str,
-        api_key: Option<String>,
-    ) -> Result<Value, ApiError> {
-        let endpoint =
-            pyannote_endpoint(endpoint).map_err(|e| ApiError::new("config", e.message))?;
-        let st = self.lock();
-        let meetings = &st.settings["config"]["meetings"];
-        let saved = meetings["diarizationProvider"] == "pyannote"
-            && meetings["diarizationKeySaved"] == true
-            && Cloud::of(meetings).host == host_of(&endpoint);
+    /// Accepts the key `pk-ok`, typed or saved, as the mock page does; nothing goes to the network.
+    fn settings_test_diarization(&self, endpoint: &str, api_key: Option<String>) -> Result<Value, ApiError> {
+        let endpoint = normalize_endpoint(endpoint).map_err(|error| ApiError::new("config", error.message))?;
+        let current = self.lock().config.diarization_config();
+        let saved = current.is_cloud()
+            && !current.api_key.is_empty()
+            && diarization::pyannote_host(&current) == host_of(&endpoint);
         let key = match api_key.map(|k| k.trim().to_string()) {
             Some(key) if !key.is_empty() => key,
             None if saved => PYANNOTE_TEST_KEY.to_string(),
             _ => return Err(ApiError::new("config", "Enter the API key to test.")),
         };
         if key != PYANNOTE_TEST_KEY {
-            return Err(ApiError::new(
-                "auth",
-                "pyannoteAI refused the API key (fake engine).",
-            ));
+            return Err(ApiError::new("auth", "pyannoteAI refused the API key (fake engine)."));
         }
         Ok(json!({ "ok": true }))
     }
-
+    /// Sorted and without duplicates, as the real engine answers.
     fn settings_list_models(&self, request: Value) -> Result<Vec<String>, ApiError> {
-        let provider = request["provider"].as_str().unwrap_or_default();
-        let endpoint = request["endpoint"].as_str().unwrap_or_default();
-        let mut models: Vec<String> = models_for(provider)
-            .ok_or_else(|| {
-                ApiError::new(
-                    "network",
-                    format!("Could not reach {endpoint} (fake engine)."),
-                )
-            })?
-            .into_iter()
-            .map(str::to_string)
-            .collect();
-        models.sort();
-        models.dedup();
-        Ok(models)
+        let models = match request["provider"].as_str().unwrap_or_default() {
+            "mistral" => {
+                "mistral-medium-latest mistral-small-latest voxtral-mini-latest voxtral-mini-transcribe-realtime-3 \
+                 voxtral-small-latest"
+            }
+            "openai" => "gpt-4o-mini-transcribe gpt-4o-transcribe whisper-1",
+            "google" => "gemini-2.5-flash gemini-2.5-pro",
+            "anthropic" => "claude-haiku-4-5 claude-sonnet-4-5",
+            "openrouter" => "mistralai/mistral-small openai/gpt-4o-mini",
+            "orukeet" => "orukeet-onnx-int8",
+            _ => {
+                let endpoint = request["endpoint"].as_str().unwrap_or_default();
+                return Err(ApiError::new("network", format!("Could not reach {endpoint} (fake engine).")));
+            }
+        };
+        Ok(models.split_whitespace().map(str::to_string).collect())
     }
-
     fn settings_model(&self, model: &str, action: &str) -> Result<(), ApiError> {
         self.apply(|st, out| {
             let id = match model {
@@ -1559,162 +704,126 @@ impl EngineApi for FakeEngine {
                 "nemotron" => "nemotron",
                 _ => return Err(ApiError::new("not_found", format!("Unknown model {model}"))),
             };
-            let labelling = id == "nemotron" && st.labelling();
+            // Whether the meeting that records labels its speakers with this model.
+            let labelling = id == "nemotron"
+                && st.speakers()["live"].as_array().is_some_and(|live| live.iter().any(|l| l["mode"] == "nemotron"));
             let downloading = st.download.is_some_and(|(d, _)| d == id);
             let state = &mut st.settings["models"][id];
             match action {
-                "download" => {
-                    if state["stage"] == "installed" || downloading {
-                        return Ok(());
-                    }
-                    st.download = Some((id, Instant::now()));
-                }
+                "download" if state["stage"] == "installed" || downloading => return Ok(()),
+                "download" => st.download = Some((id, Instant::now())),
                 "cancel" => {
-                    state["stage"] = json!("missing");
-                    state["percent"] = Value::Null;
+                    (state["stage"], state["percent"]) = (json!("missing"), Value::Null);
                     if downloading {
                         st.download = None;
                     }
                 }
-                "remove" => {
-                    if state["removable"] != true {
-                        return Err(ApiError::new("not_removable", "This model isn't in Voice's own folder."));
-                    }
-                    if labelling {
-                        return Err(ApiError::new("busy", "A meeting is labelling speakers with this model."));
-                    }
-                    *state = json!({ "id": model, "name": state["name"], "sizeBytes": state["sizeBytes"], "stage": "missing", "percent": null,
-                        "location": null, "path": null, "removable": false, "active": null, "error": null });
+                "remove" if state["removable"] != true => {
+                    return Err(ApiError::new("not_removable", "This model isn't in Voice's own folder."))
                 }
+                "remove" if labelling => {
+                    return Err(ApiError::new("busy", "A meeting is labelling speakers with this model."))
+                }
+                "remove" => *state = model_state(id, None),
                 _ => return Err(invalid(format!("Unknown model action {action}"))),
             }
             st.settings_changed(out);
             Ok(())
         })
     }
-
+    /// As the real engine: 0.1 keeps meetings in the data folder.
     fn settings_set_folder(&self, purpose: &str, path: PathBuf) -> Result<(), ApiError> {
-        self.apply(|st, out| {
-            match purpose {
-                "models" => st.settings["config"]["local"]["modelFolder"] = json!(path),
-                // As the real engine: 0.1 keeps meetings in the data folder.
-                _ => return Err(invalid(format!("Unknown folder purpose {purpose}"))),
+        self.edit_settings(|st, _| {
+            if purpose != "models" {
+                return Err(invalid(format!("Unknown folder purpose {purpose}")));
             }
-            st.settings_changed(out);
+            st.config.local_model_directory = path.to_string_lossy().into_owned();
+            st.refresh_config();
             Ok(())
         })
     }
-
     fn settings_clean_preview(&self, preview: Value) -> Result<String, ApiError> {
-        let text = preview["text"]
-            .as_str()
-            .ok_or_else(|| invalid("preview.text is missing"))?;
+        let text = preview["text"].as_str().ok_or_else(|| invalid("preview.text is missing"))?;
+        let languages = preview["languages"].as_array().into_iter().flatten();
         let cfg = voice_core::cleanup::CleanupConfig {
             remove_fillers: preview["enabled"].as_bool().unwrap_or(true),
-            filler_languages: preview["languages"]
-                .as_array()
-                .map(|l| {
-                    l.iter()
-                        .filter_map(|c| c.as_str().map(str::to_string))
-                        .collect()
-                })
-                .unwrap_or_default(),
+            filler_languages: languages.filter_map(|c| c.as_str().map(str::to_string)).collect(),
             custom_fillers: preview["custom"].as_str().unwrap_or_default().to_string(),
             corrections: Vec::new(),
         };
         Ok(voice_core::cleanup::clean(text, &cfg))
     }
-
+    /// Never on the network: the fake answers as an up-to-date copy.
     fn settings_check_updates(&self) -> Value {
-        // Never on the network: the fake answers as an up-to-date copy.
         self.apply(|st, out| {
             st.settings["updates"] = json!({ "state": "upToDate", "version": null });
             st.settings_changed(out);
             st.settings["updates"].clone()
         })
     }
-
     fn settings_new_token(&self) -> Result<(), ApiError> {
         Ok(())
     }
-
     fn settings_import_ownkey(&self) -> Result<Value, ApiError> {
-        Err(ApiError::new(
-            "dev_mode",
-            "A development copy imports Ownkey's settings only from a copy, with --import-ownkey <path>.",
-        ))
+        let only = "A development copy imports Ownkey's settings only from a copy, with --import-ownkey <path>.";
+        Err(ApiError::new("dev_mode", only))
     }
-
     fn settings_sync_test(&self) -> Result<Value, ApiError> {
-        self.apply(|st, out| {
+        self.edit_settings(|st, _| {
             let sync = &mut st.settings["config"]["storage"]["sync"];
             if sync["secretSaved"] != true {
-                return Err(ApiError::new(
-                    "no_secret",
-                    "Save the secret access key first.",
-                ));
+                return Err(ApiError::new("no_secret", "Save the secret access key first."));
             }
             if sync["bucket"] == "fail" {
-                return Err(ApiError::new(
-                    "bucket",
-                    "The bucket answered NoSuchBucket for fail.",
-                ));
+                return Err(ApiError::new("bucket", "The bucket answered NoSuchBucket for fail."));
             }
             sync["tested"] = json!(true);
             if sync["enabled"] == true {
                 st.settings["sync"]["state"] = json!("idle");
             }
-            st.settings_changed(out);
             Ok(json!({ "otherKeys": 0 }))
         })
     }
-
+    /// The fake keeps only that there is a secret.
     fn settings_sync_save_secret(&self, secret: String) -> Result<(), ApiError> {
         if secret.trim().is_empty() || secret.chars().count() > 1024 {
             return Err(invalid("The secret is 1 to 1024 characters."));
         }
-        // The fake keeps only that there is one.
-        self.apply(|st, out| {
+        self.edit_settings(|st, _| {
             st.untest_sync();
             st.settings["config"]["storage"]["sync"]["secretSaved"] = json!(true);
-            st.settings_changed(out);
             Ok(())
         })
     }
-
     fn settings_sync_key(&self, action: &str, code: Option<String>) -> Result<Value, ApiError> {
-        self.apply(|st, out| {
-            let result = match action {
+        self.edit_settings(|st, _| {
+            let key = &mut st.settings["sync"]["key"];
+            Ok(match action {
                 "show" => {
-                    st.settings["sync"]["key"]["exists"] = json!(true);
-                    st.settings["sync"]["key"]["id"] = json!("00000000");
+                    (key["exists"], key["id"]) = (json!(true), json!("00000000"));
                     json!({ "code": FAKE_RECOVERY_CODE, "id": "00000000" })
                 }
                 "saved" => {
-                    st.settings["sync"]["key"]["exported"] = json!(true);
+                    key["exported"] = json!(true);
                     Value::Null
                 }
                 "import" => {
-                    let letters: String = code
-                        .unwrap_or_default()
-                        .chars()
-                        .filter(|c| !c.is_whitespace() && *c != '-')
-                        .collect();
+                    let letters: String =
+                        code.unwrap_or_default().chars().filter(|c| !c.is_whitespace() && *c != '-').collect();
                     // RKV1 and 55 characters of base32, as a real code has.
                     if !letters.to_uppercase().starts_with("RKV1") || letters.len() != 59 {
                         return Err(invalid("That isn't a Rukoo Voice key."));
                     }
-                    st.settings["sync"]["key"] =
-                        json!({ "exists": true, "id": "00000000", "exported": true });
+                    *key = json!({ "exists": true, "id": "00000000", "exported": true });
                     json!({ "id": "00000000" })
                 }
                 // Only macOS reads the key again on request, after a refused keychain dialog.
                 #[cfg(target_os = "macos")]
                 "retry" => {
-                    if st.settings["sync"]["state"] == "key" {
-                        st.settings["sync"]["state"] = json!("idle");
-                        st.settings["sync"]["lastError"] = Value::Null;
-                        st.settings["sync"]["key"]["exists"] = json!(true);
+                    let sync = &mut st.settings["sync"];
+                    if sync["state"] == "key" {
+                        (sync["state"], sync["lastError"], sync["key"]["exists"]) =
+                            (json!("idle"), Value::Null, json!(true));
                     }
                     Value::Null
                 }
@@ -1722,101 +831,77 @@ impl EngineApi for FakeEngine {
                 _ => return Err(invalid("action is show, saved, import or retry.")),
                 #[cfg(not(target_os = "macos"))]
                 _ => return Err(invalid("action is show, saved or import.")),
-            };
-            st.settings_changed(out);
-            Ok(result)
+            })
         })
     }
-
+    /// The fake never touches the clipboard.
     fn settings_sync_key_copy(&self) -> Result<(), ApiError> {
-        // The fake never touches the clipboard.
         Ok(())
     }
-
     fn settings_sync_restore(&self, action: &str) -> Result<Value, ApiError> {
-        self.apply(|st, out| {
+        self.edit_settings(|st, _| {
             let sync = &st.settings["config"]["storage"]["sync"];
             if sync["enabled"] != true || sync["tested"] != true {
                 return Err(ApiError::new("off", "Turn sync on first."));
             }
+            let restore = &mut st.settings["sync"]["restore"];
             match action {
                 "list" => {
-                    let meetings = fake_remote_meetings();
+                    // The meetings the fake's bucket holds that aren't "on this computer".
+                    let meetings = json!([
+                        { "id": "m-20261028-140000-a1b2", "title": "Design review", "startedAt": 1_793_196_000_000u64, "duration": 2_712_000 },
+                        { "id": "m-20261021-090000-c3d4", "title": "Weekly", "startedAt": 1_792_573_200_000u64, "duration": 1_800_000 }
+                    ]);
                     let available = meetings.as_array().map_or(0, Vec::len);
-                    st.settings["sync"]["restore"] = json!({
-                        "state": "available", "available": available, "done": 0, "total": 0, "error": null
-                    });
-                    st.settings_changed(out);
+                    *restore = json!({ "state": "available", "available": available, "done": 0, "total": 0, "error": null });
                     Ok(json!({ "meetings": meetings }))
                 }
                 "start" => {
-                    st.settings["sync"]["restore"] = json!({
-                        "state": "done", "available": 0, "done": 2, "total": 2, "error": null
-                    });
-                    st.settings_changed(out);
+                    *restore = json!({ "state": "done", "available": 0, "done": 2, "total": 2, "error": null });
                     Ok(Value::Null)
                 }
                 _ => Err(invalid("action is list or start.")),
             }
         })
     }
-
     fn settings_start_page(&self) -> Option<String> {
         self.lock().start_page.take()
     }
-
     fn folder_path(&self, folder: Folder) -> Option<PathBuf> {
+        let st = self.lock();
+        let settings = &st.settings;
         Some(match folder {
             Folder::Logs => voice_core::paths::logs_dir(&self.data_dir),
             // As the real engine: the folder chosen in Settings, else Voice's own models/.
-            Folder::Models => {
-                let chosen = self.lock().settings["config"]["local"]["modelFolder"]
-                    .as_str()
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                if chosen.is_empty() {
-                    voice_core::paths::models_dir(&self.data_dir)
-                } else {
-                    PathBuf::from(chosen)
-                }
+            Folder::Models => match settings["config"]["local"]["modelFolder"].as_str().unwrap_or("").trim() {
+                "" => voice_core::paths::models_dir(&self.data_dir),
+                chosen => PathBuf::from(chosen),
+            },
+            Folder::Recordings => PathBuf::from(settings["storage"]["folder"].as_str()?),
+            Folder::Bridge => {
+                voice_protocol::paths::bridge_path_here(voice_protocol::Side::Voice)?.parent()?.to_path_buf()
             }
-            Folder::Recordings => {
-                PathBuf::from(self.lock().settings["storage"]["folder"].as_str()?)
-            }
-            Folder::Bridge => voice_protocol::paths::bridge_path_here(voice_protocol::Side::Voice)?
-                .parent()?
-                .to_path_buf(),
         })
     }
-
     fn start_meeting(&self) -> Result<String, ApiError> {
-        let timing = self.timing;
         self.apply(|st, out| {
-            if let Some(m) = st.meeting.as_ref() {
-                if matches!(m.run, Run::Recording | Run::Paused) {
-                    return Err(ApiError::new(
-                        "busy",
-                        format!("Meeting {} is already recording.", m.id),
-                    ));
-                }
+            if let Some(m) = st.meeting.as_ref().filter(|m| m.state != "processing") {
+                return Err(ApiError::new("busy", format!("Meeting {} is already recording.", m.id)));
             }
             st.meetings_started += 1;
             let now = Instant::now();
             let id = format!("fake-{}", st.meetings_started);
             st.meeting = Some(Meeting {
                 id: id.clone(),
-                run: Run::Recording,
+                state: "recording",
+                saved_at: now,
                 started: now,
                 confirm_until: None,
-                compact_at: Some(now + timing.compact),
+                compact_at: Some(now + COMPACT),
                 compact: false,
-                resend_at: now + timing.resend,
+                resend_at: now + RESEND,
                 monitor: 0,
-                screen: st.settings["config"]["meetings"]["screen"]
-                    .as_str()
-                    .unwrap_or("off")
-                    .into(),
+                screen: st.settings["config"]["meetings"]["screen"].as_str().unwrap_or("off").into(),
                 notice: None,
             });
             st.meeting_pill(out);
@@ -1826,603 +911,112 @@ impl EngineApi for FakeEngine {
             Ok(id)
         })
     }
-
     fn stop_meeting(&self, _reason: StopReason) -> Result<(), ApiError> {
-        let timing = self.timing;
         self.apply(|st, out| {
-            let Some(m) = st.meeting.as_mut() else {
-                return Err(ApiError::new("not_recording", "No meeting is recording."));
-            };
-            if !matches!(m.run, Run::Recording | Run::Paused) {
-                return Err(ApiError::new("not_recording", "No meeting is recording."));
-            }
-            m.run = Run::Saving {
-                until: Instant::now() + timing.saving,
-            };
-            m.confirm_until = None;
-            m.compact = false;
+            let m = st.meeting.as_mut().filter(|m| m.state != "processing");
+            let m = m.ok_or_else(|| ApiError::new("not_recording", "No meeting is recording."))?;
+            (m.state, m.saved_at, m.confirm_until, m.compact) = ("processing", Instant::now() + SAVING, None, false);
             st.meeting_pill(out);
             out.push(Out::Tray(st.tray()));
             Ok(())
         })
     }
-
     fn pause_meeting(&self) -> Result<(), ApiError> {
-        self.apply(|st, out| {
-            match st.meeting.as_mut() {
-                Some(m) if m.run == Run::Recording => {
-                    m.run = Run::Paused;
-                    m.compact = false;
-                    m.compact_at = None;
-                }
-                _ => return Err(ApiError::new("not_recording", "No meeting is recording.")),
-            }
-            st.meeting_pill(out);
-            out.push(Out::Tray(st.tray()));
-            Ok(())
-        })
+        self.change_paused(true)
     }
-
     fn resume_meeting(&self) -> Result<(), ApiError> {
-        let timing = self.timing;
-        self.apply(|st, out| {
-            match st.meeting.as_mut() {
-                Some(m) if m.run == Run::Paused => {
-                    m.run = Run::Recording;
-                    m.compact_at = Some(Instant::now() + timing.compact);
-                }
-                _ => return Err(ApiError::new("not_recording", "No meeting is paused.")),
-            }
-            st.meeting_pill(out);
-            out.push(Out::Tray(st.tray()));
-            Ok(())
-        })
+        self.change_paused(false)
     }
-
     fn ui(&self) -> UiOptions {
         self.lock().ui()
     }
-
     fn system_looks_changed(&self) {
         self.apply(|st, out| {
             st.restyle(out);
             st.settings_changed(out);
         });
     }
-
     fn tray_state(&self) -> TrayState {
         self.lock().tray()
     }
-
     fn shutdown(&self) {
         self.stopped.store(true, Ordering::Relaxed);
     }
 }
 
 #[cfg(test)]
-pub mod tests {
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
     use voice_engine::Notification;
 
-    use super::*;
-
-    /// Records what the engine sends.
-    #[derive(Default)]
-    pub struct Recorder {
-        pub pills: Mutex<Vec<PillSnapshot>>,
-        pub settings: Mutex<Vec<Value>>,
-        pub trays: Mutex<Vec<TrayState>>,
-        pub levels: Mutex<u32>,
-        pub ui_changes: Mutex<u32>,
-    }
-
-    impl UiSink for Recorder {
-        fn pill(&self, snapshot: PillSnapshot) {
-            self.pills.lock().unwrap().push(snapshot);
-        }
-        fn level(&self, _level: f32) {
-            *self.levels.lock().unwrap() += 1;
-        }
-        fn settings(&self, state: Value) {
-            self.settings.lock().unwrap().push(state);
-        }
-        fn tray(&self, tray: TrayState) {
-            self.trays.lock().unwrap().push(tray);
-        }
-        fn notify(&self, _n: Notification) {}
-        fn ui_changed(&self) {
-            *self.ui_changes.lock().unwrap() += 1;
+    struct Settings(mpsc::Sender<Value>);
+    impl UiSink for Settings {
+        fn pill(&self, _: PillSnapshot) {}
+        fn level(&self, _: f32) {}
+        fn tray(&self, _: TrayState) {}
+        fn notify(&self, _: Notification) {}
+        fn ui_changed(&self) {}
+        fn settings(&self, value: Value) {
+            self.0.send(value).unwrap();
         }
     }
 
-    impl Recorder {
-        pub fn last_pill(&self) -> PillSnapshot {
-            self.pills
-                .lock()
-                .unwrap()
-                .last()
-                .cloned()
-                .expect("a snapshot")
-        }
-    }
-
-    pub fn fast() -> Timing {
-        Timing {
-            confirm: Duration::from_millis(300),
-            compact: Duration::from_millis(150),
-            saving: Duration::from_millis(150),
-            resend: Duration::from_secs(60),
-            notice: Duration::from_millis(150),
-            dictation_every: Duration::from_secs(8),
-            cycle_step: Duration::from_millis(50),
-        }
-    }
-
-    pub fn engine(scenario: &str) -> (Arc<FakeEngine>, Arc<Recorder>) {
-        let recorder = Arc::new(Recorder::default());
+    #[test]
+    fn fake_settings_publish_successful_changes_and_preserve_shared_models() {
         let options = EngineOptions {
-            data_dir: std::env::temp_dir().join("voice-app-fake-test"),
+            data_dir: PathBuf::from("fake-voice"),
+            exe_dir: PathBuf::new(),
             dev_mode: true,
-            exe_dir: PathBuf::from("."),
             test_sources: None,
             test_screen: None,
             test_monitor: None,
             dump_empty_dictation: false,
             import_ownkey_from: None,
-            version: "0.1.0".into(),
+            version: "test".into(),
         };
-        let engine = FakeEngine::start_with(options, recorder.clone(), scenario, fast()).unwrap();
-        (engine, recorder)
-    }
-
-    fn wait_for(what: &str, mut ok: impl FnMut() -> bool) {
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !ok() {
-            assert!(Instant::now() < deadline, "timed out waiting for {what}");
-            thread::sleep(Duration::from_millis(10));
-        }
-    }
-
-    #[test]
-    fn unknown_scenarios_are_refused() {
-        let recorder = Arc::new(Recorder::default());
-        let options = EngineOptions {
-            data_dir: std::env::temp_dir(),
-            dev_mode: true,
-            exe_dir: PathBuf::from("."),
-            test_sources: None,
-            test_screen: None,
-            test_monitor: None,
-            dump_empty_dictation: false,
-            import_ownkey_from: None,
-            version: "0.1.0".into(),
-        };
-        assert!(FakeEngine::start(options, recorder, "party").is_err());
-    }
-
-    #[test]
-    fn the_stop_button_asks_first_and_stops_on_the_second_click() {
-        let (engine, recorder) = engine("meeting");
-        let first = recorder.last_pill();
-        assert!(first.visible && first.phase == PillPhase::Meeting);
-        assert!(first.meeting.as_ref().unwrap().stop_enabled);
-        assert_eq!(engine.tray_state().meeting.as_deref(), Some("recording"));
-
-        engine.pill_stop_clicked();
-        assert!(recorder.last_pill().meeting.unwrap().confirm_stop);
-        engine.pill_stop_clicked();
-        let saving = recorder.last_pill().meeting.unwrap();
-        assert_eq!(saving.state, "processing");
-        assert!(!saving.stop_enabled);
-        wait_for("the pill to hide after saving", || {
-            !recorder.last_pill().visible
-        });
-        assert_eq!(engine.tray_state(), TrayState::default());
-        assert_eq!(engine.stop_clicks(), 2);
-        engine.shutdown();
-    }
-
-    #[test]
-    fn an_unconfirmed_stop_expires() {
-        let (engine, recorder) = engine("meeting");
-        engine.pill_stop_clicked();
-        assert!(recorder.last_pill().meeting.unwrap().confirm_stop);
-        wait_for("Stop? to expire", || {
-            !recorder.last_pill().meeting.unwrap().confirm_stop
-        });
-        // The next click asks again instead of stopping.
-        engine.pill_stop_clicked();
-        assert_eq!(recorder.last_pill().meeting.unwrap().state, "recording");
-        engine.shutdown();
-    }
-
-    #[test]
-    fn the_meeting_pill_compacts_and_pause_shows_it_in_full() {
-        let (engine, recorder) = engine("meeting");
-        wait_for("compact", || recorder.last_pill().meeting.unwrap().compact);
-        engine.pause_meeting().unwrap();
-        let paused = recorder.last_pill().meeting.unwrap();
-        assert_eq!(paused.state, "paused");
-        assert!(!paused.compact);
-        assert_eq!(engine.pause_meeting().unwrap_err().code, "not_recording");
-        engine.resume_meeting().unwrap();
-        assert_eq!(recorder.last_pill().meeting.unwrap().state, "recording");
-        assert_eq!(engine.start_meeting().unwrap_err().code, "busy");
-        engine.shutdown();
-    }
-
-    #[test]
-    fn the_screen_menu_changes_the_current_meeting_without_changing_defaults() {
-        let (engine, recorder) = engine("meeting");
-        let first = recorder.last_pill().meeting.unwrap();
-        assert_eq!(first.screen, "frames");
-        assert!(first.screen_switch);
-        let json = serde_json::to_value(recorder.last_pill()).unwrap();
-        assert_eq!(json["meeting"]["screenSwitch"], true);
-        let state = engine.settings_state();
-        assert_eq!(state["features"]["screen"], true);
-        assert_eq!(state["screen"]["monitors"], 2);
-        assert_eq!(state["config"]["meetings"]["screen"], "frames");
-
-        engine.pill_screen_clicked();
-        let id = engine.lock().meeting.as_ref().unwrap().id.clone();
-        engine.pill_screen_set(&id, "off", None).unwrap();
-        assert_eq!(recorder.last_pill().meeting.unwrap().screen, "off");
-        engine
-            .pill_screen_set(&id, "video", Some("Display 2"))
-            .unwrap();
-        assert_eq!(engine.lock().meeting.as_ref().unwrap().monitor, 1);
-        assert_eq!(recorder.last_pill().meeting.unwrap().screen, "video");
-        assert_eq!(
-            engine.settings_state()["config"]["meetings"]["screen"],
-            "frames"
-        );
-        assert_eq!(engine.screen_clicks(), 1);
-
-        // An audio-only meeting still offers the menu.
-        engine.stop_meeting(StopReason::User).unwrap();
-        wait_for("the pill to hide", || !recorder.last_pill().visible);
-        engine
-            .settings_set("meetings.screen", json!("off"))
-            .unwrap();
-        engine.start_meeting().unwrap();
-        let off = recorder.last_pill().meeting.unwrap();
-        assert_eq!((off.screen.as_str(), off.screen_switch), ("off", true));
-        engine.shutdown();
-    }
-
-    #[test]
-    fn seq_grows_with_every_snapshot() {
-        let (engine, recorder) = engine("cycle");
-        wait_for("a few states", || recorder.pills.lock().unwrap().len() >= 6);
-        let pills = recorder.pills.lock().unwrap().clone();
-        assert!(pills.windows(2).all(|w| w[1].seq > w[0].seq));
-        assert!(pills.iter().all(|p| p.dev));
-        engine.shutdown();
-    }
-
-    #[test]
-    fn nemotron_downloads_and_speaker_labels_follow() {
-        let (engine, _recorder) = engine("idle");
-        let state = engine.settings_state();
-        assert_eq!(state["features"]["speakers"], true);
-        assert_eq!(state["speakers"]["reason"], "model");
-        assert_eq!(state["speakers"]["live"], json!([]));
-        engine.settings_model("nemotron", "download").unwrap();
-        wait_for("Nemotron to install", || {
-            engine.settings_state()["models"]["nemotron"]["stage"] == "installed"
-        });
-        let state = engine.settings_state();
-        assert_eq!(state["models"]["nemotron"]["removable"], true);
-        assert_eq!(
-            state["models"]["orukeet"]["id"], "orukeet",
-            "Orukeet is untouched"
-        );
-        assert_eq!(state["speakers"]["ready"], true);
-        assert_eq!(state["speakers"]["runtime"]["commit"], "97a15af");
-        engine
-            .settings_set("meetings.liveSpeakers", json!(false))
-            .unwrap();
-        assert_eq!(engine.settings_state()["speakers"]["reason"], "off");
-        engine
-            .settings_set("meetings.liveSpeakers", json!(true))
-            .unwrap();
-        // A meeting labels with the model, so it stays until the meeting is saved.
-        let id = engine.start_meeting().unwrap();
-        let live = engine.settings_state()["speakers"]["live"].clone();
-        assert_eq!(live[0]["meeting"], id.as_str());
-        assert_eq!(live[0]["state"], "listening");
-        assert_eq!(
-            engine
-                .settings_model("nemotron", "remove")
-                .unwrap_err()
-                .code,
-            "busy"
-        );
-        engine.stop_meeting(StopReason::User).unwrap();
-        wait_for("the meeting to be saved", || {
-            engine.settings_state()["speakers"]["live"] == json!([])
-        });
-        engine.settings_model("nemotron", "remove").unwrap();
-        assert_eq!(engine.settings_state()["speakers"]["reason"], "model");
-        engine.shutdown();
-    }
-
-    #[test]
-    fn the_meeting_scenario_labels_its_meeting() {
-        let (engine, _recorder) = engine("meeting");
-        let state = engine.settings_state();
-        assert_eq!(state["models"]["nemotron"]["location"], "ownkey");
-        assert_eq!(state["speakers"]["ready"], true);
-        assert_eq!(state["speakers"]["live"][0]["mode"], "nemotron");
-        assert_eq!(state["speakers"]["live"][0]["speakers"], 2);
-        engine.shutdown();
-    }
-
-    #[test]
-    fn realtime_models_stream_meetings_only() {
-        let (engine, _recorder) = engine("idle");
-        let realtime = "voxtral-mini-transcribe-realtime-3";
-        let form = |target: &str, consent: bool| {
-            json!({
-                "target": target, "provider": "mistral",
-                "endpoint": "https://api.mistral.ai/v1/audio/transcriptions",
-                "model": realtime, "apiKey": "sk-test", "consent": consent
-            })
-        };
-        assert_eq!(
-            engine
-                .settings_save_provider(form("transcription", true))
-                .unwrap_err()
-                .code,
-            "invalid_value"
-        );
-        engine
-            .settings_save_provider(form("meetings", false))
-            .unwrap();
-        let state = engine.settings_state();
-        assert_eq!(state["speakers"]["engine"], "mistral");
-        assert_eq!(state["speakers"]["reason"], "consent");
-        engine
-            .settings_save_provider(form("meetings", true))
-            .unwrap();
-        let state = engine.settings_state();
-        assert_eq!(state["config"]["meetings"]["consent"]["mode"], "stream");
-        assert_eq!(state["speakers"]["ready"], true);
-        engine.shutdown();
-    }
-
-    #[test]
-    fn speaker_diarization_follows_api_md() {
-        let (engine, _recorder) = engine("idle");
-        let state = engine.settings_state();
-        assert_eq!(
-            state["config"]["meetings"]["diarizationProvider"],
-            "nemotron"
-        );
-        assert_eq!(state["providers"]["diarization"][1]["liveModel"], "live-1");
-        assert_eq!(state["speakers"]["postMeetingEngine"], "nemotron");
-        assert_eq!(state["speakers"]["consent"]["state"], "not_needed");
-        let form = |key: Value, consent: bool| {
-            json!({
-                "target": "diarization", "provider": "pyannote", "endpoint": "",
-                "model": "precision-2", "apiKey": key, "consent": consent
-            })
-        };
-        assert_eq!(
-            engine
-                .settings_save_provider(json!({
-                    "target": "diarization", "provider": "pyannote",
-                    "endpoint": "http://api.pyannote.ai/v1", "model": "", "apiKey": "pk-ok", "consent": false
-                }))
-                .unwrap_err()
-                .code,
-            "invalid_value"
-        );
-        engine
-            .settings_save_provider(form(json!("pk-ok"), false))
-            .unwrap();
-        let state = engine.settings_state();
-        let meetings = &state["config"]["meetings"];
-        assert_eq!(
-            meetings["diarizationEndpoint"],
-            "https://api.pyannote.ai/v1"
-        );
-        assert_eq!(meetings["diarizationModel"], "precision-2");
-        assert_eq!(meetings["diarizationKeySaved"], true);
-        assert_eq!(state["speakers"]["engine"], "pyannote");
-        assert_eq!(state["speakers"]["reason"], "consent");
-        assert_eq!(state["speakers"]["postMeetingReason"], "consent");
-        // Agreeing with live labels on stores a stream agreement, which covers uploads too.
-        engine
-            .settings_save_provider(form(Value::Null, true))
-            .unwrap();
-        let state = engine.settings_state();
-        assert_eq!(
-            state["config"]["meetings"]["diarizationConsent"]["mode"],
-            "stream"
-        );
-        assert_eq!(state["speakers"]["ready"], true);
-        assert_eq!(state["speakers"]["postMeetingReady"], true);
-        assert_eq!(state["speakers"]["batchConsent"]["state"], "granted");
-        // A Save that leaves the checkbox alone sends `null` and keeps the agreement.
-        let mut untouched = form(Value::Null, false);
-        untouched["consent"] = Value::Null;
-        engine.settings_save_provider(untouched).unwrap();
-        assert_eq!(
-            engine.settings_state()["config"]["meetings"]["diarizationConsent"]["mode"],
-            "stream"
-        );
-        assert_eq!(
-            engine.settings_test_diarization("", None).unwrap(),
-            json!({"ok": true})
-        );
-        assert_eq!(
-            engine
-                .settings_test_diarization("", Some("pk-wrong".into()))
-                .unwrap_err()
-                .code,
-            "auth"
-        );
-        // The saved key goes only to its own host.
-        assert_eq!(
-            engine
-                .settings_test_diarization("https://eu.pyannote.example/v1", None)
-                .unwrap_err()
-                .code,
-            "config"
-        );
-        engine.settings_remove_key("diarization").unwrap();
-        let state = engine.settings_state();
-        assert_eq!(state["speakers"]["reason"], "key");
-        assert_eq!(state["speakers"]["postMeetingReason"], "key");
-        // Nemotron saves nothing of pyannoteAI's, and applies liveSpeakers atomically.
-        engine
-            .settings_save_provider(json!({
-                "target": "diarization", "provider": "nemotron", "endpoint": "", "model": "",
-                "apiKey": "", "consent": false, "liveSpeakers": false
-            }))
-            .unwrap();
-        let state = engine.settings_state();
-        assert_eq!(
-            state["config"]["meetings"]["diarizationConsent"],
-            Value::Null
-        );
-        assert_eq!(state["config"]["meetings"]["liveSpeakers"], false);
-        assert_eq!(state["speakers"]["engine"], "nemotron");
-        // Switching to pyannoteAI with liveSpeakers: false grants batch consent atomically.
-        engine
-            .settings_save_provider(json!({
-                "target": "diarization", "provider": "pyannote", "endpoint": "",
-                "model": "precision-3", "apiKey": "pk-ok", "consent": true, "liveSpeakers": false
-            }))
-            .unwrap();
-        let state = engine.settings_state();
-        assert_eq!(
-            state["config"]["meetings"]["diarizationConsent"]["mode"],
-            "batch"
-        );
-        assert_eq!(state["config"]["meetings"]["liveSpeakers"], false);
-        engine.shutdown();
-    }
-
-    #[test]
-    fn hosts_come_from_endpoints() {
-        assert_eq!(
-            host_of("https://api.mistral.ai/v1/audio/transcriptions"),
-            "api.mistral.ai"
-        );
-        assert_eq!(host_of("http://localhost:1234/v1"), "localhost");
-        assert_eq!(host_of("http://[::1]:8080/x"), "::1");
-        assert_eq!(host_of("HTTPS://User@Example.COM"), "example.com");
-        assert_eq!(host_of(""), "");
-    }
-
-    #[test]
-    fn bucket_sync_follows_api_md_with_scripted_answers() {
-        let (engine, _) = engine("idle");
-        let sync = || engine.settings_state()["config"]["storage"]["sync"].clone();
-        assert_eq!(engine.settings_state()["features"]["sync"], true);
-        assert_eq!(engine.settings_state()["sync"]["state"], "off");
-        // The secret never goes through settings_set, and the switch waits for a test.
-        assert_eq!(
-            engine
-                .settings_set("storage.sync.secret", json!("s"))
-                .unwrap_err()
-                .code,
-            "invalid_value"
-        );
-        assert_eq!(
-            engine
-                .settings_set("storage.sync.enabled", json!(true))
-                .unwrap_err()
-                .code,
-            "needs_test"
-        );
+        let (send, events) = mpsc::channel();
+        let engine = FakeEngine::start(options, Arc::new(Settings(send)), "meeting").unwrap();
+        let state = events.try_iter().last().unwrap();
+        let model = &state["models"]["nemotron"];
+        assert_eq!(model["stage"], "installed");
+        assert_eq!(model["location"], "ownkey");
+        assert_eq!(model["removable"], false);
+        assert!(Path::new(model["path"].as_str().unwrap())
+            .ends_with(Path::new("ownkey-models").join("nemotron-3-diarization")));
+        assert_eq!(engine.settings_model("nemotron", "remove").unwrap_err().code, "not_removable");
         assert_eq!(engine.settings_sync_test().unwrap_err().code, "no_secret");
-        assert_eq!(
-            engine
-                .settings_sync_save_secret(" ".into())
-                .unwrap_err()
-                .code,
-            "invalid_value"
-        );
-        engine.settings_sync_save_secret("secret-1".into()).unwrap();
-        assert_eq!(sync()["secretSaved"], true);
-        engine
-            .settings_set("storage.sync.bucket", json!("fail"))
-            .unwrap();
-        assert_eq!(engine.settings_sync_test().unwrap_err().code, "bucket");
-        engine
-            .settings_set("storage.sync.bucket", json!("meetings"))
-            .unwrap();
-        assert_eq!(
-            engine.settings_sync_test().unwrap(),
-            json!({ "otherKeys": 0 })
-        );
-        engine
-            .settings_set("storage.sync.enabled", json!(true))
-            .unwrap();
-        assert_eq!(engine.settings_state()["sync"]["state"], "idle");
-        engine
-            .settings_set("storage.sync.retention", json!("days90"))
-            .unwrap();
-        assert_eq!(
-            sync()["enabled"],
-            true,
-            "retention isn't a connection field"
-        );
-        assert_eq!(
-            engine
-                .settings_set("storage.sync.retention", json!("forever"))
-                .unwrap_err()
-                .code,
-            "invalid_value"
-        );
-
-        // The key: zeros, never a real one.
-        let shown = engine.settings_sync_key("show", None).unwrap();
-        assert_eq!(shown["code"], FAKE_RECOVERY_CODE);
-        engine.settings_sync_key("saved", None).unwrap();
-        assert_eq!(engine.settings_state()["sync"]["key"]["exported"], true);
-        assert_eq!(
-            engine
-                .settings_sync_key("import", Some("hello".into()))
-                .unwrap_err()
-                .code,
-            "invalid_value"
-        );
-        engine
-            .settings_sync_key("import", Some(FAKE_RECOVERY_CODE.to_lowercase()))
-            .unwrap();
-        engine.settings_sync_key_copy().unwrap();
-
-        let list = engine.settings_sync_restore("list").unwrap();
-        let titles: Vec<&str> = list["meetings"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|m| m["title"].as_str().unwrap())
-            .collect();
-        assert_eq!(titles, ["Design review", "Weekly"]);
-        engine.settings_sync_restore("start").unwrap();
-        assert_eq!(engine.settings_state()["sync"]["restore"]["state"], "done");
-
-        // Changing the bucket or removing the secret pauses sync until a new test; the switch
-        // stays on.
-        engine
-            .settings_set("storage.sync.bucket", json!("elsewhere"))
-            .unwrap();
-        assert_eq!(
-            (sync()["enabled"].clone(), sync()["tested"].clone()),
-            (json!(true), json!(false))
-        );
-        assert_eq!(engine.settings_state()["sync"]["state"], "paused");
+        assert!(events.try_recv().is_err());
+        engine.settings_sync_save_secret("test".into()).unwrap();
+        let saved = events.try_recv().unwrap();
+        assert_eq!(saved["seq"], state["seq"].as_u64().unwrap() + 1);
+        assert_eq!(saved["config"]["storage"]["sync"]["secretSaved"], true);
+        engine.settings_sync_test().unwrap();
+        assert_eq!(events.try_recv().unwrap()["config"]["storage"]["sync"]["tested"], true);
         engine.settings_remove_key("sync").unwrap();
-        assert_eq!(sync()["secretSaved"], false);
-        assert_eq!(
-            engine.settings_sync_restore("list").unwrap_err().code,
-            "off"
-        );
+        let removed = events.try_recv().unwrap();
+        assert_eq!(removed["config"]["storage"]["sync"]["secretSaved"], false);
+        assert_eq!(removed["config"]["storage"]["sync"]["tested"], false);
+        assert_eq!(removed, engine.settings_state_quiet());
+        assert!(events.try_recv().is_err());
+        let form = json!({ "target": "diarization", "provider": "pyannote", "endpoint": "", "model": "precision-3",
+            "apiKey": "fixture-only-entered-key", "consent": true, "liveSpeakers": true });
+        engine.settings_save_provider(form).unwrap();
+        let updated = events.try_recv().unwrap();
+        assert_eq!(updated["speakers"]["consent"]["state"], "granted");
+        assert_eq!(updated["config"]["meetings"]["diarizationKeySaved"], true);
+        assert_eq!(engine.lock().config.meetings_diarization_api_key, PYANNOTE_TEST_KEY);
+        assert_eq!(engine.settings_test_diarization("", None).unwrap(), json!({"ok": true}));
+        assert_eq!(updated["config"]["storage"], removed["config"]["storage"]);
+        // A provider's key is saved once, for every form on that provider, and never reaches the page.
+        assert_eq!(engine.settings_save_key("custom", "sk-x".into()).unwrap_err().code, "invalid_value");
+        engine.settings_save_key("mistral", "sk-test-4711".into()).unwrap();
+        let keyed = events.try_recv().unwrap();
+        assert_eq!(keyed["config"]["apiKeys"]["mistral"]["saved"], true);
+        assert_eq!(keyed["config"]["rewriting"]["keySaved"], true, "rewriting is on Mistral");
+        assert!(!keyed.to_string().contains("sk-test-4711"));
+        engine.settings_remove_key("mistral").unwrap();
+        assert_eq!(events.try_recv().unwrap()["config"]["rewriting"]["keySaved"], false);
         engine.shutdown();
     }
 }

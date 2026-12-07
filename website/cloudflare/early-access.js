@@ -79,30 +79,23 @@ async function readForm(request) {
 }
 
 // The body as text, counted in bytes while it arrives: past the limit, reading stops and the upload is cancelled,
-// so a large body is never buffered whole.
+// so a large body is never buffered whole. A streaming decoder keeps a character split across chunks whole.
 async function readText(request, max) {
   if (Number(request.headers.get('Content-Length')) > max) return null;
   if (!request.body) return '';
   const reader = request.body.getReader();
-  const chunks = [];
-  let size = 0;
-  for (;;) {
+  const decoder = new TextDecoder();
+  let text = '';
+  for (let size = 0; ; ) {
     const { done, value } = await reader.read();
-    if (done) break;
+    if (done) return text + decoder.decode();
     size += value.byteLength;
     if (size > max) {
       await reader.cancel().catch(() => {});
       return null;
     }
-    chunks.push(value);
+    text += decoder.decode(value, { stream: true });
   }
-  const bytes = new Uint8Array(size);
-  let at = 0;
-  for (const chunk of chunks) {
-    bytes.set(chunk, at);
-    at += chunk.byteLength;
-  }
-  return new TextDecoder().decode(bytes);
 }
 
 // Without the page's script, the browser shows this answer instead of the page, with a way back.

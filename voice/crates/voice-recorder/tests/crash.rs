@@ -87,20 +87,12 @@ fn hard_kill_keeps_everything_before_it() {
     child.wait().unwrap();
 
     let lines = m.lines();
-    let last_heartbeat = of_kind(&lines, "heartbeat")
-        .iter()
-        .map(|l| t(l))
-        .max()
-        .unwrap();
+    let last_heartbeat = of_kind(&lines, "heartbeat").iter().map(|l| t(l)).max().unwrap();
     assert!(last_heartbeat >= 3_000);
     for (track, hz) in [("mic", 440.0), ("call", 660.0)] {
         let segs = segments(&m, &lines, track);
         assert!(!segs.is_empty(), "{track} has no segments");
-        assert!(
-            segs[0].t <= START_TOLERANCE_MS,
-            "{track} starts at {}",
-            segs[0].t
-        );
+        assert!(segs[0].t <= START_TOLERANCE_MS, "{track} starts at {}", segs[0].t);
         assert_contiguous(&segs, track);
         let end = segs.last().unwrap().end();
         assert!(
@@ -116,18 +108,10 @@ fn hard_kill_keeps_everything_before_it() {
     let mut child = m.record(&tracks, &["--resume"]);
     let (mut client, token) = m.connect(2);
     let lines = m.lines_so_far();
-    let session = of_kind(&lines, "session")
-        .into_iter()
-        .find(|l| l["session"] == 2)
-        .cloned()
-        .unwrap();
+    let session = of_kind(&lines, "session").into_iter().find(|l| l["session"] == 2).cloned().unwrap();
     let resumed_at = t(&session);
     // A hosted Mac wakes late, so it waits a second longer for the resumed session's 1.5 s.
-    let resumed_wait = if cfg!(target_os = "macos") {
-        3_000
-    } else {
-        2_000
-    };
+    let resumed_wait = if cfg!(target_os = "macos") { 3_000 } else { 2_000 };
     m.wait_for_heartbeat(resumed_at + resumed_wait);
     let reply = command(&mut client, &token, json!({ "cmd": "stop" }));
     assert_eq!(reply["ok"], true, "{reply}");
@@ -141,46 +125,28 @@ fn hard_kill_keeps_everything_before_it() {
     let last_seen = crash["lastSeen"].as_u64().unwrap();
     assert_eq!(t(crash), resumed_at);
     assert!(last_seen >= last_heartbeat, "lastSeen {last_seen}");
-    assert!(
-        last_seen <= resumed_at,
-        "lastSeen {last_seen} after {resumed_at}"
-    );
+    assert!(last_seen <= resumed_at, "lastSeen {last_seen} after {resumed_at}");
     assert_eq!(lines.last().unwrap()["kind"], "stop");
-    assert!(
-        m.recorder_file().is_none(),
-        "recorder.json stays after stop"
-    );
+    assert!(m.recorder_file().is_none(), "recorder.json stays after stop");
 
     for (track, hz) in [("mic", 440.0), ("call", 660.0)] {
         let segs = segments(&m, &lines, track);
         // The dead session's segment got its segment_end from the resumed session.
         for seg in &segs {
-            let ended = lines
-                .iter()
-                .any(|l| l["kind"] == "segment_end" && l["track"] == track && l["seq"] == seg.seq);
+            let ended = lines.iter().any(|l| l["kind"] == "segment_end" && l["track"] == track && l["seq"] == seg.seq);
             assert!(ended, "{track} segment {} never ended", seg.seq);
         }
         let after: Vec<&Seg> = segs.iter().filter(|s| s.t >= resumed_at).collect();
-        assert!(
-            !after.is_empty(),
-            "{track} recorded nothing after the resume"
-        );
+        assert!(!after.is_empty(), "{track} recorded nothing after the resume");
         assert!(after[0].seq > segs[0].seq, "{track} numbering restarted");
         // The file the dead session created ahead held no audio and went with the resume, so the
         // numbering continues right after its last segment.
         let last_before = segs.iter().rfind(|s| s.t < resumed_at).unwrap();
         assert_eq!(after[0].seq, last_before.seq + 1, "{track} numbering");
         let recorded: usize = after.iter().map(|s| s.pcm.len()).sum();
-        assert!(
-            recorded >= 16_000 * 3 / 2,
-            "{track} has {recorded} samples after the resume"
-        );
+        assert!(recorded >= 16_000 * 3 / 2, "{track} has {recorded} samples after the resume");
         for seg in after {
-            assert_tone(
-                &seg.pcm,
-                hz,
-                &format!("{track} segment {} after resume", seg.seq),
-            );
+            assert_tone(&seg.pcm, hz, &format!("{track} segment {} after resume", seg.seq));
         }
     }
 }
@@ -188,21 +154,11 @@ fn hard_kill_keeps_everything_before_it() {
 #[test]
 fn microphone_removed_keeps_the_timeline_complete() {
     let m = TempMeeting::new("mic-removed");
-    let mut child = m.record(
-        &[
-            "mic=synthetic:tone:440,fail-at=2000,back-at=4000",
-            "call=synthetic:tone:660",
-        ],
-        &[],
-    );
+    let mut child = m.record(&["mic=synthetic:tone:440,fail-at=2000,back-at=4000", "call=synthetic:tone:660"], &[]);
     let (mut client, token) = m.connect(1);
     // On a Mac the device may come back as late as `back-at` + `mac::BACK_LATE_MS` (5,905 ms), and
     // the audio after it has to be there before the stop: 7,000 ms leaves it a second.
-    let back_wait = if cfg!(target_os = "macos") {
-        7_000
-    } else {
-        6_000
-    };
+    let back_wait = if cfg!(target_os = "macos") { 7_000 } else { 6_000 };
     m.wait_for_heartbeat(back_wait);
     let reply = command(&mut client, &token, json!({ "cmd": "stop" }));
     assert_eq!(reply["ok"], true, "{reply}");
@@ -214,65 +170,37 @@ fn microphone_removed_keeps_the_timeline_complete() {
     assert_eq!(stop["reason"], "user");
     let stop_t = t(stop);
 
-    let lost: Vec<_> = of_kind(&lines, "device_lost")
-        .into_iter()
-        .filter(|l| l["track"] == "mic")
-        .collect();
+    let lost: Vec<_> = of_kind(&lines, "device_lost").into_iter().filter(|l| l["track"] == "mic").collect();
     assert_eq!(lost.len(), 1, "{lost:?}");
     let lost_t = t(lost[0]);
     #[cfg(not(target_os = "macos"))]
-    assert!(
-        (2_000..=2_000 + DETECT_TOLERANCE_MS).contains(&lost_t),
-        "device_lost at {lost_t}"
-    );
+    assert!((2_000..=2_000 + DETECT_TOLERANCE_MS).contains(&lost_t), "device_lost at {lost_t}");
     #[cfg(target_os = "macos")]
-    assert!(
-        (2_000 - mac::SKEW_MS..=2_000 + DETECT_TOLERANCE_MS).contains(&lost_t),
-        "device_lost at {lost_t}"
-    );
-    let back: Vec<_> = of_kind(&lines, "device")
-        .into_iter()
-        .filter(|l| l["track"] == "mic")
-        .collect();
+    assert!((2_000 - mac::SKEW_MS..=2_000 + DETECT_TOLERANCE_MS).contains(&lost_t), "device_lost at {lost_t}");
+    let back: Vec<_> = of_kind(&lines, "device").into_iter().filter(|l| l["track"] == "mic").collect();
     assert_eq!(back.len(), 1, "{back:?}");
     assert_eq!(back[0]["reason"], "reconnected");
     let back_t = t(back[0]);
     #[cfg(not(target_os = "macos"))]
-    assert!(
-        (4_000..=4_000 + RETRY_MS + DETECT_TOLERANCE_MS).contains(&back_t),
-        "device back at {back_t}"
-    );
+    assert!((4_000..=4_000 + RETRY_MS + DETECT_TOLERANCE_MS).contains(&back_t), "device back at {back_t}");
     #[cfg(target_os = "macos")]
     {
-        assert!(
-            (4_000 - mac::SKEW_MS..=4_000 + mac::BACK_LATE_MS).contains(&back_t),
-            "device back at {back_t}"
-        );
+        assert!((4_000 - mac::SKEW_MS..=4_000 + mac::BACK_LATE_MS).contains(&back_t), "device back at {back_t}");
         // The first attempt comes a retry period after the recorder handled the loss, however
         // late the host is.
-        assert!(
-            back_t + JOIN_TOLERANCE_MS >= lost_t + RETRY_MS,
-            "device back at {back_t}, lost at {lost_t}"
-        );
+        assert!(back_t + JOIN_TOLERANCE_MS >= lost_t + RETRY_MS, "device back at {back_t}, lost at {lost_t}");
     }
 
     let mic = segments(&m, &lines, "mic");
     let (before, after): (Vec<&Seg>, Vec<&Seg>) = mic.iter().partition(|s| s.t < lost_t);
     assert!(!before.is_empty() && !after.is_empty(), "{mic:?}");
-    assert!(
-        before[0].t <= START_TOLERANCE_MS,
-        "mic starts at {}",
-        before[0].t
-    );
+    assert!(before[0].t <= START_TOLERANCE_MS, "mic starts at {}", before[0].t);
     for pair in before.windows(2).chain(after.windows(2)) {
         assert!(pair[1].t.abs_diff(pair[0].end()) <= JOIN_TOLERANCE_MS);
     }
     let gone = before.last().unwrap().end();
     #[cfg(not(target_os = "macos"))]
-    assert!(
-        (2_000 - DETECT_TOLERANCE_MS..=2_000 + JOIN_TOLERANCE_MS).contains(&gone),
-        "mic audio ends at {gone}"
-    );
+    assert!((2_000 - DETECT_TOLERANCE_MS..=2_000 + JOIN_TOLERANCE_MS).contains(&gone), "mic audio ends at {gone}");
     // The recorder places a segment by the arrival of its first block, and the synthetic source
     // fails by the clock but delivers its blocks when its thread wakes. A thread that wakes late
     // at the start puts the whole segment that much later, with all its audio, so the audio ends
@@ -287,42 +215,25 @@ fn microphone_removed_keeps_the_timeline_complete() {
             (2_000 - DETECT_TOLERANCE_MS..=2_000 + DETECT_TOLERANCE_MS).contains(&gone),
             "mic audio ends at {gone}"
         );
-        assert!(
-            gone <= lost_t + JOIN_TOLERANCE_MS,
-            "mic audio ends at {gone}, after the device was lost at {lost_t}"
-        );
+        assert!(gone <= lost_t + JOIN_TOLERANCE_MS, "mic audio ends at {gone}, after the device was lost at {lost_t}");
     }
     // No samples while the device was gone.
     #[cfg(not(target_os = "macos"))]
     assert!(after[0].t >= 4_000, "mic audio resumes at {}", after[0].t);
     #[cfg(target_os = "macos")]
-    assert!(
-        after[0].t >= 4_000 - mac::SKEW_MS,
-        "mic audio resumes at {}",
-        after[0].t
-    );
+    assert!(after[0].t >= 4_000 - mac::SKEW_MS, "mic audio resumes at {}", after[0].t);
     assert!(after[0].t >= back_t.saturating_sub(JOIN_TOLERANCE_MS));
     let mic_end = after.last().unwrap().end();
-    assert!(
-        mic_end + KILL_LOSS_MS >= stop_t,
-        "mic ends at {mic_end}, stop at {stop_t}"
-    );
+    assert!(mic_end + KILL_LOSS_MS >= stop_t, "mic ends at {mic_end}, stop at {stop_t}");
     for seg in &mic {
         assert_tone(&seg.pcm, 440.0, &format!("mic segment {}", seg.seq));
     }
 
     let call = segments(&m, &lines, "call");
-    assert!(
-        call[0].t <= START_TOLERANCE_MS,
-        "call starts at {}",
-        call[0].t
-    );
+    assert!(call[0].t <= START_TOLERANCE_MS, "call starts at {}", call[0].t);
     assert_contiguous(&call, "call");
     let call_end = call.last().unwrap().end();
-    assert!(
-        call_end + KILL_LOSS_MS >= stop_t,
-        "call ends at {call_end}, stop at {stop_t}"
-    );
+    assert!(call_end + KILL_LOSS_MS >= stop_t, "call ends at {call_end}, stop at {stop_t}");
     for seg in &call {
         assert_tone(&seg.pcm, 660.0, &format!("call segment {}", seg.seq));
     }

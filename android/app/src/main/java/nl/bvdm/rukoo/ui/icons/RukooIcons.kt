@@ -1,378 +1,199 @@
+// Ported in part from Beautiful UI (beautifului.dev), MIT License, Copyright (c) 2026 Shane Levine.
 package nl.bvdm.rukoo.ui.icons
 
-import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.layout.size
+import androidx.compose.material3.LocalContentColor
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.*
+import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.vector.*
+import androidx.compose.ui.unit.*
+import java.util.concurrent.ConcurrentHashMap
+import javax.xml.parsers.DocumentBuilderFactory
+import kotlin.math.*
+import org.w3c.dom.Element
 
-/**
- * The app's line icons, ported from `src/renderer/icons.js` with the path data copied verbatim: a 24 grid,
- * 1.6 round strokes, `currentColor` as the tint. Toolbars on desktop draw them at 17-18 with stroke 1.7
- * (`named(name, 1.7f)`). Look icons up by their desktop name with [named]; the properties below are the same
- * icons by name.
- */
+/** The app's line icons, ported from `src/renderer/icons.js`: a 24 grid, 1.6 round strokes, `currentColor` as the tint. */
 object RukooIcons {
-    const val STROKE = 1.6f
-
-    private fun spec(block: IconSpecBuilder.() -> Unit) = IconSpec(STROKE, IconSpecBuilder().apply(block).parts)
-
-    private val set = IconSet(
-        mapOf(
-            "menu" to spec { path("M4 6.5h16M4 12h16M4 17.5h16") },
-            "search" to spec {
-                circle(10.5f, 10.5f, 6.5f)
-                path("M15.5 15.5 20 20")
-            },
-            "more" to spec {
-                circle(12f, 5.5f, 1.3f, fill = true, stroke = false)
-                circle(12f, 12f, 1.3f, fill = true, stroke = false)
-                circle(12f, 18.5f, 1.3f, fill = true, stroke = false)
-            },
-            "star" to spec { path("m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z") },
-            "starFilled" to spec { path("m12 3.6 2.6 5.3 5.8.8-4.2 4.1 1 5.8L12 16.9l-5.2 2.7 1-5.8-4.2-4.1 5.8-.8z", fill = true) },
-            "clip" to spec { path("M15.5 7.5 8.6 14.4a1.8 1.8 0 0 0 2.5 2.5l7.3-7.3a3.6 3.6 0 0 0-5.1-5.1l-7.4 7.4a5.3 5.3 0 0 0 7.5 7.5l6-6") },
-            "compose" to spec {
-                rect(3.5f, 3.5f, 17f, 17f, 4f)
-                path("m9 15 .6-2.6 5.6-5.6a1.4 1.4 0 0 1 2 2l-5.6 5.6z")
-            },
-            "expand" to spec { path("M14 4h6v6M20 4l-6.5 6.5M10 20H4v-6M4 20l6.5-6.5") },
-            "collapse" to spec { path("M20 4l-6 6M14 5v5h5M4 20l6-6M10 19v-5H5") },
-            "up" to spec { path("m5 15 7-7 7 7") },
-            "down" to spec { path("m5 9 7 7 7-7") },
-            // A pile of emails: a folded stack in the list.
-            "stack" to spec {
-                rect(4f, 10f, 16f, 10f, 2.5f)
-                path("M6.5 6.5h11M9 3.5h6")
-            },
-            "back" to spec { path("m15 4-8 8 8 8") },
-            "close" to spec { path("M5 5l14 14M19 5 5 19") },
-            "reply" to spec {
-                path("M20 7v4a4 4 0 0 1-4 4H5")
-                path("m9 11-4 4 4 4")
-            },
-            "replyAll" to spec {
-                path("M21 7v4a4 4 0 0 1-4 4H8")
-                path("m12 11-4 4 4 4")
-                path("m8 11-4 4 4 4")
-            },
-            "forward" to spec { path("M4 12h15M13 6l6 6-6 6") },
-            "trash" to spec { path("M4 6.5h16M9.5 6.5V4.5h5v2M6.5 6.5l1 13.5h9l1-13.5M10 10.5v6M14 10.5v6") },
-            "send" to spec {
-                path("M20.5 3.5 10 14")
-                path("m20.5 3.5-6.5 17-4-6.5-6.5-4z")
-            },
-            "settings" to spec {
-                circle(12f, 12f, 3f)
-                path("M12 2.8 14 4l2.3-.3 1.2 2 2.1 1-.1 2.3 1.3 2-1.3 2 .1 2.3-2.1 1-1.2 2L14 20l-2 1.2L10 20l-2.3.3-1.2-2-2.1-1 .1-2.3L3.2 13l1.3-2-.1-2.3 2.1-1 1.2-2L10 4z")
-            },
-            "inbox" to spec {
-                rect(3.5f, 4f, 17f, 16f, 3f)
-                path("M3.5 13.5H8l1.2 2.5h5.6l1.2-2.5h4.5")
-            },
-            "unread" to spec {
-                rect(3.5f, 5.5f, 17f, 13f, 2.5f)
-                path("m4 7 8 6 8-6")
-            },
-            "saved" to spec {
-                rect(4f, 3.5f, 16f, 17f, 3f)
-                path("M12 7.5v7M8.5 11.5 12 15l3.5-3.5")
-            },
-            "drafts" to spec {
-                rect(3.5f, 3.5f, 17f, 17f, 3f)
-                path("m8.5 15.5.5-2.5 5.6-5.6a1.4 1.4 0 0 1 2 2L11 15z")
-            },
-            "sent" to spec {
-                rect(3.5f, 5.5f, 13f, 12f, 2.5f)
-                path("m4 7 6 4.5L16 7")
-                path("M15 16h6M18.5 13.5 21 16l-2.5 2.5")
-            },
-            "junk" to spec {
-                circle(12f, 12f, 8.5f)
-                path("M6 6l12 12")
-            },
-            "archive" to spec {
-                rect(3.5f, 4f, 17f, 4.5f, 1.5f)
-                path("M5 8.5V19a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19V8.5M10 12.5h4")
-            },
-            "folder" to spec { path("M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z") },
-            "check" to spec { path("m5 12.5 4.5 4.5L19 7.5") },
-            "eye" to spec {
-                path("M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z")
-                circle(12f, 12f, 3f)
-            },
-            "eyeOff" to spec {
-                path("M4 4l16 16M10 6c.6-.1 1.3-.2 2-.2 6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-3 3.6M6.6 7.3C4 9 2.5 12 2.5 12S6 18.5 12 18.5c1.6 0 3-.4 4.2-1")
-                path("M9.9 10a3 3 0 0 0 4.1 4.1")
-            },
-            "undo" to spec {
-                path("M9 14 4 9l5-5")
-                path("M4 9h10a6 6 0 0 1 0 12h-3")
-            },
-            "redo" to spec {
-                path("m15 14 5-5-5-5")
-                path("M20 9H10a6 6 0 0 0 0 12h3")
-            },
-            "image" to spec {
-                rect(3.5f, 4f, 17f, 16f, 3f)
-                circle(9f, 9.5f, 1.7f)
-                path("m4 17 5-4.5 4 3.5 2.5-2 4.5 3.5")
-            },
-            "bold" to spec { path("M7 4.5h6a3.5 3.5 0 0 1 0 7H7zM7 11.5h7a4 4 0 0 1 0 8H7z", width = 2.4f) },
-            "italic" to spec { path("M10 4.5h8M6 19.5h8M15 4.5l-6 15") },
-            "underline" to spec { path("M7 4v7a5 5 0 0 0 10 0V4M5 20.5h14") },
-            // Phone only: the composer's format row has strikethrough and a heading, which desktop's editor doesn't.
-            "strike" to spec { path("M16.5 7.2c-.6-1.6-2.3-2.7-4.5-2.7-2.6 0-4.4 1.4-4.4 3.3 0 1.2.6 2.1 1.9 2.8M4.5 12h15M8 16.5c.5 1.9 2.2 3 4.4 3 2.7 0 4.6-1.4 4.6-3.5 0-.6-.1-1.1-.4-1.5") },
-            "heading" to spec { path("M6.5 4.5v15M17.5 4.5v15M6.5 12h11") },
-            "textColor" to spec {
-                path("M6 4.5h12M12 4.5v11")
-                path("M5 20.5h14", width = 2.4f)
-            },
-            "highlight" to spec {
-                rect(5f, 3.5f, 14f, 12.5f, 2f)
-                path("M9 7h6M12 7v6")
-                path("M5 20.5h14", width = 2.4f)
-            },
-            "ol" to spec {
-                path("M10 6h10M10 12h10M10 18h10")
-                path("M4 4.5h1.5V8M4 8h3M4 10.5h2.5L4 13.5h3M4 16h3l-1.5 1.5L7 19H4", width = 1.2f)
-            },
-            "ul" to spec {
-                path("M9 6h11M9 12h11M9 18h11")
-                circle(4.5f, 6f, 1.2f, fill = true)
-                circle(4.5f, 12f, 1.2f, fill = true)
-                circle(4.5f, 18f, 1.2f, fill = true)
-            },
-            "indent" to spec { path("M4 5h16M11 10h9M11 14h9M4 19h16M4 9.5l3 2.5-3 2.5") },
-            "outdent" to spec { path("M4 5h16M11 10h9M11 14h9M4 19h16M7 9.5 4 12l3 2.5") },
-            "caret" to spec { path("m7 10 5 5 5-5", fill = true) },
-            "sync" to spec { path("M20 11a8 8 0 0 0-14.3-4.6L4 8.5M4 4v4.5h4.5M4 13a8 8 0 0 0 14.3 4.6L20 15.5M20 20v-4.5h-4.5") },
-            "plus" to spec { path("M12 5v14M5 12h14") },
-            "file" to spec {
-                path("M6.5 3.5h7l4 4V19a1.5 1.5 0 0 1-1.5 1.5H6.5A1.5 1.5 0 0 1 5 19V5a1.5 1.5 0 0 1 1.5-1.5z")
-                path("M13.5 3.5v4h4")
-            },
-            "download" to spec { path("M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14") },
-            "person" to spec {
-                circle(12f, 8.5f, 3.8f)
-                path("M4.5 20a7.5 7.5 0 0 1 15 0")
-            },
-            "mailOpen" to spec {
-                path("M3.5 10 12 4l8.5 6v9a1.5 1.5 0 0 1-1.5 1.5H5A1.5 1.5 0 0 1 3.5 19z")
-                path("m4 10.5 8 5.5 8-5.5")
-            },
-            "info" to spec {
-                circle(12f, 12f, 8.5f)
-                path("M12 11v5.5M12 7.8v.2")
-            },
-            "panelLeft" to spec {
-                rect(3.5f, 4.5f, 17f, 15f, 2.5f)
-                path("M9.5 4.5v15")
-            },
-            "chevronDown" to spec { path("m7 10 5 5 5-5") },
-            "chevronRight" to spec { path("m10 7 5 5-5 5") },
-            "chevronUpDown" to spec { path("m8 9.5 4-4 4 4M8 14.5l4 4 4-4") },
-            "markUnread" to spec {
-                path("M20.5 11.5V17a2.5 2.5 0 0 1-2.5 2.5H6A2.5 2.5 0 0 1 3.5 17V8A2.5 2.5 0 0 1 6 5.5h8.5")
-                path("m4 7.5 8 6 4.5-3.4")
-                circle(19f, 6f, 2.3f, fill = true, stroke = false)
-            },
-            "move" to spec {
-                path("M3.5 7.5a2 2 0 0 1 2-2h4l2 2.5h7a2 2 0 0 1 2 2v7.5a2 2 0 0 1-2 2h-13a2 2 0 0 1-2-2z")
-                path("M8.5 13.5h7M13 11l2.5 2.5L13 16")
-            },
-            "popOut" to spec {
-                path("M13.5 4.5h6v6M19.5 4.5l-8 8")
-                path("M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4")
-            },
-            "code" to spec { path("m8.5 7.5-4.5 4.5 4.5 4.5M15.5 7.5l4.5 4.5-4.5 4.5M13.2 5.5l-2.4 13") },
-            "link" to spec {
-                path("M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1")
-                path("M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1")
-            },
-            "vip" to spec {
-                circle(10f, 8f, 3.6f)
-                path("M3.5 19.5a6.5 6.5 0 0 1 9.5-5.8")
-                path("m18 12.6 1.3 2.6 2.8.4-2 2 .5 2.8-2.6-1.4-2.5 1.4.5-2.8-2-2 2.7-.4z")
-            },
-            "edit" to spec {
-                path("M4.5 19.5h4l10-10a2.8 2.8 0 0 0-4-4l-10 10z")
-                path("m13 7 4 4")
-            },
-            "clearFormat" to spec {
-                path("M6 5.5h12M12 5.5l-3 13M5 19.5h7")
-                path("m15 14 5 5M20 14l-5 5")
-            },
-            "replied" to spec {
-                path("M20 7v4a4 4 0 0 1-4 4H5")
-                path("m9 11-4 4 4 4")
-            },
-            "print" to spec {
-                path("M7 8.5V3.5h10v5")
-                rect(3.5f, 8.5f, 17f, 8f, 2f)
-                path("M7 14h10v6.5H7z")
-            },
-            "export" to spec {
-                path("M12 15V4M7.5 8.5 12 4l4.5 4.5")
-                path("M5 13v5.5A1.5 1.5 0 0 0 6.5 20h11a1.5 1.5 0 0 0 1.5-1.5V13")
-            },
-            "ban" to spec {
-                circle(12f, 12f, 8.5f)
-                path("M6 6l12 12")
-            },
-            "textFormat" to spec {
-                path("M3.5 18 8 6h1.2l4.5 12M5.3 14h6.6")
-                path("M16 12.3c.6-.5 1.4-.8 2.2-.8 1.6 0 2.3.9 2.3 2.4V18M20.5 15c-3-.3-5 .3-5 1.6 0 1.8 3.8 1.7 5-.4")
-            },
-            "unsubscribe" to spec {
-                rect(3.5f, 5.5f, 17f, 13f, 2.5f)
-                path("m4 7 8 6 8-6")
-                path("M15.5 16.5h6", width = 2f)
-            },
-            "keyboard" to spec {
-                rect(2.5f, 6f, 19f, 12f, 2.5f)
-                path("M6 10h.01M9 10h.01M12 10h.01M15 10h.01M18 10h.01M7.5 14h9")
-            },
-            "sparkle" to spec {
-                path("M10.5 4.5Q11.2 12.3 19 13 11.2 13.7 10.5 21.5 9.8 13.7 2 13 9.8 12.3 10.5 4.5z")
-                path("M18.5 3v4.5M16.25 5.25h4.5")
-            },
-            "clock" to spec {
-                circle(12f, 12f, 8.5f)
-                path("M12 7.5V12l3 2")
-            },
-            "bell" to spec {
-                path("M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2h-14z")
-                path("M10 20.5a2.2 2.2 0 0 0 4 0")
-            },
-            // Settings > Inbox categories: a category whose notifications are off.
-            "bellOff" to spec {
-                path("M6.5 16.5V11a5.5 5.5 0 0 1 11 0v5.5l1.5 2h-14z")
-                path("M10 20.5a2.2 2.2 0 0 0 4 0")
-                path("M4 3.5 20 20.5")
-            },
-            "panelRight" to spec {
-                rect(3.5f, 4.5f, 17f, 15f, 2.5f)
-                path("M14.5 4.5v15")
-            },
-            "calendar" to spec {
-                rect(3.5f, 5f, 17f, 15.5f, 3f)
-                path("M3.5 10h17M8 3v4M16 3v4")
-            },
-            "calendarPlus" to spec {
-                rect(3.5f, 5f, 17f, 15.5f, 3f)
-                path("M3.5 10h17M8 3v4M16 3v4M12 12.5v5M9.5 15h5")
-            },
-            "chevronLeft" to spec { path("m14 7-5 5 5 5") },
-            "pin" to spec {
-                path("M12 20.5s-6.5-5.4-6.5-10.5a6.5 6.5 0 0 1 13 0c0 5.1-6.5 10.5-6.5 10.5z")
-                circle(12f, 10f, 2.4f)
-            },
-            "video" to spec {
-                rect(3f, 6.5f, 12.5f, 11f, 2.5f)
-                path("m15.5 10.5 5.5-3v9l-5.5-3")
-            },
-            "notes" to spec { path("M5 6.5h14M5 11h14M5 15.5h9") },
-            "people" to spec {
-                circle(9f, 8.5f, 3.3f)
-                path("M3 19.5a6 6 0 0 1 12 0")
-                path("M15.5 5.6a3.3 3.3 0 0 1 0 5.8M17.5 14a6 6 0 0 1 3.5 5.5")
-            },
-            "repeat" to spec {
-                path("m17 3.5 3 3-3 3")
-                path("M4 11.5V10a3.5 3.5 0 0 1 3.5-3.5H20")
-                path("m7 20.5-3-3 3-3")
-                path("M20 12.5V14a3.5 3.5 0 0 1-3.5 3.5H4")
-            },
-        ),
-        fallback = null,
-    )
-
-    /** Every icon name, as in icons.js. */
-    val names: Set<String> get() = set.names
-
-    /** The icon called [name] in icons.js, optionally at another stroke width. Throws for an unknown name. */
+    private val set = IconSet("mail", fallback = null)
     fun named(name: String, strokeWidth: Float? = null): ImageVector = set.get(name, strokeWidth)
-
-    val Menu: ImageVector get() = named("menu")
-    val Search: ImageVector get() = named("search")
-    val More: ImageVector get() = named("more")
-    val Star: ImageVector get() = named("star")
-    val StarFilled: ImageVector get() = named("starFilled")
-    val Clip: ImageVector get() = named("clip")
-    val Compose: ImageVector get() = named("compose")
-    val Expand: ImageVector get() = named("expand")
-    val Collapse: ImageVector get() = named("collapse")
-    val Up: ImageVector get() = named("up")
-    val Down: ImageVector get() = named("down")
-    val Stack: ImageVector get() = named("stack")
-    val Back: ImageVector get() = named("back")
-    val Close: ImageVector get() = named("close")
-    val Reply: ImageVector get() = named("reply")
-    val ReplyAll: ImageVector get() = named("replyAll")
-    val Forward: ImageVector get() = named("forward")
-    val Trash: ImageVector get() = named("trash")
-    val Send: ImageVector get() = named("send")
-    val Settings: ImageVector get() = named("settings")
-    val Inbox: ImageVector get() = named("inbox")
-    val Unread: ImageVector get() = named("unread")
-    val Saved: ImageVector get() = named("saved")
-    val Drafts: ImageVector get() = named("drafts")
-    val Sent: ImageVector get() = named("sent")
-    val Junk: ImageVector get() = named("junk")
-    val Archive: ImageVector get() = named("archive")
-    val Folder: ImageVector get() = named("folder")
-    val Check: ImageVector get() = named("check")
-    val Eye: ImageVector get() = named("eye")
-    val EyeOff: ImageVector get() = named("eyeOff")
-    val Undo: ImageVector get() = named("undo")
-    val Redo: ImageVector get() = named("redo")
-    val Image: ImageVector get() = named("image")
-    val Bold: ImageVector get() = named("bold")
-    val Italic: ImageVector get() = named("italic")
-    val Underline: ImageVector get() = named("underline")
-    val Strike: ImageVector get() = named("strike")
-    val Heading: ImageVector get() = named("heading")
-    val TextColor: ImageVector get() = named("textColor")
-    val Highlight: ImageVector get() = named("highlight")
-    val Ol: ImageVector get() = named("ol")
-    val Ul: ImageVector get() = named("ul")
-    val Indent: ImageVector get() = named("indent")
-    val Outdent: ImageVector get() = named("outdent")
-    val Caret: ImageVector get() = named("caret")
-    val Sync: ImageVector get() = named("sync")
-    val Plus: ImageVector get() = named("plus")
-    val File: ImageVector get() = named("file")
-    val Download: ImageVector get() = named("download")
-    val Person: ImageVector get() = named("person")
-    val MailOpen: ImageVector get() = named("mailOpen")
-    val Info: ImageVector get() = named("info")
-    val PanelLeft: ImageVector get() = named("panelLeft")
-    val ChevronDown: ImageVector get() = named("chevronDown")
-    val ChevronRight: ImageVector get() = named("chevronRight")
-    val ChevronUpDown: ImageVector get() = named("chevronUpDown")
-    val MarkUnread: ImageVector get() = named("markUnread")
-    val Move: ImageVector get() = named("move")
-    val PopOut: ImageVector get() = named("popOut")
-    val Code: ImageVector get() = named("code")
-    val Link: ImageVector get() = named("link")
-    val Vip: ImageVector get() = named("vip")
-    val Edit: ImageVector get() = named("edit")
-    val ClearFormat: ImageVector get() = named("clearFormat")
-    val Replied: ImageVector get() = named("replied")
-    val Print: ImageVector get() = named("print")
-    val Export: ImageVector get() = named("export")
-    val Ban: ImageVector get() = named("ban")
-    val TextFormat: ImageVector get() = named("textFormat")
-    val Unsubscribe: ImageVector get() = named("unsubscribe")
-    val Keyboard: ImageVector get() = named("keyboard")
-    val Sparkle: ImageVector get() = named("sparkle")
-    val Clock: ImageVector get() = named("clock")
-    val Bell: ImageVector get() = named("bell")
-    val BellOff: ImageVector get() = named("bellOff")
-    val PanelRight: ImageVector get() = named("panelRight")
-    val Calendar: ImageVector get() = named("calendar")
-    val CalendarPlus: ImageVector get() = named("calendarPlus")
-    val ChevronLeft: ImageVector get() = named("chevronLeft")
-    val Pin: ImageVector get() = named("pin")
-    val Video: ImageVector get() = named("video")
-    val Notes: ImageVector get() = named("notes")
-    val People: ImageVector get() = named("people")
-    val Repeat: ImageVector get() = named("repeat")
+    val Menu get() = named("menu"); val Search get() = named("search")
+    val More get() = named("more"); val Star get() = named("star")
+    val StarFilled get() = named("starFilled"); val Clip get() = named("clip")
+    val Compose get() = named("compose"); val Up get() = named("up")
+    val Down get() = named("down"); val Stack get() = named("stack")
+    val Back get() = named("back"); val Close get() = named("close")
+    val Reply get() = named("reply"); val ReplyAll get() = named("replyAll")
+    val Forward get() = named("forward"); val Trash get() = named("trash")
+    val Send get() = named("send"); val Settings get() = named("settings")
+    val Inbox get() = named("inbox"); val Unread get() = named("unread")
+    val Drafts get() = named("drafts"); val Sent get() = named("sent")
+    val Junk get() = named("junk"); val Archive get() = named("archive")
+    val Folder get() = named("folder"); val Check get() = named("check")
+    val Eye get() = named("eye"); val EyeOff get() = named("eyeOff")
+    val Bold get() = named("bold"); val Italic get() = named("italic")
+    val Underline get() = named("underline"); val Strike get() = named("strike")
+    val Heading get() = named("heading"); val Ol get() = named("ol")
+    val Ul get() = named("ul"); val Sync get() = named("sync")
+    val Plus get() = named("plus"); val Download get() = named("download")
+    val Person get() = named("person"); val MailOpen get() = named("mailOpen")
+    val Info get() = named("info"); val ChevronDown get() = named("chevronDown")
+    val ChevronRight get() = named("chevronRight"); val ChevronUpDown get() = named("chevronUpDown")
+    val MarkUnread get() = named("markUnread"); val Move get() = named("move")
+    val PopOut get() = named("popOut"); val Code get() = named("code")
+    val Link get() = named("link"); val Vip get() = named("vip")
+    val Edit get() = named("edit"); val ClearFormat get() = named("clearFormat")
+    val Replied get() = named("replied"); val Export get() = named("export")
+    val Ban get() = named("ban"); val Unsubscribe get() = named("unsubscribe")
+    val Sparkle get() = named("sparkle"); val Clock get() = named("clock")
+    val Bell get() = named("bell"); val BellOff get() = named("bellOff")
+    val People get() = named("people")
+}
+/** The agent panel's icons, from `ICONS` in `src/renderer/agent/bui.js` (Beautiful UI and Lucide paths, MIT), each with its own stroke width. */
+object PanelIcons {
+    private val set = IconSet("panel", fallback = "wrench")
+    fun named(name: String, strokeWidth: Float? = null): ImageVector = set.get(name, strokeWidth)
+    val Plus get() = named("plus"); val Stop get() = named("stop")
+    val Check get() = named("check"); val X get() = named("x")
+    val Chevron get() = named("chevron"); val ChevronRight get() = named("chevron-right")
+    val File get() = named("file"); val Image get() = named("image")
+    val Globe get() = named("globe"); val Sparkle get() = named("sparkle")
+    val Mail get() = named("mail"); val List get() = named("list")
+    val ArrowOut get() = named("arrow-out"); val Terminal get() = named("terminal")
+    val Copy get() = named("copy"); val Shield get() = named("shield")
+    val Wrench get() = named("wrench"); val Person get() = named("person")
+    val Calendar get() = named("calendar"); val Info get() = named("info")
+    val Bolt get() = named("bolt"); val Skill get() = named("skill")
+    val Sliders get() = named("sliders")
+}
+internal class IconPart(val pathData: String, val fill: Boolean, val stroke: Boolean, val width: Float?)
+internal class IconSpec(val strokeWidth: Float, val parts: List<IconPart>) {
+    fun build(name: String, strokeWidth: Float = this.strokeWidth): ImageVector = ImageVector.Builder(name, 24.dp, 24.dp, 24f, 24f).apply {
+        for (part in parts) addPath(pathData = addPathNodes(part.pathData), fill = if (part.fill) Ink else null, stroke = if (part.stroke) Ink else null,
+            strokeLineWidth = part.width ?: strokeWidth, strokeLineCap = StrokeCap.Round, strokeLineJoin = StrokeJoin.Round)
+    }.build()
+    private companion object { val Ink = SolidColor(Color.Black) }
+}
+/** A built icon set with a cache per stroke width, so `named("x", 3f)` doesn't rebuild on every frame. */
+internal class IconSet(resource: String, private val fallback: String?) {
+    private val specs = loadSymbols(resource)
+    private val cache = ConcurrentHashMap<String, ImageVector>()
+    fun get(name: String, strokeWidth: Float? = null): ImageVector {
+        val key = specs[name]?.let { name } ?: fallback ?: error("No icon named $name")
+        val spec = specs.getValue(key)
+        val width = strokeWidth ?: spec.strokeWidth
+        return cache.getOrPut("$key@$width") { spec.build(key, width) }
+    }
+}
+private fun Element.elements() = (0 until childNodes.length).mapNotNull { childNodes.item(it) as? Element }
+private fun Element.widthOverride() = getAttribute("stroke-width").toFloatOrNull()
+private fun loadSymbols(resource: String): Map<String, IconSpec> {
+    val stream = checkNotNull(IconSet::class.java.getResourceAsStream("/rukoo/icons/$resource.svg"))
+    val svg = stream.use { DocumentBuilderFactory.newInstance().newDocumentBuilder().parse(it).documentElement }
+    val width = checkNotNull(svg.widthOverride())
+    return svg.elements().associate { symbol ->
+        val parts = symbol.elements().map { shape ->
+            fun number(name: String) = shape.getAttribute(name).toFloat()
+            val path = when (shape.tagName) {
+                "path" -> shape.getAttribute("d")
+                "circle" -> circlePath(number("cx"), number("cy"), number("r"))
+                "rect" -> rectPath(number("x"), number("y"), number("width"), number("height"), shape.getAttribute("rx").toFloatOrNull() ?: 0f)
+                else -> error("Unknown icon element: ${shape.tagName}")
+            }
+            IconPart(path, shape.getAttribute("fill") == "currentColor", shape.getAttribute("stroke") != "none", shape.widthOverride())
+        }
+        symbol.getAttribute("id") to IconSpec(symbol.widthOverride() ?: width, parts)
+    }
+}
+private fun f(v: Float): String = if (v == v.toLong().toFloat()) v.toLong().toString() else v.toString()
+internal fun circlePath(cx: Float, cy: Float, r: Float): String =
+    "M${f(cx - r)} ${f(cy)}a${f(r)} ${f(r)} 0 1 0 ${f(2 * r)} 0a${f(r)} ${f(r)} 0 1 0 ${f(-2 * r)} 0z"
+internal fun ellipsePath(cx: Float, cy: Float, rx: Float, ry: Float): String =
+    "M${f(cx - rx)} ${f(cy)}a${f(rx)} ${f(ry)} 0 1 0 ${f(2 * rx)} 0a${f(rx)} ${f(ry)} 0 1 0 ${f(-2 * rx)} 0z"
+internal fun rectPath(x: Float, y: Float, w: Float, h: Float, rx: Float = 0f): String {
+    if (rx <= 0f) return "M${f(x)} ${f(y)}h${f(w)}v${f(h)}h${f(-w)}z"
+    val r = minOf(rx, w / 2, h / 2)
+    return "M${f(x + r)} ${f(y)}h${f(w - 2 * r)}a${f(r)} ${f(r)} 0 0 1 ${f(r)} ${f(r)}v${f(h - 2 * r)}" +
+        "a${f(r)} ${f(r)} 0 0 1 ${f(-r)} ${f(r)}h${f(-(w - 2 * r))}a${f(r)} ${f(r)} 0 0 1 ${f(-r)} ${f(-r)}" +
+        "v${f(-(h - 2 * r))}a${f(r)} ${f(r)} 0 0 1 ${f(r)} ${f(-r)}z"
+}
+/** Full-color provider tiles for account setup, from `providerLogos` in `src/renderer/icons.js` (a 48 grid, drawn at 56 on desktop). */
+object ProviderLogos {
+    private fun ImageVector.Builder.part(d: String, fill: Long? = null, stroke: Long? = null, width: Float = 1f) {
+        addPath(pathData = addPathNodes(d), fill = fill?.let { SolidColor(Color(it)) }, stroke = stroke?.let { SolidColor(Color(it)) },
+            strokeLineWidth = width)
+    }
+    private fun logo(name: String, block: ImageVector.Builder.() -> Unit): ImageVector = ImageVector.Builder(name, 56.dp, 56.dp, 48f, 48f).apply(block).build()
+    val Google: ImageVector by lazy {
+        logo("google") {
+            part("M24 9.5c3.5 0 6.6 1.2 9.1 3.6l6.8-6.8C35.8 2.4 30.3 0 24 0 14.6 0 6.6 5.4 2.7 13.3l7.9 6.1C12.5 13.6 17.8 9.5 24 9.5z", fill = 0xFFEA4335)
+            part("M46.5 24.5c0-1.6-.1-3.1-.4-4.5H24v9h12.7c-.6 2.9-2.2 5.4-4.7 7.1l7.6 5.9c4.4-4.1 6.9-10.1 6.9-17.5z", fill = 0xFF4285F4)
+            part("M10.6 28.6A14.5 14.5 0 0 1 9.5 24c0-1.6.3-3.2.8-4.6l-7.9-6.1A23.9 23.9 0 0 0 0 24c0 3.9.9 7.5 2.6 10.7z", fill = 0xFFFBBC05)
+            part("M24 48c6.5 0 11.9-2.1 15.9-5.8l-7.6-5.9c-2.1 1.4-4.9 2.3-8.3 2.3-6.2 0-11.5-4.2-13.4-9.9l-8 6.1C6.6 42.6 14.6 48 24 48z", fill = 0xFF34A853)
+        }
+    }
+    val Yahoo: ImageVector by lazy {
+        logo("yahoo") { part(rectPath(5f, 10f, 38f, 28f, 3f), fill = 0xFF4B0099); part("m6 13 18 13 18-13", stroke = 0xFFFFFFFF, width = 3.5f) }
+    }
+    val Outlook: ImageVector by lazy {
+        logo("outlook") {
+            part(rectPath(20f, 11f, 22f, 26f, 2f), stroke = 0xFF1D72C6, width = 2.4f)
+            part("m21 14 10 8 10-8", stroke = 0xFF1D72C6, width = 2.4f)
+            part("M4 9.5 25 5v38L4 38.5z", fill = 0xFF1D72C6)
+            part(ellipsePath(14.5f, 24f, 5f, 6.5f), stroke = 0xFFFFFFFF, width = 3f)
+        }
+    }
+    val Exchange: ImageVector by lazy {
+        logo("exchange") {
+            part("M4 9 25 5v38L4 39z", fill = 0xFF1D72C6)
+            part("M10 16h9M10 24h8M10 32h9M10 16v16", stroke = 0xFFFFFFFF, width = 3f)
+            part(rectPath(26f, 11f, 17f, 26f, 2f), fill = 0xFF2F8AE0)
+            part("m29 17 10 14M39 17 29 31M31 15h7M31 33h7", stroke = 0xFFFFFFFF, width = 2f)
+        }
+    }
+    val Office365: ImageVector by lazy { logo("office365") { part("M8 11 30 4l10 4v32l-10 4-22-7 22 3V10l-15 4v18l-7 3z", fill = 0xFFEB3C00) } }
+    val Other: ImageVector by lazy {
+        logo("other") { part(rectPath(6f, 11f, 36f, 26f, 2f), stroke = 0xFF9A9A9A, width = 3f); part("m7 12 17 13 17-13", stroke = 0xFF9A9A9A, width = 3f) }
+    }
+    val Demo: ImageVector by lazy {
+        logo("demo") {
+            part(circlePath(24f, 24f, 20f), fill = 0xFF2FD6C0)
+            part("M14 18h20v13H14z", stroke = 0xFF04332D, width = 2.6f)
+            part("m15 19 9 7 9-7", stroke = 0xFF04332D, width = 2.6f)
+        }
+    }
+    fun forProvider(id: String?): ImageVector = when (id) {
+        "google" -> Google
+        "yahoo" -> Yahoo
+        "outlook" -> Outlook
+        "exchange" -> Exchange
+        "office365" -> Office365
+        "demo" -> Demo
+        else -> Other
+    }
+}
+/** Effort levels on the dial (panel.js `METER`); unknown efforts have no level and show only the centre. */
+object EffortLevels {
+    private val meter = mapOf("minimal" to 0f, "low" to 0.15f, "medium" to 0.35f, "high" to 0.55f, "xhigh" to 0.75f, "max" to 0.9f, "ultra" to 1f)
+    fun levelOf(effort: String?): Float? = effort?.lowercase()?.let { meter[it] }
+}
+/** The effort dial (bui.js `gauge`): an upper half circle of radius 8.5 around (12, 17) on a 24 grid, a needle from 0 (left) to 1 (right). */
+@Composable
+fun Gauge(level: Float?, modifier: Modifier = Modifier, size: Dp = 13.dp, color: Color = LocalContentColor.current) {
+    Canvas(modifier.size(size)) {
+        val unit = this.size.minDimension / 24f
+        val stroke = 2f * unit
+        val cx = 12f * unit; val cy = 17f * unit
+        val r = 8.5f * unit
+        drawArc(color = color, startAngle = 180f, sweepAngle = 180f, useCenter = false, topLeft = Offset(cx - r, cy - r), size = Size(2 * r, 2 * r),
+            style = Stroke(stroke, cap = StrokeCap.Round))
+        if (level == null || level.isNaN()) drawCircle(color, radius = 1.3f * unit, center = Offset(cx, cy)) else {
+            val a = PI * (1 - level.coerceIn(0f, 1f))
+            val end = Offset(cx + 6.5f * unit * cos(a).toFloat(), cy - 6.5f * unit * sin(a).toFloat())
+            drawLine(color, Offset(cx, cy), end, strokeWidth = stroke, cap = StrokeCap.Round)
+        }
+    }
 }

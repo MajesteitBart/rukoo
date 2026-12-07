@@ -1,34 +1,33 @@
-// One Durable Object per account, holding everything about it in its own SQLite database: the account row, its
-// sessions and its records. The Worker has already checked every input; this object checks secrets, keeps the
-// sequence numbers and counters, and decides what gets stored.
-//
-// Methods are called over RPC and return { status, body } for the Worker to send. They first await every hash they
-// need and then do all their reading and writing in one synchronous stretch, so no other call can slip in between a
-// check and the write that depends on it.
+// One Durable Object per account, with its own SQLite database: the account row, its sessions and its records. The
+// Worker has checked every input; this object checks secrets, keeps sequence numbers and counters, and decides what is
+// stored. Methods are called over RPC and return { status, body } for the Worker to send. They first await every hash
+// they need, then read and write in one synchronous stretch, so no other call slips in between a check and its write.
 
 import { DurableObject } from 'cloudflare:workers';
 import { blob, randomBytes, sameBytes, sha256, toBase64url, utf8 } from './bytes.js';
 import { EXPIRE_MIN_DAYS, expiryDays, registryObject, workspaceObject } from './config.js';
 
-// Ten failed sign-ins or recovery attempts within 15 minutes lock the account for 15 minutes (PROTOCOL.md, login).
-// The registry keeps that lock, per address and for addresses without an account too (lock.js); this object keeps it
-// only on a server without the registry. A session that sends a wrong password ten times is locked the same way, on
-// its own (PROTOCOL.md, POST /v1/password).
+// Ten failed attempts within 15 minutes lock for 15 minutes (PROTOCOL.md, login): the account's sign-ins and recovery
+// on a server without the registry (lock.js keeps that lock otherwise), and each session's password checks on its own.
 const MAX_FAILURES = 10;
 const FAILURE_WINDOW = 15 * 60 * 1000;
 const LOCK_TIME = 15 * 60 * 1000;
 // A device's last-seen time only needs to be roughly right, and writing it on every call would double the writes.
 const SEEN_INTERVAL = 60 * 60 * 1000;
-// Every sign-in adds a session. A device that keeps signing in without signing out would otherwise grow the list
-// forever, so past this many the one seen longest ago goes.
+// Past this many sessions the one seen longest ago goes, so signing in again and again can't grow the list forever.
 const MAX_SESSIONS = 100;
-// A pull stops early once it holds this much data and says there is more, so one page stays a size a phone can take.
+// A pull stops early at this much data and says there is more, so one page stays a size a phone can take.
 const PAGE_BYTES = 4 * 1024 * 1024;
 // An account can change its booking page's handle at most this often (PROTOCOL.md, Handles and meeting types).
 export const HANDLE_CHANGES = 3;
 export const HANDLE_WINDOW = 30 * 24 * 60 * 60 * 1000;
+const DAY = 24 * 60 * 60 * 1000;
+const CLEANUP_RETRY = 60 * 1000;
+const CLEANUP_RETRY_MAX = 60 * 60 * 1000;
+// A workspace reference this young may belong to a join that hasn't committed yet, so listing doesn't drop it.
+const REFERENCE_GRACE = 5 * 60 * 1000;
 
-// A session's own count of wrong passwords and its lock, for the signed-in calls that ask for the password again.
+// A session's own count of wrong passwords and its lock.
 const SESSION_LOCK = ['failures', 'failedAt', 'lockedUntil'].map((name) => `${name} INTEGER NOT NULL DEFAULT 0`);
 
 // The booking page's handle, for accounts that ever had one. changes is a JSON list of when it was changed.
@@ -40,13 +39,10 @@ const BOOKING_TABLE = `
   );
 `;
 
-// What an account needs once it uses a workspace, made on first use (WORKSPACES.md, Accounts and external workspaces).
-// identity: the incarnation, a random id for this one lifetime of the account. A workspace knows its members by it, so
-// an account made again at the same address is nobody there. class says what the account may do: every account today
-// is 'full'. workspaces: the workspaces this account is or was a member of, which is what tells them when it is
-// deleted. version goes up each time a reference is recorded, so giving one back never takes a newer one with it.
-// former marks a workspace the account left: it no longer shows in the account's list, and still hears of a deletion,
-// so the name the account had there goes too.
+// Made on first use of a workspace (WORKSPACES.md, Accounts and external workspaces). incarnation: a random id for this
+// lifetime of the account, so one made again at the same address is nobody in its workspaces. workspaces: those it is
+// or was in, which hear when it is deleted; version goes up per reference, so giving one back never takes a newer one,
+// and former marks one it left, which still hears of a deletion.
 const WORKSPACE_TABLES = `
   CREATE TABLE IF NOT EXISTS identity (
     id INTEGER PRIMARY KEY CHECK (id = 1),
@@ -62,9 +58,8 @@ const WORKSPACE_TABLES = `
     addedAt INTEGER NOT NULL
   );
 `;
-// What is left of a deleted account that was in workspaces: which ones still have to hear that its incarnation is
-// gone. No address, no credentials and no records. An address can be deleted, made again and deleted again before a
-// workspace answers, so the list is kept per incarnation and outlives every one of those accounts.
+// What is left of a deleted account: the workspaces still to hear its incarnation is gone, and nothing else. Kept per
+// incarnation, as an address can be deleted, made again and deleted again before a workspace answers.
 const CLEANUP_TABLE = `
   CREATE TABLE IF NOT EXISTS cleanup (
     workspace TEXT NOT NULL,
@@ -74,24 +69,13 @@ const CLEANUP_TABLE = `
     PRIMARY KEY (workspace, incarnation)
   );
 `;
-// An account made while EXPIRE_UNUSED_DAYS is set is checked that many days later, and deleted when it was never used
-// (expireUnused; README.md, "Accounts that are never used"). at: when its check is due. The row goes when a device
-// signs in or connects after the sign-up day, or at the check. Records, workspaces and a booking page are looked up at
-// the check itself, because each of them stays once it was there.
+// The check for use of an account made while EXPIRE_UNUSED_DAYS was set (expireUnused), due at.
 const EXPIRY_TABLE = 'CREATE TABLE IF NOT EXISTS expiry (id INTEGER PRIMARY KEY CHECK (id = 1), at INTEGER NOT NULL)';
-// What is left of an account the check deleted, until its place under MAX_ACCOUNTS is back (#finishExpiry): the key
-// the registry gives it back under, whether it did, and how often asking it failed, for the wait before the next try.
-// No address and nothing else of the account.
+// What is left of an account the check deleted until its place under MAX_ACCOUNTS is back (#finishExpiry).
 const EXPIRED_TABLE =
   'CREATE TABLE IF NOT EXISTS expired (id INTEGER PRIMARY KEY CHECK (id = 1), key TEXT NOT NULL, released INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0)';
-const DAY = 24 * 60 * 60 * 1000;
 // Every table a living account can have. Deleting an account that was in workspaces drops these and keeps cleanup.
 const LIVE_TABLES = ['account', 'sessions', 'records', 'meta', 'booking', 'identity', 'workspaces', 'expiry'];
-const CLEANUP_RETRY = 60 * 1000;
-const CLEANUP_RETRY_MAX = 60 * 60 * 1000;
-const CLEANUP_LATE = 24 * 60 * 60 * 1000;
-// A reference this young may belong to a join that hasn't committed yet, so listing doesn't drop it.
-const REFERENCE_GRACE = 5 * 60 * 1000;
 
 const SCHEMA = `
   CREATE TABLE account (
@@ -135,6 +119,18 @@ const SCHEMA = `
   ${BOOKING_TABLE}
 `;
 
+const INSERT_ACCOUNT = `INSERT INTO account (id, email, createdAt, kdf, salt, authVerifier, wrappedKey, recoveryVerifier, recoveryWrappedKey)
+         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`;
+const SET_PASSWORD = 'UPDATE account SET kdf = ?, salt = ?, authVerifier = ?, wrappedKey = ? WHERE id = 1';
+const SET_HANDLE =
+  'INSERT INTO booking (id, handle, changes) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET handle = excluded.handle, changes = excluded.changes';
+const LIST_WORKSPACES = 'SELECT id, version, addedAt, former FROM workspaces WHERE former = 0 OR created = 1 ORDER BY addedAt, id';
+const UPSERT_WORKSPACE = `INSERT INTO workspaces (id, created, former, version, addedAt) VALUES (?, ?, 0, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET created = MAX(created, excluded.created), former = 0,
+           version = excluded.version, addedAt = excluded.addedAt`;
+const UPSERT_RECORD = `INSERT INTO records (id, seq, data, size, updatedAt) VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, data = excluded.data, size = excluded.size, updatedAt = excluded.updatedAt`;
+
 class QuotaExceeded extends Error {}
 
 function reply(status, body = null, headers) {
@@ -146,11 +142,11 @@ function failure(status, error, message, headers) {
 }
 
 const UNAUTHORIZED = failure(401, 'unauthorized', 'Sign in again.');
+const WRONG_PASSWORD = failure(401, 'unauthorized', 'The email address or password is wrong.');
+const WRONG_RECOVERY = failure(401, 'unauthorized', 'The email address or recovery key is wrong.');
 
-// A session made in a browser, known by its device platform (PROTOCOL.md, Sessions made in a browser). Rukoo in the
-// browser keeps the token in the site's local storage, where any script running on the site can read it, and uses
-// only the account and team chat. So such a session can't reach the records or the booking page. The platform is
-// written once, when the session is made, so what a session may do never changes.
+// A session made in a browser keeps its token where any script on the site can read it, so it can't reach the records
+// or the booking page (PROTOCOL.md, Sessions made in a browser). Its platform is written once, when it is made.
 const BROWSER = 'web';
 const BROWSER_SESSION = failure(403, 'browser_session', "A session made in a browser can't use this. Use the Rukoo app.");
 
@@ -160,37 +156,37 @@ function locked(until, now) {
   });
 }
 
+// The wait after failed tries in a row: a minute, doubling, an hour at most.
+function backoff(tries) {
+  return Math.min(CLEANUP_RETRY * 2 ** Math.min(tries, 10), CLEANUP_RETRY_MAX);
+}
+
 export class Account extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    // Tables are made at sign-up, not here: prelogin and failed sign-ins reach objects for addresses without an
-    // account, and those objects should stay empty so they leave nothing behind.
-    this.present =
-      this.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'account'").toArray().length > 0;
+    // Tables are made at sign-up: objects for addresses without an account must stay empty and leave nothing behind.
+    this.present = this.#has('account');
     this.identity = null;
     this.cleaning = false;
     if (this.present) this.migrate();
     this.expiring = this.present && this.#has('expiry');
-    // A list of workspaces to tell with no alarm to work through it would wait forever. That can happen when an alarm
-    // failed so often that the platform gave up on it. An object that starts with such a list has an alarm again
-    // before it answers anything. The same goes for an account's check for use, and for what an expired one left.
+    // Work for the alarm with no alarm set (the platform gives up on one that keeps failing) would wait forever, so an
+    // object that starts with some has an alarm again before it answers anything.
     if (this.#has('cleanup') || this.expiring || this.#has('expired')) ctx.blockConcurrencyWhile(() => this.#rearm());
   }
 
   async #rearm() {
     if ((await this.ctx.storage.getAlarm()) !== null) return;
-    const waiting = this.#has('cleanup') && this.sql.exec('SELECT COUNT(*) AS n FROM cleanup').one().n > 0;
-    if (waiting || this.#has('expired')) await this.ctx.storage.setAlarm(Date.now() + CLEANUP_RETRY);
+    if (this.#waiting() || this.#has('expired')) await this.ctx.storage.setAlarm(Date.now() + CLEANUP_RETRY);
     else if (this.expiring) await this.ctx.storage.setAlarm(this.#expiryAt());
   }
 
   #expiryAt() {
-    return this.sql.exec('SELECT at FROM expiry WHERE id = 1').toArray()[0]?.at ?? null;
+    return this.#row('SELECT at FROM expiry WHERE id = 1')?.at ?? null;
   }
 
-  // Brings an account made by an older version of the server up to the current tables. Each step checks for itself
-  // whether it is needed, so running it again changes nothing.
+  // Brings an older account up to the current tables. Each step checks whether it is needed, so it can run again.
   migrate() {
     const columns = (table) =>
       new Set(this.sql.exec('SELECT name FROM pragma_table_info(?)', table).toArray().map((c) => c.name));
@@ -211,17 +207,13 @@ export class Account extends DurableObject {
     this.sql.exec(BOOKING_TABLE);
   }
 
-  // Whether this object holds an account. A Booking object asks once a day, so a page whose account was deleted
-  // doesn't outlive it by more than a day. Asking leaves an empty object empty.
+  // Whether this object holds an account; Booking asks daily, so a page outlives its account by a day at most.
   async exists() {
     return this.present;
   }
 
-  // Who is asking, for the booking page routes: the account's routing name (the token's first part, which is how the
-  // Worker found this object), its handle, the caller's session id, how many handle changes the last 30 days used,
-  // and the names of its sessions, for showing which device handles bookings. 401 only for a dead session.
-  // passwordLock is the 429 to send while this session's password checks are locked (#withPassword), else null; only
-  // DELETE /v1/booking uses it.
+  // Who is asking, for the booking page routes. passwordLock: the 429 while this session's password checks are locked,
+  // for DELETE /v1/booking. 401 only for a dead session.
   async bookingAuth(token) {
     return this.#fromApp(token, (session, now) => {
       const row = this.#booking();
@@ -230,7 +222,7 @@ export class Account extends DurableObject {
       return {
         status: 200,
         body: null,
-        name: token.slice(0, token.indexOf('.')),
+        name: routingName(token),
         handle: row.handle,
         deviceId: session.id,
         changes: recentChanges(row.changes, now).length,
@@ -240,11 +232,10 @@ export class Account extends DurableObject {
     });
   }
 
-  // Sets the account's one handle. Taking a first handle, or giving it up (null), isn't a change; replacing one is,
-  // and the fourth within 30 days is refused.
+  // Sets the account's one handle. Replacing one is a change, and the fourth within 30 days is refused.
   async bookingSetHandle(token, handle) {
     return this.#fromApp(token, (session, now) => {
-      // A booking page is use, for good, whatever becomes of the page (expireUnused).
+      // A booking page is use, for good (expireUnused).
       if (handle && this.expiring) this.#endExpiry();
       const row = this.#booking();
       const changes = recentChanges(row.changes, now);
@@ -255,86 +246,60 @@ export class Account extends DurableObject {
         }
         changes.push(now);
       }
-      this.sql.exec(
-        'INSERT INTO booking (id, handle, changes) VALUES (1, ?, ?) ON CONFLICT (id) DO UPDATE SET handle = excluded.handle, changes = excluded.changes',
-        handle,
-        JSON.stringify(changes)
-      );
+      this.sql.exec(SET_HANDLE, handle, JSON.stringify(changes));
       return reply(200, { handle, changes: changes.length });
     });
   }
 
-  // Who a session is, for the workspace routes: the account's incarnation and class, and the session's id. The first
-  // call gives the account its incarnation. 401 for a dead session.
+  // Who a session is, for the workspace routes. 401 for a dead session.
   async principal(token) {
-    return this.#signedIn(token, (session) => ({
-      status: 200,
-      body: null,
-      ...this.#identity(),
-      session: session.id,
-      name: token.slice(0, token.indexOf('.'))
-    }));
+    return this.#signedIn(token, (session) => {
+      return { status: 200, body: null, ...this.#identity(), session: session.id, name: routingName(token) };
+    });
   }
 
-  // Records that this account may be a member of a workspace, before the workspace makes it one, and answers with the
-  // reference's version. created: the account is making the workspace, of which it may make max. most: how many
-  // workspaces an account may be in at once.
+  // Records that this account may become a member of a workspace, before the workspace makes it one, and answers with
+  // the reference's version. It may make max workspaces and be in most at once.
   async addWorkspace(token, id, { created = false, max = 0, most = 0 } = {}) {
     return this.#signedIn(token, (session, now) => {
-      // Making or joining a workspace is use, for good, also once the workspace is deleted and its reference goes
-      // (expireUnused).
+      // Making or joining a workspace is use, for good.
       if (this.expiring) this.#endExpiry();
       const identity = this.#identity();
-      if (created && max > 0 && this.sql.exec('SELECT COUNT(*) AS n FROM workspaces WHERE created = 1').one().n >= max) {
+      if (created && max > 0 && this.#count('SELECT COUNT(*) AS n FROM workspaces WHERE created = 1') >= max) {
         return failure(403, 'workspace_limit', `One account can make ${max} workspaces on this server.`);
       }
-      const others = this.sql.exec('SELECT COUNT(*) AS n FROM workspaces WHERE former = 0 AND id != ?', id).one().n;
-      if (most > 0 && others >= most) {
+      if (most > 0 && this.#count('SELECT COUNT(*) AS n FROM workspaces WHERE former = 0 AND id != ?', id) >= most) {
         return failure(403, 'workspace_limit', `One account can be in ${most} workspaces on this server.`);
       }
       const version = this.sql.exec('UPDATE identity SET versions = versions + 1 WHERE id = 1 RETURNING versions').one().versions;
-      this.sql.exec(
-        `INSERT INTO workspaces (id, created, former, version, addedAt) VALUES (?, ?, 0, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET created = MAX(created, excluded.created), former = 0,
-           version = excluded.version, addedAt = excluded.addedAt`,
-        id,
-        created ? 1 : 0,
-        version,
-        now
-      );
+      this.sql.exec(UPSERT_WORKSPACE, id, created ? 1 : 0, version, now);
       return { status: 200, body: null, ...identity, ref: version };
     });
   }
 
-  // The workspaces this account has a reference to and hasn't left, and, marked former, the ones it made and left:
-  // those count against the limit on making workspaces until the workspace is gone. stale says which are old enough to
-  // give back when their workspace doesn't know the account.
+  // The workspaces this account is in, and those it made and left (former), which count against making more. stale:
+  // old enough to give back when the workspace doesn't know the account.
   async workspaces(token) {
     return this.#signedIn(token, (session, now) => {
       const identity = this.#identity();
-      const list = this.sql
-        .exec('SELECT id, version, addedAt, former FROM workspaces WHERE former = 0 OR created = 1 ORDER BY addedAt, id')
-        .toArray()
-        .map((row) => ({
-          id: row.id,
-          version: row.version,
-          stale: now - row.addedAt > REFERENCE_GRACE,
-          former: row.former === 1
-        }));
+      const list = this.#rows(LIST_WORKSPACES).map((row) => ({
+        id: row.id,
+        version: row.version,
+        stale: now - row.addedAt > REFERENCE_GRACE,
+        former: row.former === 1
+      }));
       return { status: 200, body: null, ...identity, workspaces: list };
     });
   }
 
-  // Gives a reference back: the workspace never made the account a member. Called by the Worker, never by a client.
-  // Only the reference with this version goes, so one recorded since, by a join that did succeed, stays. The
-  // incarnation must be this account's, so a reference of an account made again at the same address is left alone.
+  // Gives a reference back when the workspace never made the account a member; called by the Worker. Only this version
+  // and incarnation, so a later successful join or an account made again at the address keeps its own.
   async dropWorkspace(incarnation, id, version) {
     if (this.#knownIdentity()?.incarnation !== incarnation) return;
     this.sql.exec('DELETE FROM workspaces WHERE id = ? AND version = ?', id, version);
   }
 
-  // The member left the workspace or was removed from it. The reference stays, out of the account's list, so the
-  // workspace still hears when the account is deleted.
+  // The member left or was removed. The reference stays, so the workspace still hears when the account is deleted.
   async leftWorkspace(incarnation, id, version) {
     if (this.#knownIdentity()?.incarnation !== incarnation) return;
     this.sql.exec('UPDATE workspaces SET former = 1 WHERE id = ? AND version = ?', id, version);
@@ -343,36 +308,26 @@ export class Account extends DurableObject {
   // Whether a session of this incarnation still exists, for a workspace about to open a socket for it.
   async session(incarnation, id) {
     if (this.#knownIdentity()?.incarnation !== incarnation) return false;
-    return this.sql.exec('SELECT 1 FROM sessions WHERE id = ?', id).toArray().length > 0;
+    return this.#rows('SELECT 1 FROM sessions WHERE id = ?', id).length > 0;
   }
 
-  // Tells the workspaces a deleted account was in, and tries again later for the ones that didn't answer. Checks
-  // whether an account made while EXPIRE_UNUSED_DAYS was set was ever used, with the setting as it is now.
+  // Works through what deletions left, and checks for use with EXPIRE_UNUSED_DAYS as it is now.
   async alarm() {
     await this.#cleanup();
     await this.#finishExpiry();
     await this.expireUnused(expiryDays(this.env));
   }
 
-  // Deletes this account when it is at least `days` days old (EXPIRE_MIN_DAYS at least) and was never used: no records
-  // stored, ever; no workspace it made, joined or tried to join, ever; no booking page, ever; and no device that signed
-  // in or connected after the day it was made. The alarm calls it with EXPIRE_UNUSED_DAYS, and 0 means the setting was
-  // turned off: the account stays and isn't checked again. The decision and the account's end are one transaction with
-  // nothing awaited before it, so a request that would have used the account either comes first and keeps it, or finds
-  // no account. What the transaction leaves is the place under MAX_ACCOUNTS still to give back (#finishExpiry), which
-  // the alarm finishes when it fails now, so the place goes back once and the account never comes back.
-  // Returns what it did: 'deleted', 'kept' (used, or the setting off), 'waiting' or 'none'.
+  // Deletes this account when it is `days` days old (EXPIRE_MIN_DAYS at least) and was never used; 0 turns the check
+  // off. The decision and the deletion are one transaction with nothing awaited before it, so a request that would use
+  // the account comes first and keeps it, or finds none. Returns 'deleted', 'kept', 'waiting' or 'none'.
   async expireUnused(days) {
     if (!this.present || !this.#has('expiry')) return 'none';
     const now = Date.now();
     const { createdAt } = this.#account();
-    if (!(days > 0)) {
-      this.#endExpiry();
-      return 'kept';
-    }
+    if (!(days > 0)) return this.#endExpiry();
     days = Math.max(days, EXPIRE_MIN_DAYS);
-    // An earlier account at this address still has workspaces to tell, or a place to give back; #cleanup and
-    // #finishExpiry set the check's alarm again after.
+    // An earlier account at this address isn't finished; #cleanup and #finishExpiry set the check's alarm after.
     if (this.#has('cleanup') || this.#has('expired')) return 'waiting';
     const due = createdAt + days * DAY;
     if (now < due) {
@@ -380,14 +335,9 @@ export class Account extends DurableObject {
       await this.ctx.storage.setAlarm(due);
       return 'waiting';
     }
-    if (this.#everUsed(createdAt)) {
-      this.#endExpiry();
-      return 'kept';
-    }
-    // The alarm that finishes the job if this run doesn't, set in the same stretch as the transaction, as deleteAccount
-    // does. It never had a booking page or a workspace, so nothing else has anything of it.
-    const armed = this.ctx.storage.setAlarm(now + CLEANUP_RETRY);
-    armed.catch(() => {});
+    if (this.#everUsed(createdAt)) return this.#endExpiry();
+    // The alarm that finishes the job if this run doesn't, set in the same stretch as the transaction (deleteAccount).
+    const armed = this.#arm(now + CLEANUP_RETRY);
     this.ctx.storage.transactionSync(() => {
       for (const table of LIVE_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
       this.sql.exec(EXPIRED_TABLE);
@@ -401,14 +351,11 @@ export class Account extends DurableObject {
     return 'deleted';
   }
 
-  // What is left of an expired account: its place to give back, as DELETE /v1/account gives it back, and then the rest
-  // to wipe. The registry gives back a place once per key (Registry.releaseOnce), a random key made with the decision,
-  // and this object notes that it did, so a run that fails halfway never gives it back twice. When the registry can't
-  // be reached, the alarm tries again, waiting longer each time up to an hour, as #cleanup does: nobody may ever ask
-  // this address again, and the place would be lost for good. An account made at this address since, or the list of
-  // workspaces such an account left behind, keeps everything but this.
+  // Gives back an expired account's place, then wipes the rest. The registry releases once per key and this object
+  // notes it, so a run that fails halfway never gives it back twice; an unreachable registry is tried again by the
+  // alarm, or the place would be lost for good. A newer account or cleanup list here keeps everything but this.
   async #finishExpiry() {
-    const row = this.#has('expired') ? this.sql.exec('SELECT * FROM expired WHERE id = 1').toArray()[0] : null;
+    const row = this.#has('expired') ? this.#row('SELECT * FROM expired WHERE id = 1') : null;
     if (!row) return;
     if (!row.released) {
       try {
@@ -418,7 +365,7 @@ export class Account extends DurableObject {
         if (!('attempts' in row)) this.sql.exec('ALTER TABLE expired ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0');
         const attempts = (row.attempts ?? 0) + 1;
         this.sql.exec('UPDATE expired SET attempts = ? WHERE id = 1', attempts);
-        await this.ctx.storage.setAlarm(Date.now() + Math.min(CLEANUP_RETRY * 2 ** Math.min(attempts - 1, 10), CLEANUP_RETRY_MAX));
+        await this.ctx.storage.setAlarm(Date.now() + backoff(attempts - 1));
         console.error('Giving back the place of an expired account failed; its alarm tries again.', err?.message || err);
         return;
       }
@@ -428,65 +375,49 @@ export class Account extends DurableObject {
     else await this.ctx.storage.deleteAll();
   }
 
-  // Whether this account shows any use, for expireUnused. Each of these stays once it happened: seq never goes down,
-  // a workspace reference stays after leaving (former), and the booking row stays once a handle was taken.
+  // Any use, ever: each of these stays once it happened (seq, workspace references, the booking row), and a device
+  // that signed in or connected after the sign-up day.
   #everUsed(createdAt) {
     if (this.#meta().seq > 0) return true;
-    if (this.#has('workspaces') && this.sql.exec('SELECT COUNT(*) AS n FROM workspaces').one().n > 0) return true;
-    if (this.sql.exec('SELECT COUNT(*) AS n FROM booking').one().n > 0) return true;
+    if (this.#has('workspaces') && this.#count('SELECT COUNT(*) AS n FROM workspaces') > 0) return true;
+    if (this.#count('SELECT COUNT(*) AS n FROM booking') > 0) return true;
     const seen = this.sql.exec('SELECT MAX(MAX(createdAt, lastSeenAt)) AS t FROM sessions').one().t;
     return seen !== null && seen > createdAt + DAY;
   }
 
   // A sign-in, or a device that connects, after the sign-up day: the account is used, and its check goes.
   #markUsed(now) {
-    if (!this.expiring) return;
-    if (now - this.#account().createdAt > DAY) this.#endExpiry();
+    if (this.expiring && now - this.#account().createdAt > DAY) this.#endExpiry();
   }
 
+  // The account keeps going for good: its check for use goes. Answers 'kept', for expireUnused.
   #endExpiry() {
     this.sql.exec('DROP TABLE IF EXISTS expiry');
     this.expiring = false;
+    return 'kept';
   }
 
   async prelogin() {
     if (!this.present) return reply(200, null);
     const { kdf, salt } = this.#account();
-    return reply(200, { kdf: JSON.parse(kdf), salt: toBase64url(new Uint8Array(salt)) });
+    return reply(200, { kdf: JSON.parse(kdf), salt: base64(salt) });
   }
 
-  // expireDays: EXPIRE_UNUSED_DAYS, which arms the check for use that many days from now (expireUnused); 0 arms none.
+  // expireDays: EXPIRE_UNUSED_DAYS, which arms the check for use that many days from now; 0 arms none.
   async signup(name, input, limits, { expireDays = 0 } = {}) {
     const authVerifier = await sha256(input.authKey);
     const recoveryVerifier = await sha256(input.recoveryAuth);
-    const token = newToken(name);
-    const tokenHash = await sha256(utf8(token));
+    const { token, tokenHash } = await newToken(name);
     if (this.present) return failure(409, 'exists', 'This address already has an account.');
     const now = Date.now();
     const expireAt = expireDays > 0 ? now + expireDays * DAY : null;
-    // Set in the same stretch as the account's rows, as deleteAccount does with its alarm. An earlier account at this
-    // address that still has workspaces to tell, or a place to give back, keeps its alarm, which sets this one when it
-    // is done.
-    let armed = null;
-    if (expireAt !== null && !this.#has('cleanup') && !this.#has('expired')) {
-      armed = this.ctx.storage.setAlarm(expireAt);
-      armed.catch(() => {});
-    }
+    // Set in the same stretch as the account's rows (deleteAccount). An unfinished earlier account keeps its alarm.
+    const armed = expireAt !== null && !this.#has('cleanup') && !this.#has('expired') ? this.#arm(expireAt) : null;
     let sessionId;
     this.ctx.storage.transactionSync(() => {
       this.sql.exec(SCHEMA);
-      this.sql.exec(
-        `INSERT INTO account (id, email, createdAt, kdf, salt, authVerifier, wrappedKey, recoveryVerifier, recoveryWrappedKey)
-         VALUES (1, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        input.email,
-        now,
-        JSON.stringify(input.kdf),
-        blob(input.salt),
-        blob(authVerifier),
-        blob(input.wrappedKey),
-        blob(recoveryVerifier),
-        blob(input.recoveryWrappedKey)
-      );
+      const keys = [input.salt, authVerifier, input.wrappedKey, recoveryVerifier, input.recoveryWrappedKey].map(blob);
+      this.sql.exec(INSERT_ACCOUNT, input.email, now, JSON.stringify(input.kdf), ...keys);
       this.sql.exec('INSERT INTO meta (id, seq, records, bytes, tombstones) VALUES (1, 0, 0, 0, 0)');
       sessionId = this.#addSession(tokenHash, input.device, now);
       if (expireAt !== null) {
@@ -501,26 +432,17 @@ export class Account extends DurableObject {
     return reply(201, { token, account: this.#info(sessionId, limits) });
   }
 
-  // unlocked: the Worker keeps the lock on this address itself (lock.js), or checked a code sent to the address
-  // (codes.js), which lets this attempt past the lock. Either way this object leaves its own lock and count of
-  // failures as they are. They are only used on a server without the registry, which has nowhere else to keep them.
+  // unlocked: the Worker keeps the address's lock (lock.js) or checked an emailed code (codes.js), so this object's own
+  // lock and count, used only without the registry, stay as they are.
   async login(name, input, limits, { unlocked = false } = {}) {
     const hash = await sha256(input.authKey);
-    const token = newToken(name);
-    const tokenHash = await sha256(utf8(token));
-    if (!this.present) return failure(401, 'unauthorized', 'The email address or password is wrong.');
+    const { token, tokenHash } = await newToken(name);
     const now = Date.now();
-    const check = this.#check('authVerifier', hash, now, unlocked);
-    if (check.result === 'locked') return locked(check.lockedUntil, now);
-    if (check.result === 'wrong') return failure(401, 'unauthorized', 'The email address or password is wrong.');
+    const refused = this.#verify('authVerifier', hash, now, unlocked, WRONG_PASSWORD);
+    if (refused) return refused;
     this.#markUsed(now);
     const sessionId = this.ctx.storage.transactionSync(() => this.#addSession(tokenHash, input.device, now));
-    const { wrappedKey } = this.#account();
-    return reply(200, {
-      token,
-      wrappedKey: toBase64url(new Uint8Array(wrappedKey)),
-      account: this.#info(sessionId, limits)
-    });
+    return reply(200, { token, wrappedKey: base64(this.#account().wrappedKey), account: this.#info(sessionId, limits) });
   }
 
   async logout(token) {
@@ -544,76 +466,50 @@ export class Account extends DurableObject {
   async changePassword(token, input) {
     const hash = await sha256(input.authKey);
     const newVerifier = await sha256(input.newAuthKey);
-    return this.#signedIn(token, (session, now) =>
-      this.#withPassword(session, hash, now, () => {
-        this.ctx.storage.transactionSync(() => {
-          this.sql.exec(
-            'UPDATE account SET kdf = ?, salt = ?, authVerifier = ?, wrappedKey = ? WHERE id = 1',
-            JSON.stringify(input.kdf),
-            blob(input.salt),
-            blob(newVerifier),
-            blob(input.wrappedKey)
-          );
-          this.sql.exec('DELETE FROM sessions WHERE id != ?', session.id);
-        });
-        return reply(204);
-      })
-    );
+    return this.#withPassword(token, hash, (session) => {
+      this.ctx.storage.transactionSync(() => {
+        this.sql.exec(SET_PASSWORD, JSON.stringify(input.kdf), blob(input.salt), blob(newVerifier), blob(input.wrappedKey));
+        this.sql.exec('DELETE FROM sessions WHERE id != ?', session.id);
+      });
+      return reply(204);
+    });
   }
 
   async replaceRecovery(token, input) {
     const hash = await sha256(input.authKey);
     const recoveryVerifier = await sha256(input.recoveryAuth);
-    return this.#signedIn(token, (session, now) =>
-      this.#withPassword(session, hash, now, () => {
-        this.sql.exec(
-          'UPDATE account SET recoveryVerifier = ?, recoveryWrappedKey = ? WHERE id = 1',
-          blob(recoveryVerifier),
-          blob(input.recoveryWrappedKey)
-        );
-        return reply(204);
-      })
-    );
+    return this.#withPassword(token, hash, () => {
+      const replace = 'UPDATE account SET recoveryVerifier = ?, recoveryWrappedKey = ? WHERE id = 1';
+      this.sql.exec(replace, blob(recoveryVerifier), blob(input.recoveryWrappedKey));
+      return reply(204);
+    });
   }
 
-  // Checks the password and changes nothing but this session's count (PROTOCOL.md, POST /v1/password/check). A device
-  // asks before it deletes what doesn't come back, such as the booking page, ahead of DELETE /v1/account: this counts
-  // toward the same lock as that deletion, so the answer holds for it.
+  // Checks the password and changes nothing but this session's count (PROTOCOL.md, POST /v1/password/check): the same
+  // lock as DELETE /v1/account, so the answer holds for the deletion a device asks it before.
   async checkPassword(token, input) {
     const hash = await sha256(input.authKey);
-    return this.#signedIn(token, (session, now) => this.#withPassword(session, hash, now, () => reply(204)));
+    return this.#withPassword(token, hash, () => reply(204));
   }
 
   async recoverStart(input, { unlocked = false } = {}) {
     const hash = await sha256(input.recoveryAuth);
-    if (!this.present) return failure(401, 'unauthorized', 'The email address or recovery key is wrong.');
-    const now = Date.now();
-    const check = this.#check('recoveryVerifier', hash, now, unlocked);
-    if (check.result === 'locked') return locked(check.lockedUntil, now);
-    if (check.result === 'wrong') return failure(401, 'unauthorized', 'The email address or recovery key is wrong.');
+    const refused = this.#verify('recoveryVerifier', hash, Date.now(), unlocked, WRONG_RECOVERY);
+    if (refused) return refused;
     const { recoveryWrappedKey, kdf } = this.#account();
-    return reply(200, { recoveryWrappedKey: toBase64url(new Uint8Array(recoveryWrappedKey)), kdf: JSON.parse(kdf) });
+    return reply(200, { recoveryWrappedKey: base64(recoveryWrappedKey), kdf: JSON.parse(kdf) });
   }
 
   async recoverFinish(name, input, limits, { unlocked = false } = {}) {
     const hash = await sha256(input.recoveryAuth);
     const authVerifier = await sha256(input.authKey);
-    const token = newToken(name);
-    const tokenHash = await sha256(utf8(token));
-    if (!this.present) return failure(401, 'unauthorized', 'The email address or recovery key is wrong.');
+    const { token, tokenHash } = await newToken(name);
     const now = Date.now();
-    const check = this.#check('recoveryVerifier', hash, now, unlocked);
-    if (check.result === 'locked') return locked(check.lockedUntil, now);
-    if (check.result === 'wrong') return failure(401, 'unauthorized', 'The email address or recovery key is wrong.');
+    const refused = this.#verify('recoveryVerifier', hash, now, unlocked, WRONG_RECOVERY);
+    if (refused) return refused;
     this.#markUsed(now);
     const sessionId = this.ctx.storage.transactionSync(() => {
-      this.sql.exec(
-        'UPDATE account SET kdf = ?, salt = ?, authVerifier = ?, wrappedKey = ? WHERE id = 1',
-        JSON.stringify(input.kdf),
-        blob(input.salt),
-        blob(authVerifier),
-        blob(input.wrappedKey)
-      );
+      this.sql.exec(SET_PASSWORD, JSON.stringify(input.kdf), blob(input.salt), blob(authVerifier), blob(input.wrappedKey));
       this.sql.exec('DELETE FROM sessions');
       return this.#addSession(tokenHash, input.device, now);
     });
@@ -622,53 +518,35 @@ export class Account extends DurableObject {
 
   async deleteAccount(token, input) {
     const hash = await sha256(input.authKey);
-    // The account is gone from the moment the password checks out, before anything is awaited: a second delete
-    // arriving meanwhile finds no account (401) instead of deleting it again, so the Worker gives its place under
-    // MAX_ACCOUNTS back once. The booking handle is read in the same stretch and handed to the Worker, which wipes
-    // the page afterwards (send() leaves the extra property out of the answer).
+    // Gone from the moment the password checks out, before anything is awaited: a second delete finds no account (401),
+    // so the Worker gives the place under MAX_ACCOUNTS back once. The handle goes to the Worker, which wipes the page.
     let armed = null;
-    const result = await this.#signedIn(token, (session, now) =>
-      this.#withPassword(session, hash, now, () => {
-        const { handle } = this.#booking();
-        const references = this.#has('workspaces') ? this.sql.exec('SELECT id FROM workspaces').toArray() : [];
-        // Workspaces an earlier account at this address was in, which haven't all answered yet, and the place under
-        // MAX_ACCOUNTS of an earlier account that expired, which the registry hasn't taken back yet (#finishExpiry).
-        const waiting = this.#has('cleanup') && this.sql.exec('SELECT COUNT(*) AS n FROM cleanup').one().n > 0;
-        const cleanup = references.length > 0 || waiting || this.#has('expired');
-        if (cleanup) {
-          // An account that was in workspaces can't vanish in one step: each workspace still has to hear that its
-          // incarnation is gone. Everything of the account goes now, in one transaction with the list of who to tell.
-          // What an expired account left stays the same way, for the alarm to finish.
-          // The alarm that works through the list is set in the same stretch, with nothing awaited in between, which
-          // is how the platform stores a series of writes as one. Its documentation doesn't name alarms there, so
-          // the constructor is the second safeguard: a list without an alarm gets one when the object next starts.
-          armed = this.ctx.storage.setAlarm(now + CLEANUP_RETRY);
-          armed.catch(() => {});
-          const incarnation = this.#knownIdentity()?.incarnation;
-          this.ctx.storage.transactionSync(() => {
-            for (const table of LIVE_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
-            this.sql.exec(CLEANUP_TABLE);
-            for (const { id } of references) {
-              this.sql.exec(
-                'INSERT OR IGNORE INTO cleanup (workspace, incarnation, createdAt) VALUES (?, ?, ?)',
-                id,
-                incarnation,
-                now
-              );
-            }
-          });
-        }
-        this.present = false;
-        this.identity = null;
-        this.expiring = false;
-        return { ...reply(204), handle, cleanup };
-      })
-    );
+    const result = await this.#withPassword(token, hash, (session, now) => {
+      const { handle } = this.#booking();
+      const references = this.#has('workspaces') ? this.#rows('SELECT id FROM workspaces') : [];
+      // An earlier account's workspaces still to tell, or an expired one's place still to give back, wait as well.
+      const cleanup = references.length > 0 || this.#waiting() || this.#has('expired');
+      if (cleanup) {
+        // Each workspace still has to hear the incarnation is gone. The account goes in one transaction with the list,
+        // and the alarm is set in the same stretch with nothing awaited, which the platform stores as one write. Its
+        // documentation doesn't name alarms there, so the constructor is the second safeguard.
+        armed = this.#arm(now + CLEANUP_RETRY);
+        const incarnation = this.#knownIdentity()?.incarnation;
+        const insert = 'INSERT OR IGNORE INTO cleanup (workspace, incarnation, createdAt) VALUES (?, ?, ?)';
+        this.ctx.storage.transactionSync(() => {
+          for (const table of LIVE_TABLES) this.sql.exec(`DROP TABLE IF EXISTS ${table}`);
+          this.sql.exec(CLEANUP_TABLE);
+          for (const { id } of references) this.sql.exec(insert, id, incarnation, now);
+        });
+      }
+      this.present = false;
+      this.identity = null;
+      this.expiring = false;
+      return { ...reply(204), handle, cleanup };
+    });
     if (result.status !== 204) return result;
     if (result.cleanup) {
-      // The workspaces are told right away, without this answer waiting for them: the Worker still has the booking
-      // page to wipe and the account's place to give back. A workspace that doesn't answer now hears it from the
-      // alarm.
+      // Told right away without the answer waiting; a workspace that doesn't answer now hears it from the alarm.
       await armed;
       this.ctx.waitUntil(
         this.#cleanup().catch((err) => console.error('Telling workspaces about a deleted account failed:', err?.stack || err))
@@ -676,49 +554,41 @@ export class Account extends DurableObject {
       return result;
     }
     try {
-      // deleteAll removes the whole SQLite database, so the object is as empty as one that never had an account.
+      // The whole SQLite database goes, so the object is as empty as one that never had an account.
       await this.ctx.storage.deleteAll();
     } catch (err) {
-      this.present =
-        this.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'account'").toArray().length > 0;
+      this.present = this.#has('account');
       throw err;
     }
     return result;
   }
 
-  // Tells each workspace on the list that an incarnation is gone, and takes it off the list once it answered. When
-  // the list is empty, what is left of the deleted account is wiped, unless the address has a new account by then:
-  // that one keeps everything but the list. A failure outside the calls to workspaces, such as an alarm that can't
-  // be set, is thrown: from alarm() that makes the platform run the alarm again.
+  // Tells each workspace on the list that an incarnation is gone, then wipes what is left unless the address has a new
+  // account. Failures other than a workspace's are thrown, so the platform runs the alarm again.
   async #cleanup() {
-    // One run at a time: the alarm can come due while the run a deletion started is still waiting for a workspace.
+    // One run at a time: the alarm can come due while a deletion's run still waits for a workspace.
     if (this.cleaning || !this.#has('cleanup')) return;
     this.cleaning = true;
     try {
       const now = Date.now();
-      for (const row of this.sql.exec('SELECT workspace, incarnation, createdAt FROM cleanup').toArray()) {
+      for (const row of this.#rows('SELECT workspace, incarnation, createdAt FROM cleanup')) {
+        const key = [row.workspace, row.incarnation];
         try {
           await workspaceObject(this.env, row.workspace).retire(row.incarnation);
-          this.sql.exec('DELETE FROM cleanup WHERE workspace = ? AND incarnation = ?', row.workspace, row.incarnation);
+          this.sql.exec('DELETE FROM cleanup WHERE workspace = ? AND incarnation = ?', ...key);
         } catch (err) {
-          this.sql.exec(
-            'UPDATE cleanup SET attempts = attempts + 1 WHERE workspace = ? AND incarnation = ?',
-            row.workspace,
-            row.incarnation
-          );
-          const late = now - row.createdAt > CLEANUP_LATE ? ' It has been waiting for more than a day.' : '';
+          this.sql.exec('UPDATE cleanup SET attempts = attempts + 1 WHERE workspace = ? AND incarnation = ?', ...key);
+          const late = now - row.createdAt > DAY ? ' It has been waiting for more than a day.' : '';
           console.error(`A workspace has not heard that a deleted account is gone.${late}`, err?.message || err);
         }
       }
-      // A deletion that came in while this waited may have added to the list, so it is read again.
+      // A deletion meanwhile may have added to the list, so it is read again.
       const left = this.sql.exec('SELECT COUNT(*) AS n, MIN(attempts) AS attempts FROM cleanup').one();
       if (left.n > 0) {
-        const wait = Math.min(CLEANUP_RETRY * 2 ** Math.min(left.attempts, 10), CLEANUP_RETRY_MAX);
-        await this.ctx.storage.setAlarm(Date.now() + wait);
+        await this.ctx.storage.setAlarm(Date.now() + backoff(left.attempts));
         return;
       }
-      // An account made again at this address may wait for its check for use, which waited for this list. An expired
-      // account's place still to give back keeps the alarm going, and what is left of it, for #finishExpiry.
+      // A new account's check for use waited for this list; an expired account's place keeps the alarm going.
       const expired = this.#has('expired');
       if (expired) await this.ctx.storage.setAlarm(Date.now() + 1000);
       else if (this.present && this.expiring) await this.ctx.storage.setAlarm(Math.max(this.#expiryAt(), Date.now() + 1000));
@@ -732,19 +602,14 @@ export class Account extends DurableObject {
 
   async pull(token, since, limit) {
     return this.#fromApp(token, () => {
-      const rows = this.sql
-        .exec('SELECT id, seq, data FROM records WHERE seq > ? ORDER BY seq LIMIT ?', since, limit + 1)
-        .toArray();
+      const rows = this.#rows('SELECT id, seq, data FROM records WHERE seq > ? ORDER BY seq LIMIT ?', since, limit + 1);
       const records = [];
       let bytes = 0;
       for (const row of rows.slice(0, limit)) {
-        if (records.length > 0 && bytes + (row.data?.byteLength ?? 0) > PAGE_BYTES) break;
-        bytes += row.data?.byteLength ?? 0;
-        records.push({
-          id: row.id,
-          seq: row.seq,
-          data: row.data === null ? null : toBase64url(new Uint8Array(row.data))
-        });
+        const size = row.data?.byteLength ?? 0;
+        if (records.length > 0 && bytes + size > PAGE_BYTES) break;
+        bytes += size;
+        records.push({ id: row.id, seq: row.seq, data: row.data === null ? null : base64(row.data) });
       }
       return reply(200, { records, seq: this.#meta().seq, more: records.length < rows.length });
     });
@@ -753,10 +618,7 @@ export class Account extends DurableObject {
   async push(token, items, limits) {
     return this.#fromApp(token, (session, now) => {
       try {
-        return reply(
-          200,
-          this.ctx.storage.transactionSync(() => this.#store(items, limits, now))
-        );
+        return reply(200, this.ctx.storage.transactionSync(() => this.#store(items, limits, now)));
       } catch (err) {
         if (err instanceof QuotaExceeded) return failure(413, 'quota', 'This account is full.');
         throw err;
@@ -764,17 +626,14 @@ export class Account extends DurableObject {
     });
   }
 
-  // Writes a push in one transaction. A delete keeps the row with its data cleared and a new seq, so devices that
-  // pull later learn of it. Deleting what is already deleted, or was never stored, changes nothing and leaves no row.
-  // The counters change in the same transaction, which keeps them exact without counting.
+  // Writes a push in one transaction, counters included, which keeps them exact. A delete keeps the row without data
+  // and with a new seq, so devices learn of it; deleting what is deleted or was never stored leaves no row.
   #store(items, limits, now) {
     const start = this.#meta();
     let { seq, records, bytes, tombstones } = start;
     const results = [];
     for (const item of items) {
-      const old = this.sql
-        .exec('SELECT seq, size, data IS NOT NULL AS live FROM records WHERE id = ?', item.id)
-        .toArray()[0];
+      const old = this.#row('SELECT seq, size, data IS NOT NULL AS live FROM records WHERE id = ?', item.id);
       if (item.ifAbsent && old?.live) {
         results.push({ id: item.id, seq: old.seq, stored: false });
         continue;
@@ -784,34 +643,16 @@ export class Account extends DurableObject {
         continue;
       }
       seq += 1;
-      if (old?.live) {
-        records -= 1;
-        bytes -= old.size;
-      } else if (old) {
-        tombstones -= 1;
-      }
       const size = item.data ? item.data.byteLength : 0;
-      if (item.data) {
-        records += 1;
-        bytes += size;
-      } else {
-        tombstones += 1;
-      }
-      this.sql.exec(
-        `INSERT INTO records (id, seq, data, size, updatedAt) VALUES (?, ?, ?, ?, ?)
-         ON CONFLICT (id) DO UPDATE SET seq = excluded.seq, data = excluded.data, size = excluded.size, updatedAt = excluded.updatedAt`,
-        item.id,
-        seq,
-        item.data ? blob(item.data) : null,
-        size,
-        now
-      );
+      records += (item.data ? 1 : 0) - (old?.live ? 1 : 0);
+      bytes += size - (old?.live ? old.size : 0);
+      tombstones += (item.data ? 0 : 1) - (old && !old.live ? 1 : 0);
+      this.sql.exec(UPSERT_RECORD, item.id, seq, item.data ? blob(item.data) : null, size, now);
       results.push({ id: item.id, seq, stored: true });
     }
-    // Only a push that adds to an account over its limit is refused. One that was already over, for example after
-    // the operator lowered a limit, can still delete and shrink records. Tombstones have a limit of their own, as many
-    // as records: they take little room, but without a limit an account could grow them forever.
-    const grows = (now, before, limit) => now > limit && now > before;
+    // Only a push that adds to an account over its limit is refused, so one already over can still shrink. Tombstones
+    // are limited to as many as records, or an account could grow them forever.
+    const grows = (after, before, limit) => after > limit && after > before;
     if (
       grows(records, start.records, limits.records) ||
       grows(bytes, start.bytes, limits.bytes) ||
@@ -819,18 +660,12 @@ export class Account extends DurableObject {
     ) {
       throw new QuotaExceeded();
     }
-    this.sql.exec(
-      'UPDATE meta SET seq = ?, records = ?, bytes = ?, tombstones = ? WHERE id = 1',
-      seq,
-      records,
-      bytes,
-      tombstones
-    );
+    const counters = 'UPDATE meta SET seq = ?, records = ?, bytes = ?, tombstones = ? WHERE id = 1';
+    this.sql.exec(counters, seq, records, bytes, tombstones);
     return { results, seq };
   }
 
-  // Runs fn with the session a token belongs to, or answers 401. Every session's hash is compared, without stopping
-  // at a match, so the time taken says nothing about which tokens exist.
+  // Runs fn with the token's session, or answers 401. Every hash is compared, so the time says nothing about tokens.
   async #signedIn(token, fn) {
     const hash = await sha256(utf8(token));
     if (!this.present) return UNAUTHORIZED;
@@ -847,46 +682,40 @@ export class Account extends DurableObject {
     return fn(session, now);
   }
 
-  // #signedIn for the routes only an app's session may use: the records and the booking page. A browser's session
-  // gets 403 browser_session and changes nothing; a dead one still gets 401 first.
+  // #signedIn for the records and the booking page: a browser's session gets 403 and changes nothing.
   async #fromApp(token, fn) {
     return this.#signedIn(token, (session, now) => (session.platform === BROWSER ? BROWSER_SESSION : fn(session, now)));
   }
 
-  // For signed-in calls that ask for the password again. A wrong one is 403, not 401, so the app can tell it apart
-  // from an ended session. These attempts count per session, not toward the account's lock: anyone who knows the
-  // email address can lock that one, and the session already proves the device. A stolen session still gets only
-  // ten guesses every 15 minutes, whatever other devices do: sign-ins leave its count and lock alone. While the lock
-  // lasts, the session can't delete the booking page either (owner.js, deleteBooking).
-  #withPassword(session, hash, now, fn) {
-    const { authVerifier } = this.#account();
-    const check = this.#attempt('sessions', session, sameBytes(new Uint8Array(authVerifier), hash), now);
-    if (check.result === 'locked') return locked(check.lockedUntil, now);
-    if (check.result === 'wrong') return failure(403, 'wrong_password', 'The password is wrong.');
-    return fn();
+  // #signedIn for calls that ask for the password again; a wrong one is 403, apart from an ended session. They count
+  // per session, as anyone who knows the address can lock the account: a stolen session gets ten guesses per 15
+  // minutes whatever other devices do, and can't delete the booking page while locked (owner.js).
+  async #withPassword(token, hash, fn) {
+    return this.#signedIn(token, (session, now) => {
+      const right = sameBytes(new Uint8Array(this.#account().authVerifier), hash);
+      const check = this.#attempt('sessions', session, right, now);
+      if (check.result === 'locked') return locked(check.lockedUntil, now);
+      if (check.result === 'wrong') return failure(403, 'wrong_password', 'The password is wrong.');
+      return fn(session, now);
+    });
   }
 
-  // Compares a hash with the account's stored verifier and keeps the account's failure count, for sign-ins and
-  // recovery. unlocked: a code proved the address, so the lock doesn't apply and nothing is counted.
-  #check(column, hash, now, unlocked = false) {
+  // For sign-ins and recovery: checks a hash against a verifier, on the account's lock unless unlocked. Answers the
+  // refusal (wrong for a wrong secret) or null.
+  #verify(column, hash, now, unlocked, wrong) {
+    if (!this.present) return wrong;
     const account = this.#account();
     const right = sameBytes(new Uint8Array(account[column]), hash);
-    if (unlocked) return { result: right ? 'ok' : 'wrong' };
-    return this.#attempt('account', account, right, now);
+    const check = unlocked ? { result: right ? 'ok' : 'wrong' } : this.#attempt('account', account, right, now);
+    if (check.result === 'locked') return locked(check.lockedUntil, now);
+    return check.result === 'wrong' ? wrong : null;
   }
 
-  // Counts one attempt in row's failure count, where row is the account or a session from table and right says
-  // whether the secret matched. Returns { result, lockedUntil }, where result is 'ok', 'wrong' or 'locked'. The
-  // attempt that reaches the limit already answers 'locked', since the lock is in force from then on.
+  // Counts one attempt on row, the account or a session: { result: 'ok' | 'wrong' | 'locked', lockedUntil }. The
+  // attempt that reaches the limit already answers 'locked'.
   #attempt(table, row, right, now) {
-    const set = (failures, failedAt, lockedUntil) =>
-      this.sql.exec(
-        `UPDATE ${table} SET failures = ?, failedAt = ?, lockedUntil = ? WHERE id = ?`,
-        failures,
-        failedAt,
-        lockedUntil,
-        row.id
-      );
+    const update = `UPDATE ${table} SET failures = ?, failedAt = ?, lockedUntil = ? WHERE id = ?`;
+    const set = (failures, failedAt, lockedUntil) => this.sql.exec(update, failures, failedAt, lockedUntil, row.id);
     if (row.lockedUntil > now) return { result: 'locked', lockedUntil: row.lockedUntil };
     if (right) {
       if (row.failures > 0) set(0, 0, row.lockedUntil);
@@ -904,22 +733,13 @@ export class Account extends DurableObject {
 
   #addSession(tokenHash, device, now) {
     const id = toBase64url(randomBytes(16));
-    const count = this.sql.exec('SELECT COUNT(*) AS n FROM sessions').one().n;
+    const count = this.#count('SELECT COUNT(*) AS n FROM sessions');
     if (count >= MAX_SESSIONS) {
-      this.sql.exec(
-        'DELETE FROM sessions WHERE id IN (SELECT id FROM sessions ORDER BY lastSeenAt, createdAt LIMIT ?)',
-        count - MAX_SESSIONS + 1
-      );
+      const oldest = 'DELETE FROM sessions WHERE id IN (SELECT id FROM sessions ORDER BY lastSeenAt, createdAt LIMIT ?)';
+      this.sql.exec(oldest, count - MAX_SESSIONS + 1);
     }
-    this.sql.exec(
-      'INSERT INTO sessions (id, tokenHash, name, platform, createdAt, lastSeenAt) VALUES (?, ?, ?, ?, ?, ?)',
-      id,
-      blob(tokenHash),
-      device.name,
-      device.platform,
-      now,
-      now
-    );
+    const insert = 'INSERT INTO sessions (id, tokenHash, name, platform, createdAt, lastSeenAt) VALUES (?, ?, ?, ?, ?, ?)';
+    this.sql.exec(insert, id, blob(tokenHash), device.name, device.platform, now, now);
     return id;
   }
 
@@ -932,46 +752,61 @@ export class Account extends DurableObject {
   }
 
   #booking() {
-    return this.sql.exec('SELECT handle, changes FROM booking WHERE id = 1').toArray()[0] ?? { handle: null, changes: '[]' };
+    return this.#row('SELECT handle, changes FROM booking WHERE id = 1') ?? { handle: null, changes: '[]' };
   }
 
   #has(table) {
-    return this.sql.exec("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table).toArray().length > 0;
+    return this.#rows("SELECT name FROM sqlite_master WHERE type = 'table' AND name = ?", table).length > 0;
+  }
+
+  // Whether an earlier account at this address still has workspaces to tell.
+  #waiting() {
+    return this.#has('cleanup') && this.#count('SELECT COUNT(*) AS n FROM cleanup') > 0;
+  }
+
+  #rows(query, ...params) {
+    return this.sql.exec(query, ...params).toArray();
+  }
+
+  #row(query, ...params) {
+    return this.#rows(query, ...params)[0];
+  }
+
+  #count(query, ...params) {
+    return this.sql.exec(query, ...params).one().n;
+  }
+
+  // Sets an alarm in the same stretch as its writes; the caller awaits it later.
+  #arm(at) {
+    const armed = this.ctx.storage.setAlarm(at);
+    armed.catch(() => {});
+    return armed;
   }
 
   // The incarnation and class of an account that has them, without making them.
   #knownIdentity() {
     if (!this.present || !this.#has('identity')) return null;
-    return this.sql.exec('SELECT incarnation, class FROM identity WHERE id = 1').toArray()[0] ?? null;
+    return this.#row('SELECT incarnation, class FROM identity WHERE id = 1') ?? null;
   }
 
-  // The account's incarnation and class, made the first time a workspace route asks. Every workspace request comes
-  // through here, so the answer is kept in memory; deleting the account forgets it.
+  // The incarnation and class, made the first time a workspace route asks and kept in memory until deletion.
   #identity() {
     if (!this.identity) {
       this.sql.exec(WORKSPACE_TABLES);
-      this.sql.exec(
-        "INSERT OR IGNORE INTO identity (id, incarnation, class) VALUES (1, ?, 'full')",
-        toBase64url(randomBytes(16))
-      );
+      const make = "INSERT OR IGNORE INTO identity (id, incarnation, class) VALUES (1, ?, 'full')";
+      this.sql.exec(make, toBase64url(randomBytes(16)));
       const row = this.sql.exec('SELECT incarnation, class FROM identity WHERE id = 1').one();
       this.identity = { incarnation: row.incarnation, class: row.class };
     }
     return this.identity;
   }
 
-  // What GET /v1/account returns, which sign-up, sign-in and recovery return too.
+  // What GET /v1/account, sign-up, sign-in and recovery return. Reading it makes no incarnation.
   #info(currentId, limits) {
     const account = this.#account();
     const meta = this.#meta();
-    const devices = this.sql
-      .exec('SELECT id, name, platform, createdAt, lastSeenAt FROM sessions ORDER BY createdAt, id')
-      .toArray()
-      .map((d) => ({ ...d, current: d.id === currentId }));
-    // An account that never used a workspace has no incarnation yet, and reading the account doesn't make one.
-    const identity = this.#has('identity')
-      ? this.sql.exec('SELECT incarnation, class FROM identity WHERE id = 1').toArray()[0]
-      : null;
+    const sessions = this.#rows('SELECT id, name, platform, createdAt, lastSeenAt FROM sessions ORDER BY createdAt, id');
+    const identity = this.#knownIdentity();
     return {
       email: account.email,
       createdAt: account.createdAt,
@@ -980,23 +815,34 @@ export class Account extends DurableObject {
       kdf: JSON.parse(account.kdf),
       usage: { records: meta.records, bytes: meta.bytes },
       limits,
-      devices
+      devices: sessions.map((d) => ({ ...d, current: d.id === currentId }))
     };
   }
 }
 
-// A token names its account, so the Worker can route it without a table of sessions; the random part is the secret.
-function newToken(name) {
-  return `${name}.${toBase64url(randomBytes(32))}`;
+// A token names its account, so the Worker routes it without a table of sessions; the random part is the secret.
+async function newToken(name) {
+  const token = `${name}.${toBase64url(randomBytes(32))}`;
+  return { token, tokenHash: await sha256(utf8(token)) };
+}
+
+// The routing name, the token's first part, by which the Worker found this object.
+function routingName(token) {
+  return token.slice(0, token.indexOf('.'));
+}
+
+// A BLOB column in base64url.
+function base64(buffer) {
+  return toBase64url(new Uint8Array(buffer));
 }
 
 // The handle changes within the last 30 days.
 function recentChanges(json, now) {
-  let list = [];
+  let list;
   try {
     list = JSON.parse(json);
   } catch {
-    list = [];
+    return [];
   }
   return Array.isArray(list) ? list.filter((t) => Number.isFinite(t) && now - t < HANDLE_WINDOW) : [];
 }

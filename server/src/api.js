@@ -4,23 +4,7 @@
 // is; MCP and llms.txt quote it.
 
 import * as input from './input.js';
-import {
-  LOCATION_KIND,
-  LOCATION_LABEL,
-  cancelBooking,
-  createBooking,
-  dayText,
-  findBooking,
-  isoIn,
-  lengthsText,
-  links,
-  listSlots,
-  loadPage,
-  rescheduleBooking,
-  utcIso,
-  visibleTypes,
-  whenText
-} from './public.js';
+import * as pub from './public.js';
 import { lengths } from './slots.js';
 
 const GUEST_RESCHEDULES = 2;
@@ -44,12 +28,8 @@ function answer(status, body, headers = {}, host = null) {
   return { status, body, headers, host };
 }
 
-function hostName(page) {
-  return page?.profile?.name ?? null;
-}
-
 function notAccepting(page) {
-  const name = hostName(page);
+  const name = page?.profile?.name ?? null;
   const message = name
     ? `${name} isn't taking bookings through this page. Email them instead.`
     : "This page isn't taking bookings. Email the host instead.";
@@ -61,9 +41,9 @@ function notAccepting(page) {
 // prepared link opens the form at it.
 function slotJson(l, type, start, zone, named = null) {
   return {
-    start: isoIn(start, zone),
-    start_utc: utcIso(start),
-    end: isoIn(start + type.duration * 60000, zone),
+    start: pub.isoIn(start, zone),
+    start_utc: pub.utcIso(start),
+    end: pub.isoIn(start + type.duration * 60000, zone),
     book_url: l.prepare(type.slug, start, named)
   };
 }
@@ -77,9 +57,10 @@ function namedLength(page, type) {
 // Turns a failure from the Booking object (or public.js) into the public answer.
 export function failure(result, ctx) {
   const { l, zone } = ctx;
+  const refuse = (status, error, message, extra) => answer(status, errorBody(error, message, extra));
   switch (result.error) {
     case 'not_found':
-      return answer(404, errorBody('not_found', ctx.bookingId ? 'There is no such booking, or the key is wrong.' : 'There is no booking page at this address.'));
+      return refuse(404, 'not_found', ctx.bookingId ? 'There is no such booking, or the key is wrong.' : 'There is no booking page at this address.');
     case 'moved': {
       // The router turns this into a redirect to the same route under the new handle.
       const to = `${l.base}/${result.movedTo}`;
@@ -87,20 +68,17 @@ export function failure(result, ctx) {
     }
     case 'not_accepting':
       return notAccepting(result.page);
-    case 'unknown_type':
-      return answer(
-        404,
-        errorBody('unknown_type', `There is no such meeting type here. Meeting types: ${result.visible?.join(', ') || 'none'}.`, { field: 'type' })
-      );
+    case 'unknown_type': {
+      const types = result.visible?.join(', ') || 'none';
+      return refuse(404, 'unknown_type', `There is no such meeting type here. Meeting types: ${types}.`, { field: 'type' });
+    }
     case 'type_required':
-      return answer(400, errorBody('invalid', `This page has several meeting types. Send type as one of: ${result.visible.join(', ')}.`, { field: 'type' }));
-    case 'unknown_duration':
-      return answer(
-        400,
-        errorBody('invalid', `This meeting type is ${lengthsText(result.durations)} long. Send duration as one of: ${result.durations.join(', ')}, or leave it out for the default.`, {
-          field: 'duration'
-        })
-      );
+      return refuse(400, 'invalid', `This page has several meeting types. Send type as one of: ${result.visible.join(', ')}.`, { field: 'type' });
+    case 'unknown_duration': {
+      const { durations } = result;
+      const message = `This meeting type is ${pub.lengthsText(durations)} long. Send duration as one of: ${durations.join(', ')}, or leave it out for the default.`;
+      return refuse(400, 'invalid', message, { field: 'duration' });
+    }
     case 'slot_taken': {
       const type = result.type;
       const named = type ? namedLength(result.page, type) : null;
@@ -108,29 +86,27 @@ export function failure(result, ctx) {
       const message = alternatives.length
         ? "That time isn't open (any more). Pick one of the alternatives and send its start exactly as listed."
         : "That time isn't open (any more), and there are no other open times right now.";
-      return answer(409, errorBody('slot_taken', message, { alternatives }));
+      return refuse(409, 'slot_taken', message, { alternatives });
     }
     case 'idempotency_mismatch':
-      return answer(409, errorBody('idempotency_mismatch', 'This Idempotency-Key was used for a different booking. Use a new key for a new booking.'));
+      return refuse(409, 'idempotency_mismatch', 'This Idempotency-Key was used for a different booking. Use a new key for a new booking.');
     case 'limit_reached':
-      return answer(403, errorBody('limit_reached', LIMIT_MESSAGES[result.limit], { limit: result.limit }));
+      return refuse(403, 'limit_reached', LIMIT_MESSAGES[result.limit], { limit: result.limit });
     case 'not_active':
-      return answer(409, errorBody('not_active', "This booking is cancelled, declined, lapsed or over, so it can't be changed."));
+      return refuse(409, 'not_active', "This booking is cancelled, declined, lapsed or over, so it can't be changed.");
     default:
-      return answer(500, errorBody('server', 'Something went wrong on the server.'));
+      return refuse(500, 'server', 'Something went wrong on the server.');
   }
 }
 
 function typeJson(l, t) {
-  const location = { kind: LOCATION_KIND[t.location.kind], label: t.location.label || LOCATION_LABEL[t.location.kind] };
-  if (t.location.value) location.value = t.location.value;
   return {
     slug: t.slug,
     title: t.title,
     duration: t.duration,
     durations: lengths(t),
     description: t.description,
-    location,
+    location: { ...pub.publicLocation(t.location), kind: pub.LOCATION_KIND[t.location.kind] },
     needs_approval: t.needsApproval,
     slots_url: l.slotsFor(t.slug),
     book_url: l.type(t.slug)
@@ -143,48 +119,40 @@ function aboutHostText(name) {
 
 // GET /<handle>/api
 export async function getIndex(env, url, handle) {
-  const page = await loadPage(env, handle);
-  const l = links(env, url, handle);
+  const page = await pub.loadPage(env, handle);
+  const l = pub.links(env, url, handle);
   if (page.state === 'moved') return failure({ error: 'moved', movedTo: page.movedTo }, { l });
   const p = page.profile;
-  const linkSet = { page: l.page, llms_txt: l.llmsTxt, bookings: l.bookings, mcp: l.mcp, privacy: l.privacy };
-  if (!page.accepting || !p) {
-    return answer(200, {
-      host: p ? { name: p.name, time_zone: p.timeZone, intro: p.intro, contact: p.contact } : null,
-      accepting: false,
-      types: [],
-      links: linkSet,
-      ...(p ? { about_host_text: aboutHostText(p.name) } : {}),
-      message: notAccepting(page).body.message
-    });
-  }
-  const types = visibleTypes(p).map((t) => typeJson(l, { ...t, needsApproval: t.confirm || page.stale }));
+  const accepting = Boolean(page.accepting && p);
   return answer(200, {
-    host: { name: p.name, time_zone: p.timeZone, intro: p.intro, contact: p.contact },
-    accepting: true,
-    types,
-    links: linkSet,
-    about_host_text: aboutHostText(p.name),
-    message: `${p.name} takes bookings here. Get open times from slots_url, then POST to links.bookings.`
+    host: p ? { name: p.name, time_zone: p.timeZone, intro: p.intro, contact: p.contact } : null,
+    accepting,
+    types: accepting ? pub.visibleTypes(p).map((t) => typeJson(l, { ...t, needsApproval: t.confirm || page.stale })) : [],
+    links: { page: l.page, llms_txt: l.llmsTxt, bookings: l.bookings, mcp: l.mcp, privacy: l.privacy },
+    ...(p ? { about_host_text: aboutHostText(p.name) } : {}),
+    message: accepting
+      ? `${p.name} takes bookings here. Get open times from slots_url, then POST to links.bookings.`
+      : notAccepting(page).body.message
   });
 }
 
 // GET /<handle>/api/slots. params: URLSearchParams (or a Map-like with get()).
 export async function getSlots(env, url, handle, params) {
   const query = input.slotQuery(params);
-  const result = await listSlots(env, handle, query);
-  const l = links(env, url, handle);
+  const result = await pub.listSlots(env, handle, query);
+  const l = pub.links(env, url, handle);
   if (!result.ok) return failure(result, { l });
   const { type, timeZone, page } = result;
   const named = namedLength(page, type);
   const slots = result.starts.map((s) => slotJson(l, type, s, timeZone, named));
+  const { contact, name } = page.profile;
   let message;
   if (slots.length) {
     const length = lengths(type).length > 1 ? ` for ${type.duration} minutes` : '';
     message = `${slots.length} open time${slots.length === 1 ? '' : 's'}${length}. Send one of these start values exactly as listed${named ? `, with duration ${named},` : ''} to book.`;
   } else {
     message = `No open times between ${result.from} and ${result.to}.${result.nextFrom ? ` Try from ${result.nextFrom}.` : ''}`;
-    if (page.profile.contact) message += ` ${page.profile.name} left a note for this case; see contact.`;
+    if (contact) message += ` ${name} left a note for this case; see contact.`;
   }
   return answer(
     200,
@@ -198,11 +166,11 @@ export async function getSlots(env, url, handle, params) {
       needs_approval: type.confirm || page.stale,
       slots,
       next_from: result.nextFrom,
-      ...(slots.length === 0 && page.profile.contact ? { contact: page.profile.contact } : {}),
+      ...(slots.length === 0 && contact ? { contact } : {}),
       message
     },
     {},
-    page.profile.name
+    name
   );
 }
 
@@ -215,13 +183,13 @@ export function bookingJson(booking, page, zone) {
     type: booking.type,
     type_title: type ? type.title : booking.type,
     duration: Math.round((booking.end - booking.start) / 60000),
-    start: isoIn(booking.start, zone),
-    start_utc: utcIso(booking.start),
-    end: isoIn(booking.end, zone),
-    end_utc: utcIso(booking.end),
+    start: pub.isoIn(booking.start, zone),
+    start_utc: pub.utcIso(booking.start),
+    end: pub.isoIn(booking.end, zone),
+    end_utc: pub.utcIso(booking.end),
     time_zone: zone,
     host_time_zone: page?.profile?.timeZone ?? zone,
-    expires_at: booking.status === 'pending' && booking.expiresAt ? utcIso(booking.expiresAt) : null,
+    expires_at: booking.status === 'pending' && booking.expiresAt ? pub.utcIso(booking.expiresAt) : null,
     reschedules_left: Math.max(0, GUEST_RESCHEDULES - booking.reschedules),
     message_from_host: booking.message
   };
@@ -231,8 +199,11 @@ function guestZone(page, zone) {
   return zone ?? page?.profile?.timeZone ?? 'UTC';
 }
 
-function titleOf(booking, page) {
-  return page?.profile?.types.find((t) => t.slug === booking.type)?.title ?? booking.type;
+// What the guest-facing messages say about a booking: its title (the type's, or its slug) and when, in zone.
+function about(result, zone) {
+  const { booking, page } = result;
+  const title = page?.profile?.types.find((t) => t.slug === booking.type)?.title ?? booking.type;
+  return { booking: bookingJson(booking, page, zone), title, when: pub.whenText(booking.start, booking.end, zone) };
 }
 
 // POST /<handle>/api/bookings (and book_meeting). body: the parsed JSON; ctx: { channel, idempotencyKey,
@@ -243,14 +214,14 @@ export async function postBooking(env, url, handle, body, ctx) {
   if (!fields.via && typeof ctx.via === 'string') {
     fields.via = Array.from(ctx.via.replace(/[\p{Cc}\p{Cf}\u2028\u2029]/gu, '').trim()).slice(0, 80).join('').trim();
   }
-  const page = await loadPage(env, handle);
-  const l = links(env, url, handle);
+  const page = await pub.loadPage(env, handle);
+  const l = pub.links(env, url, handle);
   if (page.state === 'moved') return failure({ error: 'moved', movedTo: page.movedTo }, { l });
   if (!page.accepting) return notAccepting(page);
   const zone = guestZone(page, fields.timeZone);
   fields.timeZone = zone;
   fields.locale = fields.locale ?? ctx.locale ?? page.profile.locale;
-  const result = await createBooking(env, handle, fields, { ...ctx, url });
+  const result = await pub.createBooking(env, handle, fields, { ...ctx, url });
   if (!result.ok) return failure(result, { l, zone });
   // Someone who only knows the guest's email and the time learns no more than that: not the booking's id or status.
   const invites = result.page.profile?.invites !== false;
@@ -261,17 +232,16 @@ export async function postBooking(env, url, handle, body, ctx) {
     });
   }
   const name = result.page.profile.name;
-  const booking = bookingJson(result.booking, result.page, zone);
-  const when = whenText(result.booking.start, result.booking.end, zone);
-  const title = titleOf(result.booking, result.page);
+  const { booking, title, when } = about(result, zone);
+  const { id, expiresAt } = result.booking;
   const key = result.key;
-  const manage = key ? l.manage(result.booking.id, key) : null;
+  const manage = key ? l.manage(id, key) : null;
   const pending = result.booking.status === 'pending';
   const lines = pending
     ? [
         `Requested: ${title} with ${name}, ${when}.`,
         invites ? `${name} will confirm or decline; the invitation follows when they confirm.` : `${name} will confirm or decline; the manage link shows the answer, and no invitation is sent.`,
-        `If ${name} hasn't confirmed by ${dayText(result.booking.expiresAt, zone)} ${isoIn(result.booking.expiresAt, zone).slice(11, 16)} ${zone}, the request lapses.`
+        `If ${name} hasn't confirmed by ${pub.dayText(expiresAt, zone)} ${pub.isoIn(expiresAt, zone).slice(11, 16)} ${zone}, the request lapses.`
       ]
     : [
         `Booked: ${title} with ${name}, ${when}.`,
@@ -281,18 +251,11 @@ export async function postBooking(env, url, handle, body, ctx) {
       ];
   if (manage) lines.push(`Change or cancel: ${manage}.`);
   lines.push(`Show your user the privacy statement: ${l.privacy}.`);
-  const out = {
-    booking,
-    key,
-    manage_url: manage,
-    ics_url: key && !pending ? l.ics(result.booking.id, key) : null,
-    privacy_url: l.privacy,
-    message: lines.join(' ')
-  };
+  const ics = key && !pending ? l.ics(id, key) : null;
+  const out = { booking, key, manage_url: manage, ics_url: ics, privacy_url: l.privacy, message: lines.join(' ') };
   // The host's calendar sends no invitation (a demo calendar): the manage link is all the guest gets.
   if (!invites) out.invitation = false;
-  if (result.outcome === 'replayed') return answer(201, out, { 'idempotent-replayed': 'true' });
-  return answer(201, out);
+  return answer(201, out, result.outcome === 'replayed' ? { 'idempotent-replayed': 'true' } : {});
 }
 
 function statusSentence(booking, title, name, when) {
@@ -312,34 +275,27 @@ function statusSentence(booking, title, name, when) {
 
 function guestAnswer(l, result, key, zone, lead) {
   const name = result.page.profile?.name ?? 'The host';
-  const z = guestZone(result.page, zone);
-  const booking = bookingJson(result.booking, result.page, z);
-  const when = whenText(result.booking.start, result.booking.end, z);
-  const title = titleOf(result.booking, result.page);
-  const manage = l.manage(result.booking.id, key);
-  const active = result.booking.status === 'confirmed' || result.booking.status === 'pending';
+  const { booking, title, when } = about(result, guestZone(result.page, zone));
+  const { id, status, message } = result.booking;
+  const manage = l.manage(id, key);
   const parts = [lead ? lead(name, title, when) : statusSentence(result.booking, title, name, when)];
-  if (result.booking.message) parts.push(`${name} added a message; see message_from_host.`);
-  if (active) parts.push(`Change or cancel: ${manage}.`);
-  return answer(200, {
-    booking,
-    manage_url: manage,
-    ics_url: result.booking.status === 'confirmed' ? l.ics(result.booking.id, key) : null,
-    message: parts.join(' ')
-  });
+  if (message) parts.push(`${name} added a message; see message_from_host.`);
+  if (status === 'confirmed' || status === 'pending') parts.push(`Change or cancel: ${manage}.`);
+  const ics = status === 'confirmed' ? l.ics(id, key) : null;
+  return answer(200, { booking, manage_url: manage, ics_url: ics, message: parts.join(' ') });
 }
 
 // GET /<handle>/api/bookings/<id> with the manage key.
 export async function getGuestBooking(env, url, handle, id, key, zone = null) {
-  const l = links(env, url, handle);
-  const result = await findBooking(env, handle, id, key);
+  const l = pub.links(env, url, handle);
+  const result = await pub.findBooking(env, handle, id, key);
   if (!result.ok) return failure(result, { l, bookingId: id });
   return guestAnswer(l, result, key, zone);
 }
 
 export async function postCancel(env, url, handle, id, key, zone = null) {
-  const l = links(env, url, handle);
-  const result = await cancelBooking(env, handle, id, key);
+  const l = pub.links(env, url, handle);
+  const result = await pub.cancelBooking(env, handle, id, key);
   if (!result.ok) return failure(result, { l, bookingId: id });
   return guestAnswer(l, result, key, zone, (name, title, when) =>
     `Cancelled: ${title} with ${name}, ${when}. ${name}'s calendar takes the meeting out when their Rukoo next syncs.`
@@ -347,18 +303,16 @@ export async function postCancel(env, url, handle, id, key, zone = null) {
 }
 
 export async function postReschedule(env, url, handle, id, key, body) {
-  const l = links(env, url, handle);
+  const l = pub.links(env, url, handle);
   const start = input.instant(body.start, 'start');
   const zone = input.guestZone(body.time_zone);
-  const result = await rescheduleBooking(env, handle, id, key, start);
+  const result = await pub.rescheduleBooking(env, handle, id, key, start);
   if (!result.ok) return failure(result, { l, bookingId: id, zone });
-  const out = guestAnswer(l, result, key, zone, (name, title, when) => {
+  return guestAnswer(l, result, key, zone, (name, title, when) => {
     if (result.unchanged) return `${title} with ${name} is already at ${when}. Nothing changed, and no move was used.`;
-    return result.booking.status === 'pending'
-      ? `Moved: ${title} with ${name} to ${when}. It still waits for ${name} to confirm.`
-      : result.page.profile?.invites === false
-        ? `Moved: ${title} with ${name} to ${when}.`
-        : `Moved: ${title} with ${name} to ${when}. ${name}'s calendar sends the updated invitation, usually within minutes.`;
+    const moved = `Moved: ${title} with ${name} to ${when}.`;
+    if (result.booking.status === 'pending') return `${moved} It still waits for ${name} to confirm.`;
+    if (result.page.profile?.invites === false) return moved;
+    return `${moved} ${name}'s calendar sends the updated invitation, usually within minutes.`;
   });
-  return out;
 }

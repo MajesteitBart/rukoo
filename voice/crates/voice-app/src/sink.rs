@@ -23,9 +23,7 @@ pub struct AppSink {
 impl AppSink {
     /// Re-reads the engine's UI options and applies them to every window and the tray.
     pub fn refresh_ui(&self) {
-        let Some(engine) = self.engine.get() else {
-            return;
-        };
+        let Some(engine) = self.engine.get() else { return };
         let ui = engine.ui();
         self.tray.set_locale(ui.locale);
         self.pill.set_ui(ui.clone());
@@ -37,38 +35,28 @@ impl UiSink for AppSink {
     fn pill(&self, snapshot: PillSnapshot) {
         self.pill.snapshot(snapshot);
     }
-
     fn level(&self, level: f32) {
         self.pill.level(level);
     }
-
     fn settings(&self, state: Value) {
-        let _ = self
-            .app
-            .emit_to(settings_window::LABEL, "settings://state", state);
+        let _ = self.app.emit_to(settings_window::LABEL, "settings://state", state);
     }
-
     fn tray(&self, tray: TrayState) {
         self.tray.update(tray);
     }
-
     fn notify(&self, notification: Notification) {
         self.tray.notify(&notification);
     }
-
     fn screen_permission_needed(&self) {
         #[cfg(target_os = "macos")]
         crate::screen_permission_mac::request();
     }
-
     fn ui_changed(&self) {
         self.refresh_ui();
     }
-
     fn screen_menu(&self, info: Value) {
         self.pill.screen_menu(info);
     }
-
     fn pill_repair(&self, seq: u64, repair: PillRepair) {
         self.pill.engine_repair(seq, repair);
     }
