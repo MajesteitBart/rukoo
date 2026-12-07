@@ -11,6 +11,7 @@ pub const SPEAKERS_EXE_NAME: &str = "rukoo-voice-speakers.exe";
 pub const SPEAKERS_EXE_NAME: &str = "rukoo-voice-speakers";
 /// The runtime folder next to the exe.
 pub const RUNTIME_FOLDER: &str = "nemo_speech";
+pub const VULKAN_RUNTIME_FOLDER: &str = "nemo_speech_vulkan";
 
 /// The live worker commits 9.92 s chunks after one more frame of right context.
 pub const CHUNK_FRAMES: u32 = 124;

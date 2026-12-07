@@ -8,19 +8,18 @@ rukoo-voice-screen), fetches the NeMo-Speech.cpp runtime that voice/nemo-runtime
 bundler for the per-user NSIS installer and checks the result. Everything goes to <cargo target dir>\package:
 
   Rukoo-Voice-Setup-<version>.exe     the installer
-  Rukoo-Voice-Portable-<version>.zip  the five programs, the runtime folder nemo_speech\ and the notices, without an
-                                      installer
+  Rukoo-Voice-Portable-<version>.zip  the five programs, runtime folders and notices
   SHA256SUMS.txt                      checksums of both
 
 It runs Tauri's CLI through npx at a pinned version, so the NSIS template matches voice/crates/voice-app/nsis.
 Set SHERPA_ONNX_ARCHIVE_DIR to a folder holding the sherpa-onnx archive to skip its 123 MB download. The runtime
-archive is downloaded once into <cargo target dir>\nemo-runtime\<name>. It stops before building when the runtime
-isn't published yet (voice/nemo-runtime/README.md).
+archives are cached in <cargo target dir>\nemo-runtime\<name>. Packaging requires the CPU archive. The installer and
+portable zip include nemo_speech_vulkan\ when manifest-vulkan.json pins the optional Vulkan archive.
 
 It checks that:
   - THIRD_PARTY_NOTICES.md lists exactly the Rust crates the programs contain (-UpdateNotices rewrites the list);
   - the installer holds the five programs, the notices and the licenses, and uses Voice's NSIS hooks and texts;
-  - its nemo_speech\ folder holds exactly the runtime's files and runtime.json, with the manifest's hashes;
+  - each runtime folder holds exactly its manifest's files and runtime.json, with the expected hashes;
   - none of the five programs imports a C runtime DLL (vcruntime, msvcp or the UCRT);
   - rukoo-voice-screen.exe doesn't import Media Foundation (mfplat.dll, mfreadwrite.dll), so it starts without it;
   - the runtime's DLLs import nothing but each other, the Visual C++ runtime next to them, the UCRT and Windows, and
@@ -42,13 +41,18 @@ may be a local file (file:///E:/.../nemo-runtime-97a15af-1-win-x64.zip). The pro
 compiled in (RUKOO_VOICE_NEMO_MANIFEST, read by crates/voice-core/build.rs), so the packaged Voice accepts the runtime
 folder it ships. Such a package is for testing only.
 
+.PARAMETER VulkanRuntimeManifest
+Package the archive pinned by this manifest in nemo_speech_vulkan\ and compile its hashes into Voice.
+With no override, packaging adds the Vulkan runtime once nemo-runtime/manifest-vulkan.json pins an archive.
+
 .EXAMPLE
 pwsh voice/scripts/package.ps1
 #>
 [CmdletBinding()]
 param(
   [switch]$UpdateNotices,
-  [string]$RuntimeManifest
+  [string]$RuntimeManifest,
+  [string]$VulkanRuntimeManifest
 )
 
 $ErrorActionPreference = 'Stop'
@@ -62,10 +66,11 @@ $Programs = @('rukoo-voice') + $Sidecars
 # The runtime folder next to the programs, as voice-core's speakers::RUNTIME_FOLDER names it, and the DLLs in it that
 # build.ps1 compiles. The rest are the Visual C++ runtime and the licenses.
 $NemoFolder = 'nemo_speech'
+$VulkanFolder = 'nemo_speech_vulkan'
 $NemoLibraries = @('nemo_speech_asr_c.dll', 'nemo_speech_asr.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll')
 $NemoCrt = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
-# What those DLLs may import; the same list as voice/nemo-runtime/build.ps1.
-$NemoImports = '^(nemo_speech_asr\.dll|ggml(-[a-z]+)?\.dll|msvcp140\.dll|vcruntime140(_1)?\.dll|kernel32\.dll|advapi32\.dll|dbghelp\.dll|api-ms-win-crt-[a-z0-9-]+\.dll)$'
+# CPU runtime imports. The Vulkan build also links its backend and the system loader.
+$NemoImports = '^(nemo_speech_asr\.dll|ggml(-(base|cpu))?\.dll|msvcp140\.dll|vcruntime140(_1)?\.dll|kernel32\.dll|advapi32\.dll|dbghelp\.dll|api-ms-win-crt-[a-z0-9-]+\.dll)$'
 
 $Voice = Split-Path -Parent $PSScriptRoot
 $App = Join-Path $Voice 'crates\voice-app'
@@ -73,9 +78,14 @@ $NoticesFile = Join-Path $Voice 'THIRD_PARTY_NOTICES.md'
 $Utf8 = New-Object System.Text.UTF8Encoding($false)
 Add-Type -AssemblyName System.IO.Compression
 Add-Type -AssemblyName System.IO.Compression.FileSystem
-# The builds set RUKOO_VOICE_NEMO_MANIFEST (see the runtime manifest below); this puts it back on failure.
+# Restore the caller's manifest overrides if packaging stops before completion.
 $previousNemoManifest = $env:RUKOO_VOICE_NEMO_MANIFEST
-trap { $env:RUKOO_VOICE_NEMO_MANIFEST = $previousNemoManifest; break }
+$previousVulkanManifest = $env:RUKOO_VOICE_NEMO_VULKAN_MANIFEST
+trap {
+  $env:RUKOO_VOICE_NEMO_MANIFEST = $previousNemoManifest
+  $env:RUKOO_VOICE_NEMO_VULKAN_MANIFEST = $previousVulkanManifest
+  break
+}
 
 function Invoke-Native {
   param([string]$File, [string[]]$Arguments)
@@ -164,7 +174,7 @@ function Sync-Notices {
 # THIRD_PARTY_LICENSES.txt: the license files each crate's source package carries, plus Inter's and NeMo-Speech.cpp's
 # from the runtime folder.
 function Write-LicenseTexts {
-  param($Crates, [string]$Path, [string]$NemoDir)
+  param($Crates, [string]$Path, [string]$NemoDir, [string]$VulkanDir)
   Push-Location $Voice
   try {
     $json = & cargo metadata --locked --format-version 1 --filter-platform $Triple
@@ -178,10 +188,19 @@ function Write-LicenseTexts {
   [void]$out.Append("`n==== Inter (voice/ui/fonts) ====`n`n" + [IO.File]::ReadAllText($inter).Trim() + "`n")
   # NeMo-Speech.cpp's LICENSE, NOTICE and THIRD_PARTY_NOTICES.md, then the licenses of what vcpkg linked into it.
   [void]$out.Append("`n==== NeMo-Speech.cpp and the libraries in its DLLs ($NemoFolder\licenses) ====`n")
-  $licenseDir = Join-Path $NemoDir 'licenses'
-  foreach ($file in (Get-ChildItem -LiteralPath $licenseDir -Recurse -File | Sort-Object { $_.FullName.Substring($licenseDir.Length) })) {
-    $name = $file.FullName.Substring($licenseDir.Length + 1).Replace('\', '/')
-    [void]$out.Append("`n-- $name`n`n" + [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n").Trim() + "`n")
+  $cpuLicenses = Join-Path $NemoDir 'licenses'
+  foreach ($runtimeDir in @($NemoDir, $VulkanDir)) {
+    if (-not $runtimeDir) { continue }
+    $licenseDir = Join-Path $runtimeDir 'licenses'
+    foreach ($file in (Get-ChildItem -LiteralPath $licenseDir -Recurse -File | Sort-Object FullName)) {
+      $name = $file.FullName.Substring($licenseDir.Length + 1).Replace('\', '/')
+      if ($runtimeDir -eq $VulkanDir) {
+        $cpuFile = Join-Path $cpuLicenses $name
+        if ((Test-Path -LiteralPath $cpuFile -PathType Leaf) -and (Get-Sha256 $cpuFile) -eq (Get-Sha256 $file.FullName)) { continue }
+        $name = "$VulkanFolder/licenses/$name"
+      }
+      [void]$out.Append("`n-- $name`n`n" + [IO.File]::ReadAllText($file.FullName).Replace("`r`n", "`n").Trim() + "`n")
+    }
   }
   foreach ($key in (Sort-Ordinal @($Crates | ForEach-Object { "$($_.Name) $($_.Version)" }))) {
     $crate = $Crates | Where-Object { "$($_.Name) $($_.Version)" -ceq $key } | Select-Object -First 1
@@ -248,14 +267,17 @@ function Assert-NoLoadTimeMediaFoundation {
 # folder, the UCRT and Windows, uses OpenMP, or when the Visual C++ runtime files aren't the versions the build
 # recorded.
 function Assert-NemoRuntime {
-  param([string]$Dir)
+  param([string]$Dir, [switch]$Vulkan)
+  $folder = Split-Path -Leaf $Dir
+  $libraries = $NemoLibraries
+  if ($Vulkan) { $libraries += 'ggml-vulkan.dll' }
   $dumpbin = Get-Dumpbin
-  foreach ($name in $NemoLibraries) {
+  foreach ($name in $libraries) {
     $imports = @(Get-Imports $dumpbin (Join-Path $Dir $name))
-    if ($imports | Where-Object { $_ -match '^vcomp' }) { throw "$NemoFolder\$name uses OpenMP: $($imports -join ', ')" }
-    $unexpected = @($imports | Where-Object { $_ -notmatch $NemoImports })
-    if ($unexpected.Count -gt 0) { throw "$NemoFolder\$name imports $($unexpected -join ', '), which the folder doesn't ship" }
-    Write-Host "  $NemoFolder\${name}: imports $($imports -join ', ')"
+    if ($imports | Where-Object { $_ -match '^vcomp' }) { throw "$folder\$name uses OpenMP: $($imports -join ', ')" }
+    $unexpected = @($imports | Where-Object { $_ -notmatch $NemoImports -and -not ($Vulkan -and $_ -in @('ggml-vulkan.dll', 'vulkan-1.dll')) })
+    if ($unexpected.Count -gt 0) { throw "$folder\$name imports $($unexpected -join ', '), which the folder doesn't ship" }
+    Write-Host "  $folder\${name}: imports $($imports -join ', ')"
   }
   $runtime = Get-Content -LiteralPath (Join-Path $Dir 'runtime.json') -Raw | ConvertFrom-Json
   foreach ($name in $NemoCrt) {
@@ -263,24 +285,29 @@ function Assert-NemoRuntime {
     if (-not $entry -or -not $entry.PSObject.Properties['version']) { throw "runtime.json records no version for $name" }
     $info = (Get-Item -LiteralPath (Join-Path $Dir $name)).VersionInfo
     $version = "$($info.FileMajorPart).$($info.FileMinorPart).$($info.FileBuildPart).$($info.FilePrivatePart)"
-    if ($version -ne $entry.version) { throw "$NemoFolder\$name is version $version, but runtime.json says $($entry.version)" }
-    Write-Host "  $NemoFolder\${name}: Visual C++ runtime $version"
+    if ($version -ne $entry.version) { throw "$folder\$name is version $version, but runtime.json says $($entry.version)" }
+    Write-Host "  $folder\${name}: Visual C++ runtime $version"
   }
 }
 
-# The runtime manifest to package: voice/nemo-runtime/manifest.json, or -RuntimeManifest. Stops when it names no
-# archive, which means the runtime isn't published yet.
 function Read-RuntimeManifest {
-  param([string]$Path)
+  param([string]$Path, [switch]$Vulkan, [switch]$Optional)
   $manifest = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
-  if (-not $manifest.archive -or @($manifest.files).Count -eq 0) {
-    throw 'Publish the NeMo runtime first (voice/nemo-runtime/README.md). voice/nemo-runtime/manifest.json has no archive yet.'
+  if (-not $manifest.PSObject.Properties['archive'] -or -not $manifest.archive -or
+      -not $manifest.PSObject.Properties['files'] -or -not $manifest.files) {
+    if ($Optional) {
+      Write-Host "The Windows Vulkan runtime is not published yet. Packaging CPU only."
+      return
+    }
+    throw "Runtime manifest $Path must pin an archive and its files."
   }
+  $hasVulkan = $manifest.files.path -contains 'ggml-vulkan.dll'
+  if ($Vulkan -and -not $hasVulkan) { throw "Vulkan manifest $Path must include ggml-vulkan.dll." }
+  if (-not $Vulkan -and $hasVulkan) { throw "CPU manifest $Path includes ggml-vulkan.dll. Use -VulkanRuntimeManifest for that build." }
   return $manifest
 }
 
-# Problems with a runtime folder: a manifest file missing or different, runtime.json missing or naming another build,
-# or a file the manifest doesn't list. Returns $null when it matches.
+# Check every file in the installed or staged runtime against the manifest.
 function Test-NemoFolder {
   param($Manifest, [string]$Dir)
   $runtimeJson = Join-Path $Dir 'runtime.json'
@@ -422,16 +449,21 @@ if ($UpdateNotices) {
 if (-not (Sync-Notices $crates)) {
   throw "The crate list in $NoticesFile is out of date. Run voice/scripts/package.ps1 -UpdateNotices and commit the change."
 }
-$testRuntime = [bool]$RuntimeManifest
+$explicitVulkan = $PSBoundParameters.ContainsKey('VulkanRuntimeManifest')
+if (-not $explicitVulkan) { $VulkanRuntimeManifest = Join-Path $Voice 'nemo-runtime\manifest-vulkan.json' }
+$VulkanRuntimeManifest = (Resolve-Path -LiteralPath $VulkanRuntimeManifest).Path
+$vulkanManifest = Read-RuntimeManifest $VulkanRuntimeManifest -Vulkan -Optional:(-not $explicitVulkan)
 if (-not $RuntimeManifest) { $RuntimeManifest = Join-Path $Voice 'nemo-runtime\manifest.json' }
 $RuntimeManifest = (Resolve-Path -LiteralPath $RuntimeManifest).Path
-$nemoManifest = Read-RuntimeManifest $RuntimeManifest
-# voice-core compiles in the manifest it checks nemo_speech\ against (crates/voice-core/build.rs). The builds below get
-# the one packaged here, so a test package of an unpublished runtime also accepts the folder it ships. The variable is
-# put back when the script ends, also on failure (the trap at the top).
+$runtimes = [ordered]@{}
+$runtimes[$NemoFolder] = Read-RuntimeManifest $RuntimeManifest
+if ($vulkanManifest) { $runtimes[$VulkanFolder] = $vulkanManifest }
+
+# Embed exactly the manifests selected for this package, including the unpublished default.
 $env:RUKOO_VOICE_NEMO_MANIFEST = $RuntimeManifest
-if ($testRuntime) {
-  Write-Warning "Packaging the runtime of $RuntimeManifest instead of voice/nemo-runtime/manifest.json: this package is for testing only."
+$env:RUKOO_VOICE_NEMO_VULKAN_MANIFEST = $VulkanRuntimeManifest
+if ($PSBoundParameters.ContainsKey('RuntimeManifest') -or $explicitVulkan) {
+  Write-Warning 'Packaging with local runtime manifest overrides. This package is for testing only.'
 }
 
 Push-Location $Voice
@@ -456,9 +488,10 @@ if (Test-Path -LiteralPath $out) { Remove-Item -LiteralPath $out -Recurse -Force
 $staging = Join-Path $out 'sidecars'
 New-Item -ItemType Directory -Force -Path $staging | Out-Null
 
-Write-Host "Fetching the NeMo runtime $($nemoManifest.name)"
-$nemo = Join-Path $out $NemoFolder
-Get-NemoRuntime $nemoManifest $target $nemo
+foreach ($folder in $runtimes.Keys) {
+  Write-Host "Fetching the NeMo runtime $($runtimes[$folder].name)"
+  Get-NemoRuntime $runtimes[$folder] $target (Join-Path $out $folder)
+}
 
 Write-Host 'Building the recorder, the local speech worker, the speaker worker and the screen process'
 Push-Location $Voice
@@ -474,12 +507,15 @@ foreach ($name in $Sidecars) {
   $externalBin += (Join-Path $staging $name).Replace('\', '/')
 }
 $licenses = Join-Path $out 'THIRD_PARTY_LICENSES.txt'
-Write-LicenseTexts $crates $licenses $nemo
+$vulkanDir = if ($vulkanManifest) { Join-Path $out $VulkanFolder }
+Write-LicenseTexts $crates $licenses (Join-Path $out $NemoFolder) $vulkanDir
 # Merged over tauri.conf.json by the CLI only, so a plain `cargo build -p voice-app` never needs the sidecars.
 $resources = @{}
 $resources[$licenses.Replace('\', '/')] = 'THIRD_PARTY_LICENSES.txt'
-foreach ($path in @('runtime.json') + @($nemoManifest.files | ForEach-Object { $_.path })) {
-  $resources[(Join-Path $nemo $path).Replace('\', '/')] = "$NemoFolder/$path"
+foreach ($folder in $runtimes.Keys) {
+  foreach ($path in @('runtime.json') + $runtimes[$folder].files.path) {
+    $resources[(Join-Path $out "$folder/$path").Replace('\', '/')] = "$folder/$path"
+  }
 }
 $patch = @{ bundle = @{ externalBin = $externalBin; resources = $resources } }
 $patchFile = Join-Path $out 'tauri.package.json'
@@ -522,20 +558,24 @@ $same = @{ 'rukoo-voice-recorder.exe' = (Join-Path $release 'rukoo-voice-recorde
 foreach ($name in $same.Keys) {
   if ((Get-Sha256 (Join-Path $contents $name)) -ne (Get-Sha256 $same[$name])) { throw "The installer's $name differs from $($same[$name])" }
 }
-# The runtime folder holds exactly the published files and runtime.json, as checked after the download.
-$installedNemo = Join-Path $contents $NemoFolder
-$problem = Test-NemoFolder $nemoManifest $installedNemo
-if ($problem) { throw "The installer's $NemoFolder folder doesn't match the runtime manifest: $problem" }
-if ((Get-Sha256 (Join-Path $installedNemo 'runtime.json')) -ne (Get-Sha256 (Join-Path $nemo 'runtime.json'))) { throw "The installer's $NemoFolder\runtime.json differs from the runtime's" }
 Get-ChildItem -LiteralPath $contents -File | Sort-Object Name | ForEach-Object { Write-Host ("  {0,12:N0}  {1}" -f $_.Length, $_.Name) }
-Get-ChildItem -LiteralPath $installedNemo -Recurse -File | Sort-Object FullName | ForEach-Object {
-  Write-Host ("  {0,12:N0}  {1}" -f $_.Length, $_.FullName.Substring($contents.Length + 1))
+# Check each runtime folder against the files staged before bundling.
+foreach ($folder in $runtimes.Keys) {
+  $installedNemo = Join-Path $contents $folder
+  $problem = Test-NemoFolder $runtimes[$folder] $installedNemo
+  if ($problem) { throw "The installer's $folder folder doesn't match the runtime manifest: $problem" }
+  if ((Get-Sha256 (Join-Path $installedNemo 'runtime.json')) -ne (Get-Sha256 (Join-Path $out "$folder/runtime.json"))) {
+    throw "The installer's $folder/runtime.json differs from the staged runtime's."
+  }
+  Get-ChildItem -LiteralPath $installedNemo -Recurse -File | Sort-Object FullName | ForEach-Object {
+    Write-Host ("  {0,12:N0}  {1}" -f $_.Length, $_.FullName.Substring($contents.Length + 1))
+  }
+  Assert-NemoRuntime $installedNemo -Vulkan:($folder -eq $VulkanFolder)
 }
 
-Write-Host 'Checking the C runtime, Media Foundation, the NeMo runtime and the icons'
+Write-Host 'Checking the C runtime, Media Foundation and the icons'
 Assert-StaticCrt @(@($Programs | ForEach-Object { Join-Path $release "$_.exe" }) + (Join-Path $contents 'rukoo-voice.exe'))
 Assert-NoLoadTimeMediaFoundation (Join-Path $release 'rukoo-voice-screen.exe')
-Assert-NemoRuntime $installedNemo
 Assert-IconResources (Join-Path $contents 'rukoo-voice.exe')
 
 Write-Host 'Testing the installer hooks'
@@ -548,7 +588,9 @@ New-Item -ItemType Directory -Force -Path $portable | Out-Null
 foreach ($name in $Programs) { Copy-Item -LiteralPath (Join-Path $release "$name.exe") -Destination $portable }
 Copy-Item -LiteralPath $NoticesFile -Destination $portable
 Copy-Item -LiteralPath $licenses -Destination $portable
-Copy-Item -LiteralPath $nemo -Destination (Join-Path $portable $NemoFolder) -Recurse
+foreach ($folder in $runtimes.Keys) {
+  Copy-Item -LiteralPath (Join-Path $out $folder) -Destination (Join-Path $portable $folder) -Recurse
+}
 $zip = Join-Path $out "Rukoo-Voice-Portable-$version.zip"
 Write-Zip $portable $zip
 
@@ -557,6 +599,7 @@ $sums = foreach ($file in @($installer, $zip)) {
 }
 [IO.File]::WriteAllText((Join-Path $out 'SHA256SUMS.txt'), (($sums -join "`n") + "`n"), $Utf8)
 $env:RUKOO_VOICE_NEMO_MANIFEST = $previousNemoManifest
+$env:RUKOO_VOICE_NEMO_VULKAN_MANIFEST = $previousVulkanManifest
 
 Write-Host ''
 foreach ($file in @($installer, $zip)) {

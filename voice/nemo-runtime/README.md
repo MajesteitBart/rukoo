@@ -1,6 +1,6 @@
 # The NeMo runtime for speaker labels
 
-Voice labels the speakers on a call with NVIDIA Nemotron 3 Diarization, which runs in [NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp). The speaker worker, `rukoo-voice-speakers`, loads it from a `nemo_speech` folder next to itself: beside the exe on Windows, and in `Rukoo Voice.app/Contents/Resources/` on macOS. Each platform has its own runtime and its own manifest.
+Voice labels the speakers on a call with NVIDIA Nemotron 3 Diarization, which runs in [NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp). The speaker worker, `rukoo-voice-speakers`, loads it from a `nemo_speech` folder next to itself: beside the exe on Windows, and in `Rukoo Voice.app/Contents/Resources/` on macOS. Windows can also ship a second runtime in `nemo_speech_vulkan\`. Each build has its own manifest.
 
 Windows on x86-64:
 
@@ -31,17 +31,18 @@ Voice builds this runtime itself, once per pinned commit, because MSVC builds di
 | File | What it is |
 |---|---|
 | `manifest.json` | The pins: commit, submodules, flags and vcpkg. Once the runtime is published, also the archive's URL, size and SHA-256 and the size and SHA-256 of every file in it. |
+| `manifest-vulkan.json` | Windows Vulkan build pins. An empty `files` list and a null `archive` keep Windows packages CPU-only. |
 | `manifest-macos.json` | The macOS pins in the same format, with `target` `macos-aarch64`: commit, submodules, build, flags, toolset and cpu, and once that runtime is published its archive and files. |
 | `build.ps1` | Builds the runtime folder from source. |
 | `build-macos.sh` | Builds the macOS runtime folder from source. |
 | `macos.patch` | The three upstream build-file edits the macOS build needs, applied by `build-macos.sh`. |
-| `pack.ps1` | Checks a built folder, zips it, and writes the filled-in `manifest.json` and the release notes. |
+| `pack.ps1` | Checks a built folder, zips it, and writes `manifest.json` for CPU or `manifest-vulkan.json` for Vulkan, plus the release notes. |
 | `pack-macos.mjs` | Checks a built macOS folder, signs the six dylibs, zips it reproducibly, and writes the filled-in `manifest-macos.json` and the release notes. |
 | `licenses/darts-clone.txt` | Darts-clone's license from SentencePiece 0.2.1, unchanged, for the runtime's `licenses\`. |
 
 Who reads `manifest.json`: voice-core compiles it in to check the `nemo_speech\` folder next to the exe before it offers speaker labels; `voice/scripts/package.ps1` downloads the archive, checks every hash and puts the folder into the installer and the portable zip; `voice/scripts/speaker-assets.ps1 -Runtime` fetches it for the tests. On macOS voice-core compiles in `manifest-macos.json` instead, to check `Contents/Resources/nemo_speech/` in the bundle (or `nemo_speech/` beside an unbundled build), and `voice/scripts/package-macos.mjs` and `voice/scripts/speaker-assets.mjs` read it.
 
-Until the runtime is published, `archive` is `null` and `files` is empty. Then Voice's own runtime never verifies, a development copy uses Ownkey's runtime read only when its five DLLs and the Visual C++ runtime one folder up all match the sizes and hashes of Ownkey's known install, the runtime tests skip, and `package.ps1` stops with "Publish the NeMo runtime first". Both runtimes are published now, as the two assets of the `nemo-runtime-97a15af-1` prerelease. A `manifest-macos.json` in the unpublished state, as for a new runtime name, means this on macOS: Voice's own runtime never verifies on a Mac, a development copy uses `RUKOO_VOICE_NEMO_DIR` (Ownkey never ran on macOS, so there is no copy of its to fall back on), Settings says speaker labels aren't available on macOS yet, and `package-macos.mjs` takes a local build with `--nemo-dir`.
+The Windows CPU and macOS archives are published as two assets of the `nemo-runtime-97a15af-1` prerelease. Windows packaging requires a pinned CPU archive. A `manifest-macos.json` in the unpublished state, as for a new runtime name, means this on macOS: Voice's own runtime never verifies on a Mac, a development copy uses `RUKOO_VOICE_NEMO_DIR` (Ownkey never ran on macOS, so there is no copy of its to fall back on), Settings says speaker labels aren't available on macOS yet, and `package-macos.mjs` takes a local build with `--nemo-dir`.
 
 ## Building it on Windows
 
@@ -138,9 +139,19 @@ A new runtime, for a new NeMo-Speech.cpp commit or a new toolset, gets a new nam
 
 ### Optional Windows Vulkan build
 
-With the LunarG Vulkan SDK installed, pass `-Backend vulkan` to `build.ps1` and choose a separate output folder. The default backend is CPU. The Vulkan build includes `ggml-vulkan.dll` and requires the Vulkan loader from System32. Point a development copy's `RUKOO_VOICE_NEMO_DIR` at the staged folder and enable GPU acceleration under Speaker labels. The worker's `load` reply reports whether a GPU actually initialized.
+`manifest-vulkan.json` pins the same NeMo source and portable CPU flags as the Windows CPU build, with `GGML_VULKAN=ON`. With the LunarG Vulkan SDK installed, run `build.ps1 -Backend vulkan -Out tmp\nemo\nemo_speech_vulkan`. The folder includes `ggml-vulkan.dll`, which imports the Windows system loader `vulkan-1.dll`. A development copy can use it through `RUKOO_VOICE_NEMO_DIR`.
 
-To prepare a binary, dispatch the Windows runtime workflow with `backend=vulkan`. It produces a separate `nemo-runtime-97a15af-1-vulkan` artifact. Before shipping, test the packed runtime on a Vulkan-capable PC and retain the verified CPU distribution for systems without the Vulkan loader. Publishing needs maintainer approval, a separate prerelease for the Vulkan archive, and a separate installer manifest and selection path. Keep the published CPU manifest and archive pinned.
+Dispatch the Windows runtime workflow with `backend=vulkan` to produce the `nemo-runtime-97a15af-1-vulkan` artifact. Before publishing, test its unpacked DLLs on a Vulkan-capable PC:
+
+```powershell
+voice\target\release\rukoo-voice-speakers.exe --self-test --gpu --runtime tmp\nemo\nemo_speech_vulkan --model tmp\speaker-assets\nemotron\Nemotron-3-Diarization.q8_0.gguf --wav tmp\speaker-assets\ami\ami_en2002d_2132.wav
+```
+
+Check the speaker and frame counts and the JSON `gpu` field. A successful GPU initialization reports `true`. To test both package formats before publication, point the packed `manifest-vulkan.json` archive URL at the local zip and pass its path to `voice/scripts/package.ps1 -VulkanRuntimeManifest`.
+
+With maintainer approval, publish the zip under the prerelease named in the artifact's archive URL and copy its filled-in `manifest-vulkan.json` into this directory. The installer and portable zip will then ship both folders. `speaker-assets.ps1 -Out tmp\speaker-assets -Vulkan` fetches the published GPU runtime into `nemo_speech_vulkan\` for testing.
+
+On Windows the CPU worker loads `nemo_speech\`. With GPU acceleration enabled, Voice uses the sibling Vulkan folder only if its manifest lists `ggml-vulkan.dll` and all pinned files verify. If the loader is missing or the GPU worker crashes during startup, Voice restarts the worker on CPU. After a GPU inference failure, the next stream opens on CPU.
 
 ### The macOS runtime
 

@@ -51,6 +51,8 @@ fn main() {
             // Single-threaded here, so setting the variable is safe; every worker the client
             // starts from now on inherits it.
             std::env::set_var(ROLE, "speakers");
+            // Start with an unrestricted fake driver, even on a host that disables Vulkan.
+            std::env::remove_var("VK_LOADER_DRIVERS_DISABLE");
             run_tests();
         }
     }
@@ -137,6 +139,14 @@ fn fake_worker() {
                     loaded_runtime = Some(runtime);
                     json!({"id": id, "ok": true, "speakers": SPEAKERS, "secondsPerFrame": 0.01, "gpu": loaded_gpu, "loadMs": 1, "runtimeVersion": "fake"})
                 }
+            }
+            "open"
+                if loaded_gpu
+                    && loaded_runtime
+                        .as_ref()
+                        .is_some_and(|rt| rt.join("fail-on-gpu-open").exists()) =>
+            {
+                refuse("failed", "GPU stream initialization failed")
             }
             "open" => {
                 open = true;
@@ -290,6 +300,7 @@ fn setup_at(dir: &Path, tweak: impl FnOnce(&mut SpeakerOptions)) -> Setup {
         labels: SpeakerLabels::new(opts.clone()),
         opts,
         runtime: RuntimeInfo {
+            gpu_dir: None,
             dir: runtime_dir,
             location: RuntimeLocation::Dev,
             commit: String::new(),
@@ -327,12 +338,16 @@ impl Setup {
 
     /// The `load` requests the fake received, oldest first.
     fn loads(&self) -> Vec<Value> {
-        fs::read_to_string(self.runtime.dir.join("loads.log"))
-            .unwrap_or_default()
-            .lines()
-            .map(|line| serde_json::from_str(line).unwrap())
-            .collect()
+        loads_in(&self.runtime.dir)
     }
+}
+
+fn loads_in(dir: &Path) -> Vec<Value> {
+    fs::read_to_string(dir.join("loads.log"))
+        .unwrap_or_default()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
 }
 
 fn pcm(samples: usize) -> Vec<i16> {
@@ -449,6 +464,64 @@ fn probabilities_decode() {
     assert_eq!(load["rightContextFrames"], 1);
     // A development folder needs no other folder for its imports.
     assert_eq!(load["dllDirs"], serde_json::json!([]));
+    assert_eq!(s.labels.failure(), None);
+}
+
+fn installed_runtimes(gpu_requested: bool) -> (Setup, PathBuf) {
+    let mut s = setup("dual-runtime", |opts| opts.gpu = gpu_requested);
+    let gpu = s.runtime.dir.with_file_name("nemo_speech_vulkan");
+    fs::create_dir(&gpu).unwrap();
+    s.runtime.location = RuntimeLocation::Voice;
+    s.runtime.gpu_dir = Some(gpu.clone());
+    (s, gpu)
+}
+
+fn assert_loads(dir: &Path, gpu: bool, count: usize) {
+    let loads = loads_in(dir);
+    assert_eq!(loads.len(), count, "loads from {}", dir.display());
+    for load in loads {
+        assert_eq!(load["runtime"], json!(dir));
+        assert_eq!(load["gpu"], gpu);
+        assert_eq!(
+            load["vkDisabled"],
+            if gpu { Value::Null } else { json!("*") }
+        );
+    }
+}
+
+fn installed_runtime_follows_gpu_setting() {
+    for request_gpu in [false, true] {
+        let (s, gpu) = installed_runtimes(request_gpu);
+        check_frames(&s.open().push(&pcm(1600)).unwrap(), 0, 10);
+        assert_loads(&gpu, true, usize::from(request_gpu));
+        assert_loads(&s.runtime.dir, false, usize::from(!request_gpu));
+    }
+}
+
+fn installed_vulkan_load_and_open_failures_retry_and_remember_cpu() {
+    for marker in ["refuse-runtime", "crash-on-load", "fail-on-gpu-open"] {
+        let (s, gpu) = installed_runtimes(true);
+        fs::write(gpu.join(marker), b"").unwrap();
+        for opens in 1..=2 {
+            check_frames(&s.open().push(&pcm(1600)).unwrap(), 0, 10);
+            assert_loads(&gpu, true, 1);
+            assert_loads(&s.runtime.dir, false, opens);
+            assert_eq!(s.labels.failure(), None);
+        }
+    }
+}
+
+fn installed_vulkan_push_failure_uses_cpu_on_reopen() {
+    let (s, gpu) = installed_runtimes(true);
+    fs::write(gpu.join("fail-on-gpu-push"), b"").unwrap();
+    assert_eq!(
+        s.open().push(&pcm(1600)).unwrap_err().kind,
+        DiarErrorKind::Failed
+    );
+    assert_loads(&s.runtime.dir, false, 0);
+    check_frames(&s.open().push(&pcm(1600)).unwrap(), 0, 10);
+    assert_loads(&gpu, true, 1);
+    assert_loads(&s.runtime.dir, false, 1);
     assert_eq!(s.labels.failure(), None);
 }
 
@@ -909,6 +982,18 @@ fn platform_tests() -> Vec<(&'static str, fn())> {
 
 fn run_tests() {
     let mut tests: Vec<(&str, fn())> = vec![
+        (
+            "installed_runtime_follows_gpu_setting",
+            installed_runtime_follows_gpu_setting,
+        ),
+        (
+            "installed_vulkan_load_and_open_failures_retry_and_remember_cpu",
+            installed_vulkan_load_and_open_failures_retry_and_remember_cpu,
+        ),
+        (
+            "installed_vulkan_push_failure_uses_cpu_on_reopen",
+            installed_vulkan_push_failure_uses_cpu_on_reopen,
+        ),
         ("probabilities_decode", probabilities_decode),
         (
             "gpu_driver_crash_opens_a_cpu_worker",

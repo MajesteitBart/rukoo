@@ -8,6 +8,7 @@ hash is kept. Nothing is read from or written to Ownkey's folders.
 
   <Out>\nemo_speech\                              -Runtime: the published NeMo-Speech.cpp runtime of
                                                   voice/nemo-runtime/manifest.json, every file checked
+  <Out>\nemo_speech_vulkan\                       -Vulkan: the runtime pinned by manifest-vulkan.json
   <Out>\nemotron\Nemotron-3-Diarization.q8_0.gguf -Model: NVIDIA Nemotron 3 Diarization, the pin of
                                                   voice-core's ModelSpec::nemotron()
   <Out>\ami\                                      -Ami: the three files of voice/fixtures/ami/manifest.json
@@ -23,6 +24,7 @@ powershell -File voice\scripts\speaker-assets.ps1 -Out tmp\speaker-assets -Model
 param(
   [Parameter(Mandatory = $true)][string]$Out,
   [switch]$Runtime,
+  [switch]$Vulkan,
   [switch]$Model,
   [switch]$Ami
 )
@@ -33,7 +35,7 @@ Set-StrictMode -Version 2.0
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
 
-if (-not ($Runtime -or $Model -or $Ami)) { $Runtime = $true; $Model = $true; $Ami = $true }
+if (-not ($Runtime -or $Vulkan -or $Model -or $Ami)) { $Runtime = $true; $Model = $true; $Ami = $true }
 
 $Voice = Split-Path -Parent $PSScriptRoot
 if (-not [IO.Path]::IsPathRooted($Out)) { $Out = Join-Path (Get-Location).Path $Out }
@@ -112,15 +114,18 @@ function Test-RuntimeFolder {
 
 $variables = [ordered]@{}
 
-if ($Runtime) {
-  $manifest = Get-Content -LiteralPath (Join-Path $Voice 'nemo-runtime\manifest.json') -Raw | ConvertFrom-Json
+if ($Runtime -or $Vulkan) {
+  $manifestName = if ($Vulkan) { 'manifest-vulkan.json' } else { 'manifest.json' }
+  $folder = if ($Vulkan) { 'nemo_speech_vulkan' } else { 'nemo_speech' }
+  $manifest = Get-Content -LiteralPath (Join-Path $Voice "nemo-runtime\$manifestName") -Raw | ConvertFrom-Json
   Write-Host "Runtime $($manifest.name)"
   if (-not $manifest.archive) {
-    Write-Host '  not published yet: voice/nemo-runtime/manifest.json has no archive, so the runtime is skipped'
+    Write-Host "  not published yet: voice/nemo-runtime/$manifestName has no archive, so the runtime is skipped"
   } else {
-    $dir = Join-Path $Out 'nemo_speech'
+    if ($Vulkan -and $manifest.files.path -notcontains 'ggml-vulkan.dll') { throw "$manifestName must include ggml-vulkan.dll" }
+    $dir = Join-Path $Out $folder
     if ((Test-Path -LiteralPath $dir) -and -not (Test-RuntimeFolder $manifest $dir)) {
-      Write-Host '  nemo_speech is there'
+      Write-Host "  $folder is there"
     } else {
       $zip = Join-Path $Out (Split-Path -Leaf ([uri]$manifest.archive.url).AbsolutePath)
       Get-Pinned $manifest.archive.url $zip $manifest.archive.size $manifest.archive.sha256
@@ -128,10 +133,10 @@ if ($Runtime) {
       if (Test-Path -LiteralPath $staging) { Remove-Item -LiteralPath $staging -Recurse -Force }
       Expand-Archive -LiteralPath $zip -DestinationPath $staging
       $problem = Test-RuntimeFolder $manifest $staging
-      if ($problem) { throw "The runtime archive doesn't match voice/nemo-runtime/manifest.json: $problem" }
+      if ($problem) { throw "The runtime archive doesn't match voice/nemo-runtime/${manifestName}: $problem" }
       if (Test-Path -LiteralPath $dir) { Remove-Item -LiteralPath $dir -Recurse -Force }
       Move-Item -LiteralPath $staging -Destination $dir
-      Write-Host '  nemo_speech checked'
+      Write-Host "  $folder checked"
     }
     $variables['RUKOO_VOICE_TEST_NEMO_DIR'] = $dir
   }

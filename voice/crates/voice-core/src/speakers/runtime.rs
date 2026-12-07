@@ -14,7 +14,7 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
 
-use super::api::RUNTIME_FOLDER;
+use super::api::{RUNTIME_FOLDER, VULKAN_RUNTIME_FOLDER};
 use crate::local::sha256_file;
 use crate::paths;
 
@@ -30,6 +30,8 @@ pub enum RuntimeLocation {
 #[serde(rename_all = "camelCase")]
 pub struct RuntimeInfo {
     pub dir: PathBuf,
+    /// A separately verified Windows Vulkan runtime next to the CPU runtime.
+    pub gpu_dir: Option<PathBuf>,
     pub location: RuntimeLocation,
     /// The NeMo-Speech.cpp commit the runtime was built from, as its 7-character short hash.
     /// Empty for a development folder that doesn't say.
@@ -52,11 +54,35 @@ impl RuntimeInfo {
         }
     }
 
+    pub fn gpu_runtime(&self) -> Self {
+        match &self.gpu_dir {
+            Some(dir) => Self {
+                dir: dir.clone(),
+                gpu_dir: None,
+                location: self.location,
+                commit: self.commit.clone(),
+            },
+            None => self.clone(),
+        }
+    }
+
+    pub fn cpu_runtime(&self) -> Self {
+        Self {
+            dir: self.dir.clone(),
+            gpu_dir: None,
+            location: self.location,
+            commit: self.commit.clone(),
+        }
+    }
+
     /// Whether this runtime folder carries a GPU backend library alongside the CPU backend.
     pub fn has_gpu_backend(&self) -> bool {
         #[cfg(windows)]
         {
-            self.dir.join("ggml-vulkan.dll").is_file()
+            self.gpu_dir
+                .as_ref()
+                .is_some_and(|dir| dir.join("ggml-vulkan.dll").is_file())
+                || self.dir.join("ggml-vulkan.dll").is_file()
         }
         #[cfg(target_os = "macos")]
         {
@@ -72,6 +98,19 @@ impl RuntimeInfo {
 /// voice/nemo-runtime/manifest.json: the files of Voice's own runtime build and their hashes.
 /// build.rs copies it, or the manifest a test package names (`package.ps1 -RuntimeManifest`).
 pub(crate) const MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/nemo-runtime.json"));
+
+#[cfg(not(target_os = "macos"))]
+const VULKAN_MANIFEST: &str = include_str!(concat!(env!("OUT_DIR"), "/nemo-runtime-vulkan.json"));
+
+fn vulkan_manifest() -> &'static Manifest {
+    static PARSED: OnceLock<Manifest> = OnceLock::new();
+    #[cfg(not(target_os = "macos"))]
+    {
+        PARSED.get_or_init(|| Manifest::parse(VULKAN_MANIFEST).unwrap_or_default())
+    }
+    #[cfg(target_os = "macos")]
+    PARSED.get_or_init(Manifest::default)
+}
 
 /// The five DLLs of every runtime folder. The worker loads the first; it loads the others.
 #[cfg(not(target_os = "macos"))]
@@ -218,9 +257,20 @@ pub(crate) fn locate_in(
     ownkey: Option<&Path>,
     manifest: &Manifest,
 ) -> Option<RuntimeInfo> {
+    locate_with_manifests(exe_dir, dev, ownkey, manifest, vulkan_manifest())
+}
+
+fn locate_with_manifests(
+    exe_dir: &Path,
+    dev: Option<&Path>,
+    ownkey: Option<&Path>,
+    manifest: &Manifest,
+    vulkan: &Manifest,
+) -> Option<RuntimeInfo> {
     if let Some(dir) = dev.filter(|dir| dev_runtime_present(dir)) {
         return Some(RuntimeInfo {
             dir: dir.to_path_buf(),
+            gpu_dir: None,
             location: RuntimeLocation::Dev,
             commit: dev_commit(dir),
         });
@@ -229,14 +279,20 @@ pub(crate) fn locate_in(
     if let Some(own) = bundled_runtime(exe_dir).filter(|dir| verify_voice(dir, manifest)) {
         return Some(RuntimeInfo {
             dir: own,
+            gpu_dir: None,
             location: RuntimeLocation::Voice,
             commit: short_commit(&manifest.commit),
         });
     }
     let own = exe_dir.join(RUNTIME_FOLDER);
     if verify_voice(&own, manifest) {
+        let gpu = exe_dir.join(VULKAN_RUNTIME_FOLDER);
+        let gpu_dir = (vulkan.files().iter().any(|f| f.path == "ggml-vulkan.dll")
+            && verify_voice(&gpu, vulkan))
+        .then_some(gpu);
         return Some(RuntimeInfo {
             dir: own,
+            gpu_dir,
             location: RuntimeLocation::Voice,
             commit: short_commit(&manifest.commit),
         });
@@ -244,6 +300,7 @@ pub(crate) fn locate_in(
     if let Some(dir) = ownkey.filter(|dir| verify_ownkey(dir)) {
         return Some(RuntimeInfo {
             dir: dir.to_path_buf(),
+            gpu_dir: None,
             location: RuntimeLocation::Ownkey,
             commit: short_commit(OWNKEY_COMMIT),
         });
@@ -432,6 +489,52 @@ mod tests {
         assert_eq!(published.files()[0].path, "msvcp140.dll");
     }
 
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn windows_manifests_pin_the_same_source_commit() {
+        let cpu = Manifest::parse(include_str!("../../../../nemo-runtime/manifest.json")).unwrap();
+        let gpu = Manifest::parse(include_str!(
+            "../../../../nemo-runtime/manifest-vulkan.json"
+        ))
+        .unwrap();
+        assert_eq!(gpu.format, 1);
+        assert_eq!(gpu.commit, cpu.commit);
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    #[test]
+    fn only_a_verified_vulkan_sibling_is_selected() {
+        let temp = TempDir::new("runtime-dual");
+        let cpu = temp.join(RUNTIME_FOLDER);
+        let gpu = temp.join(VULKAN_RUNTIME_FOLDER);
+        let cpu_manifest = runtime_folder(&cpu);
+        let lookup = |vulkan: &Manifest| {
+            let found =
+                locate_with_manifests(temp.path(), None, None, &cpu_manifest, vulkan).unwrap();
+            assert_eq!(found.dir, cpu);
+            found
+        };
+        let mut pinned = runtime_folder(&gpu);
+        let dll = gpu.join("ggml-vulkan.dll");
+        fs::write(&dll, b"gpu").unwrap();
+        assert_eq!(lookup(&Manifest::default()).gpu_dir, None);
+        assert_eq!(lookup(&pinned).gpu_dir, None); // Unlisted backend.
+        pinned.files.as_mut().unwrap().push(ManifestFile {
+            path: "ggml-vulkan.dll".into(),
+            size: 3,
+            sha256: sha(&dll),
+        });
+        let both = lookup(&pinned);
+        assert_eq!(both.gpu_dir.as_ref(), Some(&gpu));
+        assert_eq!(both.has_gpu_backend(), cfg!(windows));
+        assert_eq!(both.gpu_runtime().dir, gpu);
+        assert_eq!(both.cpu_runtime().dir, cpu);
+        fs::write(&dll, b"changed").unwrap();
+        assert_eq!(lookup(&pinned).gpu_dir, None);
+        fs::remove_dir_all(&gpu).unwrap();
+        assert_eq!(lookup(&pinned).gpu_dir, None);
+    }
+
     #[test]
     fn an_unpublished_manifest_never_verifies() {
         let temp = TempDir::new("runtime-unpublished");
@@ -455,6 +558,7 @@ mod tests {
             found,
             RuntimeInfo {
                 dir: dir.clone(),
+                gpu_dir: None,
                 location: RuntimeLocation::Voice,
                 commit: "97a15af".into(),
             }
@@ -512,6 +616,7 @@ mod tests {
             locate_in(&exe_dir, None, None, &pinned).unwrap(),
             RuntimeInfo {
                 dir,
+                gpu_dir: None,
                 location: RuntimeLocation::Voice,
                 commit: "97a15af".into(),
             }
@@ -630,6 +735,7 @@ mod tests {
         // The worker searches that folder too.
         let info = RuntimeInfo {
             dir: ownkey.clone(),
+            gpu_dir: None,
             location: RuntimeLocation::Ownkey,
             commit: "97a15af".into(),
         };
@@ -698,6 +804,7 @@ mod tests {
         runtime_folder(&dir);
         let info = RuntimeInfo {
             dir: dir.clone(),
+            gpu_dir: None,
             location: RuntimeLocation::Dev,
             commit: String::new(),
         };

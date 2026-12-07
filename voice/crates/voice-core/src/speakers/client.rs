@@ -102,6 +102,9 @@ impl Diarizer for WorkerDiarizer {
         // When running on CPU, prefer a verified CPU-only runtime over a Vulkan-enabled folder so
         // ggml never enumerates or registers Vulkan drivers on the CPU path.
         let cpu_runtime = || -> RuntimeInfo {
+            if self.runtime.gpu_dir.is_some() {
+                return self.runtime.cpu_runtime();
+            }
             if self.runtime.has_gpu_backend() {
                 if let Some(cpu_only) = super::runtime::locate_in(
                     &opts.exe_dir,
@@ -109,6 +112,7 @@ impl Diarizer for WorkerDiarizer {
                     opts.ownkey_runtime.as_deref(),
                     super::runtime::manifest(),
                 )
+                .map(|rt| rt.cpu_runtime())
                 .filter(|rt| rt.dir != self.runtime.dir && !rt.has_gpu_backend())
                 {
                     return cpu_only;
@@ -118,7 +122,7 @@ impl Diarizer for WorkerDiarizer {
         };
         let want_gpu = opts.gpu && !self.labels.gpu_failed();
         let initial_runtime = if want_gpu {
-            self.runtime.clone()
+            self.runtime.gpu_runtime()
         } else {
             cpu_runtime()
         };
@@ -134,24 +138,13 @@ impl Diarizer for WorkerDiarizer {
             Err(error) if want_gpu => {
                 // A failed model creation already retried inside the worker. A missing
                 // Vulkan loader, or a driver that killed the worker, needs a fresh CPU process.
-                let fallback = if error.kind == DiarErrorKind::Runtime
-                    && self.runtime.location == super::runtime::RuntimeLocation::Dev
-                {
-                    super::runtime::locate_in(
-                        &opts.exe_dir,
-                        None,
-                        opts.ownkey_runtime.as_deref(),
-                        super::runtime::manifest(),
-                    )
-                    .filter(|rt| rt.dir != self.runtime.dir)
-                } else if matches!(error.kind, DiarErrorKind::Crashed | DiarErrorKind::Timeout) {
-                    Some(cpu_runtime())
-                } else {
-                    None
-                };
-                let Some(runtime) = fallback else {
+                let fallback_cpu = cpu_runtime();
+                let retry = (error.kind == DiarErrorKind::Runtime
+                    && fallback_cpu.dir != initial_runtime.dir)
+                    || matches!(error.kind, DiarErrorKind::Crashed | DiarErrorKind::Timeout);
+                if !retry {
                     return Err(self.load_failed(&initial_runtime, error));
-                };
+                }
                 self.labels.remember_gpu_failure();
                 eprintln!(
                     "voice: GPU speaker worker unavailable ({}), restarting on CPU",
@@ -159,8 +152,8 @@ impl Diarizer for WorkerDiarizer {
                 );
                 drop(slot.take());
                 slot = spawn(true)?;
-                let loaded = load(&mut slot, &runtime, false)
-                    .map_err(|error| self.load_failed(&runtime, error))?;
+                let loaded = load(&mut slot, &fallback_cpu, false)
+                    .map_err(|error| self.load_failed(&fallback_cpu, error))?;
                 (loaded, false)
             }
             Err(error) => return Err(self.load_failed(&initial_runtime, error)),
