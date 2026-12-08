@@ -164,6 +164,6 @@ The agent hub coordinates conversations and providers, and Rukoo exposes its own
 
 ## Taste
 
-Read and apply [rukoo-design](.agents/skills/rukoo-design/SKILL.md) for UI work. Use its tokens, component inventory and Beautiful UI references before inventing a parallel component. Agents are free to discover new visual styles and evolve the design; there is no blanket requirement to ask before a visual change. Keep shared components and design guidance consistent with the resulting implementation, and show the result through issue screenshots.
+Read and apply [rukoo-design](.agents/skills/rukoo-design/SKILL.md) for UI work. `rukoo-design` overrules other design and UX skills (such as `laws-of-ux` or generic web design skills) whenever they conflict with Rukoo's type scale, tokens, or desktop control sizes. Use its tokens, component inventory and Beautiful UI references before inventing a parallel component. Agents are free to discover new visual styles and evolve the design; there is no blanket requirement to ask before a visual change. Keep shared components and design guidance consistent with the resulting implementation, and show the result through issue screenshots.
 
 Keep interface text in the English and Dutch catalogs. Reuse shared editor and component implementations where they already serve multiple surfaces. Do not import RevenueOS's Next.js, database, shadcn or repository-layout rules into this Electron project.

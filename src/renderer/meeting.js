@@ -104,18 +104,90 @@ function failReason(reason) {
   if (Array.from(text).length > REASON_MAX) text = `${Array.from(text).slice(0, REASON_MAX - 1).join('').trimEnd()}…`;
   return /[.!?…]["'”’)]*$/.test(text) ? text : `${text}.`;
 }
+const R = { pop: null, btn: null };
+function railPop() {
+  if (!R.pop) {
+    R.pop = document.createElement('div');
+    R.pop.className = 'mt-rail-pop';
+    R.pop.setAttribute('popover', 'manual');
+    R.pop.setAttribute('role', 'tooltip');
+    document.body.appendChild(R.pop);
+  }
+  return R.pop;
+}
+function hideRailPop() {
+  if (R.btn) {
+    if (R.btn.dataset.mtTitle !== undefined) { R.btn.title = R.btn.dataset.mtTitle; delete R.btn.dataset.mtTitle; }
+    R.btn = null;
+  }
+  if (R.pop && R.pop.matches(':popover-open')) R.pop.hidePopover();
+}
+function showRailPop(btn) {
+  if (!document.body.classList.contains('collapsed-sidebar') || !btn || !btn.dataset.mtOpen) return hideRailPop();
+  const m = summaryOf(btn.dataset.mtOpen);
+  if (!m) return hideRailPop();
+  if (R.btn && R.btn !== btn) hideRailPop();
+  if (R.btn !== btn && btn.hasAttribute('title')) { btn.dataset.mtTitle = btn.title; btn.removeAttribute('title'); }
+  R.btn = btn;
+  const pop = railPop();
+  const isLive = live(m) && m.id === M.voice.recording;
+  const group = Number.isFinite(m.startedAt) ? groupLabel(m.startedAt) : '';
+  const time = Number.isFinite(m.startedAt) ? hhmm(m.startedAt) : '';
+  const titleEl = document.createElement('div');
+  titleEl.className = 'mt-rail-pop-title';
+  titleEl.textContent = titleOf(m);
+  const metaEl = document.createElement('div');
+  metaEl.className = `mt-rail-pop-meta${isLive ? ' is-live' : ''}`;
+  if (isLive) {
+    const dot = document.createElement('i');
+    dot.className = 'mt-rec-dot';
+    metaEl.append(dot, document.createTextNode([t('meeting.voice.recording'), time].filter(Boolean).join(' · ')));
+  } else {
+    metaEl.textContent = [group, time].filter(Boolean).join(' · ');
+  }
+  pop.replaceChildren(titleEl, metaEl);
+  if (!pop.matches(':popover-open')) pop.showPopover();
+  const r = btn.getBoundingClientRect();
+  const pr = pop.getBoundingClientRect();
+  const left = Math.min(window.innerWidth - pr.width - 8, Math.round(r.right + 8));
+  const top = Math.max(8, Math.min(window.innerHeight - pr.height - 8, Math.round(r.top + (r.height - pr.height) / 2)));
+  pop.style.left = `${Math.max(8, left)}px`;
+  pop.style.top = `${top}px`;
+}
 export function init(context) {
   ctx = context;
-  document.addEventListener('pointerdown', () => (M.emptyFocus = null), true);
+  document.addEventListener('pointerdown', () => { M.emptyFocus = null; hideRailPop(); }, true);
+  document.addEventListener('pointerover', (e) => {
+    const row = e.target instanceof Element ? e.target.closest('.mt-nav[data-mt-open]') : null;
+    if (row) showRailPop(row);
+  });
+  document.addEventListener('pointerout', (e) => {
+    if (!R.btn) return;
+    const to = e.relatedTarget instanceof Element ? e.relatedTarget.closest('.mt-nav[data-mt-open]') : null;
+    if (to !== R.btn) hideRailPop();
+  });
+  document.addEventListener('focusin', (e) => {
+    const row = e.target instanceof Element ? e.target.closest('.mt-nav[data-mt-open]') : null;
+    if (row) showRailPop(row);
+    else hideRailPop();
+  });
+  document.addEventListener('focusout', (e) => {
+    if (!R.btn) return;
+    const to = e.relatedTarget instanceof Element ? e.relatedTarget.closest('.mt-nav[data-mt-open]') : null;
+    if (to !== R.btn) hideRailPop();
+  });
+  document.addEventListener('scroll', () => { if (R.btn) hideRailPop(); }, true);
   document.addEventListener('contextmenu', (e) => {
     const row = e.target.closest('[data-mt-open]');
     if (!row) return;
     e.preventDefault();
+    hideRailPop();
     meetingMenu(row, row.dataset.mtOpen, { at: { x: e.clientX, y: e.clientY } });
   });
   document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && R.btn) hideRailPop();
     const row = e.target.closest('[data-mt-open]');
-    if (row && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) { e.preventDefault(); meetingMenu(row, row.dataset.mtOpen); }
+    if (row && (e.key === 'ContextMenu' || (e.key === 'F10' && e.shiftKey))) { e.preventDefault(); hideRailPop(); meetingMenu(row, row.dataset.mtOpen); }
   });
   Promise.all([api('voiceState').catch(() => null), api('meetingList').catch(() => null)]).then(([state, list]) => {
     if (state) { M.voice = state; M.voiceKnown = true; }
@@ -144,6 +216,7 @@ function pullMeetings() { if (M.voice.status === 'connected') api('meetingPull')
 export function hide() {
   M.open = false;
   M.emptyFocus = null;
+  hideRailPop();
   clearTimeout(K.timer);
   K.timer = null;
   stopBucketRetries();
@@ -536,21 +609,24 @@ function renderHead() {
   const titleHtml = M.renaming === s.id
     ? `<input class="mt-title-input" aria-label="${rename}" value="${esc(title)}" />`
     : `<h1 class="mt-title sel" title="${esc(title)}">${esc(title)}</h1>${!s.removed ? `<button class="icon-btn xs" data-mt="rename" title="${rename}" aria-label="${rename}">${icons.edit}</button>` : ''}`;
-  head.innerHTML = `<div class="mt-titles"><div class="mt-title-row">${titleHtml}</div><div class="mt-meta">${meta}</div></div><div class="mt-actions">${actions}<button class="icon-btn sm" data-mt="more" aria-haspopup="menu" aria-label="${esc(t('meeting.actions.more'))}" title="${esc(t('meeting.actions.more'))}">${icons.more}</button></div>`;
+  const more = hasHeaderMenu(s) ? `<button class="icon-btn sm" data-mt="more" aria-haspopup="menu" aria-label="${esc(t('meeting.actions.more'))}" title="${esc(t('meeting.actions.more'))}">${icons.more}</button>` : '';
+  head.innerHTML = `<div class="mt-titles"><div class="mt-title-row">${titleHtml}</div><div class="mt-meta">${meta}</div></div><div class="mt-actions">${actions}${more}</div>`;
   if (focused) (head.querySelector(`[data-mt="${focused}"]`) || head.querySelector(`[data-mt="${focused === 'pause' ? 'resume' : focused === 'resume' ? 'pause' : ''}"]`))?.focus();
 }
 const canRetry = (s) => Boolean(s) && s.state === 'failed' && !s.removed && s.id !== M.voice.recording;
 const canDelete = (s) => s && !['recording', 'paused', 'processing'].includes(s.state) && s.id !== M.voice.recording;
+const hasHeaderMenu = (s) => Boolean(s) && (canRetry(s) || canKeep(s) || canDelete(s));
 function meetingMenu(anchor, id, opts = {}) {
   const s = summaryOf(id);
   if (!s) return;
   const kept = Boolean(s.media && s.media.keep);
+  const { includeRename = true, ...menuOpts } = opts;
   showMenu(anchor, [
-    !s.removed ? { label: t('meeting.actions.rename'), icon: 'edit', action: async () => { await open(id); beginRename(id); } } : null,
+    includeRename && !s.removed ? { label: t('meeting.actions.rename'), icon: 'edit', action: async () => { await open(id); beginRename(id); } } : null,
     canRetry(s) ? { label: t('meeting.actions.retry'), icon: 'sync', disabled: M.retrying.has(id) || M.voice.status !== 'connected', action: () => retryMeeting(id) } : null,
     canKeep(s) ? { label: t('meeting.actions.keep'), sub: t('meeting.actions.keepSub'), checked: kept, action: () => refreshMedia(id, !kept) } : null,
     canDelete(s) ? { label: t('meeting.actions.delete'), icon: 'trash', danger: true, disabled: M.deleting.has(id), action: () => deleteMeeting(id) } : null
-  ], opts);
+  ], menuOpts);
 }
 function beginRename(id) {
   if (!M.data || M.data.meeting.id !== id || M.data.meeting.removed) return;
@@ -1775,7 +1851,7 @@ function retryNotes() { if (N.saving) return; if (N.dirty) saveNotes(); else if 
 function flushNotes() { if (N.dirty) saveNotes(); }
 const ACTIONS = {
   'notes-other-show': () => notesOther('show'), 'notes-other-use': () => notesOther('use'), 'notes-other-dismiss': () => notesOther('dismiss'),
-  more: (b, id) => meetingMenu(b, id), record: () => record(), 'record-menu': (b) => recordMenu(b), screen: (b) => monitorMenu(b),
+  more: (b, id) => meetingMenu(b, id, { includeRename: false }), record: () => record(), 'record-menu': (b) => recordMenu(b), screen: (b) => monitorMenu(b),
   'voice-get': () => getVoice(), 'voice-check': () => checkAgain(), 'voice-updates': () => updatesCheck(),
   frame: (b) => toggleFrame(b.closest('.mt-frame')), event: (b) => eventMenu(b), 'edit-save': () => closeEditor(true), 'edit-cancel': () => closeEditor(false),
   speaker: (b) => speakerMenu(b), assign: (b) => speakerMenu(b, { advance: true }),
@@ -1868,7 +1944,7 @@ function onViewKey(e) {
   next.focus();
   next.scrollIntoView({ block: 'nearest' });
 }
-function redrawSide() { if (ctx && ctx.S && ctx.S.data && ctx.S.data.accounts.length && document.querySelector('.sidebar-main')) ctx.renderSidebar(); }
+function redrawSide() { hideRailPop(); if (ctx && ctx.S && ctx.S.data && ctx.S.data.accounts.length && document.querySelector('.sidebar-main')) ctx.renderSidebar(); }
 let sideTimer = null;
 function renderSideSoon() { clearTimeout(sideTimer); sideTimer = setTimeout(redrawSide, 0); }
 export function sidebarHtml() {
@@ -1889,10 +1965,9 @@ export function sidebarHtml() {
     const title = titleOf(m);
     const isLive = live(m) && m.id === M.voice.recording;
     const time = Number.isFinite(m.startedAt) ? hhmm(m.startedAt) : '';
-    const day = Number.isFinite(m.startedAt) ? new Date(m.startedAt).getDate() : '·';
     const active = M.open && m.id === M.id;
     const label = isLive ? t('meeting.sidebar.recordingTitle', { title }) : time ? t('meeting.sidebar.itemTitle', { title, time }) : title;
-    return `${head}<button class="nav-item mt-nav ${active ? 'active' : ''} ${isLive ? 'is-live' : ''} ${m.removed ? 'is-removed' : ''}" data-mt-open="${esc(m.id)}" title="${esc(label)}" aria-label="${esc(label)}"${active ? ' aria-current="true"' : ''}><span class="ic mdot">${isLive ? '<i class="mt-rec-dot"></i>' : icons.mic}<b>${esc(day)}</b></span><span class="label">${esc(title)}</span><span class="count">${esc(time)}</span></button>`;
+    return `${head}<button class="nav-item mt-nav ${active ? 'active' : ''} ${isLive ? 'is-live' : ''} ${m.removed ? 'is-removed' : ''}" data-mt-open="${esc(m.id)}" title="${esc(label)}" aria-label="${esc(label)}"${active ? ' aria-current="true"' : ''}><span class="ic mdot">${isLive ? '<i class="mt-rec-dot"></i>' : icons.mic}</span><span class="label">${esc(title)}</span><span class="count">${esc(time)}</span></button>`;
   }).join('');
   const list = rows || `<p class="mt-side-empty">${esc(t('meeting.sidebar.empty'))}</p>`;
   return `${record}${note}<nav class="nav mt-list" aria-label="${esc(t('meeting.sidebar.label'))}">${list}</nav>`;
