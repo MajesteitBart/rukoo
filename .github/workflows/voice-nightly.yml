@@ -1,0 +1,430 @@
+name: Nightly Rukoo Voice packages
+
+# Every night: builds the newest main commit whose "Rukoo Voice" run passed, and publishes Windows and macOS packages
+# as a pre-release under voice-v<version>. Non-Voice commits after it, which that workflow skips, don't hold it back.
+# Nights without a change under voice/ build nothing.
+# The version is the next patch (or the unreleased version in voice/Cargo.toml) with -nightly.DATE.RUN (or
+# .nightly.DATE.RUN after a pre-release such as -rc.1), so the next release is newer than the nightlies before it.
+on:
+  schedule:
+    - cron: '47 3 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: 'Build even when voice/ matches the latest nightly or release'
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: voice-nightly
+  cancel-in-progress: false
+
+env:
+  # Both Rukoo Mail and Rukoo Voice read 100 releases on one page; keep Voice nightlies bounded alongside desktop's 14.
+  KEEP_NIGHTLIES: 10
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.plan.outputs.build }}
+      sha: ${{ steps.plan.outputs.sha }}
+      version: ${{ steps.plan.outputs.version }}
+      since: ${{ steps.plan.outputs.since }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      FORCE: ${{ inputs.force || false }}
+    steps:
+      # History without file contents, to compare commits. It has every branch and tag.
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          filter: blob:none
+          persist-credentials: false
+      - id: plan
+        shell: bash
+        run: |
+          set -euo pipefail
+          sha=$(gh api "repos/$GH_REPO/actions/workflows/voice.yml/runs?branch=main&event=push&status=success&per_page=1" --jq '.workflow_runs[0].head_sha // ""')
+          if [[ -z "$sha" ]]; then
+            echo "::error::No main commit has a passing Rukoo Voice run."
+            exit 1
+          fi
+          # main as it is now: a queued run or a rerun checks out the commit that started it.
+          newest=$(gh api "repos/$GH_REPO/commits/main" --jq .sha)
+
+          # Fetches a commit that main or a tag gained after the checkout.
+          have() {
+            git cat-file -e "$1^{commit}" 2>/dev/null || git fetch --quiet --filter=blob:none origin "$1"
+          }
+          # Prints yes when a commit touches any path watched by Rukoo Voice CI (voice.yml). Keep the two lists
+          # the same so a commit that could have failed Rukoo Voice is never substituted for the last green SHA.
+          voice_ci_watched() {
+            local changed
+            changed=$(git diff --no-renames --name-only "$1" "$2" -- 'voice/' 'src/main/voice/' 'test/voice*' '.github/workflows/voice.yml') || return 1
+            if [[ -n "$changed" ]]; then echo yes; else echo no; fi
+          }
+          # Prints yes when the Voice packages can differ between two commits (any change under voice/).
+          # A failed comparison stops the run: set -e doesn't reach into $(...), so it returns 1 and the
+          # caller's assignment fails.
+          packages_differ() {
+            local changed
+            changed=$(git diff --no-renames --name-only "$1" "$2" -- voice/) || return 1
+            if [[ -n "$changed" ]]; then echo yes; else echo no; fi
+          }
+          have "$sha"
+          have "$newest"
+
+          if [[ "$sha" != "$newest" ]]; then
+            watched=$(voice_ci_watched "$sha" "$newest")
+            if [[ "$watched" == no ]]; then
+              # Rukoo Voice doesn't run for commits outside its watched paths, so main has the Voice tree that passed.
+              echo "main at ${newest:0:7} didn't touch Rukoo Voice's CI paths since ${sha:0:7}, the newest commit that passed Rukoo Voice, so ${newest:0:7} has its packages."
+              sha=$newest
+            else
+              # The built-in token may not tag a commit whose workflow files differ from main's, so an older green
+              # commit is only built when .github/workflows is the same as on main.
+              ours=$(git rev-parse "$sha:.github/workflows")
+              theirs=$(git rev-parse "$newest:.github/workflows")
+              if [[ "$ours" != "$theirs" ]]; then
+                echo "::warning::main at ${newest:0:7} hasn't passed Rukoo Voice, and the workflows changed since ${sha:0:7}, the newest commit that did. No Voice nightly tonight."
+                echo "build=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+              echo "::warning::main at ${newest:0:7} hasn't passed Rukoo Voice; building ${sha:0:7}, the newest commit that did."
+            fi
+          fi
+
+          releases=$(gh release list --exclude-drafts --limit 200 --json tagName,createdAt,publishedAt)
+          previous=$(jq -r '[.[] | select(.tagName | test("^voice-v.*[.-]nightly\\."))] | sort_by([.publishedAt // .createdAt, .tagName]) | last | .tagName // ""' <<< "$releases")
+          latest=$(jq -r '[.[] | select(.tagName | test("^voice-v") and (test("[.-]nightly\\.") | not))] | sort_by([.publishedAt // .createdAt, .tagName]) | last | .tagName // ""' <<< "$releases")
+          if [[ "$FORCE" != true ]]; then
+            for tag in "$previous" "$latest"; do
+              [[ -n "$tag" ]] || continue
+              # From the API, so a release published after the checkout is compared too.
+              released=$(gh api "repos/$GH_REPO/commits/$tag" --jq .sha)
+              have "$released"
+              differ=$(packages_differ "$released" "$sha")
+              if [[ "$differ" == no ]]; then
+                echo "${sha:0:7} has the same voice/ files as $tag; nothing to build."
+                echo "build=false" >> "$GITHUB_OUTPUT"
+                exit 0
+              fi
+            done
+          fi
+
+          # The workspace version at that commit. When its core X.Y.Z is already published, the nightly is the next
+          # patch; otherwise it comes before that release (and after any pre-release such as -rc.1, because in SemVer
+          # "nightly" < "rc" while "rc.1.nightly" > "rc.1" and < "rc.2" < "X.Y.Z").
+          raw=$(gh api "repos/$GH_REPO/contents/voice/Cargo.toml?ref=$sha" --jq .content | base64 -d | node -e '
+            const fs = require("node:fs");
+            const text = fs.readFileSync(0, "utf8");
+            const section = text.split(/^\[/m).find((part) => part.startsWith("workspace.package]"));
+            const match = section && /^version\s*=\s*"([^"]+)"/m.exec(section);
+            if (!match) { console.error("voice/Cargo.toml has no [workspace.package] version"); process.exit(1); }
+            process.stdout.write(match[1]);
+          ')
+          base=${raw%%-*}
+          if [[ "$(gh release view "voice-v$base" --json isDraft --jq .isDraft 2>/dev/null || true)" == false ]]; then
+            IFS=. read -r major minor patch <<< "$base"
+            prefix="$major.$minor.$((patch + 1))-"
+          elif [[ "$raw" == *-* ]]; then
+            prefix="$raw."
+          else
+            last_pre=$(jq -r --arg base "$base" '[.[] | select(.tagName | startswith("voice-v" + $base + "-") and (test("[.-]nightly\\.") | not))] | sort_by([.publishedAt // .createdAt, .tagName]) | last | (.tagName // "") | ltrimstr("voice-v")' <<< "$releases")
+            if [[ -n "$last_pre" ]]; then
+              prefix="$last_pre."
+            else
+              prefix="$base-"
+            fi
+          fi
+          version="${prefix}nightly.$(date -u +%Y%m%d).$GITHUB_RUN_NUMBER"
+          since="${previous:-$latest}"
+          echo "Building ${sha:0:7} as voice-v$version."
+          {
+            echo "build=true"
+            echo "sha=$sha"
+            echo "version=$version"
+            echo "since=$since"
+          } >> "$GITHUB_OUTPUT"
+
+  build-windows:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      CARGO_TERM_COLOR: always
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: rustup show active-toolchain
+      - name: Stamp the nightly version
+        shell: bash
+        run: |
+          set -euo pipefail
+          # Populate Cargo's local cache with the exact locked third-party crates first so the offline workspace
+          # update below works on a fresh runner without touching any third-party version pin.
+          cargo fetch --locked --manifest-path voice/Cargo.toml
+          node -e '
+            const fs = require("node:fs");
+            const version = process.env.VERSION;
+            const file = "voice/Cargo.toml";
+            const text = fs.readFileSync(file, "utf8");
+            let replaced = false;
+            const out = text.replace(
+              /(\[workspace\.package\][^\[]*?^version\s*=\s*")([^"]+)(")/m,
+              (_, before, _old, after) => { replaced = true; return `${before}${version}${after}`; }
+            );
+            if (!replaced) { console.error("Failed to update [workspace.package] version in voice/Cargo.toml"); process.exit(1); }
+            fs.writeFileSync(file, out, "utf8");
+          '
+          cargo update --workspace --offline --manifest-path voice/Cargo.toml
+          actual=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path voice/Cargo.toml | node -e '
+            const meta = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const pkg = meta.packages.find((p) => p.name === "voice-app");
+            process.stdout.write(pkg ? pkg.version : "");
+          ')
+          if [[ "$actual" != "$VERSION" ]]; then
+            echo "::error::Expected voice-app version $VERSION, got $actual."
+            exit 1
+          fi
+      - name: Build the installer and the portable zip
+        run: ./voice/scripts/package.ps1
+      - name: Verify artifacts and name checksums
+        run: |
+          $version = $env:VERSION
+          $files = @(
+            "voice/target/package/Rukoo-Voice-Setup-$version.exe",
+            "voice/target/package/Rukoo-Voice-Portable-$version.zip",
+            'voice/target/package/SHA256SUMS.txt'
+          )
+          foreach ($file in $files) {
+            if (!(Test-Path -LiteralPath $file) -or (Get-Item -LiteralPath $file).Length -eq 0) {
+              throw "Missing or empty nightly Voice package: $file"
+            }
+          }
+          Copy-Item -LiteralPath 'voice/target/package/SHA256SUMS.txt' -Destination 'voice/target/package/SHA256SUMS-windows.txt'
+      - uses: actions/upload-artifact@v7
+        with:
+          name: windows-voice-nightly
+          path: |
+            voice/target/package/Rukoo-Voice-Setup-*.exe
+            voice/target/package/Rukoo-Voice-Portable-*.zip
+            voice/target/package/SHA256SUMS-windows.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  build-macos:
+    needs: plan
+    if: needs.plan.outputs.build == 'true'
+    runs-on: macos-15
+    timeout-minutes: 60
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+      CARGO_TERM_COLOR: always
+      NEMO_OUT: voice/target/nemo/nemo_speech
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ needs.plan.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+      - run: rustup show active-toolchain
+      - name: Stamp the nightly version
+        run: |
+          set -euo pipefail
+          # Populate Cargo's local cache with the exact locked third-party crates first so the offline workspace
+          # update below works on a fresh runner without touching any third-party version pin.
+          cargo fetch --locked --manifest-path voice/Cargo.toml
+          node -e '
+            const fs = require("node:fs");
+            const version = process.env.VERSION;
+            const file = "voice/Cargo.toml";
+            const text = fs.readFileSync(file, "utf8");
+            let replaced = false;
+            const out = text.replace(
+              /(\[workspace\.package\][^\[]*?^version\s*=\s*")([^"]+)(")/m,
+              (_, before, _old, after) => { replaced = true; return `${before}${version}${after}`; }
+            );
+            if (!replaced) { console.error("Failed to update [workspace.package] version in voice/Cargo.toml"); process.exit(1); }
+            fs.writeFileSync(file, out, "utf8");
+          '
+          cargo update --workspace --offline --manifest-path voice/Cargo.toml
+          actual=$(cargo metadata --locked --no-deps --format-version 1 --manifest-path voice/Cargo.toml | node -e '
+            const meta = JSON.parse(require("node:fs").readFileSync(0, "utf8"));
+            const pkg = meta.packages.find((p) => p.name === "voice-app");
+            process.stdout.write(pkg ? pkg.version : "");
+          ')
+          if [[ "$actual" != "$VERSION" ]]; then
+            echo "::error::Expected voice-app version $VERSION, got $actual."
+            exit 1
+          fi
+      - name: Look for a published macOS runtime
+        id: nemo
+        run: |
+          published=$(node -e 'const m = require(process.argv[1]); process.stdout.write(String(Boolean(m.archive)))' "$GITHUB_WORKSPACE/voice/nemo-runtime/manifest-macos.json")
+          echo "published=$published" >> "$GITHUB_OUTPUT"
+      - name: Build the NeMo runtime from source
+        if: steps.nemo.outputs.published != 'true'
+        run: |
+          set -euo pipefail
+          if [[ ! -f voice/nemo-runtime/build-macos.sh ]]; then
+            echo "::error::voice/nemo-runtime/build-macos.sh is missing, so this nightly can neither fetch nor build the arm64 NeMo runtime."
+            exit 1
+          fi
+          bash voice/nemo-runtime/build-macos.sh --out "$NEMO_OUT"
+          if [[ ! -f "$NEMO_OUT/runtime.json" ]]; then
+            echo "::error::voice/nemo-runtime/build-macos.sh wrote no runtime.json to $NEMO_OUT."
+            exit 1
+          fi
+      - name: Build, sign and check the macOS package
+        run: |
+          set -euo pipefail
+          if [[ "${{ steps.nemo.outputs.published }}" == "true" ]]; then
+            node voice/scripts/package-macos.mjs
+          else
+            node voice/scripts/package-macos.mjs --nemo-dir "$NEMO_OUT"
+          fi
+      - name: Verify artifacts and name checksums
+        run: |
+          set -euo pipefail
+          for file in \
+            "voice/target/package/Rukoo-Voice-$VERSION-arm64.dmg" \
+            "voice/target/package/Rukoo-Voice-$VERSION-arm64.zip" \
+            "voice/target/package/SHA256SUMS.txt"; do
+            if [[ ! -s "$file" ]]; then
+              echo "::error::Missing or empty nightly Voice package: $file"
+              exit 1
+            fi
+          done
+          cp voice/target/package/SHA256SUMS.txt voice/target/package/SHA256SUMS-macos-arm64.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: macos-voice-nightly
+          path: |
+            voice/target/package/Rukoo-Voice-*-arm64.dmg
+            voice/target/package/Rukoo-Voice-*-arm64.zip
+            voice/target/package/SHA256SUMS-macos-arm64.txt
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: [plan, build-windows, build-macos]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SHA: ${{ needs.plan.outputs.sha }}
+      TAG: voice-v${{ needs.plan.outputs.version }}
+      SINCE: ${{ needs.plan.outputs.since }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: '*-voice-nightly'
+          merge-multiple: true
+          path: release
+
+      - name: Publish the nightly pre-release
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd release
+          cat SHA256SUMS-windows.txt SHA256SUMS-macos-arm64.txt > SHA256SUMS.txt
+          sha256sum --check SHA256SUMS.txt
+
+          {
+            echo "An automatic nightly build of Rukoo Voice from \`main\` at $SHA. It can contain bugs."
+            echo
+            echo "The Windows installer is unsigned, and the macOS packages are ad-hoc signed, not Developer ID signed or notarized."
+            if [[ -n "$SINCE" ]]; then
+              echo
+              echo "Changes since $SINCE:"
+              echo
+              gh api "repos/$GH_REPO/compare/$SINCE...$SHA" --jq '.commits[] | "- " + (.commit.message | split("\n")[0])'
+            fi
+          } > ../notes.md
+
+          # A draft first, so the update check never sees a release without its packages. Re-run failed jobs
+          # continues the draft an earlier attempt left, and a full rerun with a newer SHA updates the draft's
+          # target and notes before uploading. Refuse to publish if an existing tag points elsewhere or if the
+          # tag lookup fails for any reason other than HTTP 404.
+          tag_err=$(mktemp)
+          if gh api "repos/$GH_REPO/git/ref/tags/$TAG" --silent 2>"$tag_err"; then
+            rm -f "$tag_err"
+            existing_sha=$(gh api "repos/$GH_REPO/commits/$TAG" --jq .sha)
+            if [[ "$existing_sha" != "$SHA" ]]; then
+              echo "::error::Tag $TAG already points to $existing_sha, refusing to publish packages built from $SHA."
+              exit 1
+            fi
+          else
+            if ! grep -q "HTTP 404" "$tag_err"; then
+              cat "$tag_err" >&2
+              rm -f "$tag_err"
+              echo "::error::Could not check whether tag $TAG already exists."
+              exit 1
+            fi
+            rm -f "$tag_err"
+          fi
+          state=$(gh release view "$TAG" --json isDraft --jq .isDraft 2>/dev/null || echo missing)
+          if [[ "$state" == false ]]; then
+            echo "$TAG is already published."
+            exit 0
+          fi
+          if [[ "$state" == missing ]]; then
+            gh release create "$TAG" --draft --prerelease --target "$SHA" --title "$TAG - Nightly build of Rukoo Voice" --notes-file ../notes.md
+          else
+            gh release edit "$TAG" --target "$SHA" --title "$TAG - Nightly build of Rukoo Voice" --notes-file ../notes.md
+          fi
+          gh release upload "$TAG" ./*.exe ./*.zip ./*.dmg SHA256SUMS.txt --clobber
+          gh release edit "$TAG" --draft=false --prerelease --latest=false
+          echo "Published [$TAG](https://github.com/$GH_REPO/releases/tag/$TAG) from ${SHA:0:7}." >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Remove older Voice nightlies
+        shell: bash
+        run: |
+          set -euo pipefail
+          all=$(gh release list --limit 200 --json tagName,isDraft,createdAt,publishedAt)
+          # Sort published nightlies by publication time (not createdAt, which ties on forced builds of one commit).
+          jq -r --argjson keep "$KEEP_NIGHTLIES" \
+            '[.[] | select(.isDraft == false and (.tagName | test("^voice-v.*[.-]nightly\\.")))] | sort_by([.publishedAt // .createdAt, .tagName]) | reverse | .[$keep:] | .[].tagName' <<< "$all" |
+          while read -r old; do
+            [[ -n "$old" ]] || continue
+            echo "Removing $old"
+            if gh api "repos/$GH_REPO/git/ref/tags/$old" --silent 2>/dev/null; then
+              gh release delete "$old" --yes --cleanup-tag
+            else
+              gh release delete "$old" --yes
+            fi
+          done
+          # Clean up abandoned drafts left by earlier failed runs (concurrency prevents another run in flight).
+          jq -r --arg current "$TAG" \
+            '[.[] | select(.isDraft == true and .tagName != $current and (.tagName | test("^voice-v.*[.-]nightly\\.")))] | .[].tagName' <<< "$all" |
+          while read -r stale; do
+            [[ -n "$stale" ]] || continue
+            echo "Removing stale draft $stale"
+            gh release delete "$stale" --yes
+          done
