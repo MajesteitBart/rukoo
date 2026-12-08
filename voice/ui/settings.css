@@ -239,6 +239,7 @@ kbd { font-family: var(--font); font-size: 11px; color: var(--text-3); border: 1
   .facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .facts dd + dt { margin-top: 8px; }
   .dialog .buttons { flex-wrap: wrap; }
+  .dialog .buttons .btn { max-width: 100%; white-space: normal; }
 }
 @media (prefers-reduced-motion: reduce) {
   .page.entering, .dialog, .scrim, .status[data-tone='busy'] .dot { animation: none; }

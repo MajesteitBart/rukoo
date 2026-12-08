@@ -509,6 +509,9 @@ test.describe("Recording, transcripts and playback", () => {
     say(id, 'mic', 1000, 'Let us check the layout.');
     say(id, 'call', 2000, 'Looks much cleaner.');
     voice.append('meeting.state', id, { state: 'done', at: 5000, endedAt: Date.now() });
+    const olderAt = new Date(2025, 6, 9, 9, 0, 0, 0).getTime();
+    const olderId = voiceStarts({ title: 'July archive', startedAt: olderAt });
+    voice.append('meeting.state', olderId, { state: 'done', at: 5000, endedAt: olderAt + 60000 });
     voice.append('status', null, { recording: null, dictating: false, diarization: { provider: 'nemotron', model: 'nemotron-3-diarization', ready: true } });
     await openMeetings();
 
@@ -523,16 +526,19 @@ test.describe("Recording, transcripts and playback", () => {
     await win.keyboard.press('Escape');
 
     const sizes = await win.evaluate(() => {
-      const fs = (sel) => parseFloat(getComputedStyle(document.querySelector(sel)).fontSize);
+      const style = (sel) => getComputedStyle(document.querySelector(sel));
       return {
-        personName: fs('.mt-person-name'),
-        personSub: fs('.mt-person-sub'),
-        actionLabel: fs('.mt-callrow .mt-split-label'),
-        actionHint: fs('.mt-callrow .mt-split-hint')
+        personName: parseFloat(style('.mt-person-name').fontSize),
+        personSub: parseFloat(style('.mt-person-sub').fontSize),
+        personLh: style('.mt-person-text').lineHeight,
+        actionLabel: parseFloat(style('.mt-callrow .mt-split-label').fontSize),
+        actionHint: parseFloat(style('.mt-callrow .mt-split-hint').fontSize),
+        actionLh: style('.mt-callrow .mt-split-text').lineHeight
       };
     });
     expect(sizes.actionLabel).toBe(sizes.personName);
     expect(sizes.actionHint).toBe(sizes.personSub);
+    expect(sizes.actionLh).toBe(sizes.personLh);
 
     await win.click('[data-action="collapse"]');
     await expect(win.locator('.shell')).toHaveClass(/collapsed/);
@@ -551,6 +557,18 @@ test.describe("Recording, transcripts and playback", () => {
     await expect(pop.locator('.mt-rail-pop-meta')).toContainText(/\d{2}:\d{2}/);
 
     await win.mouse.move(600, 300);
+    await expect(pop).toBeHidden();
+
+    // Older-year recording keeps the day number in the popover, and keyboard focus survives pointer departure.
+    const olderItem = win.locator(`.sidebar .mt-nav[data-mt-open="${olderId}"]`);
+    await olderItem.focus();
+    await expect(pop).toBeVisible();
+    await expect(pop.locator('.mt-rail-pop-title')).toHaveText('July archive');
+    await expect(pop.locator('.mt-rail-pop-meta')).toContainText(/9/);
+    await olderItem.hover();
+    await win.mouse.move(600, 300);
+    await expect(pop).toBeVisible();
+    await win.keyboard.press('Escape');
     await expect(pop).toBeHidden();
     await win.click('[data-action="collapse"]');
   });

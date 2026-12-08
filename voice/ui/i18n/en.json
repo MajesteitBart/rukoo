@@ -611,7 +611,7 @@
     "description": "Settings: placeholder of the empty API key field. voice/ui/settings.js (providerForm)."
   },
   "settings.provider.keyOptional": {
-    "message": "Optional for local servers.",
+    "message": "Leave blank if no key is needed.",
     "description": "Settings: help under the API key field for Custom and Ollama, whose local servers often need no key. voice/ui/settings.js (providerForm)."
   },
   "settings.provider.endpoint": {
@@ -1252,7 +1252,7 @@
     "description": "Settings > Meetings: description of Keep audio. Each meeting keeps the choice it started with, so changing it never removes older meetings' audio. voice/ui/settings.js (mainPage)."
   },
   "settings.retention.days7": {
-    "message": "7 days",
+    "message": "7 days after transcription",
     "description": "Settings > Meetings > Keep audio: choice, the default. voice/ui/settings.js (RETENTION)."
   },
   "settings.retention.keep": {
@@ -1304,7 +1304,7 @@
     "description": "Settings > Meeting transcription: first paragraph of the disclosure. {provider}: provider name. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.introStream": {
-    "message": "Streams audio to {provider} for text and speaker labels using your key. Sends short clips on reconnect. Pausing stops the stream.",
+    "message": "Streams audio to {provider} for text and speaker labels using your key. Sends short clips on reconnect to keep speaker labels. Pausing stops the stream.",
     "description": "Settings > Meeting transcription: first paragraph of the disclosure when the model is a realtime model, which streams the meeting. {provider}: provider name such as Mistral. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.provider": {
@@ -1324,7 +1324,7 @@
     "description": "Settings > Meeting transcription: what goes to the provider. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.sentValueStream": {
-    "message": "Mic and call stream; up to 15 s clips on reconnect",
+    "message": "Mic and call stream; up to 15 s clips per voice on reconnect",
     "description": "Settings > Meeting transcription: what goes to the provider when the model is a realtime model. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.notSent": {
@@ -1716,7 +1716,7 @@
     "description": "Settings > Meeting transcription: what never goes to pyannoteAI. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.keptValue": {
-    "message": "Uploads deleted after 48 h, results after 24 h. Live streams not stored (EEA, no training).",
+    "message": "Uploads deleted after 48 h, results after 24 h. Live streams not stored (EEA). Never used for training.",
     "description": "Settings > Meeting transcription: retention at pyannoteAI, from its data policy. EEA: European Economic Area. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.renew": {
@@ -2046,7 +2046,7 @@
     "description": "Settings > Storage: row title with the limit on audio, frames and video that came back from the bucket. voice/ui/settings.js (cacheRow)."
   },
   "settings.sync.cacheHelp": {
-    "message": "Using {size}. Oldest fetched media clears first; kept meetings excluded.",
+    "message": "Using {size}. Least recently used media clears first; kept meetings excluded.",
     "description": "Settings > Storage: description of the fetched media limit; size is how much the fetched media uses now, such as 1.3 GB. voice/ui/settings.js (cacheRow)."
   },
   "settings.sync.cache2": {
@@ -2341,11 +2341,11 @@
     "description": "Settings > Import from Ownkey: line beside the import button. voice/ui/settings.js (importPage)."
   },
   "settings.import.confirmTitle": {
-    "message": "Import Ownkey settings?",
+    "message": "Replace Voice settings with Ownkey?",
     "description": "Settings > Import from Ownkey: title of the dialog before Import again. voice/ui/settings.js (importPage)."
   },
   "settings.import.confirmBody": {
-    "message": "Overwrites your Voice dictionary and keys.",
+    "message": "Overwrites your Voice settings, dictionary, and keys.",
     "description": "Settings > Import from Ownkey: body of the dialog before Import again. voice/ui/settings.js (importPage)."
   },
   "settings.import.dev": {

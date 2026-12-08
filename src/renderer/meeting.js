@@ -122,6 +122,21 @@ function hideRailPop() {
   }
   if (R.pop && R.pop.matches(':popover-open')) R.pop.hidePopover();
 }
+function placeRailPop(btn, pop) {
+  const r = btn.getBoundingClientRect();
+  const pr = pop.getBoundingClientRect();
+  const left = Math.min(window.innerWidth - pr.width - 8, Math.round(r.right + 8));
+  const top = Math.max(8, Math.min(window.innerHeight - pr.height - 8, Math.round(r.top + (r.height - pr.height) / 2)));
+  pop.style.left = `${Math.max(8, left)}px`;
+  pop.style.top = `${top}px`;
+}
+function rowVisible(btn) {
+  const r = btn.getBoundingClientRect();
+  if (!r.width || !r.height) return false;
+  const host = btn.closest('.mt-list') || document.documentElement;
+  const hr = host.getBoundingClientRect();
+  return r.bottom > Math.max(0, hr.top) && r.top < Math.min(window.innerHeight, hr.bottom);
+}
 function showRailPop(btn) {
   if (!document.body.classList.contains('collapsed-sidebar') || !btn || !btn.dataset.mtOpen) return hideRailPop();
   const m = summaryOf(btn.dataset.mtOpen);
@@ -131,28 +146,22 @@ function showRailPop(btn) {
   R.btn = btn;
   const pop = railPop();
   const isLive = live(m) && m.id === M.voice.recording;
-  const group = Number.isFinite(m.startedAt) ? groupLabel(m.startedAt) : '';
-  const time = Number.isFinite(m.startedAt) ? hhmm(m.startedAt) : '';
   const titleEl = document.createElement('div');
   titleEl.className = 'mt-rail-pop-title';
   titleEl.textContent = titleOf(m);
   const metaEl = document.createElement('div');
   metaEl.className = `mt-rail-pop-meta${isLive ? ' is-live' : ''}`;
   if (isLive) {
+    const time = Number.isFinite(m.startedAt) ? hhmm(m.startedAt) : '';
     const dot = document.createElement('i');
     dot.className = 'mt-rec-dot';
     metaEl.append(dot, document.createTextNode([t('meeting.voice.recording'), time].filter(Boolean).join(' · ')));
   } else {
-    metaEl.textContent = [group, time].filter(Boolean).join(' · ');
+    metaEl.textContent = Number.isFinite(m.startedAt) ? readerDate(m.startedAt) : '';
   }
   pop.replaceChildren(titleEl, metaEl);
   if (!pop.matches(':popover-open')) pop.showPopover();
-  const r = btn.getBoundingClientRect();
-  const pr = pop.getBoundingClientRect();
-  const left = Math.min(window.innerWidth - pr.width - 8, Math.round(r.right + 8));
-  const top = Math.max(8, Math.min(window.innerHeight - pr.height - 8, Math.round(r.top + (r.height - pr.height) / 2)));
-  pop.style.left = `${Math.max(8, left)}px`;
-  pop.style.top = `${top}px`;
+  placeRailPop(btn, pop);
 }
 export function init(context) {
   ctx = context;
@@ -164,7 +173,13 @@ export function init(context) {
   document.addEventListener('pointerout', (e) => {
     if (!R.btn) return;
     const to = e.relatedTarget instanceof Element ? e.relatedTarget.closest('.mt-nav[data-mt-open]') : null;
-    if (to !== R.btn) hideRailPop();
+    if (to === R.btn) return;
+    const focused = document.activeElement instanceof Element ? document.activeElement.closest('.mt-nav[data-mt-open]') : null;
+    if (focused && document.body.classList.contains('collapsed-sidebar') && rowVisible(focused)) {
+      if (focused !== R.btn) showRailPop(focused);
+      return;
+    }
+    hideRailPop();
   });
   document.addEventListener('focusin', (e) => {
     const row = e.target instanceof Element ? e.target.closest('.mt-nav[data-mt-open]') : null;
@@ -176,7 +191,14 @@ export function init(context) {
     const to = e.relatedTarget instanceof Element ? e.relatedTarget.closest('.mt-nav[data-mt-open]') : null;
     if (to !== R.btn) hideRailPop();
   });
-  document.addEventListener('scroll', () => { if (R.btn) hideRailPop(); }, true);
+  document.addEventListener('scroll', () => {
+    if (!R.btn) return;
+    if (document.activeElement === R.btn && document.body.classList.contains('collapsed-sidebar') && rowVisible(R.btn) && R.pop && R.pop.matches(':popover-open')) {
+      placeRailPop(R.btn, R.pop);
+    } else {
+      hideRailPop();
+    }
+  }, true);
   document.addEventListener('contextmenu', (e) => {
     const row = e.target.closest('[data-mt-open]');
     if (!row) return;

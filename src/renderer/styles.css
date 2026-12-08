@@ -6903,7 +6903,7 @@ button.mt-person:disabled { cursor: default; background: none; }
   border-top-color: var(--text-2);
 }
 .mt-split.is-error .mt-split-ic, .mt-callrow.is-error .mt-split-ic { color: var(--danger); }
-.mt-split-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.35; }
+.mt-split-text { flex: 1; min-width: 0; display: flex; flex-direction: column; line-height: 1.3; }
 .mt-split-label { font-size: 13px; font-weight: 500; color: var(--text-2); text-wrap: pretty; }
 .mt-split.is-off .mt-split-label,
 .mt-split.is-quiet .mt-split-label,

@@ -488,7 +488,7 @@ check('turning live labels off for an unsaved pyannoteAI asks for uploads only, 
   await refusal('settings_save_provider', { save }); eq((await config()).meetings.liveSpeakers, false); });
 check('pyannoteAI\'s agreement follows the live switch: stream with it on, uploads only with it off', async () => { await diarized(MT, 'batch', 'pyannote-noconsent');
   like(await text(CONSENT), /Stream live calls and upload chosen recordings to pyannoteAI \(api\.pyannote\.ai\)/);
-  like(await text(CONSENT), /48 h[\s\S]*24 h[\s\S]*not stored \(EEA, no training\)/);
+  like(await text(CONSENT), /48 h[\s\S]*24 h[\s\S]*not stored \(EEA\)\. Never used for training\./);
   like(await text('.diarization-status'), /Agree to send audio to pyannoteAI/); await tick(DCONSENT); let save = await saveDiarization(); eq(save.consent, true);
   eq(save.apiKey, null, 'the saved key stays and never comes back'); same((await config()).meetings.diarizationConsent, STREAM_AGREEMENT); await click(LIVE);
   await wait(`${CONSENT} :text("Upload chosen recordings to pyannoteAI (api.pyannote.ai)")`); eq(await checked(DCONSENT), true);
@@ -611,7 +611,7 @@ check("pyannoteAI's agreement names the one track a manual action uploads, apart
   const cases = [
     ['en', 'Live call stream; chosen call or mic track on manual run',
       'Chosen call or mic track'],
-    ['nl', 'Live gespreksstream; gekozen spoor bij handmatig starten',
+    ['nl', 'Live gespreksstream; gekozen gespreks- of microfoonspoor bij handmatig starten',
       'Gekozen gespreks- of microfoonspoor']];
   for (const [lang, stream, batch] of cases) {
     await diarized(MT, 'batch', 'pyannote-noconsent', lang); eq(await attr(CONSENT, 'data-mode'), 'stream'); eq(await sent(), stream, lang); await click(LIVE);
@@ -631,7 +631,7 @@ check('a realtime model asks to stream, and a batch agreement doesn\'t cover it'
   const save = async () => { await tick(MCONSENT); await click(SAVE_MEETINGS); await wait('.form-status.ok'); }; await en(`page=${MT}&scenario=cloud`);
   like(await text('.consent'), /Sends audio chunks/); await save(); eq((await config()).meetings.consent.mode, 'windows');
   await blurFill('meetings.model', 'voxtral-mini-transcribe-realtime-3'); const consent = page.locator('.consent');
-  like(await text(consent), /Streams audio to Mistral/); like(await text(consent), /up to 15 s clips on reconnect/);
+  like(await text(consent), /Streams audio to Mistral/); like(await text(consent), /up to 15 s clips per voice on reconnect/);
   like(await text(consent), /Stream meeting audio to Mistral \(api\.mistral\.ai\)/);
   eq(await checked(MCONSENT), false, 'the batch agreement is for windows'); await save();
   same((await config()).meetings.consent, { provider: 'mistral', host: 'api.mistral.ai', mode: 'stream' });
