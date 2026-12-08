@@ -68,8 +68,8 @@ kbd { font-family: var(--font); font-size: 11px; color: var(--text-3); border: 1
 .settings-text { margin: 0; color: var(--text-2); font-size: 13px; line-height: 1.5; padding: 16px 4px 2px; text-wrap: pretty; user-select: text; }
 .settings-text.card-text { padding: 14px 16px 10px; font-size: 12.5px; }
 .card-foot { padding: 10px 16px 12px; font-size: 12px; line-height: 1.5; color: var(--text-3); text-wrap: pretty; }
-.card-foot .link-btn { font-size: 12px; margin-left: 2px; }
-.card-foot .link-btn svg { width: 13px; height: 13px; }
+.card-foot .link-btn, .license-list .link-btn { display: inline; font-size: inherit; line-height: inherit; padding: 1px 4px; margin: 0 -2px; }
+.card-foot .link-btn svg, .license-list .link-btn svg { width: 13px; height: 13px; vertical-align: -2px; margin-right: 4px; }
 .settings-text:first-child { padding-top: 4px; }
 .settings-group-title + .settings-text { padding-top: 0; }
 .card { background: var(--panel); border: 1px solid var(--border); border-radius: var(--radius-lg); overflow: hidden; }
@@ -166,23 +166,20 @@ kbd { font-family: var(--font); font-size: 11px; color: var(--text-3); border: 1
 .preview-line.heard { color: var(--text-2); }
 .consent { display: grid; gap: 10px; padding-top: 16px; border-top: 1px solid var(--border); }
 .consent.in-dialog { padding: 0; border: 0; }
-.consent h3 { margin: 0; font-size: 14px; font-weight: 600; color: var(--text); text-wrap: balance; }
-.consent p { margin: 0; line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
-.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 0; }
+.consent h3 { margin: 0; font-size: 13.5px; font-weight: 600; color: var(--text); text-wrap: balance; }
+.consent p { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--text-2); text-wrap: pretty; }
+.facts { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 6px 16px; margin: 0; font-size: 12.5px; line-height: 1.45; }
 .facts dt { color: var(--text-3); }
 .facts dd { margin: 0; color: var(--text); min-width: 0; overflow-wrap: anywhere; }
 .consent .consent-note { display: flex; align-items: flex-start; gap: 6px; color: var(--text); }
 .consent .consent-note svg { flex: none; width: 14px; height: 14px; margin-top: 2px; color: var(--warn); }
 .form-actions.start { justify-content: flex-start; }
 .row.diarization-callout { align-items: flex-start; }
-.builtin-line { display: flex; align-items: flex-start; gap: 6px; margin: -6px 0 0; color: var(--text-2); text-wrap: pretty; }
-.builtin-line svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--text-3); }
+.builtin-line { display: flex; align-items: flex-start; gap: 6px; margin: -6px 0 0; font-size: 12.5px; line-height: 1.45; color: var(--text-2); text-wrap: pretty; }
+.builtin-line svg { flex: none; width: 15px; height: 15px; margin-top: 1.5px; color: var(--text-3); }
 .builtin-line[data-built-in='true'] svg { color: var(--ok-text); }
-.route { display: flex; align-items: flex-start; gap: 8px; margin: 0; color: var(--text); text-wrap: pretty; user-select: text; }
-.route svg { flex: none; width: 16px; height: 16px; margin-top: 2px; color: var(--text-3); }
-.decision .row .title, .decision .row .desc, .decision .field-help, .builtin-line, .route, .consent p, .consent .facts, .consent .field-help, .settings-text.intro {
-  font-size: 14px; line-height: 1.5; }
-.consent .check-row { font-size: 14px !important; line-height: 1.5; }
+.route { display: flex; align-items: flex-start; gap: 8px; margin: 0; font-size: 12.5px; line-height: 1.45; color: var(--text); text-wrap: pretty; user-select: text; }
+.route svg { flex: none; width: 15px; height: 15px; margin-top: 1.5px; color: var(--text-3); }
 .consent .facts .mono { font-size: inherit; }
 .sync-status { display: grid; justify-items: start; gap: 6px; padding: 0 16px 14px; }
 .card > .model-actions::before, .card > .sync-status::before, .card > .card-actions::before { display: none; }
@@ -215,7 +212,7 @@ kbd { font-family: var(--font); font-size: 11px; color: var(--text-3); border: 1
   border-radius: var(--radius-window); padding: 20px 20px 16px; box-shadow: var(--shadow); animation: pop 140ms cubic-bezier(0.2, 0.8, 0.2, 1); }
 @keyframes pop { from { opacity: 0; transform: scale(0.97); } }
 .dialog h2 { margin: 0 0 8px; font-size: 16px; font-weight: 650; text-wrap: balance; }
-.dialog p { color: var(--text-2); margin: 0 0 10px; font-size: 14px; line-height: 1.5; user-select: text; text-wrap: pretty; }
+.dialog p { color: var(--text-2); margin: 0 0 10px; font-size: 13px; line-height: 1.5; user-select: text; text-wrap: pretty; }
 .dialog .detail { font-family: var(--font-mono); font-size: 12px; line-height: 1.5; color: var(--text); background: var(--panel-2); border: 1px solid var(--border);
   border-radius: var(--radius); padding: 10px 12px; white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; max-height: 40vh; overflow: auto; }
 .dialog .note { font-size: 12.5px; color: var(--text-2); background: var(--chip); border-radius: var(--radius-card); padding: 8px 10px; margin: 0 0 8px; line-height: 1.45; }
@@ -232,7 +229,6 @@ kbd { font-family: var(--font); font-size: 11px; color: var(--text-3); border: 1
 .radio.on::after { content: ''; width: 9px; height: 9px; border-radius: 50%; background: var(--accent); }
 .license-list { display: grid; gap: 10px; margin: 4px 0 0; padding: 0; list-style: none; }
 .license-list li { color: var(--text-2); line-height: 1.5; font-size: 12.5px; user-select: text; }
-.license-list .link-btn { margin-left: -4px; }
 @media (max-width: 560px) {
   .page-scroll { padding: 4px 12px 40px; }
   .page-bar { padding: 6px 8px; }
@@ -240,17 +236,10 @@ kbd { font-family: var(--font); font-size: 11px; color: var(--text-3); border: 1
   .row + .row::before, .card > * + .row::before, .card > .row + *::before { left: 14px; right: 14px; }
   .form { padding: 16px 14px; }
   .sync-status, .card-actions { padding: 0 14px 14px; }
-  .decision .row .title, .decision .row .desc, .decision .field-help, .builtin-line, .route, .consent h3, .consent p, .consent .facts, .consent .field-help,
-    .settings-text.intro, .dialog p { font-size: 16px; }
-  .builtin-line svg, .route svg { margin-top: 4px; }
   .facts { grid-template-columns: minmax(0, 1fr); gap: 2px; }
   .facts dd + dt { margin-top: 8px; }
-  .form-actions .btn, .key-saved .btn, .form .with-btn .btn { height: auto; min-height: 44px; }
-  .form .with-btn { align-items: stretch; }
-  .consent .check-row { font-size: 16px !important; min-height: 44px; padding: 10px 0; }
-  .consent .check-row input { margin-top: 4px; }
   .dialog .buttons { flex-wrap: wrap; }
-  .dialog .buttons .btn { height: auto; min-height: 44px; max-width: 100%; white-space: normal; }
+  .dialog .buttons .btn { max-width: 100%; white-space: normal; }
 }
 @media (prefers-reduced-motion: reduce) {
   .page.entering, .dialog, .scrim, .status[data-tone='busy'] .dot { animation: none; }

@@ -61,36 +61,36 @@ const BUTTONS = '.dialog .buttons .btn', PRIMARY = '.dialog .buttons .btn.primar
 const SYNC = '[data-section="sync"]', CONN = '[data-section="sync-connection"]', BUCKET = '[data-section="sync-bucket"]', SYNC_TOGGLE = '[data-a="toggle:storage.sync.enabled"]';
 const TEST = '[data-a="sync-test"]', TEST_OK = `${CONN} .form-status.ok`, TEST_BAD = `${CONN} .form-status.bad`, KEY_SAVED = `${CONN} .key-saved`;
 const SECRET = '[data-field="storage.sync.secret"]', REPLACE = '[data-a="sync-secret-replace"]', KEY_SHOW = '[data-a="sync-key-show"]', KEY_USE = '[data-a="sync-key-use"]';
-const KEY_SAVED_DESC = '[data-section="sync-key"] .desc:text("Saved. Key 0f1e2d3c")';
+const KEY_SAVED_DESC = '[data-section="sync-key"] .desc:text("Saved · 0f1e2d3c")';
 const FEATURES = '[data-section="features"]', KEYS_ROW = () => page.locator(`${STATUS} [data-a="go:keys"]`, { hasText: 'API keys' });
-const MAC_STATUS = /Hold Right Option to dictate\. Hold Right Command to change selected text\./;
-const STOP_SCREEN = /Stop the meeting's screen recording/;
+const MAC_STATUS = /Right Option to dictate\. Right Command to edit selection\./;
+const STOP_SCREEN = /Stop screen recording first\./;
 const PYANNOTE_API = 'https://api.pyannote.ai/v1';
 const STREAM_AGREEMENT = { provider: 'pyannote', host: 'api.pyannote.ai', mode: 'stream' }, BATCH_AGREEMENT = { ...STREAM_AGREEMENT, mode: 'batch' };
 const NEMOTRON_SAVE = { target: 'diarization', provider: 'nemotron', endpoint: '', model: '', apiKey: '', consent: false };
 const PYANNOTE_SAVE = { target: 'diarization', provider: 'pyannote', endpoint: PYANNOTE_API, model: 'precision-3', apiKey: 'pk-ok', consent: true };
 const SAVES = ['settings_set', 'settings_save_provider'];
-const LOCAL_STREAM = 'Transcription stays on this computer. Speaker labels stream call audio to pyannoteAI.';
-const MISTRAL_STREAM = 'Transcription goes to Mistral. Speaker labels stream call audio to pyannoteAI.';
-const MISTRAL_LOCAL = 'Transcription goes to Mistral. Speaker labels stay on this computer.';
-const PENDING = 'Speaker labels follow the saved transcription. Save the meeting transcription above to apply its changes.';
+const LOCAL_STREAM = 'Transcription: local. Live labels: streams call to pyannoteAI.';
+const MISTRAL_STREAM = 'Transcription: Mistral. Live labels: streams call to pyannoteAI.';
+const MISTRAL_LOCAL = 'Transcription: Mistral. Labels: local.';
+const PENDING = 'Follows saved transcription. Save above to apply.';
 const ZERO_CODE = `RKV1-${Array(11).fill('00000').join('-')}`;
 const CONNECTION = { endpoint: 'https://example.upcloudobjects.com', region: 'europe-1', bucket: 'my-meetings', accessKeyId: 'example-access-key' };
 const SPEAKER_TEXT = {
-  off: 'Off during meetings. Diarize a finished meeting by hand in Rukoo Mail.', platform: 'Speaker labels work on Windows only in this version.',
-  cpu: 'This processor lacks BMI2, which speaker labels need. Meetings label the whole call as one speaker.',
-  runtime: 'The speaker label runtime is missing from this installation. Reinstall Rukoo Voice.',
-  notPublished: "Speaker labels aren't available on macOS yet. Meetings label the whole call as one speaker.",
-  runtimeFailed: "The speaker label runtime couldn't start. Voice tries again after a restart.", model: 'Download the speaker model to label speakers.',
-  modelDamaged: 'The speaker model is damaged. Remove it and download it again.',
-  key: 'Transcription and labels wait for a Mistral API key. Add it in API keys.',
-  consent: 'Transcription and labels wait until you agree to stream meeting audio to Mistral.'
+  off: 'Live off. Run manually in Rukoo Mail.', platform: 'Windows only.',
+  cpu: 'CPU lacks BMI2. Call recorded as one speaker.',
+  runtime: 'Runtime missing. Reinstall Rukoo Voice.',
+  notPublished: 'Not yet on macOS. Call recorded as one speaker.',
+  runtimeFailed: 'Runtime failed to start. Restart Voice to retry.', model: 'Download model to label speakers.',
+  modelDamaged: 'Model damaged. Remove and re-download.',
+  key: 'Add Mistral key in API keys.',
+  consent: 'Agree to stream audio to Mistral.'
 };
 check('a switch saves at once and shows the new state', async () => { await en('theme=dark'); const row = page.locator(CHIME); eq(await attr(row, 'aria-checked'), 'false');
   await row.click(); eq(await attr(row, 'aria-checked'), 'true'); eq((await config()).dictation.readyChime, true); });
 check('a key list greys out the other keys in use and saves the choice', async () => { await en('theme=dark'); await click(HOTKEY);
   eq(await disabled(radio('Right Ctrl')), true, 'the rewrite key is taken'); await radio('F13').click(); eq((await config()).dictation.hotkey, 'f13');
-  await wait(`${HOTKEY} .value:text("F13")`); like(await text(STATUS), /Hold F13 to dictate/); });
+  await wait(`${HOTKEY} .value:text("F13")`); like(await text(STATUS), /F13 to dictate/); });
 check('a Mac key list shows Mac names and only the keys a Mac has', async () => { await en('platform=macos'); like(await text(STATUS), MAC_STATUS); await click(HOTKEY);
   same(await texts('.radio-row .rl'), ['Right Option', 'Right Command', 'Right Shift']); eq(await disabled(radio('Right Command')), true, 'the rewrite key is taken');
   await radio('Right Shift').click(); eq((await config()).dictation.hotkey, 'right shift'); });
@@ -113,23 +113,23 @@ check('the Permissions group shows each macOS state and opens its pane', async (
   await en('platform=macos'); const section = page.locator(PERMISSIONS);
   like(await text(section), /Microphone[\s\S]*System Audio Recording Only[\s\S]*Input Monitoring[\s\S]*Device Control and Data Access[\s\S]*Screen & System Audio Recording/,
     'the English rows use the macOS 27 pane names');
-  const rows = section.locator('.row'); eq(await count(rows), 5); like(await text(rows.nth(0)), /Records your voice for dictation and meetings\.[\s\S]*On/, 'the microphone is on');
+  const rows = section.locator('.row'); eq(await count(rows), 5); like(await text(rows.nth(0)), /Dictation and meetings\.[\s\S]*On/, 'the microphone is on');
   like(await text(rows.nth(1)), /Unknown/, 'the system audio section has no preflight'); like(await text(rows.nth(2)), /Off/, 'Input Monitoring is off');
-  like(await text(rows.nth(2)), /Rukoo Voice reads the dictation key without it/, 'the row says Voice does not need Input Monitoring');
-  unlike(await text(rows.nth(2)), /switch on Input Monitoring/, 'and never asks for it'); like(await text(rows.nth(3)), /On/, 'device control and data access is on');
-  like(await text(rows.nth(4)), /Not asked yet/, 'screen recording is not an error'); await rows.nth(3).locator('[data-a="permission:accessibility"]').click();
+  like(await text(rows.nth(2)), /Not needed by Rukoo Voice/, 'the row says Voice does not need Input Monitoring');
+  unlike(await text(rows.nth(2)), /Enable Input Monitoring/, 'and never asks for it'); like(await text(rows.nth(3)), /On/, 'device control and data access is on');
+  like(await text(rows.nth(4)), /Not asked/, 'screen recording is not an error'); await rows.nth(3).locator('[data-a="permission:accessibility"]').click();
   ok(await anyCall(([command, args]) => command === 'settings_open_permission' && args.permission === 'accessibility'), 'the app opens the Device Control and Data Access pane');
   await en('platform=macos&permissions=denied');
-  like(await text(PERMISSIONS), /switch on Device Control and Data Access; if Rukoo Voice is already switched on there, remove it with the minus button and add it again\./,
+  like(await text(PERMISSIONS), /Enable Device Control and Data Access in System Settings\. If already on, remove Voice \(−\) and re-add it\./,
     'the English off note names the macOS 27 pane');
-  await nl('platform=macos&permissions=denied'); const dutch = await text(PERMISSIONS); like(dutch, /Machtigingen[\s\S]*Microfoon[\s\S]*minknop en voeg het opnieuw toe/);
+  await nl('platform=macos&permissions=denied'); const dutch = await text(PERMISSIONS); like(dutch, /Machtigingen[\s\S]*Microfoon[\s\S]*Verwijder \(−\) en voeg opnieuw toe/);
   like(dutch, /Microfoon[\s\S]*Alleen systeemaudio-opname[\s\S]*Invoer vastleggen[\s\S]*Apparaatbeheer en gegevenstoegang[\s\S]*Scherm- en systeemaudio-opname/,
     'the Dutch rows use the macOS 27 pane names');
 });
 check('Settings reads the permissions again when its window gains focus', async () => { await en('platform=macos&permissions=mixed');
   like(await text(page.locator(`${PERMISSIONS} .row`).nth(3)), /On/); const seq = (await mockState()).seq; await edit('permissions.accessibility', 'denied', QUIET);
   await inPage(() => window.dispatchEvent(new Event('focus')));
-  await until(() => document.querySelector('[data-section="permissions"] .row:nth-child(4)').innerText.includes('remove it with the minus button'));
+  await until(() => document.querySelector('[data-section="permissions"] .row:nth-child(4)').innerText.includes('remove Voice (−)'));
   eq((await mockState()).seq, seq, 'the app did not have to send a state'); });
 check('Escape goes back one page, and the back button too', async () => { await en('page=dictionary'); eq(await text('h1'), 'Dictionary'); await esc();
   eq(await text('h1'), 'Rukoo Voice'); await click('[data-a="go:rukoo"]'); await click(BACK); eq(await text('h1'), 'Rukoo Voice'); });
@@ -137,47 +137,47 @@ check('text being typed survives the download progress redrawing its card', asyn
   await click('[data-a="model:orukeet:download"]'); const minutes = page.locator(field('local.idleMinutes')); await minutes.click(); await minutes.press(SELECT_ALL);
   for (const digit of ['4', '5']) { await type(digit); await pause(450); } eq(await value(minutes), '45'); eq(await focused(), 'local.idleMinutes'); });
 check('changing the provider brings that provider\'s key and asks for consent again', async () => { await en(`page=${MT}&scenario=cloud`);
-  const keyLine = () => text('[data-form="meetings"] .key-saved'); like(await keyLine(), /Uses your Mistral key/);
+  const keyLine = () => text('[data-form="meetings"] .key-saved'); like(await keyLine(), /Using shared Mistral key/);
   eq(await count(field('meetings.apiKey')), 0, 'no key field: the key is on API keys'); const consent = page.locator(MCONSENT); eq(await checked(consent), false);
-  await consent.check(); await pick('meetings.provider', 'google'); like(await keyLine(), /No Google key yet/, "Mistral's key isn't offered for Google");
-  await pick('meetings.provider', 'openai'); like(await keyLine(), /Uses your OpenAI key/, "OpenAI's own key, from API keys");
+  await consent.check(); await pick('meetings.provider', 'google'); like(await keyLine(), /No Google key\./, "Mistral's key isn't offered for Google");
+  await pick('meetings.provider', 'openai'); like(await keyLine(), /Using shared OpenAI key/, "OpenAI's own key, from API keys");
   eq(await value(field('meetings.endpoint')), 'https://api.openai.com/v1/audio/transcriptions'); eq(await value(field('meetings.model')), '');
   eq(await checked(MCONSENT), false, 'consent was for another provider'); like(await text('.consent'), /api\.openai\.com/); await pick('meetings.provider', 'orukeet');
   eq(await count('.consent'), 0, 'Orukeet keeps the audio here'); eq((await config()).meetings.provider, 'mistral', 'nothing saved without Save'); });
 check('consent is saved per provider and host, and the top page stops waiting', async () => { await en(`page=${MT}&scenario=cloud`); await tick(MCONSENT);
   await click(SAVE_MEETINGS); await wait('.form-status.ok'); same((await config()).meetings.consent, { provider: 'mistral', host: 'api.mistral.ai', mode: 'windows' });
   eq((await lastSave()).apiKey, null, 'the saved key is kept, never sent back'); await blurFill('meetings.endpoint', 'https://eu.api.mistral.ai/v1/audio/transcriptions');
-  eq(await checked(MCONSENT), false, 'another host asks again'); await esc(); unlike(await text('[data-section="meetings"]'), /Waiting for your consent/); });
+  eq(await checked(MCONSENT), false, 'another host asks again'); await esc(); unlike(await text('[data-section="meetings"]'), /Needs consent/); });
 check('Save refuses a cloud provider without a model, with Ownkey\'s message', async () => { await en('page=transcription');
   // Mistral fills in the model Voice ships; OpenAI has none to fill in.
   await pick('transcription.provider', 'mistral'); eq(await value(field('transcription.model')), 'voxtral-mini-latest'); await pick('transcription.provider', 'openai');
-  await click('[data-a="save:transcription"]'); like(await text('.form-status'), /Choose an audio endpoint and model before saving\./); });
+  await click('[data-a="save:transcription"]'); like(await text('.form-status'), /Enter an endpoint and model\./); });
 check('a key entered once on API keys serves every feature on that provider', async () => { await en('page=keys&scenario=nokey'); eq(await text('h1'), 'API keys');
   // The provider dictation and rewriting wait for opens with its field.
-  const input = page.locator(field('key.mistral')); eq(await count(input), 1); like(await text(FEATURES), /Dictation[\s\S]*Add an API key[\s\S]*Rewriting[\s\S]*Add an API key/);
-  await click('[data-a="key-save:mistral"]'); like(await text('[data-form="key-mistral"] .form-status'), /Paste a key first/);
+  const input = page.locator(field('key.mistral')); eq(await count(input), 1); like(await text(FEATURES), /Dictation[\s\S]*Add API key[\s\S]*Rewriting[\s\S]*Add API key/);
+  await click('[data-a="key-save:mistral"]'); like(await text('[data-form="key-mistral"] .form-status'), /Paste a key/);
   await input.fill('sk-test-shared-1'); await input.press('Enter'); await wait('[data-a="key-remove:mistral"]');
   same((await calls()).filter(([, args]) => JSON.stringify(args).includes('sk-test-shared-1')), [['settings_save_key', { provider: 'mistral', key: 'sk-test-shared-1' }]],
     'the key goes out once, to settings_save_key');
   eq(await count(field('key.mistral')), 0, 'the field goes'); ok(!(await page.content()).includes('sk-test-shared-1'), 'the key is nowhere on the page');
   const { apiKeys, transcription, rewriting } = await config(); eq(apiKeys.mistral.saved, true); eq(transcription.keySaved && rewriting.keySaved, true);
-  await until(() => !document.querySelector('[data-section="features"]').innerText.includes('Add an API key'));
+  await until(() => !document.querySelector('[data-section="features"]').innerText.includes('Add API key'));
   // The form says where the key is, and has no field of its own.
-  await click('[data-a="go:transcription"]'); like(await text('[data-form="transcription"] .key-saved'), /Uses your Mistral key/);
+  await click('[data-a="go:transcription"]'); like(await text('[data-form="transcription"] .key-saved'), /Using shared Mistral key/);
   eq(await count(field('transcription.apiKey')), 0); await click('[data-a="save:transcription"]'); await wait('.form-status.ok');
   eq((await lastSave()).apiKey, null, 'the form never sends the key'); });
 check('a form without its key links to API keys, and the top page says what waits', async () => { await en('scenario=nokey');
-  like(await text(KEYS_ROW()), /API keys[\s\S]*Add a key for dictation and rewriting/); like(await text('[data-section="dictation"]'), /Waiting for a Mistral key/);
-  // The Dictation status row, which says "Add an API key", opens API keys too.
+  like(await text(KEYS_ROW()), /API keys[\s\S]*Needed for dictation and rewriting/); like(await text('[data-section="dictation"]'), /Needs Mistral key/);
+  // The Dictation status row, which says "Add API key", opens API keys too.
   eq(await attr(page.locator(`${STATUS} .row`).first(), 'data-a'), 'go:keys'); await en('page=transcription&scenario=nokey');
-  like(await text('[data-form="transcription"] .key-saved'), /No Mistral key yet/); await click('[data-form="transcription"] [data-a="go:keys"]'); eq(await text('h1'), 'API keys');
+  like(await text('[data-form="transcription"] .key-saved'), /No Mistral key\./); await click('[data-form="transcription"] [data-a="go:keys"]'); eq(await text('h1'), 'API keys');
   await esc(); eq(await text('h1'), 'Transcription'); await nl('page=transcription&scenario=nokey');
-  like(await text('[data-form="transcription"] .key-saved'), /Nog geen sleutel van Mistral/, 'in Dutch too'); });
+  like(await text('[data-form="transcription"] .key-saved'), /Geen Mistral-sleutel/, 'in Dutch too'); });
 check('on a fresh install, saving a Mistral key makes dictation work in the same step', async () => { await en('page=keys&scenario=fresh');
   // Orukeet isn't downloaded and there's no key: nothing to offer yet. Rewriting waits for Mistral, whose field is open with the offer, ticked, to use
   // Mistral for dictation too.
   eq(await count('[data-a^="key-use:"]'), 0); eq(await checked('[data-also="mistral"]'), true);
-  like(await text('[data-form="key-mistral"]'), /Use Mistral for dictation too[\s\S]*voxtral-mini-latest/); await fill(field('key.mistral'), 'sk-test-fix');
+  like(await text('[data-form="key-mistral"]'), /Also use Mistral for dictation[\s\S]*voxtral-mini-latest/); await fill(field('key.mistral'), 'sk-test-fix');
   await click('[data-a="key-save:mistral"]'); await until(() => window.__settingsMockState().dictation.status === 'ready');
   const save = (await calls()).filter(([command]) => command === 'settings_save_provider').pop()[1].save;
   same([save.target, save.provider, save.model, save.apiKey], ['transcription', 'mistral', 'voxtral-mini-latest', null]);
@@ -210,32 +210,32 @@ check('the offer is checked again before it switches dictation', async () => { a
 check('a missing key for a proxy leads to the feature\'s form, not API keys', async () => { await en('scenario=proxy');
   const status = page.locator(`${STATUS} .row`).first(); eq(await attr(status, 'data-a'), 'go:transcription'); unlike(await text(KEYS_ROW()), /dictation/);
   await status.click(); eq(await text('h1'), 'Transcription'); eq(await count(field('transcription.apiKey')), 1);
-  like(await text('[data-form="transcription"]'), /This isn't Mistral's own server/); await en('scenario=proxy&page=keys');
-  like(await text('[data-section="used"]'), /Mistral\s*Used for rewriting\./); });
+  like(await text('[data-form="transcription"]'), /Custom host: shared Mistral key isn't sent here/); await en('scenario=proxy&page=keys');
+  like(await text('[data-section="used"]'), /Mistral\s*For rewriting/); });
 check('a provider\'s key never goes to another server', async () => {
   // Rewriting on Ollama at this computer, with its own key, and an Ollama cloud key on API keys.
-  await en('page=keys&scenario=ollama'); like(await text('[data-section="other"]'), /Ollama\s*Not used yet/); await click('[data-a="go:rewriting"]');
+  await en('page=keys&scenario=ollama'); like(await text('[data-section="other"]'), /Ollama\s*Unused/); await click('[data-a="go:rewriting"]');
   // The form keeps the local server's key as its own, with Replace and Remove. At ollama.com the cloud key applies.
-  const form = '[data-form="rewriting"]'; eq(await count(`${form} [data-a="replace-key:rewriting"]`), 1); unlike(await text(form), /Uses your Ollama key/);
-  await blurFill('rewriting.endpoint', 'https://ollama.com/api/chat'); like(await text(`${form} .key-saved`), /Uses your Ollama key/);
+  const form = '[data-form="rewriting"]'; eq(await count(`${form} [data-a="replace-key:rewriting"]`), 1); unlike(await text(form), /Using shared Ollama key/);
+  await blurFill('rewriting.endpoint', 'https://ollama.com/api/chat'); like(await text(`${form} .key-saved`), /Using shared Ollama key/);
   // A proxy gets a key field of its own, and OpenAI's key isn't kept for it.
   await en('page=transcription&scenario=cloud'); await blurFill('transcription.endpoint', 'https://proxy.example.com/v1/audio/transcriptions');
-  eq(await count(field('transcription.apiKey')), 1, 'the proxy gets a key field of its own'); like(await text('[data-form="transcription"]'), /This isn't OpenAI's own server/);
+  eq(await count(field('transcription.apiKey')), 1, 'the proxy gets a key field of its own'); like(await text('[data-form="transcription"]'), /Custom host: shared OpenAI key isn't sent here/);
   await click('[data-a="save:transcription"]'); await wait('.form-status.ok'); eq((await lastSave()).apiKey, '', "OpenAI's key isn't kept for the proxy");
   eq((await config()).transcription.keySaved, false); });
 check('saving or removing a key on API keys leaves an own key alone', async () => { await en('page=keys&scenario=ownkey'); await click('[data-a="key-edit:mistral"]');
   await fill(field('key.mistral'), 'sk-test-new'); await click('[data-a="key-save:mistral"]'); await wait('[data-a="key-remove:mistral"]');
   let { transcription, rewriting, meetings } = await config(); same([rewriting.ownKey, meetings.ownKey], [true, true]); eq(await count('.key-own'), 2);
-  like(await text(page.locator('.key-own').first()), /Saving or removing the key above doesn't change it/);
+  like(await text(page.locator('.key-own').first()), /Unaffected by changes above/);
   // The dialog names only the feature that sends this key.
-  await click('[data-a="key-remove:mistral"]'); const shown = await dialogText(); like(shown, /for dictation until you add a key again\./);
-  like(shown, /Own keys stay as they are: rewriting and meeting transcription\./); await click(PRIMARY);
+  await click('[data-a="key-remove:mistral"]'); const shown = await dialogText(); like(shown, /Stops dictation until you add a new key\./);
+  like(shown, /Separate keys stay: rewriting and meeting transcription\./); await click(PRIMARY);
   await until(() => !window.__settingsMockState().config.apiKeys.mistral.saved); ({ transcription, rewriting, meetings } = await config());
   same([transcription.keySaved, rewriting.keySaved, meetings.keySaved], [false, true, true]); });
 check('a key an older Voice removed stays removed until the feature is switched back', async () => { await en('page=keys&scenario=cleared');
-  like(await text('.key-own'), /Rewriting doesn't use the Mistral key/); await click('[data-a="key-edit:mistral"]'); await fill(field('key.mistral'), 'sk-test-again');
+  like(await text('.key-own'), /Rewriting doesn't use this Mistral key/); await click('[data-a="key-edit:mistral"]'); await fill(field('key.mistral'), 'sk-test-again');
   await click('[data-a="key-save:mistral"]'); await wait('[data-a="key-remove:mistral"]'); eq((await config()).rewriting.keySaved, false, "a new key doesn't bring it back");
-  await click('[data-a="go:rewriting"]'); like(await text('[data-form="rewriting"] .key-saved'), /Doesn't use your Mistral key/);
+  await click('[data-a="go:rewriting"]'); like(await text('[data-form="rewriting"] .key-saved'), /Not using shared Mistral key/);
   await click('[data-form="rewriting"] [data-a="remove-key:rewriting"]'); await until(() => window.__settingsMockState().config.rewriting.keySaved);
   ok(await anyCall(([command, args]) => command === 'settings_remove_key' && args.target === 'rewriting')); });
 check('the app can move an open Settings window to API keys', async () => { const openPage = (name) => inPage((name) => window.__settingsMockOpenPage(name), name);
@@ -257,9 +257,9 @@ check('switching from a proxy endpoint to the provider host clears the proxy dra
 check('a Mistral realtime proxy without a key directs Speaker labels to Meeting transcription', async () => { await en(`page=${MT}&speakers=mistral`);
   await blurFill('meetings.endpoint', 'https://proxy.example/v1/audio/transcriptions'); await tick(MCONSENT); await click(SAVE_MEETINGS); await wait('.form-status.ok');
   await click(BACK); await wait('h1:text("Rukoo Voice")'); await click(SPEAKERS_ROW); await wait('h1:text("Speaker labels")'); const body = await text('.page-inner');
-  like(body, /Add it in Meeting transcription\./); unlike(body, /Add it in API keys\./); });
+  like(body, /Add Mistral key in Meeting transcription\./); unlike(body, /Add Mistral key in API keys\./); });
 check('removing a key a feature uses asks first, and removes it for every feature', async () => { await en('page=keys'); await click('[data-a="key-remove:mistral"]');
-  like(await dialogText(), /Remove the Mistral key\?[\s\S]*rewriting/); await esc(); ok(!(await anyCall(([command]) => command === 'settings_remove_key')));
+  like(await dialogText(), /Remove Mistral key\?[\s\S]*rewriting/); await esc(); ok(!(await anyCall(([command]) => command === 'settings_remove_key')));
   await click('[data-a="key-remove:mistral"]'); await click(PRIMARY); await wait(field('key.mistral'));
   ok(await anyCall(([command, args]) => command === 'settings_remove_key' && args.target === 'mistral')); eq((await config()).rewriting.keySaved, false);
   // A provider no feature uses goes without asking.
@@ -270,9 +270,9 @@ check('the API keys page has one filled Save, on the field opened last', async (
   eq(await count(primary), 1); eq(await attr(primary, 'data-a'), 'key-save:mistral'); await click('[data-a="key-edit:openai"]'); eq(await count(primary), 1);
   eq(await attr(primary, 'data-a'), 'key-save:openai'); await click('[data-a="key-cancel:openai"]'); eq(await attr(primary, 'data-a'), 'key-save:mistral'); });
 check('a feature with another key from before can switch to the one key', async () => { await en('page=keys&scenario=ownkey'); eq(await count('.key-own'), 2);
-  like(await text(page.locator('.key-own').first()), /Rewriting still uses another Mistral key from before/); await click('.key-own [data-a="remove-key:meetings"]');
+  like(await text(page.locator('.key-own').first()), /Rewriting uses a separate Mistral key/); await click('.key-own [data-a="remove-key:meetings"]');
   await until(() => document.querySelectorAll('.key-own').length === 1); ok(await anyCall(([command, args]) => command === 'settings_remove_key' && args.target === 'meetings'));
-  await click('[data-a="go:rewriting"]'); like(await text('[data-form="rewriting"] .key-saved'), /Uses another Mistral key from before/); });
+  await click('[data-a="go:rewriting"]'); like(await text('[data-form="rewriting"] .key-saved'), /Using separate Mistral key/); });
 check('a custom server keeps its key in its own form', async () => { await en('page=transcription'); await pick('transcription.provider', 'custom');
   await fill(field('transcription.apiKey'), 'server-key'); await fill(field('transcription.model'), 'whisper'); await click('[data-a="save:transcription"]');
   await wait('.form-status.ok'); eq((await lastSave()).apiKey, 'server-key'); });
@@ -283,10 +283,10 @@ check('the dictionary follows Ownkey\'s rules', async () => { await en('page=dic
   await page.press(field('dict.word'), 'Enter');
   same((await config()).dictionary.vocabulary.filter((w) => w.toLowerCase() === 'rukoo'), ['rukoo'], 'replaced case-insensitively, not duplicated');
   await click('[data-a="dict-mode"]'); await fill(field('dict.from'), 'Same'); await fill(field('dict.to'), 'Same'); await click('[data-a="dict-add"]');
-  like(await text('[role="alert"]'), /The two spellings are identical\./); await click('[data-a^="dict-remove:fix:rocco"]');
+  like(await text('[role="alert"]'), /Spellings are identical\./); await click('[data-a^="dict-remove:fix:rocco"]');
   eq((await config()).dictionary.corrections.some((c) => c.from === 'rocco'), false); });
 check('a model in Ownkey\'s folder offers no Remove download', async () => { await en('page=transcription'); eq(await count('[data-a="model:orukeet:remove"]'), 0);
-  like(await text('.model-card'), /Shared with Ownkey\. Remove it in Ownkey\./); });
+  like(await text('.model-card'), /Shared with Ownkey\./); });
 check('Storage opens the recordings folder and offers no Browse that 0.1 would refuse', async () => { await en('page=storage'); eq(await count('[data-a="open:recordings"]'), 1);
   eq(await count('[data-a="folder:recordings"]'), 0); eq(await refusal('settings_choose_folder', { purpose: 'recordings' }), 'invalid_value'); });
 check('a Settings state that isn\'t newer than the shown one is dropped', async () => { await en('theme=dark'); const row = page.locator(CHIME);
@@ -298,21 +298,21 @@ check('a change whose event arrives before the first settings_state answer stays
 check('a development copy can\'t import or start at login', async () => { await en('scenario=dev'); eq(await disabled('[data-a="toggle:dictation.startAtLogin"]'), true);
   await click('[data-a="go:import"]'); eq(await disabled('[data-a="import"]'), true); like(await text('.page-actions'), /--import-ownkey <copy>/); });
 check('a development copy starts on F13 and F14 on Windows and on the installed keys on a Mac', async () => { await en('scenario=dev');
-  like(await text(STATUS), /Hold F13 to dictate/); await click(HOTKEY); like(await text('body'), /Development copies start with F13 and F14/);
-  await en('scenario=dev&platform=macos'); like(await text(STATUS), MAC_STATUS); await click(HOTKEY); unlike(await text('body'), /Development copies start with F13/); });
+  like(await text(STATUS), /F13 to dictate/); await click(HOTKEY); like(await text('body'), /Dev builds default to F13 and F14/);
+  await en('scenario=dev&platform=macos'); like(await text(STATUS), MAC_STATUS); await click(HOTKEY); unlike(await text('body'), /Dev builds default to F13/); });
 check('Screen recording shows for a Voice that has it, and saves the choice', async () => { await en(); eq(await count(SCREEN), 0, 'no screen feature, no row');
-  await en('page=storage'); unlike(await text('.page'), /drops the video first/); await en('features=screen'); const row = page.locator('.row', { has: page.locator(SCREEN) });
+  await en('page=storage'); unlike(await text('.page'), /drops video/); await en('features=screen'); const row = page.locator('.row', { has: page.locator(SCREEN) });
   like(await text(row), /Screen recording/); eq(await count(row.locator('.note')), 0, 'this computer records everything'); await click('[data-a="seg:meetings.screen:video"]');
   eq((await config()).meetings.screen, 'video'); await wait('[data-a="seg:meetings.screen:video"][aria-selected="true"]'); await en('page=storage&features=screen');
-  like(await text('.page'), /When the disk fills up, Voice drops the video first, then the frames, and never the audio\./); });
+  like(await text('.page'), /When full, Voice drops video, then frames; audio stays\./); });
 check('Screen recording says what this computer can\'t record, and is off where Windows can\'t capture', async () => { await en('noEncoder=1&noOcr=1');
   const notes = page.locator('.row .note');
-  same(await texts(notes), ['This computer has no hardware video encoder, so Video records frames only.',
-    'Windows has no text recognition language installed, so frames are saved without their text.']);
+  same(await texts(notes), ['No hardware encoder; Video records frames only.',
+    'No Windows OCR language; frames save without text.']);
   await nl('noEncoder=1&noOcr=1');
-  same(await texts(notes), ['Deze computer heeft geen hardware-video-encoder, dus Video neemt alleen beelden op.',
-    'Windows heeft geen taal voor tekstherkenning, dus beelden worden zonder tekst bewaard.']);
-  await en('screenUnavailable=1'); same(await texts(notes), ['Screen recording needs Windows 10 version 2004 or later.']);
+  same(await texts(notes), ['Geen hardware-encoder; Video neemt alleen beelden op.',
+    'Geen Windows-OCR; beelden zonder tekst opgeslagen.']);
+  await en('screenUnavailable=1'); same(await texts(notes), ['Requires Windows 10 (2004+).']);
   const frames = page.locator('[data-a="seg:meetings.screen:frames"]'); eq(await disabled(frames), true); await frames.click({ force: true });
   eq((await config()).meetings.screen, 'off', 'a disabled choice saves nothing'); });
 check('the Speaker labels row shows only with the feature, and says why labels are off', async () => { await en('page=meetings');
@@ -338,7 +338,7 @@ check('every reason labels are off shows its text on the Speaker labels page', a
   for (const [reason, reasonText] of Object.entries(SPEAKER_TEXT)) {
     await en(`page=speakers&speakers=${reason}`); const status = await text(['key', 'consent'].includes(reason) ? DIAR : CARD_STATUS);
     ok(status.includes(reasonText), `${reason}: ${status}`); like(status, reason === 'off' ? /\bManual\b/ : /Unavailable/, reason); }
-  await en('page=speakers&speakers=ready'); like(await text('.diarization-status'), /Ready\. New meetings label each voice on the call\.[\s\S]*On/);
+  await en('page=speakers&speakers=ready'); like(await text('.diarization-status'), /Ready for new meetings\.[\s\S]*On/);
   eq(await value(PROVIDER), 'nemotron'); });
 check('a platform that cannot run the model is not offered its download', async () => { const card = page.locator(CARD);
   for (const [scenario, downloadable] of [['notPublished', false], ['model', true]])
@@ -347,109 +347,109 @@ check('a platform that cannot run the model is not offered its download', async 
       if (saved === 'pyannote') { await pick('diarization.provider', 'nemotron'); await wait(`${CARD} :text("Not saved")`); }
       eq(await count(card.locator('[data-a="model:nemotron:download"]')), Number(downloadable)); if (downloadable) continue;
       unlike(await text(card), /Model files|107 MB download/); eq(await count(card.locator('[data-a="model:nemotron:remove"]')), 0); eq(await count(card.locator(TOGGLE_LIVE)), 1);
-      if (saved === 'nemotron') like(await text(card.locator('.diarization-status')), /aren't available on macOS yet/); } });
+      if (saved === 'nemotron') like(await text(card.locator('.diarization-status')), /Not yet on macOS/); } });
 check('a Mac mock shows Mac folders and no Ownkey', async () => { await en('page=speakers&speakers=ready'); const windows = await text(CARD);
-  like(windows, /C:\\Users\\you\\AppData\\Local\\Ownkey\\models\\nemotron-3-diarization/); like(windows, /Shared with Ownkey\. Remove it in Ownkey\./);
+  like(windows, /C:\\Users\\you\\AppData\\Local\\Ownkey\\models\\nemotron-3-diarization/); like(windows, /Shared with Ownkey\./);
   await en('page=speakers&speakers=ready&platform=macos'); const mac = await text(CARD);
-  like(mac, /\/Users\/you\/Library\/Application Support\/Rukoo Voice\/models\/nemotron-3-diarization/); unlike(mac, /Ownkey/); like(mac, /Remove download/);
+  like(mac, /\/Users\/you\/Library\/Application Support\/Rukoo Voice\/models\/nemotron-3-diarization/); unlike(mac, /Ownkey/); like(mac, /\bRemove\b/);
   await en('page=storage&platform=macos'); unlike(await text('body'), /Ownkey/); });
 check('speaker GPU acceleration saves by keyboard, notes CPU-only runtime, and hides where unsupported', async () => {
-  for (const [lang, label, cpuNote] of [['en', 'GPU acceleration', /CPU runtime only/], ['nl', 'GPU-versnelling', /alleen de CPU-runtime/]]) {
+  for (const [lang, label, cpuNote] of [['en', 'GPU acceleration', /CPU runtime only/], ['nl', 'GPU-versnelling', /Alleen CPU-runtime/]]) {
     await go(lang, 'page=speakers&speakers=ready'); const checkbox = page.getByRole('checkbox', { name: label, exact: true }); eq(await checked(checkbox), false);
     eq(await count(GPU_NOTE), 0); await checkbox.press('Space'); eq((await config()).meetings.speakersGpu, true); eq(await checked(checkbox), true);
     like(await text(GPU_NOTE), cpuNote); }
   for (const reason of ['notPublished', 'platform', 'cpu']) { await en(`page=speakers&speakers=${reason}`); eq(await count(GPU), 0, reason); }
-  await en('page=speakers&speakers=cpu'); await click(TOGGLE_LIVE); await wait('.diarization-status :text("This processor lacks BMI2, which Nemotron needs.")');
+  await en('page=speakers&speakers=cpu'); await click(TOGGLE_LIVE); await wait('.diarization-status :text("CPU lacks BMI2.")');
   eq(await count(GPU), 0); });
 check('the switch stays usable without the model and applies to new meetings', async () => { await en('page=speakers&speakers=model'); const toggle = page.locator(TOGGLE_LIVE);
-  eq(await disabled(toggle), false); like(await text(toggle), /Applies to meetings you start from now on\./); await toggle.click();
-  eq((await config()).meetings.liveSpeakers, false); await wait('.diarization-status :text("Download the speaker model to label speakers.")');
+  eq(await disabled(toggle), false); like(await text(toggle), /New meetings only\./); await toggle.click();
+  eq((await config()).meetings.liveSpeakers, false); await wait('.diarization-status :text("Download model to label speakers.")');
   eq(await text('.diarization-status .status'), 'Off'); await toggle.click(); await click('[data-a="model:nemotron:download"]');
-  await wait('.diarization-status :text("Ready. New meetings label each voice on the call.")', { timeout: 10000 }); eq((await mockState()).models.nemotron.removable, true);
+  await wait('.diarization-status :text("Ready for new meetings.")', { timeout: 10000 }); eq((await mockState()).models.nemotron.removable, true);
   eq(await text(`${CARD} .model-status`), 'Installed'); });
 check('Error details shows why the runtime failed or the model is damaged', async () => { await en('page=speakers&speakers=runtimeFailed'); await click(DETAILS);
-  like(await dialogText(), /couldn't start/); like(await text('.dialog .detail'), /nemo_speech_asr_c\.dll/); await esc(); await en('page=speakers&speakers=modelDamaged');
+  like(await dialogText(), /failed to start/); like(await text('.dialog .detail'), /nemo_speech_asr_c\.dll/); await esc(); await en('page=speakers&speakers=modelDamaged');
   await click(DETAILS); like(await text('.dialog .detail'), /Checksum mismatch/); await esc(); await en('page=speakers&speakers=runtime'); eq(await count(DETAILS), 0); });
 check('Mistral labels a streamed meeting, and a stopped meeting is called out', async () => { await en('page=speakers&speakers=mistral');
-  like(await text(DIAR), /Built-in speaker diarization[\s\S]*Mistral Realtime tells the voices on the call apart[\s\S]*\bOn\b/); await click(GO_MT);
+  like(await text(DIAR), /Built-in speaker labels[\s\S]*Mistral Realtime labels voices while transcribing[\s\S]*\bOn\b/); await click(GO_MT);
   eq(await text('h1'), 'Meeting transcription'); await en('page=speakers&speakers=stopped');
-  like(await text(CARD), /Speaker labels stopped for the current meeting\. Recording and transcription go on\./); });
+  like(await text(CARD), /Labels stopped for this meeting\. Audio and text continue\./); });
 check('removing the Mistral key turns Mistral labels off and points to API keys', async () => { await en('page=speakers&speakers=mistral');
   like(await text(`${DIAR} .diarization-callout`), /\bOn\b/); await click(GO_MT);
   // The form's key line leads to the one place the key is.
   await click('[data-form="meetings"] [data-a="go:keys"]'); await click('[data-a="key-remove:mistral"]'); await click(PRIMARY); await wait(field('key.mistral'));
   const state = await mockState(); eq(state.config.meetings.keySaved, false); eq(state.config.meetings.consent?.mode, 'stream', 'the agreement stays');
-  eq(state.speakers.reason, 'key'); await click(BACK); like(await text('[data-form="meetings"] .key-saved'), /No Mistral key yet/); await click(BACK);
+  eq(state.speakers.reason, 'key'); await click(BACK); like(await text('[data-form="meetings"] .key-saved'), /No Mistral key\./); await click(BACK);
   const status = await text(DIAR); ok(status.includes(SPEAKER_TEXT.key), status); like(status, /Unavailable/); await click(BACK); const row = await text(SPEAKERS_ROW);
   ok(row.includes(SPEAKER_TEXT.key), row); });
 check('Meeting transcription says whether the meeting model labels speakers itself', async () => { await en(`page=${MT}`);
   eq(await count(DIAR), 0, 'no speakers feature, no section'); await diarized(MT, 'realtime', 'nemotron');
   same(await page.locator('section').evaluateAll((nodes) => nodes.map((node) => node.dataset.section)), ['intro', 'form', 'diarization', 'diarization-provider'],
     'speaker diarization comes right after the form');
-  like(await text(DIAR), /Speaker diarization[\s\S]*Built-in speaker diarization[\s\S]*Identify speakers during meetings/); eq(await count(`${DIAR} ${TOGGLE_LIVE}`), 1);
-  like(await text(CARD), /Post-meeting diarization[\s\S]*never runs by itself[\s\S]*Diarization provider/); eq(await count(LIVE), 0, 'one live switch');
-  like(await text('.diarization-status'), /Ready to diarize finished meetings/);
-  const helps = [['batch', /^Identify speakers during meetings\s+Labels the voices while a meeting records\. Applies to meetings you start from now on\.$/],
-    ['orukeet', /Nemotron labels the voices on this computer while a meeting records\./]];
+  like(await text(DIAR), /Speaker diarization[\s\S]*Built-in speaker labels[\s\S]*Identify speakers during meetings/); eq(await count(`${DIAR} ${TOGGLE_LIVE}`), 1);
+  like(await text(CARD), /Post-meeting diarization[\s\S]*Run manually on finished meetings in Rukoo Mail\.[\s\S]*Diarization provider/); eq(await count(LIVE), 0, 'one live switch');
+  like(await text('.diarization-status'), /Ready for finished meetings/);
+  const helps = [['batch', /^Identify speakers during meetings\s+Labels while recording\. New meetings only\.$/],
+    ['orukeet', /Nemotron labels locally\. New meetings only\./]];
   for (const [model, help] of helps) {
-    await diarized(MT, model, 'nemotron'); like(await text(DIAR), /No built-in speaker diarization[\s\S]*doesn't tell voices apart/, model);
-    unlike(await text(CARD), /Post-meeting diarization/, model); like((await text(LIVE)).trim(), help, model); like(await text(CARD), /Nemotron \(on this computer\)/); } });
+    await diarized(MT, model, 'nemotron'); like(await text(DIAR), /No built-in speaker labels[\s\S]*Use the provider below/, model);
+    unlike(await text(CARD), /Post-meeting diarization/, model); like((await text(LIVE)).trim(), help, model); like(await text(CARD), /Nemotron \(local\)/); } });
 check('each local promise covers its own operation, and the audio route shows at the choice', async () => {
   for (const name of [MT, 'speakers']) { await diarized(name, 'orukeet', 'pyannote'); eq(await text(ROUTE), LOCAL_STREAM, name); } await diarized(MT, 'orukeet', 'pyannote');
-  const intro = await text('[data-section="intro"]'); like(intro, /Orukeet transcribes meetings on this computer\./); unlike(intro, /keeps the audio/); await click(LIVE);
-  await wait(`${CARD} .route:has-text("Manual speaker labeling uploads the chosen track to pyannoteAI.")`);
-  eq(await text(ROUTE), 'Transcription stays on this computer. Manual speaker labeling uploads the chosen track to pyannoteAI.'); await diarized(MT, 'batch', 'nemotron');
-  eq(await text(ROUTE), MISTRAL_LOCAL); const help = await text(page.locator(`${CARD} .field-help`).first()); like(help, /^Nemotron identifies speakers on this computer\./);
+  const intro = await text('[data-section="intro"]'); like(intro, /Local with Orukeet/); unlike(intro, /keeps the audio/); await click(LIVE);
+  await wait(`${CARD} .route:has-text("Manual labels: uploads chosen track to pyannoteAI.")`);
+  eq(await text(ROUTE), 'Transcription: local. Manual labels: uploads chosen track to pyannoteAI.'); await diarized(MT, 'batch', 'nemotron');
+  eq(await text(ROUTE), MISTRAL_LOCAL); const help = await text(page.locator(`${CARD} .field-help`).first()); like(help, /^Local NVIDIA Nemotron 3/);
   unlike(help, /never leaves this computer/); await diarized(MT, 'realtime', 'pyannote');
-  eq(await text(ROUTE), 'Transcription and live speaker labels go to Mistral. Manual speaker labeling uploads the chosen track to pyannoteAI.');
+  eq(await text(ROUTE), 'Transcription + live labels: Mistral. Manual labels: uploads chosen track to pyannoteAI.');
   await diarized(MT, 'orukeet', 'nemotron'); eq(await count(ROUTE), 0); await pick('diarization.provider', 'pyannote'); eq(await text(ROUTE), LOCAL_STREAM);
   await diarized('speakers', 'orukeet', 'pyannote', 'nl');
-  eq(await text(ROUTE), 'De transcriptie blijft op deze computer. Voor sprekerlabels gaat de gespreksaudio als stream naar pyannoteAI.');
-  await diarized(MT, 'batch', 'nemotron', 'nl'); eq(await text(ROUTE), 'De transcriptie gaat naar Mistral. Sprekerlabels blijven op deze computer.');
-  like(await text('[data-section="intro"]'), /Orukeet transcribeert vergaderingen op deze computer\./);
-  like(await text(page.locator(`${CARD} .field-help`).first()), /^Nemotron herkent sprekers op deze computer\./); });
+  eq(await text(ROUTE), 'Transcriptie: lokaal. Live labels: streamt gesprek naar pyannoteAI.');
+  await diarized(MT, 'batch', 'nemotron', 'nl'); eq(await text(ROUTE), 'Transcriptie: Mistral. Labels: lokaal.');
+  like(await text('[data-section="intro"]'), /Lokaal met Orukeet/);
+  like(await text(page.locator(`${CARD} .field-help`).first()), /^Lokaal via NVIDIA Nemotron 3/); });
 check('the line under Model follows the model while it is typed; speaker diarization keeps to the saved transcription', async () => { await diarized(MT, 'batch', 'nemotron');
   const model = page.locator(field('meetings.model')); const callout = () => text(`${DIAR} .diarization-callout`);
-  const pending = /Speaker labels follow the saved transcription\. Save the meeting transcription above to apply its changes\./; const line = page.locator(BUILTIN);
-  eq(await text(line), 'No built-in speaker diarization');
+  const pending = /Follows saved transcription\. Save above to apply\./; const line = page.locator(BUILTIN);
+  eq(await text(line), 'No built-in speaker labels');
   eq(await inPage(() => document.querySelector('[data-field="meetings.model"]').closest('label').nextElementSibling?.classList.contains('builtin-line')), true,
     'the line follows the Model field directly');
   unlike(await callout(), pending); await model.click(); await model.press(SELECT_ALL); await type('voxtral-mini-transcribe-realtime-3');
-  await wait(`${BUILTIN}[data-built-in="true"]`); eq(await text(line), 'Built-in speaker diarization'); eq(await focused(), 'meetings.model', 'typing goes on in the field');
+  await wait(`${BUILTIN}[data-built-in="true"]`); eq(await text(line), 'Built-in speaker labels'); eq(await focused(), 'meetings.model', 'typing goes on in the field');
   eq(await value(model), 'voxtral-mini-transcribe-realtime-3');
-  like(await callout(), /^No built-in speaker diarization\s+The saved transcription model doesn't tell voices apart\./); like(await callout(), pending);
+  like(await callout(), /^No built-in speaker labels\s+Saved model has no labels\./); like(await callout(), pending);
   eq(await count(`${DIAR} ${TOGGLE_LIVE}`), 0, 'no built-in switch before Save'); eq(await count(LIVE), 1, "the saved provider's switch stays");
   eq((await config()).meetings.model, 'voxtral-mini-latest', 'nothing saved'); await key('Backspace'); await key('Backspace'); await type('x');
-  eq(await text(line), 'Built-in speaker diarization', 'still the realtime prefix'); await model.fill('voxtral-mini-latest'); await wait(`${BUILTIN}[data-built-in="false"]`);
-  unlike(await callout(), pending); like(await callout(), /This transcription model doesn't tell voices apart\./); await pick('meetings.provider', 'orukeet');
-  await wait(`${DIAR} .note:has-text("Speaker labels follow the saved transcription.")`); eq(await count(line), 0, 'Orukeet has no Model field');
+  eq(await text(line), 'Built-in speaker labels', 'still the realtime prefix'); await model.fill('voxtral-mini-latest'); await wait(`${BUILTIN}[data-built-in="false"]`);
+  unlike(await callout(), pending); like(await callout(), /Use the provider below for live or post-meeting labels\./); await pick('meetings.provider', 'orukeet');
+  await wait(`${DIAR} .note:has-text("Follows saved transcription.")`); eq(await count(line), 0, 'Orukeet has no Model field');
   eq(await text(ROUTE), MISTRAL_LOCAL); await pick('meetings.provider', 'mistral'); await fill(field('meetings.model'), 'voxtral-mini-transcribe-realtime-3');
-  like(await callout(), /^No built-in speaker diarization[\s\S]*Speaker labels follow the saved transcription/); await tick(MCONSENT); await click(SAVE_MEETINGS);
-  await wait(MEETINGS_OK); eq((await mockState()).speakers.builtIn, true); await wait(`${DIAR} ${TOGGLE_LIVE}`); like(await callout(), /^Built-in speaker diarization/);
+  like(await callout(), /^No built-in speaker labels[\s\S]*Follows saved transcription/); await tick(MCONSENT); await click(SAVE_MEETINGS);
+  await wait(MEETINGS_OK); eq((await mockState()).speakers.builtIn, true); await wait(`${DIAR} ${TOGGLE_LIVE}`); like(await callout(), /^Built-in speaker labels/);
   unlike(await text(DIAR), pending); await diarized(MT, 'batch', 'nemotron', 'nl'); await fill(field('meetings.model'), 'voxtral-mini-transcribe-realtime-3');
-  await wait(`${BUILTIN}[data-built-in="true"]`); eq(await text(BUILTIN), 'Ingebouwde sprekerherkenning');
+  await wait(`${BUILTIN}[data-built-in="true"]`); eq(await text(BUILTIN), 'Ingebouwde sprekerlabels');
   like(await callout(),
-    /^Geen ingebouwde sprekerherkenning[\s\S]*Sprekerlabels volgen de opgeslagen transcriptie\. Sla de vergadertranscriptie hierboven op om de wijzigingen toe te passen\./);
+    /^Geen ingebouwde sprekerlabels[\s\S]*Volgt opgeslagen transcriptie\. Sla hierboven op\./);
 });
 check('the diarization provider switches between Nemotron and pyannoteAI, saved with Save', async () => { await diarized(MT, 'batch', 'nemotron'); const card = page.locator(CARD);
   const status = card.locator('.diarization-status'); eq(await count(card.locator(GPU)), 1);
   eq(await count(card.locator('[data-a="save:diarization"]')), 0, 'nothing to save for the saved Nemotron'); await pick('diarization.provider', 'pyannote');
   eq(await count(card.locator(GPU)), 0, "Nemotron's settings go"); eq(await value(field('diarization.apiKey')), ''); eq(await value(field('diarization.endpoint')), PYANNOTE_API);
   eq(await value(field('diarization.model')), 'precision-3');
-  like(await text(card.locator(field('diarization.model'))), /Precision-3 \(recommended\)[\s\S]*Precision-2[\s\S]*Community-1/); like(await text(card), /Live-1 model/);
-  like(await text(status), /Save to use pyannoteAI and identify speakers during meetings\.[\s\S]*Not saved/); eq(await text(card.locator('.route')), MISTRAL_STREAM);
-  const liveHelp = await text(card.locator(TOGGLE_LIVE)); like(liveHelp, /Labels the voices while a meeting records\. Applies to meetings you start from now on\./);
+  like(await text(card.locator(field('diarization.model'))), /Precision-3 \(recommended\)[\s\S]*Precision-2[\s\S]*Community-1/); like(await text(card), /Live-1/);
+  like(await text(status), /Save to use pyannoteAI live\.[\s\S]*Not saved/); eq(await text(card.locator('.route')), MISTRAL_STREAM);
+  const liveHelp = await text(card.locator(TOGGLE_LIVE)); like(liveHelp, /Labels while recording\. New meetings only\./);
   unlike(liveHelp, /pyannoteAI/, 'the destination shows once, in the route'); eq((await config()).meetings.diarizationProvider, 'nemotron', 'nothing saved yet');
   await pick('diarization.provider', 'nemotron'); eq(await count(card.locator(GPU)), 1); unlike(await text(card), /Not saved/); await pick('diarization.provider', 'pyannote');
   await fill(field('diarization.apiKey'), 'pk-ok'); await tick(DCONSENT); same(await saveDiarization(), { ...PYANNOTE_SAVE, liveSpeakers: null }); let state = await mockState();
   eq(state.config.meetings.diarizationProvider, 'pyannote'); eq(state.config.meetings.diarizationKeySaved, true); eq(state.speakers.engine, 'pyannote');
-  eq(await count(card.locator('.key-saved')), 1, 'the key shows as Key saved'); like(await text(status), /Ready\. New meetings get speaker labels from pyannoteAI\./);
-  await pick('diarization.provider', 'nemotron'); like(await text(card), /Saving removes the pyannoteAI API key from this computer\./);
+  eq(await count(card.locator('.key-saved')), 1, 'the key shows as Key saved'); like(await text(status), /Ready for new meetings \(pyannoteAI\)\./);
+  await pick('diarization.provider', 'nemotron'); like(await text(card), /Saving removes the pyannoteAI key\./);
   same(await saveDiarization(), { ...NEMOTRON_SAVE, liveSpeakers: null }); state = await mockState();
   same([state.config.meetings.diarizationProvider, state.config.meetings.diarizationKeySaved], ['nemotron', false]); });
 check('the live switch and GPU acceleration save at once from the diarization card', async () => { await diarized(MT, 'orukeet', 'nemotron'); const toggle = page.locator(LIVE);
   eq(await attr(toggle, 'role'), 'switch'); eq(await attr(toggle, 'aria-checked'), 'true'); await toggle.click(); eq((await config()).meetings.liveSpeakers, false);
-  await wait(`${LIVE}[aria-checked="false"]`); like(await text(CARD_STATUS), /Off during meetings\. Diarize a finished meeting by hand in Rukoo Mail\.[\s\S]*Manual/);
+  await wait(`${LIVE}[aria-checked="false"]`); like(await text(CARD_STATUS), /Live off\. Run manually in Rukoo Mail\.[\s\S]*Manual/);
   const checkbox = page.getByRole('checkbox', { name: 'GPU acceleration', exact: true }); eq(await attr(checkbox, 'data-field'), 'meetings.speakersGpu');
   eq(await attr(checkbox, 'aria-labelledby'), 'speakers-gpu-title'); eq(await attr(checkbox, 'aria-describedby'), 'speakers-gpu-help'); await checkbox.focus();
   await checkbox.press('Space'); eq((await config()).meetings.speakersGpu, true); await wait(GPU_NOTE);
@@ -463,10 +463,10 @@ check('with another provider chosen, the live switch waits for Save and never tu
   let state = await mockState();
   same({ provider: state.config.meetings.diarizationProvider, live: state.config.meetings.liveSpeakers, engine: state.speakers.engine, ready: state.speakers.ready },
     { provider: 'pyannote', live: false, engine: 'pyannote', ready: false }, 'the saved settings still label nothing live and stream nothing');
-  ok(!(await calls()).slice(before).some(([command]) => SAVES.includes(command)), 'nothing went to the app'); like(await text(LIVE), /Nemotron labels the voices on this computer/);
-  like(await text(status), /Save to use Nemotron and identify speakers during meetings\.[\s\S]*Not saved/); eq(await count(`${CARD} [data-a="save:diarization"]`), 1);
+  ok(!(await calls()).slice(before).some(([command]) => SAVES.includes(command)), 'nothing went to the app'); like(await text(LIVE), /Nemotron labels locally/);
+  like(await text(status), /Save to use Nemotron live\.[\s\S]*Not saved/); eq(await count(`${CARD} [data-a="save:diarization"]`), 1);
   await pick('diarization.provider', 'pyannote'); eq(await attr(LIVE, 'aria-checked'), 'true');
-  like(await text(status), /Save to identify speakers during meetings\.[\s\S]*Not saved/); eq(await attr(CONSENT, 'data-mode'), 'stream');
+  like(await text(status), /Save to enable live labels\.[\s\S]*Not saved/); eq(await attr(CONSENT, 'data-mode'), 'stream');
   eq((await config()).meetings.liveSpeakers, false); await pick('diarization.provider', 'nemotron'); eq(await attr(LIVE, 'aria-checked'), 'true');
   same(await saveDiarization(), { ...NEMOTRON_SAVE, liveSpeakers: true }); state = await mockState();
   same({ provider: state.config.meetings.diarizationProvider, live: state.config.meetings.liveSpeakers, engine: state.speakers.engine,
@@ -476,44 +476,44 @@ check('turning live labels off for an unsaved pyannoteAI asks for uploads only, 
   eq((await config()).meetings.liveSpeakers, true); const consent = page.locator(CONSENT); await pick('diarization.provider', 'pyannote');
   eq(await attr(consent, 'data-mode'), 'stream', 'live labels on: the box asks to stream'); await click(LIVE); await wait(`${LIVE}[aria-checked="false"]`);
   eq((await config()).meetings.liveSpeakers, true, 'the saved Nemotron keeps labelling live'); eq(await attr(consent, 'data-mode'), 'batch');
-  like(await text(consent), /Nothing is sent while meetings record/); like(await text(consent), /Upload recordings I choose to diarize to pyannoteAI at api\.pyannote\.ai/);
-  unlike(await text(consent), /Stream call audio/); like(await text('.diarization-status'), /Save to use pyannoteAI, with speaker labels off during meetings\.[\s\S]*Not saved/);
+  like(await text(consent), /Nothing sends live/); like(await text(consent), /Upload chosen recordings to pyannoteAI \(api\.pyannote\.ai\)/);
+  unlike(await text(consent), /Stream live calls/); like(await text('.diarization-status'), /Save to use pyannoteAI \(live off\)\.[\s\S]*Not saved/);
   await fill(field('diarization.apiKey'), 'pk-ok'); await tick(DCONSENT); same(await saveDiarization(), { ...PYANNOTE_SAVE, liveSpeakers: false }); const state = await mockState();
   eq(state.config.meetings.diarizationProvider, 'pyannote'); eq(state.config.meetings.liveSpeakers, false); same(state.config.meetings.diarizationConsent, BATCH_AGREEMENT);
   eq(state.speakers.postMeetingReady, true); eq(state.speakers.reason, 'off'); await blurFill('diarization.endpoint', 'https://eu.pyannote.example/v1'); await click(LIVE);
   await wait(`${LIVE}[aria-checked="true"]`); eq((await config()).meetings.liveSpeakers, false, 'nothing streams to the saved server');
-  like(await text('.diarization-status'), /Save to identify speakers during meetings\.[\s\S]*Not saved/); eq(await attr(consent, 'data-mode'), 'stream');
+  like(await text('.diarization-status'), /Save to enable live labels\.[\s\S]*Not saved/); eq(await attr(consent, 'data-mode'), 'stream');
   like(await text(consent), /eu\.pyannote\.example/);
   const save = { target: 'diarization', provider: 'pyannote', endpoint: 'http://example.com', model: '', apiKey: null, consent: null, liveSpeakers: true };
   await refusal('settings_save_provider', { save }); eq((await config()).meetings.liveSpeakers, false); });
 check('pyannoteAI\'s agreement follows the live switch: stream with it on, uploads only with it off', async () => { await diarized(MT, 'batch', 'pyannote-noconsent');
-  like(await text(CONSENT), /Stream call audio during meetings and upload recordings I choose to diarize to pyannoteAI at api\.pyannote\.ai/);
-  like(await text(CONSENT), /48 hours[\s\S]*24 hours[\s\S]*aren't stored and are processed in the EEA[\s\S]*never used to train models/);
-  like(await text('.diarization-status'), /Agree to send meeting audio to pyannoteAI/); await tick(DCONSENT); let save = await saveDiarization(); eq(save.consent, true);
+  like(await text(CONSENT), /Stream live calls and upload chosen recordings to pyannoteAI \(api\.pyannote\.ai\)/);
+  like(await text(CONSENT), /48 h[\s\S]*24 h[\s\S]*not stored \(EEA\)\. No audio is used for training\./);
+  like(await text('.diarization-status'), /Agree to send audio to pyannoteAI/); await tick(DCONSENT); let save = await saveDiarization(); eq(save.consent, true);
   eq(save.apiKey, null, 'the saved key stays and never comes back'); same((await config()).meetings.diarizationConsent, STREAM_AGREEMENT); await click(LIVE);
-  await wait(`${CONSENT} :text("Upload recordings I choose to diarize to pyannoteAI at api.pyannote.ai")`); eq(await checked(DCONSENT), true);
-  await diarized(MT, 'batch', 'pyannote-noconsent'); await click(LIVE); await wait(`${CONSENT} :text("Upload recordings I choose to diarize")`);
-  like(await text(CONSENT), /Nothing is sent while meetings record/); await tick(DCONSENT); save = await saveDiarization(); eq(save.consent, true);
-  eq((await config()).meetings.diarizationConsent.mode, 'batch'); await click(LIVE); await wait(`${CONSENT} :text("Your agreement covers uploads of finished meetings only.")`);
+  await wait(`${CONSENT} :text("Upload chosen recordings to pyannoteAI (api.pyannote.ai)")`); eq(await checked(DCONSENT), true);
+  await diarized(MT, 'batch', 'pyannote-noconsent'); await click(LIVE); await wait(`${CONSENT} :text("Upload chosen recordings to pyannoteAI")`);
+  like(await text(CONSENT), /Nothing sends live/); await tick(DCONSENT); save = await saveDiarization(); eq(save.consent, true);
+  eq((await config()).meetings.diarizationConsent.mode, 'batch'); await click(LIVE); await wait(`${CONSENT} :text("Current consent covers uploads only.")`);
   eq(await checked(DCONSENT), false); eq((await mockState()).speakers.reason, 'consent'); like(await text('.diarization-status'), /Unavailable/);
-  await diarized(MT, 'batch', 'pyannote-batch'); like(await text(CONSENT), /Agree again to also stream call audio during meetings\./);
-  await diarized(MT, 'realtime', 'pyannote-noconsent'); like(await text(CONSENT), /Upload recordings I choose to diarize/); await tick(DCONSENT); await saveDiarization();
+  await diarized(MT, 'batch', 'pyannote-batch'); like(await text(CONSENT), /Re-agree to stream live\./);
+  await diarized(MT, 'realtime', 'pyannote-noconsent'); like(await text(CONSENT), /Upload chosen recordings to pyannoteAI/); await tick(DCONSENT); await saveDiarization();
   eq((await config()).meetings.diarizationConsent.mode, 'batch'); });
 check('a pyannoteAI Save with the agreement untouched keeps it, also an upload agreement while the box asks to stream', async () => { await diarized(MT, 'batch', 'pyannote-batch');
-  const box = page.locator(DCONSENT); eq(await checked(box), false); like(await text(CONSENT), /Agree again to also stream call audio during meetings\./);
+  const box = page.locator(DCONSENT); eq(await checked(box), false); like(await text(CONSENT), /Re-agree to stream live\./);
   await pick('diarization.model', 'precision-2'); let save = await saveDiarization(); eq(save.consent, null, 'the untouched box sends nothing about the agreement');
   let state = await mockState(); eq(state.config.meetings.diarizationModel, 'precision-2'); same(state.config.meetings.diarizationConsent, BATCH_AGREEMENT);
   eq(state.speakers.postMeetingReady, true, 'finished meetings still diarize'); eq(state.speakers.reason, 'consent', 'live labels still wait for the streaming agreement');
-  like(await text(CONSENT), /Finished meetings you diarize are still uploaded/); unlike(await text(CONSENT), /no audio goes to pyannoteAI/); await box.check(); await box.uncheck();
+  like(await text(CONSENT), /Manual uploads stay enabled/); unlike(await text(CONSENT), /No audio sent without consent/); await box.check(); await box.uncheck();
   save = await saveDiarization(); eq(save.consent, false); state = await mockState(); eq(state.config.meetings.diarizationConsent, null);
   eq(state.speakers.postMeetingReady, false); eq(state.speakers.postMeetingReason, 'consent'); });
 check('a streaming agreement stays when Save runs with live labels off, so turning them on asks nothing', async () => { await diarized(MT, 'batch', 'pyannote');
-  same((await config()).meetings.diarizationConsent, STREAM_AGREEMENT); await click(LIVE); await wait(`${CONSENT} :text("Upload recordings I choose to diarize")`);
+  same((await config()).meetings.diarizationConsent, STREAM_AGREEMENT); await click(LIVE); await wait(`${CONSENT} :text("Upload chosen recordings to pyannoteAI")`);
   const box = page.locator(DCONSENT); eq(await checked(box), true, 'the stream agreement covers uploads'); await box.uncheck(); await box.check();
   eq((await saveDiarization()).consent, true); eq((await config()).meetings.diarizationConsent.mode, 'stream');
   await bridge('settings_save_provider', { save: { target: 'diarization', provider: 'pyannote', endpoint: '', model: '', apiKey: null, consent: null } });
   const state = await mockState(); eq(state.config.meetings.diarizationModel, 'precision-3'); eq(state.config.meetings.diarizationConsent.mode, 'stream'); await click(LIVE);
-  await wait(`${CONSENT} :text("Stream call audio during meetings")`); eq(await checked(DCONSENT), true); eq((await mockState()).speakers.reason, null); });
+  await wait(`${CONSENT} :text("Stream live calls and upload chosen recordings")`); eq(await checked(DCONSENT), true); eq((await mockState()).speakers.reason, null); });
 check('the pyannoteAI key goes only to settings_save_provider and Test connection, never through settings_set', async () => { await diarized(MT, 'orukeet', 'pyannote-nokey');
   const secret = 'pk-secret-key-7'; await blurFill('diarization.apiKey', secret); await blurFill('diarization.endpoint', PYANNOTE_API); await tick(DCONSENT);
   await pick('diarization.model', 'community-1'); eq(await value(field('diarization.apiKey')), secret, 'the typed key survives the redraws'); const save = await saveDiarization();
@@ -525,36 +525,36 @@ check('the pyannoteAI key goes only to settings_save_provider and Test connectio
 check('Test connection says whether pyannoteAI takes the key, with Error details', async () => { const test = page.locator(DTEST);
   const status = (result) => `${CARD} .form-status.${result}`; await diarized(MT, 'orukeet', 'pyannote-nokey'); eq(await disabled(test), true, 'nothing to test without a key');
   await click(field('diarization.apiKey')); await type('pk-ok'); eq(await disabled(test), false, 'a typed key can be tested'); await test.click();
-  await wait(`${status('ok')}:has-text("pyannoteAI accepts this key")`);
+  await wait(`${status('ok')}:has-text("Key accepted")`);
   same((await calls()).filter(([command]) => command === 'settings_test_diarization').map(([, args]) => args), [{ endpoint: PYANNOTE_API, apiKey: 'pk-ok' }]);
-  await fill(field('diarization.apiKey'), 'pk-wrong'); await test.click(); await wait(status('bad')); like(await text(status('bad')), /pyannoteAI doesn't accept this API key\./);
+  await fill(field('diarization.apiKey'), 'pk-wrong'); await test.click(); await wait(status('bad')); like(await text(status('bad')), /API key rejected\./);
   await click('[data-a="diarization-test-details"]'); like(await dialogText(), /HTTP 401/); await esc(); await diarized(MT, 'orukeet', 'pyannote');
   eq(await disabled(test), false, 'the saved key can be tested'); await test.click(); await wait(status('ok'));
   eq((await calls()).find(([command]) => command === 'settings_test_diarization')[1].apiKey, null); await inPage(() => (window.__settingsMockDiarizationTest = 'network'));
-  await test.click(); await wait(status('bad')); like(await text(status('bad')), /Voice can't reach api\.pyannote\.ai\./);
+  await test.click(); await wait(status('bad')); like(await text(status('bad')), /Can't reach api\.pyannote\.ai\./);
   await inPage(() => (window.__settingsMockDiarizationTest = null)); await diarized(MT, 'orukeet', 'pyannote', 'nl'); await click(DTEST);
-  await wait(`${status('ok')}:has-text("pyannoteAI accepteert deze sleutel")`); });
+  await wait(`${status('ok')}:has-text("Sleutel geaccepteerd")`); });
 check('Remove saved key asks first, then deletes the pyannoteAI key at once', async () => { await diarized(MT, 'batch', 'pyannote'); const remove = page.locator(REMOVE_KEY);
-  eq(await text(remove), 'Remove saved key'); await remove.click(); await wait('.dialog'); eq(await text('#dialog-title'), 'Remove the saved pyannoteAI key?');
-  like(await dialogText(), /right away, without waiting for Save\. Cloud speaker labels stop until you add a new key\./);
-  same(await texts(BUTTONS), ['Cancel', 'Remove saved key']); await button('Cancel').click(); await gone('.dialog');
+  eq(await text(remove), 'Remove key'); await remove.click(); await wait('.dialog'); eq(await text('#dialog-title'), 'Remove pyannoteAI key?');
+  like(await dialogText(), /Deletes the key immediately\. Cloud labels stop until you add one\./);
+  same(await texts(BUTTONS), ['Cancel', 'Remove key']); await button('Cancel').click(); await gone('.dialog');
   ok(!(await anyCall(([command]) => command === 'settings_remove_key')), 'Cancel removes nothing'); eq((await config()).meetings.diarizationKeySaved, true);
   eq(await count(`${CARD} .key-saved`), 1); await remove.click(); await wait('.dialog'); await esc(); await gone('.dialog');
-  eq((await config()).meetings.diarizationKeySaved, true); await remove.click(); await button('Remove saved key').click(); await wait(field('diarization.apiKey'));
+  eq((await config()).meetings.diarizationKeySaved, true); await remove.click(); await button('Remove key').click(); await wait(field('diarization.apiKey'));
   ok(await anyCall(([command, args]) => command === 'settings_remove_key' && args.target === 'diarization')); const state = await mockState();
-  eq(state.config.meetings.diarizationKeySaved, false); eq(state.speakers.reason, 'key'); await wait('.diarization-status :text("Add a pyannoteAI API key to identify speakers.")');
+  eq(state.config.meetings.diarizationKeySaved, false); eq(state.speakers.reason, 'key'); await wait('.diarization-status :text("Add a pyannoteAI key.")');
   eq(await disabled(DTEST), true); await diarized(MT, 'batch', 'pyannote'); await click('[data-a="replace-key:diarization"]'); eq(await focused(), 'diarization.apiKey'); });
 check('Speaker labels shows the same diarization settings and leads back to Meeting transcription', async () => { await diarized('speakers', 'batch', 'pyannote');
   eq(await text('h1'), 'Speaker labels'); const link = page.locator(`[data-section="transcription"] ${GO_MT}`);
-  like(await text(link), /Meeting transcription[\s\S]*Mistral · voxtral-mini-latest/); like(await text(DIAR), /No built-in speaker diarization/);
+  like(await text(link), /Meeting transcription[\s\S]*Mistral · voxtral-mini-latest/); like(await text(DIAR), /No built-in speaker labels/);
   eq(await value(PROVIDER), 'pyannote'); eq(await count(`${CARD} .key-saved`), 1); await link.click(); eq(await text('h1'), 'Meeting transcription'); eq(await count(DIAR), 1);
   await click(BACK); eq(await text('h1'), 'Speaker labels'); await pick('diarization.provider', 'nemotron'); await link.click(); eq(await value(PROVIDER), 'nemotron');
   await click(BACK); eq(await count('.dialog'), 0, 'no question between the two pages'); eq(await value(PROVIDER), 'nemotron'); });
 check('Back asks before it discards unsaved speaker settings', async () => { const leave = async () => { await click(BACK); await wait('.dialog'); };
-  const discard = async () => { await leave(); await button('Discard changes').click(); await gone('.dialog'); }; await diarized('speakers', 'batch', 'pyannote');
+  const discard = async () => { await leave(); await button('Discard').click(); await gone('.dialog'); }; await diarized('speakers', 'batch', 'pyannote');
   await click(BACK); eq(await count('.dialog'), 0); eq(await text('h1'), 'Rukoo Voice'); await click(SPEAKERS_ROW); await pick('diarization.provider', 'nemotron');
-  await click(LIVE); await wait(`${LIVE}[aria-checked="false"]`); await leave(); eq(await text('#dialog-title'), 'Discard speaker label changes?');
-  same(await texts(BUTTONS), ['Discard changes', 'Keep editing']); eq(await inPage(() => document.activeElement?.innerText), 'Keep editing', 'the safe choice has the focus');
+  await click(LIVE); await wait(`${LIVE}[aria-checked="false"]`); await leave(); eq(await text('#dialog-title'), 'Discard changes?');
+  same(await texts(BUTTONS), ['Discard', 'Keep editing']); eq(await inPage(() => document.activeElement?.innerText), 'Keep editing', 'the safe choice has the focus');
   await button('Keep editing').click(); await gone('.dialog'); eq(await text('h1'), 'Speaker labels'); eq(await value(PROVIDER), 'nemotron');
   eq(await attr(LIVE, 'aria-checked'), 'false'); await esc(); await wait('.dialog'); await esc(); await gone('.dialog'); eq(await text('h1'), 'Speaker labels'); await discard();
   eq(await text('h1'), 'Rukoo Voice'); let state = await mockState();
@@ -562,14 +562,14 @@ check('Back asks before it discards unsaved speaker settings', async () => { con
   eq(await value(PROVIDER), 'pyannote'); eq(await attr(LIVE, 'aria-checked'), 'true'); await click(BACK); await diarized(MT, 'batch', 'pyannote');
   await pick('diarization.model', 'precision-2'); await discard(); state = await mockState(); eq(state.config.meetings.diarizationModel, 'precision-3');
   await diarized('speakers', 'batch', 'pyannote', 'nl'); await pick('diarization.provider', 'nemotron'); await leave();
-  eq(await text('#dialog-title'), 'Wijzigingen in sprekerherkenning weggooien?'); same(await texts(BUTTONS), ['Wijzigingen weggooien', 'Verder bewerken']); await esc();
+  eq(await text('#dialog-title'), 'Wijzigingen weggooien?'); same(await texts(BUTTONS), ['Weggooien', 'Verder bewerken']); await esc();
   eq(await count(REMOVE_KEY), 0, 'Nemotron chosen: no pyannoteAI key in the form'); await pick('diarization.provider', 'pyannote');
-  eq(await text(REMOVE_KEY), 'Opgeslagen sleutel verwijderen'); });
+  eq(await text(REMOVE_KEY), 'Sleutel verwijderen'); });
 check('an unsaved transcription choice never reaches the speaker route, also after the speaker form saves', async () => {
   const cases = [['en', MISTRAL_STREAM, LOCAL_STREAM, PENDING], ['nl',
-    'De transcriptie gaat naar Mistral. Voor sprekerlabels gaat de gespreksaudio als stream naar pyannoteAI.',
-    'De transcriptie blijft op deze computer. Voor sprekerlabels gaat de gespreksaudio als stream naar pyannoteAI.',
-    'Sprekerlabels volgen de opgeslagen transcriptie. Sla de vergadertranscriptie hierboven op om de wijzigingen toe te passen.']];
+    'Transcriptie: Mistral. Live labels: streamt gesprek naar pyannoteAI.',
+    'Transcriptie: lokaal. Live labels: streamt gesprek naar pyannoteAI.',
+    'Volgt opgeslagen transcriptie. Sla hierboven op.']];
   for (const [lang, mistral, local, note] of cases) {
     await diarized(MT, 'batch', 'pyannote', lang); const route = page.locator(ROUTE); eq(await text(route), mistral, lang); await pick('meetings.provider', 'orukeet');
     await wait(`${DIAR} .note`); ok((await text(DIAR)).includes(note), lang); eq(await text(route), mistral, `${lang}: the unsaved Orukeet changes nothing below`);
@@ -577,7 +577,7 @@ check('an unsaved transcription choice never reaches the speaker route, also aft
     same([state.config.meetings.provider, state.config.meetings.model, state.config.meetings.diarizationModel], ['mistral', 'voxtral-mini-latest', 'precision-2'],
       `${lang}: only the speaker model was saved`);
     eq(await text(route), mistral, `${lang}: the route still names the saved Mistral after the speaker Save`);
-    unlike(await text(route), /stays on this computer|blijft op deze computer/); ok((await text(DIAR)).includes(note), `${lang}: the note stays until the transcription is saved`);
+    unlike(await text(route), /local\.|lokaal\./); ok((await text(DIAR)).includes(note), `${lang}: the note stays until the transcription is saved`);
     eq(await value(field('meetings.provider')), 'orukeet', 'the transcription draft waits for its own Save'); await click(SAVE_MEETINGS); await wait(MEETINGS_OK);
     await until((expected) => document.querySelector('[data-section="diarization-provider"] .route')?.innerText === expected, local);
     eq(await count(`${DIAR} .note`), 0, `${lang}: nothing waits any more`); } });
@@ -586,33 +586,33 @@ check('an unsaved realtime model shows Built-in under Model, while the live swit
   const before = (await calls()).length; const saves = async () => (await calls()).slice(before).filter(([command]) => SAVES.includes(command));
   const model = page.locator(field('meetings.model')); const live = page.locator(LIVE); const route = page.locator(ROUTE); const status = page.locator(CARD_STATUS);
   await model.click(); await model.press(SELECT_ALL); await type('voxtral-mini-transcribe-realtime-latest'); await wait(`${BUILTIN}[data-built-in="true"]`);
-  eq(await text(BUILTIN), 'Built-in speaker diarization', 'the line under Model answers at once');
-  like(await text(`${DIAR} .diarization-callout`), /^No built-in speaker diarization[\s\S]*Speaker labels follow the saved transcription\./);
+  eq(await text(BUILTIN), 'Built-in speaker labels', 'the line under Model answers at once');
+  like(await text(`${DIAR} .diarization-callout`), /^No built-in speaker labels[\s\S]*Follows saved transcription\./);
   eq(await count(`${DIAR} ${TOGGLE_LIVE}`), 0, 'no Mistral switch before Save'); eq(await attr(live, 'aria-checked'), 'false'); unlike(await text(live), /Mistral/);
-  like(await text(live), /Labels the voices while a meeting records\./);
-  eq(await text(route), 'Transcription goes to Mistral. Manual speaker labeling uploads the chosen track to pyannoteAI.');
-  like(await text(status), /Off during meetings\.[\s\S]*Manual/); eq(await attr(CONSENT, 'data-mode'), 'batch'); ok(!(await saves()).length, 'typing saves nothing');
+  like(await text(live), /Labels while recording\./);
+  eq(await text(route), 'Transcription: Mistral. Manual labels: uploads chosen track to pyannoteAI.');
+  like(await text(status), /Live off\.[\s\S]*Manual/); eq(await attr(CONSENT, 'data-mode'), 'batch'); ok(!(await saves()).length, 'typing saves nothing');
   await live.click(); await wait(`${LIVE}[aria-checked="true"]`);
   same((await saves()).map(([command, args]) => [command, args.key, args.value]), [['settings_set', 'meetings.liveSpeakers', true]]); let state = await mockState();
   same({ model: state.config.meetings.model, live: state.config.meetings.liveSpeakers, engine: state.speakers.engine, builtIn: state.speakers.builtIn,
     ready: state.speakers.ready }, { model: 'voxtral-mini-latest', live: true, engine: 'pyannote', builtIn: false, ready: true },
     'the engine the switch described is the one that labels');
-  await wait(`${CARD} .route:has-text("Speaker labels stream call audio to pyannoteAI.")`); eq(await text(route), MISTRAL_STREAM);
-  like(await text(status), /Ready\. New meetings get speaker labels from pyannoteAI\./); unlike(await text(live), /Mistral/);
+  await wait(`${CARD} .route:has-text("Live labels: streams call to pyannoteAI.")`); eq(await text(route), MISTRAL_STREAM);
+  like(await text(status), /Ready for new meetings \(pyannoteAI\)\./); unlike(await text(live), /Mistral/);
   eq(await value(model), 'voxtral-mini-transcribe-realtime-latest', 'the typed model waits for its own Save'); await tick(MCONSENT); await click(SAVE_MEETINGS);
   await wait(MEETINGS_OK); await wait(`${DIAR} ${TOGGLE_LIVE}[aria-checked="true"]`); state = await mockState();
-  same([state.speakers.engine, state.speakers.builtIn], ['mistral', true]); like(await text(DIAR), /Mistral labels the voices while it transcribes\./);
-  unlike(await text(DIAR), /Speaker labels follow the saved transcription/); eq(await count(LIVE), 0, 'one live switch'); await diarized(MT, 'batch', 'pyannote', 'nl');
+  same([state.speakers.engine, state.speakers.builtIn], ['mistral', true]); like(await text(DIAR), /Mistral labels live\./);
+  unlike(await text(DIAR), /Follows saved transcription/); eq(await count(LIVE), 0, 'one live switch'); await diarized(MT, 'batch', 'pyannote', 'nl');
   await click(LIVE); await liveOff(); await fill(field('meetings.model'), 'voxtral-mini-transcribe-realtime-latest'); await wait(`${BUILTIN}[data-built-in="true"]`);
-  eq(await text(BUILTIN), 'Ingebouwde sprekerherkenning'); eq(await attr(LIVE, 'aria-checked'), 'false'); unlike(await text(LIVE), /Mistral/);
-  like(await text(LIVE), /Labelt de stemmen terwijl een vergadering wordt opgenomen\./); like(await text(DIAR), /Sprekerlabels volgen de opgeslagen transcriptie\./); });
+  eq(await text(BUILTIN), 'Ingebouwde sprekerlabels'); eq(await attr(LIVE, 'aria-checked'), 'false'); unlike(await text(LIVE), /Mistral/);
+  like(await text(LIVE), /Labelt tijdens opnemen\./); like(await text(DIAR), /Volgt opgeslagen transcriptie\./); });
 check("pyannoteAI's agreement names the one track a manual action uploads, apart from the live stream", async () => {
   const sent = () => text(page.locator(`${CONSENT} .facts dd`).nth(2));
   const cases = [
-    ['en', 'Call audio streams while a meeting records. Manual speaker labeling uploads the call or microphone track you choose.',
-      'The call or microphone track of the finished meeting you choose to diarize'],
-    ['nl', 'Gespreksaudio wordt gestreamd terwijl een vergadering wordt opgenomen. Sprekerherkenning die je zelf start, uploadt het gespreks- of microfoonspoor dat je kiest.',
-      'Het gespreks- of microfoonspoor van een afgelopen vergadering dat je kiest voor sprekerherkenning']];
+    ['en', 'Live call stream; chosen call or mic track on manual run',
+      'Chosen call or mic track'],
+    ['nl', 'Live gespreksstream; gekozen gespreks- of microfoonspoor bij handmatig starten',
+      'Gekozen gespreks- of microfoonspoor']];
   for (const [lang, stream, batch] of cases) {
     await diarized(MT, 'batch', 'pyannote-noconsent', lang); eq(await attr(CONSENT, 'data-mode'), 'stream'); eq(await sent(), stream, lang); await click(LIVE);
     await wait(`${CONSENT}[data-mode="batch"]`); eq(await sent(), batch, lang); unlike(await text(CONSENT), /call and microphone|gespreks- en microfoon/); } });
@@ -626,13 +626,13 @@ check('speaker diarization reads complete in English and Dutch, in every state',
         ok(!english.test(shown), `English in Dutch: ${name} ${meetingModel} ${diarization}: ${shown.match(english)?.[0]}`); like(shown, /Sprekerherkenning/);
         await diarized(name, meetingModel, diarization); like(await text(DIAR), /Speaker diarization/); }
   await diarized(MT, 'batch', 'pyannote-noconsent', 'nl');
-  like(await text(CONSENT), /Gespreksaudio streamen tijdens vergaderingen, en opnamen die ik kies voor sprekerherkenning uploaden naar pyannoteAI op api\.pyannote\.ai/); });
+  like(await text(CONSENT), /Live streamen en gekozen opnamen uploaden naar pyannoteAI \(api\.pyannote\.ai\)/); });
 check('a realtime model asks to stream, and a batch agreement doesn\'t cover it', async () => {
   const save = async () => { await tick(MCONSENT); await click(SAVE_MEETINGS); await wait('.form-status.ok'); }; await en(`page=${MT}&scenario=cloud`);
-  like(await text('.consent'), /in short pieces/); await save(); eq((await config()).meetings.consent.mode, 'windows');
+  like(await text('.consent'), /Sends audio chunks/); await save(); eq((await config()).meetings.consent.mode, 'windows');
   await blurFill('meetings.model', 'voxtral-mini-transcribe-realtime-3'); const consent = page.locator('.consent');
-  like(await text(consent), /Voice streams the recorded tracks to Mistral/); like(await text(consent), /continuous stream, and clips of up to 15 seconds per voice/);
-  like(await text(consent), /Stream meeting audio to Mistral at api\.mistral\.ai/);
+  like(await text(consent), /Streams audio to Mistral/); like(await text(consent), /up to 15 s clips per voice on reconnect/);
+  like(await text(consent), /Stream meeting audio to Mistral \(api\.mistral\.ai\)/);
   eq(await checked(MCONSENT), false, 'the batch agreement is for windows'); await save();
   same((await config()).meetings.consent, { provider: 'mistral', host: 'api.mistral.ai', mode: 'stream' });
   const transcription = { target: 'transcription', provider: 'mistral', endpoint: 'https://api.mistral.ai/v1/audio/transcriptions', model: 'voxtral-mini-transcribe-realtime-3' };
@@ -656,26 +656,26 @@ check('the sync card shows only when the engine lists sync in features', async (
   eq(await count(SYNC), 1); eq(await count(`${CONN} .form`), 1, 'the form shows while sync is off'); });
 check('a sync store that didn\'t open says nothing uploads and leaves the switch to turn off', async () => { await storage('unavailable');
   eq(await count(SYNC), 1, 'the switch stays reachable'); eq(await count(CONN), 0, 'nothing else of sync shows'); const shown = await text(SYNC);
-  like(shown, /Voice can't open its list of uploads, so nothing uploads\./); like(shown, /keeps meeting audio on this computer/);
+  like(shown, /Upload queue unavailable; sync paused\./); like(shown, /Audio stays local while sync is on/);
   await click('[data-a="sync-details:unavailable"]'); like(await dialogText(), /from a newer Voice/); await esc(); eq(await attr(SYNC_TOGGLE, 'aria-checked'), 'true');
   await click(SYNC_TOGGLE); await until(() => !document.querySelector('[data-section="sync"]')); eq((await config()).storage.sync.enabled, false); });
 check('the switch waits for a passed Test connection, and a changed bucket pauses uploads', async () => { await storage('fresh'); eq(await disabled(SYNC_TOGGLE), true);
-  like(await text(SYNC), /Test the connection before you turn sync on\./); eq(await disabled(TEST), true, 'no secret saved yet');
+  like(await text(SYNC), /Test connection before enabling sync\./); eq(await disabled(TEST), true, 'no secret saved yet');
   for (const name of ['endpoint', 'region', 'bucket', 'accessKeyId']) await blurFill(`storage.sync.${name}`, CONNECTION[name]);
   await blurFill('storage.sync.secret', 'test-secret-1'); await wait(KEY_SAVED); eq(await disabled(SYNC_TOGGLE), true, 'still untested'); await click(TEST); await wait(TEST_OK);
-  like(await text(`${CONN} .form-status`), /Connected to the bucket/); await wait(`${SYNC_TOGGLE}:not([disabled])`);
+  like(await text(`${CONN} .form-status`), /Connected/); await wait(`${SYNC_TOGGLE}:not([disabled])`);
   like(await text(SYNC), /newest first/, 'says what turning it on uploads'); await click(SYNC_TOGGLE); await wait(`${SYNC_TOGGLE}[aria-checked="true"]`);
   eq((await config()).storage.sync.enabled, true); await wait(`${SYNC} .sync-status .status`); await blurFill('storage.sync.bucket', 'other-bucket');
-  await syncShows(/Uploads paused\. Test the connection to go on\./); eq(await attr(SYNC_TOGGLE, 'aria-checked'), 'true');
+  await syncShows(/Paused\. Test connection to resume\./); eq(await attr(SYNC_TOGGLE, 'aria-checked'), 'true');
   eq(await disabled(SYNC_TOGGLE), false, 'the user can still turn it off'); eq(await count(TEST_OK), 0, 'the old test no longer counts');
   eq((await config()).storage.sync.enabled, true); await click(TEST); await wait(TEST_OK);
-  await until(() => !/Uploads paused/.test(document.querySelector('[data-section="sync"]').innerText)); differ((await mockState()).sync.state, 'paused'); });
+  await until(() => !/Paused\. Test connection/.test(document.querySelector('[data-section="sync"]').innerText)); differ((await mockState()).sync.state, 'paused'); });
 check('a new secret while uploads fail pauses them and keeps the switch on', async () => { await storage('failing'); await click(REPLACE);
-  await blurFill('storage.sync.secret', 'test-secret-7'); await wait(KEY_SAVED); await syncShows(/Uploads paused/);
-  like(await text(SYNC), /Uploads paused\. Test the connection to go on\.[\s\S]*41 files waiting[\s\S]*as long as 10 GB stay free/); const sync = (await config()).storage.sync;
+  await blurFill('storage.sync.secret', 'test-secret-7'); await wait(KEY_SAVED); await syncShows(/Paused/);
+  like(await text(SYNC), /Paused\. Test connection to resume\.[\s\S]*41 files waiting[\s\S]*10 GB free kept/); const sync = (await config()).storage.sync;
   same([sync.enabled, sync.tested, sync.secretSaved], [true, false, true]); eq(await attr(SYNC_TOGGLE, 'aria-checked'), 'true'); });
 check('a switch the app refuses with needs_test rolls back and says why', async () => { await storage('tested'); await edit('config.storage.sync.tested', false, QUIET);
-  await click(SYNC_TOGGLE); await wait('.dialog'); like(await dialogText(), /Test the connection before you turn sync on\./); await esc();
+  await click(SYNC_TOGGLE); await wait('.dialog'); like(await dialogText(), /Test connection before enabling sync\./); await esc();
   eq(await attr(SYNC_TOGGLE, 'aria-checked'), 'false'); });
 check('the bucket secret goes to settings_sync_save_secret on blur and never through settings_set', async () => { await storage('fresh');
   await blurFill('storage.sync.secret', 'test-secret-2'); await wait(KEY_SAVED); const log = await calls();
@@ -693,11 +693,11 @@ check('a test still running when the secret is replaced never saves it half-type
   same(await saves(), [], 'nothing saved before the field loses focus'); await page.locator(SECRET).blur(); await wait(KEY_SAVED); same(await saves(), ['test-secret-5']); });
 check('Remove deletes the bucket secret and pauses uploads', async () => { await storage('on'); await click('[data-a="sync-secret-remove"]'); await wait(SECRET);
   ok(await anyCall(([command, args]) => command === 'settings_remove_key' && args.target === 'sync')); const sync = (await config()).storage.sync;
-  same([sync.secretSaved, sync.tested, sync.enabled], [false, false, true]); await syncShows(/Uploads paused/); eq(await disabled(TEST), true); });
+  same([sync.secretSaved, sync.tested, sync.enabled], [false, false, true]); await syncShows(/Paused/); eq(await disabled(TEST), true); });
 check('a failed Test connection says why, with Error details', async () => { await storage('tested'); await blurFill('storage.sync.bucket', 'fail'); await click(TEST);
-  await wait(TEST_BAD); like(await text(`${CONN} .form-status`), /There's no bucket with this name at this endpoint\./); await click('[data-a="sync-details:test"]');
+  await wait(TEST_BAD); like(await text(`${CONN} .form-status`), /Bucket not found\./); await click('[data-a="sync-details:test"]');
   like(await dialogText(), /NoSuchBucket/); await esc(); await blurFill('storage.sync.bucket', 'shared'); await click(TEST); await wait(TEST_OK);
-  like(await text(CONN), /another encryption key/); });
+  like(await text(CONN), /another key/); });
 check('one click on Test connection right after typing the secret saves it, then tests', async () => {
   const synced = async () => (await calls()).filter(([command]) => command.startsWith('settings_sync_')); await storage('fresh');
   for (const name of ['endpoint', 'bucket', 'accessKeyId']) await blurFill(`storage.sync.${name}`, CONNECTION[name]); const test = page.locator(TEST);
@@ -716,7 +716,7 @@ check('after a failed test, fixing a field and clicking Test once tests again', 
     'the fixed name saved, then tested');
 });
 check('an http endpoint is refused with its own text and stays in the field', async () => { await storage('fresh'); await blurFill('storage.sync.endpoint', 'http://example.com');
-  await wait('.dialog'); like(await dialogText(), /It starts with https:\/\//); await esc(); eq(await value(field('storage.sync.endpoint')), 'http://example.com'); });
+  await wait('.dialog'); like(await dialogText(), /URL must start with https:\/\//); await esc(); eq(await value(field('storage.sync.endpoint')), 'http://example.com'); });
 check('a refused connection value blocks Test connection and the switch until a value saves', async () => { await storage('tested');
   const endpoint = field('storage.sync.endpoint'); const connection = page.locator(CONN); const sent = async (match) => (await calls()).filter(match).length;
   const tests = () => sent(([command]) => command === 'settings_sync_test');
@@ -724,7 +724,7 @@ check('a refused connection value blocks Test connection and the switch until a 
   const blocked = async (why) => {
     eq(await count(connection.locator('.form-status.ok')), 0, `${why}: a passed test shows next to the refused endpoint`);
     eq(await disabled(TEST), true, `${why}: Test connection waits`); eq(await disabled(SYNC_TOGGLE), true, `${why}: the switch waits`);
-    like(await text(connection.locator('.form-status')), /Voice didn't save the marked field\./, why); eq(await attr(endpoint, 'aria-invalid'), 'true', why);
+    like(await text(connection.locator('.form-status')), /Fix the highlighted field first\./, why); eq(await attr(endpoint, 'aria-invalid'), 'true', why);
   };
   const unblocked = async () => { await until(() => !document.querySelector('[data-a="sync-test"]').disabled); eq(await attr(endpoint, 'aria-invalid'), null); };
   const refused = async () => { await wait('.dialog'); await esc(); await pause(150); }; await click(TEST); await wait(TEST_OK);
@@ -735,21 +735,21 @@ check('a refused connection value blocks Test connection and the switch until a 
     await key('Control+A'); await type('http://typed.example.com'); await press(target); await refused(); eq(await ran(), before, `${target} ran with the saved endpoint`);
     await blocked(target); eq((await config()).storage.sync.enabled, false); await blurFill('storage.sync.endpoint', 'https://fixed.example.com'); await unblocked(); } });
 check('the sync status says what the bucket is doing', async () => { const statusOf = async (sync) => { await storage(sync); return text(SYNC); };
-  like(await statusOf('on'), /Everything is in the bucket[\s\S]*Last upload/);
-  like(await statusOf('live'), /Audio and frames go up while the meeting records[\s\S]*3 files waiting/);
-  like(await statusOf('retrying'), /Can't reach the bucket\. Voice keeps trying\.[\s\S]*14 files waiting[\s\S]*Waiting since[\s\S]*as long as 10 GB stay free/);
+  like(await statusOf('on'), /Up to date[\s\S]*Last upload/);
+  like(await statusOf('live'), /Uploading audio and frames live[\s\S]*3 files waiting/);
+  like(await statusOf('retrying'), /Bucket unreachable\. Retrying\.[\s\S]*14 files waiting[\s\S]*Waiting since[\s\S]*10 GB free kept/);
   const failing = await statusOf('failing');
-  like(failing, /Uploads stopped\.[\s\S]*doesn't accept this access key and secret[\s\S]*41 files waiting[\s\S]*as long as 10 GB stay free/);
-  like(failing, /removed 3 files before they reached the bucket/); await click('[data-a="sync-details:last"]'); like(await dialogText(), /SignatureDoesNotMatch/); await esc();
-  like(await statusOf('key'), /can't open its encryption key/); eq(await count(`${SYNC} ${KEY_USE}`), 1);
+  like(failing, /Uploads stopped\.[\s\S]*Access key or secret rejected\.[\s\S]*41 files waiting[\s\S]*10 GB free kept/);
+  like(failing, /removed 3 unuploaded files/); await click('[data-a="sync-details:last"]'); like(await dialogText(), /SignatureDoesNotMatch/); await esc();
+  like(await statusOf('key'), /Can't read local key/); eq(await count(`${SYNC} ${KEY_USE}`), 1);
   eq(await disabled(KEY_SHOW), true, 'an unreadable key has nothing to show'); await statusOf('tested'); eq(await count(`${SYNC} .sync-status`), 0, 'nothing while off');
   await storage('failing'); await edit('sync.lastError', { at: 1, code: 'failed', message: 'HTTP 500 from example.upcloudobjects.com.' });
-  await until(() => !document.querySelector('[data-section="sync"]').innerText.includes('access key')); unlike(await text(SYNC), /The test failed/);
-  await click('[data-a="sync-details:last"]'); like(await dialogText(), /Uploads stopped\.[\s\S]*HTTP 500/); unlike(await dialogText(), /The test failed/); });
+  await until(() => !document.querySelector('[data-section="sync"]').innerText.includes('Access key')); unlike(await text(SYNC), /Test failed/);
+  await click('[data-a="sync-details:last"]'); like(await dialogText(), /Uploads stopped\.[\s\S]*HTTP 500/); unlike(await dialogText(), /Test failed/); });
 check('Show key says what went wrong when the app can\'t give the key', async () => { await storage('on'); await edit('sync.state', 'key', QUIET); await click(KEY_SHOW);
-  await wait('.dialog'); like(await dialogText(), /can't open its encryption key on this computer/); eq(await isProtected(), false); await esc(); await storage('fresh');
+  await wait('.dialog'); like(await dialogText(), /Can't read local key/); eq(await isProtected(), false); await esc(); await storage('fresh');
   await edit('sync.state', 'key', QUIET); await click(KEY_SHOW); await wait('.dialog'); unlike(await dialogText(), /saved key/);
-  like(await dialogText(), /Couldn't change this setting\./); eq(await count('.recovery-key'), 0); eq(await isProtected(), false); });
+  like(await dialogText(), /Change failed\./); eq(await count('.recovery-key'), 0); eq(await isProtected(), false); });
 check('the recovery key shows only in its protected dialog and leaves nothing behind', async () => { await storage('on');
   await inPage(() => {
     window.__clipboardUsed = false; const real = navigator.clipboard;
@@ -762,52 +762,52 @@ check('the recovery key shows only in its protected dialog and leaves nothing be
   eq(await inPage(() => window.__clipboardUsed), false, 'never navigator.clipboard'); await esc(); eq(await count('.recovery-key'), 0);
   ok(!(await page.content()).includes('RKV1-'), 'no code in the DOM'); eq(await isProtected(), false, 'shown again after closing');
   ok(!(await anyCall(([command, args]) => command === 'settings_sync_key' && args.action === 'saved')), 'closing is not saving'); await storage('retrying');
-  like(await text('[data-section="sync-key"]'), /You haven't saved it yet\./); await click(KEY_SHOW); await wait('.recovery-key'); await click(PRIMARY); await wait(KEY_SAVED_DESC);
+  like(await text('[data-section="sync-key"]'), /Not saved yet\./); await click(KEY_SHOW); await wait('.recovery-key'); await click(PRIMARY); await wait(KEY_SAVED_DESC);
   ok(await anyCall(([command, args]) => command === 'settings_sync_key' && args.action === 'saved')); eq(await count('.recovery-key'), 0); eq(await isProtected(), false); });
 check('Settings never uses the web clipboard', async () => {
   unlike(fs.readFileSync(path.join(__dirname, '..', 'settings.js'), 'utf8'), /navigator\s*\.\s*clipboard|execCommand\(\s*['"]copy/); });
 check('a meeting that starts recording the screen closes either key dialog', async () => {
-  for (const [action, selector, title] of [['sync-key-show', '.recovery-key', 'Your encryption key'], ['sync-key-use', '.recovery-input', 'Use a key from another computer']]) {
+  for (const [action, selector, title] of [['sync-key-show', '.recovery-key', 'Encryption key'], ['sync-key-use', '.recovery-input', 'Use existing key']]) {
     await storage('on'); await click(`[data-a="${action}"]`); await wait(selector); if (action === 'sync-key-use') await fill('.recovery-input', ZERO_CODE);
     eq(await isProtected(), true); await edit('sync.screenRecording', true); await gone(selector);
     ok(!(await page.content()).includes('RKV1-'), `${action}: no code left in the DOM`); eq(await count('.recovery-input'), 0);
-    like(await dialogText(), new RegExp(`${title}[\\s\\S]*Stop the meeting's screen recording`)); eq(await isProtected(), false, `${action}: shown again`); await esc();
+    like(await dialogText(), new RegExp(`${title}[\\s\\S]*Stop screen recording first`)); eq(await isProtected(), false, `${action}: shown again`); await esc();
     await click(`[data-a="${action}"]`); await wait('.dialog'); eq(await count(selector), 0); like(await dialogText(), STOP_SCREEN); }
   await storage('on'); await edit('sync.screenRecording', true, QUIET); await click(KEY_SHOW); await wait('.dialog'); eq(await count('.recovery-key'), 0);
   like(await dialogText(), STOP_SCREEN); eq(await isProtected(), false); });
 check('Use a key maps invalid_value, key_in_use and recording_screen, and takes a good key', async () => { await storage('on'); await click(KEY_USE); await wait('.recovery-input');
   eq(await page.getAttribute('.recovery-input', 'spellcheck'), 'false'); eq(await page.getAttribute('.recovery-input', 'autocomplete'), 'off');
-  await fill('.recovery-input', 'hello'); await click(PRIMARY); await wait('.dialog-error:text("That isn\'t a Rukoo Voice key")'); await fill('.recovery-input', ZERO_CODE);
-  await click(PRIMARY); await wait('.dialog-error:text("already uploaded meetings with its own key")'); eq(await count('.recovery-input'), 1, 'the dialog stays open on a refusal');
+  await fill('.recovery-input', 'hello'); await click(PRIMARY); await wait('.dialog-error:text("Invalid Rukoo Voice key.")'); await fill('.recovery-input', ZERO_CODE);
+  await click(PRIMARY); await wait('.dialog-error:text("Already uploaded with local key")'); eq(await count('.recovery-input'), 1, 'the dialog stays open on a refusal');
   await edit('sync.screenRecording', true, QUIET); await click(PRIMARY); await gone('.recovery-input'); like(await dialogText(), STOP_SCREEN); eq(await isProtected(), false);
   await storage('fresh'); await click(KEY_USE); await fill('.recovery-input', ZERO_CODE.toLowerCase()); await click(PRIMARY); await gone('.recovery-input');
   await wait(KEY_SAVED_DESC); ok(await anyCall(([command, args]) => command === 'settings_sync_key' && args.action === 'import')); eq(await isProtected(), false);
   eq(await count('.dialog'), 0); });
 check('Restore brings the bucket\'s meetings back with progress', async () => { await storage('restore');
-  like(await text(BUCKET), /2 meetings in your bucket aren't on this computer/); await click('[data-a="sync-restore"]'); await wait(`${BUCKET} .progress`);
+  like(await text(BUCKET), /2 meetings in bucket not on this computer/); await click('[data-a="sync-restore"]'); await wait(`${BUCKET} .progress`);
   like(await text(BUCKET), /Restoring \d of 2/); await wait(`${BUCKET} .title:text("Restored")`, { timeout: 4000 }); await storage('restore-failed');
   like(await text(BUCKET), /Restoring stopped\./); await click('[data-a="sync-details:restore"]'); like(await dialogText(), /Weekly/); });
 check('a refused keychain offers Try again, waits for the keychain, then is up to date', async () => {
-  const cases = [['en', /didn't let Voice open its encryption key/, /Waiting for the keychain/], ['nl', /liet Voice de encryptiesleutel/, /Wacht op de sleutelhanger/]];
+  const cases = [['en', /Keychain blocked\./, /Unlocking keychain/], ['nl', /Sleutelhanger geblokkeerd\./, /Sleutelhanger ontgrendelen/]];
   for (const [lang, denied, waiting] of cases) {
     await go(lang, 'page=storage&platform=macos&sync=key-denied'); const section = page.locator(SYNC); like(await text(section), denied);
     eq(await count(section.locator(KEY_USE)), 0); eq(await disabled(KEY_SHOW), true); await click('[data-a="sync-key-retry"]'); await syncShows(waiting);
     await gone(`${SYNC} [data-a="sync-key-retry"]`); await until(() => !document.querySelector('[data-a="sync-key-show"]').disabled, null, { timeout: 4000 }); } });
 check('waiting for the key names the keychain on a Mac', async () => { await en('page=storage&platform=macos&sync=unlocking');
-  like(await text(SYNC), /Waiting for the keychain\. If macOS asks whether Voice may use it, choose Always Allow\./); await nl('page=storage&platform=macos&sync=unlocking');
-  like(await text(SYNC), /Wacht op de sleutelhanger\./); });
+  like(await text(SYNC), /Unlocking keychain\. Choose Always Allow if asked\./); await nl('page=storage&platform=macos&sync=unlocking');
+  like(await text(SYNC), /Sleutelhanger ontgrendelen\./); });
 for (const [name, sync, setting, choice] of [
   ['the bucket retention saves from its segmented control', 'on', 'retention', 'days90'],
   ['the fetched media limit saves from its segmented control and says what it uses', 'cached', 'cache', 'gb2']
 ])
   check(name, async () => {
     await storage(sync); const option = (to) => page.locator(`[data-a="seg:storage.sync.${setting}:${to}"]`);
-    if (setting === 'cache') { eq(await attr(option('gb20'), 'aria-selected'), 'true'); like(await text(BUCKET), /use 18 GB now/); }
+    if (setting === 'cache') { eq(await attr(option('gb20'), 'aria-selected'), 'true'); like(await text(BUCKET), /Using 18 GB/); }
     await option(choice).click(); eq((await config()).storage.sync[setting], choice); eq(await attr(option(choice), 'aria-selected'), 'true'); });
 check('Dutch is complete on the Storage page with sync, and in the key dialogs', async () => {
-  const english = ['Sync to your bucket', 'In your bucket', 'Test connection', 'Secret access key', 'Key saved', 'Replace', 'Remove', 'Encrypted', 'Show key', 'Use a key',
-    'Keep in the bucket', 'Forever', 'Fetched media on this computer', 'Everything is in the bucket', 'files waiting', 'Uploads stopped', 'keeps trying', 'Restore',
-    'Waiting since', 'Last upload', 'saved it'];
+  const english = ['Bucket sync', 'In your bucket', 'Test connection', 'Secret access key', 'Key saved', 'Replace', 'Remove', 'Encrypted', 'Show key', 'Use existing key',
+    'Bucket retention', 'Forever', 'Local media cache', 'Up to date', 'files waiting', 'Uploads stopped', 'Retrying', 'Restore',
+    'Waiting since', 'Last upload', 'Not saved yet'];
   const noEnglish = (shown, where) => { for (const phrase of english) ok(!shown.includes(phrase), `"${phrase}" on the Dutch ${where}`); };
   for (const sync of ['fresh', 'tested', 'on', 'live', 'retrying', 'failing', 'key', 'restore', 'restore-failed']) {
     await storage(sync, 'nl'); noEnglish(await text('.page'), `storage page, sync=${sync}`); }

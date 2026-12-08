@@ -214,7 +214,10 @@
     "message": "No sound from the call",
     "description": "Pill notice: the call track has recorded only exact silence while another app played sound; macOS may not let Voice record system audio. A notification explains where to fix it; the recording goes on. voice/ui/pill.js (meetingView)."
   },
-  "pill.screenChangeFailed": { "message": "Screen change failed", "description": "Pill notice when a selected screen mode or monitor could not be applied. The previous mode remains. Full details appear in a notification." },
+  "pill.screenChangeFailed": {
+    "message": "Screen change failed",
+    "description": "Pill notice when a selected screen mode or monitor could not be applied. The previous mode remains. Full details appear in a notification."
+  },
   "pill.screenMoved": {
     "message": "Screen: {name}",
     "description": "Pill notice: Voice now records another monitor. {name} is the monitor's name from Windows, such as \"DELL U2720Q\". voice/ui/pill.js (meetingView)."
@@ -227,10 +230,22 @@
     "message": "Screen recording",
     "description": "Pill: opens the native screen mode and monitor menu. Also the title of its native hit window. voice/ui/pill.js (setScreen)."
   },
-  "app.pill.screenOff": { "message": "Off", "description": "Pill screen menu: stop capturing the screen; audio continues." },
-  "app.pill.screenFrames": { "message": "Frames", "description": "Pill screen menu: capture still frames." },
-  "app.pill.screenVideo": { "message": "Video", "description": "Pill screen menu: capture video and still frames." },
-  "app.pill.screenMonitor": { "message": "Monitor", "description": "Pill screen menu: heading above the available monitors." },
+  "app.pill.screenOff": {
+    "message": "Off",
+    "description": "Pill screen menu: stop capturing the screen; audio continues."
+  },
+  "app.pill.screenFrames": {
+    "message": "Frames",
+    "description": "Pill screen menu: capture still frames."
+  },
+  "app.pill.screenVideo": {
+    "message": "Video",
+    "description": "Pill screen menu: capture video and still frames."
+  },
+  "app.pill.screenMonitor": {
+    "message": "Monitor",
+    "description": "Pill screen menu: heading above the available monitors."
+  },
   "pill.dev": {
     "message": "Dev",
     "description": "Pill: small tag after the label in a development copy, so testers can tell it from the installed app. voice/ui/pill.js (render)."
@@ -336,7 +351,7 @@
     "description": "Settings: group title above updates, the Ownkey import, logs, licenses and version. voice/ui/settings.js (mainPage)."
   },
   "settings.permissions.intro": {
-    "message": "macOS ties these to Voice's signature. After an update, switch them on again.",
+    "message": "macOS resets these after updates. Re-enable if needed.",
     "description": "Settings > Permissions: one line above the macOS permission rows, explaining why an update loses them: the signature changes, so macOS treats Voice as a new app. voice/ui/settings.js (mainPage)."
   },
   "settings.permissions.microphone": {
@@ -344,7 +359,7 @@
     "description": "Settings > Permissions: name of the microphone permission, as System Settings shows it. voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.microphoneWhy": {
-    "message": "Records your voice for dictation and meetings.",
+    "message": "Dictation and meetings.",
     "description": "Settings > Permissions: one line why Voice needs the microphone. voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.systemAudio": {
@@ -352,7 +367,7 @@
     "description": "Settings > Permissions: name of the system audio permission, as System Settings on macOS 27 shows the section of its Screen & System Audio Recording pane. macOS 26 and earlier said \"System Audio Recording\". For the other side of a meeting. voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.systemAudioWhy": {
-    "message": "Records the other side of a meeting.",
+    "message": "Other participants' audio.",
     "description": "Settings > Permissions: one line why Voice needs System Audio Recording. voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.inputMonitoring": {
@@ -360,7 +375,7 @@
     "description": "Settings > Permissions: name of the Input Monitoring permission, as System Settings shows it. voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.inputMonitoringWhy": {
-    "message": "Other apps may ask for it. Rukoo Voice reads the dictation key without it.",
+    "message": "Not needed by Rukoo Voice.",
     "description": "Settings > Permissions: why Input Monitoring is listed although Voice never needs it. voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.accessibility": {
@@ -368,7 +383,7 @@
     "description": "Settings > Permissions: name of the accessibility permission's pane in System Settings, as macOS 27 shows it. macOS 26 and earlier called it \"Accessibility\". voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.accessibilityWhy": {
-    "message": "Lets Voice type the text and read your selection.",
+    "message": "Type text and read selections.",
     "description": "Settings > Permissions: one line why Voice needs Accessibility. voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.screenRecording": {
@@ -376,7 +391,7 @@
     "description": "Settings > Permissions: name of the screen recording permission's pane in System Settings, as macOS 27 shows it. macOS 26 and earlier called it \"Screen Recording\", which stays Voice's own name for the meeting feature. voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.screenRecordingWhy": {
-    "message": "Records the screen when a meeting asks for frames or video.",
+    "message": "Capture screen frames or video.",
     "description": "Settings > Permissions: one line why Voice may need Screen Recording. voice/ui/settings.js (PERMISSIONS)."
   },
   "settings.permissions.state.on": {
@@ -388,7 +403,7 @@
     "description": "Settings > Permissions: status pill for a permission that is switched off or denied. The row says what to do. voice/ui/settings.js (permissionStatus)."
   },
   "settings.permissions.state.notAsked": {
-    "message": "Not asked yet",
+    "message": "Not asked",
     "description": "Settings > Permissions: status pill before macOS first asks for a permission. Not an error. voice/ui/settings.js (permissionStatus)."
   },
   "settings.permissions.state.unknown": {
@@ -396,19 +411,19 @@
     "description": "Settings > Permissions: status pill when there is no way to tell, such as system audio before a tap can be checked. Not an error. voice/ui/settings.js (permissionStatus)."
   },
   "settings.permissions.denied": {
-    "message": "Open System Settings and switch on {name}; if Rukoo Voice is already switched on there, remove it with the minus button and add it again.",
+    "message": "Enable {name} in System Settings. If already on, remove Voice (−) and re-add it.",
     "description": "Settings > Permissions: what to do for a permission that is off, including after an update, when macOS treats Voice as a new app. {name}: the permission's name. voice/ui/settings.js (permissionsCard)."
   },
   "settings.permissions.notAskedHelp": {
-    "message": "Voice asks when it first needs it.",
+    "message": "Requested on first use.",
     "description": "Settings > Permissions: note under a permission macOS hasn't asked for yet. voice/ui/settings.js (permissionsCard)."
   },
   "settings.permissions.systemAudioSilent": {
-    "message": "The last meeting's call held only silence for a minute while another app had its audio output open. If people were talking, check that Rukoo Voice is switched on here. If it is on and the call stays silent after an update of Voice, remove Rukoo Voice with the minus button and add it again.",
+    "message": "Last call was silent. Check this setting; after an update, remove Voice (−) and re-add it.",
     "description": "Settings > Permissions: note under System Audio Recording after a meeting whose call held only exact silence while another app had its audio output open (SettingsState.callSound \"silent\"). A hint, not an error: it can also mean nobody talked. voice/ui/settings.js (permissionsCard)."
   },
   "settings.permissions.systemAudioUnknown": {
-    "message": "macOS doesn't let Voice check this one; it asks when a meeting records the call.",
+    "message": "macOS asks when recording a call.",
     "description": "Settings > Permissions: note under the system audio row, which has no public preflight call. Not an error. voice/ui/settings.js (permissionsCard)."
   },
   "settings.permissions.open": {
@@ -424,7 +439,7 @@
     "description": "Settings > Status: title of the row that says whether dictation works. voice/ui/settings.js (mainPage)."
   },
   "settings.status.dictationHelp": {
-    "message": "Hold {key} to dictate. Hold {rewriteKey} to change selected text.",
+    "message": "{key} to dictate. {rewriteKey} to edit selection.",
     "description": "Settings > Status: description of the Dictation row. {key}, {rewriteKey}: key names such as \"Right Alt\", shown as keyboard keys. voice/ui/settings.js (mainPage)."
   },
   "settings.status.dictationHelpNoRewrite": {
@@ -444,7 +459,7 @@
     "description": "Settings > Status: red status when Orukeet is chosen but not downloaded; the row opens Transcription. voice/ui/settings.js (dictationStatus)."
   },
   "settings.status.noKey": {
-    "message": "Add an API key",
+    "message": "Add API key",
     "description": "Settings: red status when a cloud provider has no API key: on the top page's Dictation row, which then opens API keys, and for a feature on the API keys page. voice/ui/settings.js (dictationStatus, FEATURE_STATES)."
   },
   "settings.status.noMic": {
@@ -460,7 +475,7 @@
     "description": "Settings > Status: warning row when Ownkey for Windows runs and listens on one of Voice's keys. voice/ui/settings.js (mainPage)."
   },
   "settings.status.ownkeyHelp": {
-    "message": "Ownkey also answers {keys}. Quit Ownkey or choose other keys.",
+    "message": "Conflicts on {keys}. Quit Ownkey or change keys.",
     "description": "Settings > Status: description of the Ownkey warning. {keys}: one or more key names joined as a list, such as \"Right Alt and Right Ctrl\". voice/ui/settings.js (mainPage)."
   },
   "settings.rukoo.connected": {
@@ -468,15 +483,15 @@
     "description": "Settings: green status of the Rukoo row; Rukoo is connected to Voice. voice/ui/settings.js (rukooStatus)."
   },
   "settings.rukoo.notRunning": {
-    "message": "Rukoo isn't running",
+    "message": "Not running",
     "description": "Settings: grey status of the Rukoo row; no Rukoo is connected. voice/ui/settings.js (rukooStatus)."
   },
   "settings.rukoo.rukooOutdated": {
-    "message": "Rukoo needs an update",
+    "message": "Update Rukoo",
     "description": "Settings: orange status when Rukoo speaks an older bridge protocol than Voice accepts. voice/ui/settings.js (rukooStatus)."
   },
   "settings.rukoo.voiceOutdated": {
-    "message": "Voice needs an update",
+    "message": "Update Voice",
     "description": "Settings: orange status when Rukoo speaks a newer bridge protocol than this Voice. voice/ui/settings.js (rukooStatus)."
   },
   "settings.rukoo.refused": {
@@ -488,7 +503,7 @@
     "description": "Settings > Dictation: row and choice dialog title for the key the user holds to dictate. voice/ui/settings.js (mainPage)."
   },
   "settings.dictation.keyHelp": {
-    "message": "Hold to record, release to type.",
+    "message": "Hold to speak, release to type.",
     "description": "Settings > Dictation: description of Dictation key. voice/ui/settings.js (mainPage)."
   },
   "settings.dictation.paste": {
@@ -496,7 +511,7 @@
     "description": "Settings > Dictation: switch for inserting text through the clipboard instead of typing it key by key. voice/ui/settings.js (mainPage)."
   },
   "settings.dictation.pasteHelp": {
-    "message": "Inserts text through the clipboard and puts your clipboard back afterwards. Faster, and more reliable in most apps.",
+    "message": "Paste via clipboard, then restore it. Faster in most apps.",
     "description": "Settings > Dictation: description of Paste mode. voice/ui/settings.js (mainPage)."
   },
   "settings.dictation.chime": {
@@ -504,7 +519,7 @@
     "description": "Settings > Dictation: switch for a short sound when the microphone is ready. voice/ui/settings.js (mainPage)."
   },
   "settings.dictation.chimeHelp": {
-    "message": "A short ping when the microphone is ready.",
+    "message": "Ping when mic is ready.",
     "description": "Settings > Dictation: description of Ready chime. voice/ui/settings.js (mainPage)."
   },
   "settings.dictation.login": {
@@ -512,11 +527,11 @@
     "description": "Settings > Dictation: switch that starts Voice when the user signs in to Windows. voice/ui/settings.js (mainPage)."
   },
   "settings.dictation.loginHelp": {
-    "message": "Voice waits in the tray when you sign in.",
+    "message": "Run in tray at sign-in.",
     "description": "Settings > Dictation: description of Start at login. voice/ui/settings.js (mainPage)."
   },
   "settings.dictation.loginDev": {
-    "message": "A development copy never starts at login.",
+    "message": "Disabled in dev builds.",
     "description": "Settings > Dictation: description of Start at login in a development copy, where the switch is disabled. voice/ui/settings.js (mainPage)."
   },
   "settings.dictation.transcription": {
@@ -536,15 +551,15 @@
     "description": "Settings > Dictation: row that opens the Rewriting page; also that page's title and an area in the Ownkey import report. voice/ui/settings.js (mainPage, rewritingPage, importPage)."
   },
   "settings.rewriting.valuePolish": {
-    "message": "Polish on",
+    "message": "Polish",
     "description": "Settings > Dictation: value of the Rewriting row when auto-rewrite is on and the rewrite key is off. voice/ui/settings.js (rewritingValue)."
   },
   "settings.rewriting.valueEdits": {
-    "message": "Voice edits only",
+    "message": "Voice edits",
     "description": "Settings > Dictation: value of the Rewriting row when only the rewrite key is on. voice/ui/settings.js (rewritingValue)."
   },
   "settings.rewriting.valueBoth": {
-    "message": "Polish and voice edits",
+    "message": "Polish + edits",
     "description": "Settings > Dictation: value of the Rewriting row when auto-rewrite and the rewrite key are both on. voice/ui/settings.js (rewritingValue)."
   },
   "settings.pill.edge": {
@@ -552,19 +567,19 @@
     "description": "Settings > Dictation: row and choice dialog title for where the pill (the small status bar during dictation) appears. voice/ui/settings.js (mainPage)."
   },
   "settings.pill.bottom": {
-    "message": "Bottom of the screen",
+    "message": "Bottom",
     "description": "Settings > Dictation > Pill position: choice. voice/ui/settings.js (mainPage)."
   },
   "settings.pill.top": {
-    "message": "Top of the screen",
+    "message": "Top",
     "description": "Settings > Dictation > Pill position: choice. voice/ui/settings.js (mainPage)."
   },
   "settings.pill.hide": {
-    "message": "Hide the pill from screen sharing",
+    "message": "Hide from screen sharing",
     "description": "Settings > Dictation: switch that keeps the pill out of screen shares and recordings. voice/ui/settings.js (mainPage)."
   },
   "settings.pill.hideHelp": {
-    "message": "Keeps the pill out of screen shares and screen recordings.",
+    "message": "Exclude pill from shares and recordings.",
     "description": "Settings > Dictation: description of Hide the pill from screen sharing. voice/ui/settings.js (mainPage)."
   },
   "settings.provider.custom": {
@@ -576,7 +591,7 @@
     "description": "Settings > Transcription: provider choice for the local Orukeet model, and the Transcription row's value. voice/ui/settings.js (providerLabel)."
   },
   "settings.provider.orukeetMeetings": {
-    "message": "On this computer (Orukeet)",
+    "message": "Local (Orukeet)",
     "description": "Settings > Meeting transcription: the default provider choice, which keeps meeting audio on the computer. voice/ui/settings.js (providerLabel)."
   },
   "settings.provider.provider": {
@@ -592,11 +607,11 @@
     "description": "Settings: shown instead of the API key field when a key is saved. The key itself never reaches the window. voice/ui/settings.js (providerForm)."
   },
   "settings.provider.keyPlaceholder": {
-    "message": "Paste your API key",
+    "message": "Paste API key",
     "description": "Settings: placeholder of the empty API key field. voice/ui/settings.js (providerForm)."
   },
   "settings.provider.keyOptional": {
-    "message": "Leave it blank when the server doesn't need a key.",
+    "message": "Leave blank if no key is needed.",
     "description": "Settings: help under the API key field for Custom and Ollama, whose local servers often need no key. voice/ui/settings.js (providerForm)."
   },
   "settings.provider.endpoint": {
@@ -619,23 +634,23 @@
     "description": "Settings: line under the Model field after Refresh. {count}: number of models the provider listed. voice/ui/settings.js (providerForm)."
   },
   "settings.provider.noModels": {
-    "message": "No models were returned by {provider}.",
+    "message": "No models from {provider}.",
     "description": "Settings: line under the Model field when Refresh found nothing. {provider}: provider name such as Mistral. voice/ui/settings.js (providerForm)."
   },
   "settings.provider.modelsFailed": {
-    "message": "Couldn't list models: {error}",
+    "message": "Model list failed: {error}",
     "description": "Settings: line under the Model field when Refresh failed. {error}: the app's English error text. voice/ui/settings.js (providerForm)."
   },
   "settings.provider.needAudio": {
-    "message": "Choose an audio endpoint and model before saving.",
+    "message": "Enter an endpoint and model.",
     "description": "Settings > Transcription: Save refused because the endpoint or model is empty. voice/ui/settings.js (validateProvider)."
   },
   "settings.provider.needRewrite": {
-    "message": "Choose a rewrite endpoint and model before saving.",
+    "message": "Enter an endpoint and model.",
     "description": "Settings > Rewriting: Save refused because the endpoint or model is empty. voice/ui/settings.js (validateProvider)."
   },
   "settings.provider.needMeeting": {
-    "message": "Choose an endpoint and model for meeting transcription before saving.",
+    "message": "Enter an endpoint and model.",
     "description": "Settings > Meeting transcription: Save refused because the endpoint or model is empty. voice/ui/settings.js (validateProvider)."
   },
   "settings.provider.loadingOrukeet": {
@@ -659,7 +674,7 @@
     "description": "Settings: the page where each provider's API key is entered once, its title, the row that opens it on the top page and the button to it from a provider form. voice/ui/settings.js (keysPage, mainPage, sharedKeyField)."
   },
   "settings.keys.intro": {
-    "message": "Enter a provider's key once. Dictation, rewriting and meeting transcription use it whenever they use that provider. Voice keeps the keys on this computer and sends each one only to its own provider.",
+    "message": "Add a key once to share across features. Stored locally and sent only to its provider.",
     "description": "Settings > API keys: the paragraph at the top of the page. voice/ui/settings.js (keysPage)."
   },
   "settings.keys.inUse": {
@@ -667,7 +682,7 @@
     "description": "Settings > API keys: group title over the providers that dictation, rewriting or meeting transcription use now. voice/ui/settings.js (keysPage)."
   },
   "settings.keys.other": {
-    "message": "Other providers",
+    "message": "Other",
     "description": "Settings > API keys: group title over the providers no feature uses, below the ones in use. voice/ui/settings.js (keysPage)."
   },
   "settings.keys.providers": {
@@ -675,15 +690,15 @@
     "description": "Settings > API keys: group title over every provider when no feature uses one, for instance with Orukeet everywhere. voice/ui/settings.js (keysPage)."
   },
   "settings.keys.usedFor": {
-    "message": "Used for {features}.",
+    "message": "For {features}.",
     "description": "Settings > API keys: under a provider's name, the features that use it. {features} is a list such as \"dictation and rewriting\", built from settings.keys.feature.*. voice/ui/settings.js (keyRows)."
   },
   "settings.keys.notUsed": {
-    "message": "Not used yet.",
+    "message": "Unused.",
     "description": "Settings > API keys: under a provider's name when no feature uses it. voice/ui/settings.js (keyRows)."
   },
   "settings.keys.ollama": {
-    "message": "Only ollama.com needs a key. A server on this computer works without one.",
+    "message": "Needed for ollama.com only.",
     "description": "Settings > API keys: under Ollama's name, after what uses it. voice/ui/settings.js (keyRows)."
   },
   "settings.keys.feature.transcription": {
@@ -707,55 +722,55 @@
     "description": "Settings > API keys: label of the key field under a provider, such as \"Mistral API key\". voice/ui/settings.js (keyRows)."
   },
   "settings.keys.addFor": {
-    "message": "Add a key for {features}.",
+    "message": "Needed for {features}.",
     "description": "Settings: the features that wait for a key, on the top page's API keys row and under a provider on the API keys page. {features} is a list such as \"dictation and rewriting\". voice/ui/settings.js (mainPage, keyRows)."
   },
   "settings.keys.none": {
-    "message": "No keys yet",
+    "message": "No keys",
     "description": "Settings > top page: the API keys row's value when no provider has a key. voice/ui/settings.js (mainPage)."
   },
   "settings.keys.empty": {
-    "message": "Paste a key first.",
+    "message": "Paste a key.",
     "description": "Settings > API keys: shown when Save is pressed with an empty key field. voice/ui/settings.js (saveKey)."
   },
   "settings.keys.ownKey": {
-    "message": "{feature} still uses another {provider} key from before",
+    "message": "{feature} uses a separate {provider} key",
     "description": "Settings > API keys: a row under a provider when a feature kept a different key for it from before keys were shared, such as \"Meeting transcription still uses another Mistral key from before\". {feature} is a feature's title. voice/ui/settings.js (keyRows)."
   },
   "settings.keys.ownKeyHelp": {
-    "message": "It keeps working with that key. Saving or removing the key above doesn't change it.",
+    "message": "Unaffected by changes above.",
     "description": "Settings > API keys: under settings.keys.ownKey. voice/ui/settings.js (keyRows)."
   },
   "settings.keys.useThis": {
-    "message": "Use the key above",
+    "message": "Use shared key",
     "description": "Settings > API keys: button on the settings.keys.ownKey and settings.keys.notUsing rows that makes that feature use the provider's key on this page. voice/ui/settings.js (keyRows)."
   },
   "settings.keys.useShared": {
-    "message": "Use the {provider} key from API keys",
+    "message": "Use shared {provider} key",
     "description": "Settings > a provider form: button beside settings.keys.formOwn or settings.keys.formNotUsing that makes this feature use the provider's key on the API keys page. voice/ui/settings.js (sharedKeyField)."
   },
   "settings.keys.removeTitle": {
-    "message": "Remove the {provider} key?",
+    "message": "Remove {provider} key?",
     "description": "Settings > API keys: title of the dialog before a key that features use is removed. voice/ui/settings.js (removeKey)."
   },
   "settings.keys.removeBody": {
-    "message": "Voice stops sending it for {features} until you add a key again.",
+    "message": "Stops {features} until you add a new key.",
     "description": "Settings > API keys: body of the remove dialog. {features} is a list such as \"dictation and rewriting\". voice/ui/settings.js (removeKey)."
   },
   "settings.keys.removeKeeps": {
-    "message": "Own keys stay as they are: {features}.",
+    "message": "Separate keys stay: {features}.",
     "description": "Settings > API keys: after settings.keys.removeBody in the remove dialog, when features kept their own key for this provider from before keys were shared. {features} is a list such as \"rewriting and meeting transcription\". voice/ui/settings.js (removeKey)."
   },
   "settings.keys.features": {
-    "message": "Provider per feature",
+    "message": "By feature",
     "description": "Settings > API keys: group title over dictation, rewriting and meeting transcription, each with its provider and model. voice/ui/settings.js (keysPage)."
   },
   "settings.keys.featuresHelp": {
-    "message": "Each feature picks its own provider and model on its own page, and uses the keys above.",
+    "message": "Choose providers on each feature page.",
     "description": "Settings > API keys: the paragraph under settings.keys.features. voice/ui/settings.js (keysPage)."
   },
   "settings.keys.state.consent": {
-    "message": "Waiting for consent",
+    "message": "Needs consent",
     "description": "Settings > API keys: orange status of meeting transcription when its cloud provider waits for the user's agreement to send meeting audio. voice/ui/settings.js (FEATURE_STATES)."
   },
   "settings.keys.use": {
@@ -763,63 +778,63 @@
     "description": "Settings > API keys: button under a feature that doesn't work, such as dictation without its model, that switches it to a provider with a saved key. For meeting transcription it asks for consent first. voice/ui/settings.js (featureRow)."
   },
   "settings.keys.useHelp": {
-    "message": "Switches to {provider} with {model}, using your saved key.",
+    "message": "Switch to {provider} ({model}).",
     "description": "Settings > API keys: next to settings.keys.use, what the button saves. {model} is a model id such as \"voxtral-mini-latest\". voice/ui/settings.js (featureRow)."
   },
   "settings.keys.formSaved": {
-    "message": "Uses your {provider} key",
+    "message": "Using shared {provider} key",
     "description": "Settings > a provider form: the key line when the provider's key is saved on the API keys page. voice/ui/settings.js (sharedKeyField)."
   },
   "settings.keys.formOwn": {
-    "message": "Uses another {provider} key from before",
+    "message": "Using separate {provider} key",
     "description": "Settings > a provider form: the key line when this feature kept a different key from before keys were shared. voice/ui/settings.js (sharedKeyField)."
   },
   "settings.keys.formMissing": {
-    "message": "No {provider} key yet. Add it once in API keys.",
+    "message": "No {provider} key. Add in API keys.",
     "description": "Settings > a provider form: the key line when the provider has no key yet, with a button to API keys. voice/ui/settings.js (sharedKeyField)."
   },
   "settings.keys.notUsing": {
-    "message": "{feature} doesn't use the {provider} key",
+    "message": "{feature} doesn't use this {provider} key",
     "description": "Settings > API keys: a row under a provider when a feature on that provider has no key while the provider has one, because an older version of Voice removed the feature's key. {feature} is a feature's title. voice/ui/settings.js (keyRows)."
   },
   "settings.keys.notUsingHelp": {
-    "message": "An earlier version of Voice removed its key, so it waits for one.",
+    "message": "Previously removed; link or add a key.",
     "description": "Settings > API keys: under settings.keys.notUsing. voice/ui/settings.js (keyRows)."
   },
   "settings.keys.formNotUsing": {
-    "message": "Doesn't use your {provider} key",
+    "message": "Not using shared {provider} key",
     "description": "Settings > a provider form: the key line when this feature has no key while the provider has one on the API keys page, because an older Voice removed it. voice/ui/settings.js (sharedKeyField)."
   },
   "settings.keys.formOtherServer": {
-    "message": "This isn't {provider}'s own server, so your {provider} key from API keys doesn't go here. Enter this server's key.",
+    "message": "Custom host: shared {provider} key isn't sent here.",
     "description": "Settings > a provider form: under the key field when the endpoint isn't one of the provider's own hosts, such as a proxy in front of OpenAI. voice/ui/settings.js (providerForm)."
   },
   "settings.keys.alsoUse": {
-    "message": "Use {provider} for dictation too",
+    "message": "Also use {provider} for dictation",
     "description": "Settings > API keys: checkbox under a key field, ticked by default, when dictation can't work because Orukeet isn't downloaded. Saving the key then switches dictation to that provider in the same step. voice/ui/settings.js (keyRows)."
   },
   "settings.keys.alsoUseHelp": {
-    "message": "Orukeet isn't on this computer, so dictation doesn't work yet. This switches dictation to {model}.",
+    "message": "Orukeet isn't installed. Uses {model}.",
     "description": "Settings > API keys: under settings.keys.alsoUse. {model} is a model id such as \"voxtral-mini-latest\". voice/ui/settings.js (keyRows)."
   },
   "settings.keys.waitingServer": {
-    "message": "Waiting for a key for {host}.",
+    "message": "Needs key for {host}.",
     "description": "Settings > top page: under Rewriting when its endpoint is a proxy or another server without a key; the key goes in the Rewriting form, not API keys. {host} is the server's host. voice/ui/settings.js (mainPage)."
   },
   "settings.keys.waitingServerMeetings": {
-    "message": "Waiting for a key for {host}. Meetings still record.",
+    "message": "Needs key for {host}. Meetings still record.",
     "description": "Settings > top page: under Meetings > Transcription when its endpoint is a proxy or another server without a key; the key goes in the Meeting transcription form. {host} is the server's host. voice/ui/settings.js (mainPage)."
   },
   "settings.keys.waiting": {
-    "message": "Waiting for a {provider} key.",
+    "message": "Needs {provider} key.",
     "description": "Settings > top page: under Rewriting when its provider has no key. voice/ui/settings.js (mainPage)."
   },
   "settings.keys.waitingMeetings": {
-    "message": "Waiting for a {provider} key. Meetings still record.",
+    "message": "Needs {provider} key. Meetings still record.",
     "description": "Settings > top page: under Meetings > Transcription when the meeting provider has no key. voice/ui/settings.js (mainPage)."
   },
   "settings.transcription.intro": {
-    "message": "Where your voice becomes text: on this computer with Orukeet, or through a provider with your own key.",
+    "message": "Local with Orukeet, or cloud with your own key.",
     "description": "Settings > Transcription: paragraph at the top of the page. voice/ui/settings.js (transcriptionPage)."
   },
   "settings.transcription.speechToText": {
@@ -835,23 +850,23 @@
     "description": "Settings > Transcription > Language: the provider detects the language itself. voice/ui/settings.js (providerForm)."
   },
   "settings.transcription.languageHelp": {
-    "message": "Auto works for most people. Set a language when the audio provider keeps guessing wrong.",
+    "message": "Leave on Automatic unless detection is wrong.",
     "description": "Settings > Transcription: help under Language. voice/ui/settings.js (providerForm)."
   },
   "settings.transcription.languageOrukeet": {
-    "message": "Orukeet recognizes the language by itself.",
+    "message": "Auto-detected by Orukeet.",
     "description": "Settings > Transcription: help under the disabled Language list when Orukeet is chosen. voice/ui/settings.js (providerForm)."
   },
   "settings.orukeet.title": {
-    "message": "Orukeet on this computer",
+    "message": "Orukeet (local)",
     "description": "Settings > Transcription: group title of the local model card, shown when Local (Orukeet) is chosen. voice/ui/settings.js (modelCard)."
   },
   "settings.orukeet.about": {
-    "message": "Orukeet by Oruk AI, based on NVIDIA Parakeet TDT 0.6B v3. Audio never leaves this computer. Rewriting still sends text to your rewrite provider; for offline use, choose local Ollama or turn rewriting off.",
+    "message": "By Oruk AI (NVIDIA Parakeet TDT 0.6B v3). Audio stays local; rewriting uses its own provider.",
     "description": "Settings > Transcription: paragraph in the Orukeet card. voice/ui/settings.js (modelCard)."
   },
   "settings.orukeet.licence": {
-    "message": "Weights under CC BY-SA 4.0. The license and attribution stay with the download.",
+    "message": "CC BY-SA 4.0 weights.",
     "description": "Settings > Transcription: license line at the end of the Orukeet card. voice/ui/settings.js (modelCard)."
   },
   "settings.model.page": {
@@ -911,7 +926,7 @@
     "description": "Settings: {state} of \"Active · {state}\"; Error details shows why. voice/ui/settings.js (modelStatus)."
   },
   "settings.model.installed": {
-    "message": "Installed · Not active",
+    "message": "Installed · Inactive",
     "description": "Settings: model status when the files are there but another provider is chosen. voice/ui/settings.js (modelStatus)."
   },
   "settings.model.unavailable": {
@@ -919,7 +934,7 @@
     "description": "Settings: model status when the files are there but the runtime can't use them. voice/ui/settings.js (modelStatus)."
   },
   "settings.model.missing": {
-    "message": "Model missing · {size} download",
+    "message": "Missing · {size}",
     "description": "Settings: model status before a download. {size}: download size such as \"487 MB\". voice/ui/settings.js (modelStatus)."
   },
   "settings.model.download": {
@@ -927,11 +942,11 @@
     "description": "Settings: filled button in a model card that downloads the model. voice/ui/settings.js (modelCard)."
   },
   "settings.model.cancel": {
-    "message": "Cancel download",
+    "message": "Cancel",
     "description": "Settings: button in a model card while it downloads. voice/ui/settings.js (modelCard)."
   },
   "settings.model.remove": {
-    "message": "Remove download",
+    "message": "Remove",
     "description": "Settings: button in a model card that deletes a model Voice downloaded itself. voice/ui/settings.js (modelCard)."
   },
   "settings.model.removeTitle": {
@@ -939,11 +954,11 @@
     "description": "Settings: title of the dialog that confirms Remove download. {model}: model name such as Orukeet. voice/ui/settings.js (modelCard)."
   },
   "settings.model.removeBody": {
-    "message": "Voice deletes the model files from its own folder. You can download them again later.",
+    "message": "Deletes local files. Re-download anytime.",
     "description": "Settings: body of the dialog that confirms Remove download. voice/ui/settings.js (modelCard)."
   },
   "settings.model.inOwnkey": {
-    "message": "Shared with Ownkey. Remove it in Ownkey.",
+    "message": "Shared with Ownkey.",
     "description": "Settings: note in a model card instead of Remove download, when the model is in Ownkey's folder. Voice never deletes Ownkey's files. voice/ui/settings.js (modelCard)."
   },
   "settings.model.folder": {
@@ -951,15 +966,15 @@
     "description": "Settings > Transcription: title of the row with the folder Voice downloads Orukeet to or reads it from. voice/ui/settings.js (modelCard)."
   },
   "settings.model.folderHelp": {
-    "message": "Download here, or choose a folder that already contains the extracted model files.",
+    "message": "Download target or existing model folder.",
     "description": "Settings > Transcription: description of Model folder. voice/ui/settings.js (modelCard)."
   },
   "settings.model.folderAuto": {
-    "message": "Automatic: Ownkey's models first, then Voice's own folder",
+    "message": "Automatic (Ownkey, then Voice)",
     "description": "Settings > Transcription: value of Model folder when the user chose no folder. voice/ui/settings.js (modelCard)."
   },
   "settings.model.folderReset": {
-    "message": "Use automatic",
+    "message": "Reset",
     "description": "Settings > Transcription: button that clears a chosen model folder. voice/ui/settings.js (modelCard)."
   },
   "settings.model.idle": {
@@ -967,11 +982,11 @@
     "description": "Settings > Transcription: label of the minutes field. voice/ui/settings.js (modelCard)."
   },
   "settings.model.idleHelp": {
-    "message": "Minutes without dictation before the model leaves memory. 0 keeps it loaded.",
+    "message": "Idle minutes before unloading (0 keeps loaded).",
     "description": "Settings > Transcription: help under Unload after idle. voice/ui/settings.js (modelCard)."
   },
   "settings.model.idleInvalid": {
-    "message": "Enter zero or a positive number of minutes, up to 1440.",
+    "message": "Enter 0 to 1440 minutes.",
     "description": "Settings > Transcription: error under Unload after idle. voice/ui/settings.js (modelCard)."
   },
   "settings.model.minutes": {
@@ -979,7 +994,7 @@
     "description": "Settings > Transcription: unit after the Unload after idle field. voice/ui/settings.js (modelCard)."
   },
   "settings.dictionary.intro": {
-    "message": "Names and terms typed the way you spell them.",
+    "message": "Custom names and spellings.",
     "description": "Settings > Dictionary: paragraph at the top of the page. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.words": {
@@ -1001,11 +1016,11 @@
     "description": "Settings > Dictionary: group title while the dictionary is empty. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.correct": {
-    "message": "Correct a misspelling",
+    "message": "Replace misspelling",
     "description": "Settings > Dictionary: switch that turns the add form from one word into a misspelling and its correction. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.correctHelp": {
-    "message": "Off: the recognizer prefers this spelling. On: the misspelling is replaced after transcription.",
+    "message": "Off: hint to recognizer. On: replace after transcription.",
     "description": "Settings > Dictionary: description of Correct a misspelling. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.word": {
@@ -1013,7 +1028,7 @@
     "description": "Settings > Dictionary: label of the field for a new word. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.wordPlaceholder": {
-    "message": "Add a new word",
+    "message": "New word",
     "description": "Settings > Dictionary: placeholder of the field for a new word. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.from": {
@@ -1033,15 +1048,15 @@
     "description": "Settings > Dictionary: filled button that adds the correction. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.needWord": {
-    "message": "Type a word or name first.",
+    "message": "Enter a word.",
     "description": "Settings > Dictionary: error when Add word is pressed with an empty field. voice/ui/settings.js (addEntry)."
   },
   "settings.dictionary.needBoth": {
-    "message": "Fill in both the misspelling and the correct spelling.",
+    "message": "Enter both spellings.",
     "description": "Settings > Dictionary: error when a correction misses one side. voice/ui/settings.js (addEntry)."
   },
   "settings.dictionary.identical": {
-    "message": "The two spellings are identical.",
+    "message": "Spellings are identical.",
     "description": "Settings > Dictionary: error when both sides of a correction are the same. voice/ui/settings.js (addEntry)."
   },
   "settings.dictionary.hint": {
@@ -1057,23 +1072,23 @@
     "description": "Settings > Dictionary: accessible name and tooltip of the trash button on an entry. {entry}: the word, or the misspelling. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.empty": {
-    "message": "Nothing here yet. Add names, products, and terms the recognizer gets wrong.",
+    "message": "No entries yet. Add names or terms.",
     "description": "Settings > Dictionary: shown instead of the list while it is empty. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.how": {
-    "message": "How the dictionary is used",
+    "message": "How it works",
     "description": "Settings > Dictionary: group title above the explanation. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.howWords": {
-    "message": "Words are passed to the recognizer as hints, so it prefers your spelling: Orukeet on this computer, Mistral, OpenAI, and custom endpoints. Gemini gets them in its instruction.",
+    "message": "Words guide recognition (Orukeet, Mistral, OpenAI, custom, Gemini).",
     "description": "Settings > Dictionary: explanation of words. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.dictionary.howCorrections": {
-    "message": "Corrections replace whole words after transcription, ignoring case. They work with every provider and run before any AI rewrite.",
+    "message": "Corrections replace whole words after transcription, before AI rewrites.",
     "description": "Settings > Dictionary: explanation of corrections. voice/ui/settings.js (dictionaryPage)."
   },
   "settings.fillers.intro": {
-    "message": "Clean hesitations out of dictation without an AI model.",
+    "message": "Drop spoken hesitations without AI.",
     "description": "Settings > Filler words: paragraph at the top of the page. voice/ui/settings.js (fillersPage)."
   },
   "settings.fillers.remove": {
@@ -1081,7 +1096,7 @@
     "description": "Settings > Filler words: main switch. voice/ui/settings.js (fillersPage)."
   },
   "settings.fillers.removeHelp": {
-    "message": "Drops clear hesitations before the text is typed. Words with meaning, such as \"like\", \"well\", and \"dus\", stay.",
+    "message": "Removes fillers before typing. Keeps words like \"like\" and \"well\".",
     "description": "Settings > Filler words: description of the main switch. voice/ui/settings.js (fillersPage)."
   },
   "settings.fillers.languages": {
@@ -1089,11 +1104,11 @@
     "description": "Settings > Filler words: group title above one switch per language; each row lists that language's filler words. voice/ui/settings.js (fillersPage)."
   },
   "settings.fillers.custom": {
-    "message": "Extra words to remove",
+    "message": "Extra words",
     "description": "Settings > Filler words: label of the field for the user's own filler words. voice/ui/settings.js (fillersPage)."
   },
   "settings.fillers.customHelp": {
-    "message": "Comma-separated, whole words only. Handy for a personal tic such as \"basically\".",
+    "message": "Comma-separated whole words.",
     "description": "Settings > Filler words: help under Extra words to remove. voice/ui/settings.js (fillersPage)."
   },
   "settings.fillers.customPlaceholder": {
@@ -1113,7 +1128,7 @@
     "description": "Settings > Filler words > Preview: label of the sample as Voice would type it. voice/ui/settings.js (fillersPage)."
   },
   "settings.rewriting.intro": {
-    "message": "Optional AI polish for dictation, and voice edits for selected text.",
+    "message": "AI polish for dictation and voice edits.",
     "description": "Settings > Rewriting: paragraph at the top of the page. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.textModel": {
@@ -1121,7 +1136,7 @@
     "description": "Settings > Rewriting: group title above the rewrite provider form. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.textModelHelp": {
-    "message": "Its own provider, endpoint and model. The key comes from API keys. For a custom server, enter the full endpoint URL, a model ID and the server's key if it needs one, or use Refresh to list models.",
+    "message": "Uses API keys above. Custom servers take endpoint, model, and optional key.",
     "description": "Settings > Rewriting: paragraph under Text model. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.polish": {
@@ -1129,11 +1144,11 @@
     "description": "Settings > Rewriting: group title above auto-rewrite, tone, formatting and instructions. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.auto": {
-    "message": "Auto-rewrite dictation",
+    "message": "Auto-rewrite",
     "description": "Settings > Rewriting: switch that sends every dictation through the rewrite provider. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.autoHelp": {
-    "message": "Grammar, tone, and self-corrections such as \"Tuesday, no, Thursday\". Adds a round trip to the rewrite provider.",
+    "message": "Fixes grammar, tone, and self-corrections. Adds provider latency.",
     "description": "Settings > Rewriting: description of Auto-rewrite dictation. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.tone": {
@@ -1165,7 +1180,7 @@
     "description": "Settings > Rewriting: switch. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.formattingHelp": {
-    "message": "Paragraphs and bullet lists where the content asks for them.",
+    "message": "Adds paragraphs and lists when needed.",
     "description": "Settings > Rewriting: description of Smart formatting. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.instructions": {
@@ -1173,7 +1188,7 @@
     "description": "Settings > Rewriting: label of the field with the user's own instruction for the rewrite provider. Saved when the field loses focus. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.instructionsPlaceholder": {
-    "message": "Never use em dashes. Keep greetings.",
+    "message": "No em dashes. Keep greetings.",
     "description": "Settings > Rewriting: placeholder of Custom instructions; an example instruction. voice/ui/settings.js (rewritingPage)."
   },
   "settings.rewriting.voiceEdits": {
@@ -1185,11 +1200,11 @@
     "description": "Settings > Dictation and Settings > Rewriting: row and choice dialog title for the key the user holds over selected text to edit it by voice. voice/ui/settings.js (rewriteKeyRow)."
   },
   "settings.rewriting.keyHelp": {
-    "message": "Select text, hold this key, and say what should change. Must differ from the dictation key.",
+    "message": "Select text, hold key, speak edit. Must differ from dictation key.",
     "description": "Settings > Dictation and Settings > Rewriting: description of Rewrite key. voice/ui/settings.js (rewriteKeyRow)."
   },
   "settings.rewriting.sameKey": {
-    "message": "Choose a key other than the dictation key.",
+    "message": "Must differ from dictation key.",
     "description": "Settings: error when the app refuses a key that another Voice key already uses. voice/ui/settings.js (setValue)."
   },
   "settings.meetings.screen": {
@@ -1197,7 +1212,7 @@
     "description": "Settings > Meetings: segmented control for what Voice records of the screen in a new meeting; Rukoo can choose per meeting. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.screenHelp": {
-    "message": "What Voice records of your screen in a new meeting. Change it per meeting in Rukoo.",
+    "message": "Default for new meetings. Override per meeting in Rukoo.",
     "description": "Settings > Meetings: description of Screen recording. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.screenFrames": {
@@ -1209,15 +1224,15 @@
     "description": "Settings > Meetings > Screen recording: segment for a video of the screen, with the frames. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.screenNoEncoder": {
-    "message": "This computer has no hardware video encoder, so Video records frames only.",
+    "message": "No hardware encoder; Video records frames only.",
     "description": "Settings > Meetings: note under Screen recording when Voice found no hardware video encoder on this computer. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.screenNoOcr": {
-    "message": "Windows has no text recognition language installed, so frames are saved without their text.",
+    "message": "No Windows OCR language; frames save without text.",
     "description": "Settings > Meetings: note under Screen recording when Windows has no language for text recognition (OCR). voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.screenUnavailable": {
-    "message": "Screen recording needs Windows 10 version 2004 or later.",
+    "message": "Requires Windows 10 (2004+).",
     "description": "Settings > Meetings: note under Screen recording, which is then disabled, when this Windows can't capture the screen. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.transcription": {
@@ -1225,7 +1240,7 @@
     "description": "Settings > Meetings: row that opens Meeting transcription; its value is the provider. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.consentWaiting": {
-    "message": "Waiting for your consent. Meetings still record.",
+    "message": "Needs consent. Meetings still record.",
     "description": "Settings > Meetings: description of the Transcription row when a cloud provider is chosen without consent. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.retention": {
@@ -1233,7 +1248,7 @@
     "description": "Settings > Meetings: row and choice dialog title for how long meeting audio stays on the computer. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.retentionHelp": {
-    "message": "Text stays until you delete a meeting. Audio is needed for playback and re-transcription. A change applies to meetings you record from now on.",
+    "message": "Transcripts stay. Audio enables playback and re-transcription. New meetings only.",
     "description": "Settings > Meetings: description of Keep audio. Each meeting keeps the choice it started with, so changing it never removes older meetings' audio. voice/ui/settings.js (mainPage)."
   },
   "settings.retention.days7": {
@@ -1241,11 +1256,11 @@
     "description": "Settings > Meetings > Keep audio: choice, the default. voice/ui/settings.js (RETENTION)."
   },
   "settings.retention.keep": {
-    "message": "Until I delete the meeting",
+    "message": "Until deleted",
     "description": "Settings > Meetings > Keep audio: choice. voice/ui/settings.js (RETENTION)."
   },
   "settings.retention.afterTranscription": {
-    "message": "Remove after transcription",
+    "message": "Delete after transcription",
     "description": "Settings > Meetings > Keep audio: choice. voice/ui/settings.js (RETENTION)."
   },
   "settings.meetings.stopKey": {
@@ -1253,7 +1268,7 @@
     "description": "Settings > Meetings: row and choice dialog title for a key that stops the meeting. Off by default. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.stopKeyHelp": {
-    "message": "Stops the meeting without using the mouse.",
+    "message": "Stop recording from keyboard.",
     "description": "Settings > Meetings: description of Stop key. voice/ui/settings.js (mainPage)."
   },
   "settings.meetings.speakers": {
@@ -1269,7 +1284,7 @@
     "description": "Settings > Meetings: row that opens Storage; also that page's title. voice/ui/settings.js (mainPage, storagePage)."
   },
   "settings.meetings.storageValue": {
-    "message": "{free} free · meetings use {size}",
+    "message": "{free} free · {size} used",
     "description": "Settings > Meetings: value of the Storage row. {free}, {size}: sizes such as \"120 GB\". voice/ui/settings.js (mainPage)."
   },
   "settings.meetingTranscription.title": {
@@ -1277,19 +1292,19 @@
     "description": "Settings: title of the page with the meeting transcription provider. voice/ui/settings.js (meetingTranscriptionPage)."
   },
   "settings.meetingTranscription.intro": {
-    "message": "Voice transcribes the recorded audio while the meeting runs. Orukeet transcribes meetings on this computer. A cloud provider receives the audio over your own key, and only after you agree below.",
+    "message": "Local with Orukeet, or cloud with your own key after consent.",
     "description": "Settings > Meeting transcription: paragraph at the top of the page. voice/ui/settings.js (meetingTranscriptionPage)."
   },
   "settings.consent.title": {
-    "message": "Voice sends meeting audio to {provider}",
+    "message": "Send meeting audio to {provider}",
     "description": "Settings > Meeting transcription: heading of the disclosure shown for a cloud provider. {provider}: provider name such as Mistral. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.intro": {
-    "message": "The recorded tracks go to {provider} in short pieces while the meeting records, over your own key. Pause stops sending new audio. Choose Orukeet to transcribe on this computer.",
+    "message": "Sends audio chunks to {provider} while recording using your key. Pausing stops uploads.",
     "description": "Settings > Meeting transcription: first paragraph of the disclosure. {provider}: provider name. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.introStream": {
-    "message": "Voice streams the recorded tracks to {provider} while the meeting records, over your own key. {provider} returns the text and tells the voices on the call apart. After a dropped connection, Voice sends short clips of the voices heard so far, so their labels stay the same. Pausing stops the stream.",
+    "message": "Streams audio to {provider} for text and speaker labels using your key. Sends short clips on reconnect to keep speaker labels. Pausing stops the stream.",
     "description": "Settings > Meeting transcription: first paragraph of the disclosure when the model is a realtime model, which streams the meeting. {provider}: provider name such as Mistral. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.provider": {
@@ -1305,11 +1320,11 @@
     "description": "Settings > Meeting transcription: label in the disclosure for what goes to the provider. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.sentValue": {
-    "message": "Your microphone and the call audio, as recorded",
+    "message": "Mic and call audio",
     "description": "Settings > Meeting transcription: what goes to the provider. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.sentValueStream": {
-    "message": "Microphone and call audio as a continuous stream, and clips of up to 15 seconds per voice after a reconnect",
+    "message": "Mic and call stream; up to 15 s clips per voice on reconnect",
     "description": "Settings > Meeting transcription: what goes to the provider when the model is a realtime model. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.notSent": {
@@ -1317,35 +1332,35 @@
     "description": "Settings > Meeting transcription: label in the disclosure for what stays on the computer. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.notSentValue": {
-    "message": "Your notes and agent chats in Rukoo",
+    "message": "Rukoo notes and agent chats",
     "description": "Settings > Meeting transcription: what never goes to the transcription provider. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.kept": {
-    "message": "Kept by the provider",
+    "message": "Retention",
     "description": "Settings > Meeting transcription: label in the disclosure for retention at the provider. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.keptValue": {
-    "message": "Set by its data policy. Voice has no control after upload.",
+    "message": "Per provider policy.",
     "description": "Settings > Meeting transcription: retention at the provider. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.agree": {
-    "message": "Send meeting audio to {provider} at {host}",
+    "message": "Send meeting audio to {provider} ({host})",
     "description": "Settings > Meeting transcription: the consent checkbox. Saved with the form. {provider}: provider name. {host}: the endpoint's host name, such as api.mistral.ai. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.agreeStream": {
-    "message": "Stream meeting audio to {provider} at {host}",
+    "message": "Stream meeting audio to {provider} ({host})",
     "description": "Settings > Meeting transcription: the consent checkbox for a realtime model; a batch agreement doesn't cover streaming. {provider}: provider name. {host}: the endpoint's host name, such as api.mistral.ai. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.again": {
-    "message": "Another provider or server asks again.",
+    "message": "Changing provider or server asks again.",
     "description": "Settings > Meeting transcription: line under the consent checkbox. voice/ui/settings.js (consentBlock)."
   },
   "settings.consent.waiting": {
-    "message": "Without your consent, meetings still record. Transcription waits until you agree.",
+    "message": "Meetings still record; transcription waits for consent.",
     "description": "Settings > Meeting transcription: line under the checkbox while it is not checked. voice/ui/settings.js (consentBlock)."
   },
   "settings.speakers.licence": {
-    "message": "Weights under the OpenMDW License 1.1. Runs through NVIDIA NeMo-Speech.cpp.",
+    "message": "OpenMDW License 1.1 · NVIDIA NeMo-Speech.cpp.",
     "description": "Settings > Speaker labels: license line. voice/ui/settings.js (nemotronSettings)."
   },
   "settings.speakers.status": {
@@ -1353,51 +1368,51 @@
     "description": "Settings > Speaker labels: title of the first row, which says whether new meetings get labels. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.speakers.ready": {
-    "message": "Ready. New meetings label each voice on the call.",
+    "message": "Ready for new meetings.",
     "description": "Settings > Speaker labels: the status row when Nemotron can label new meetings. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.speakers.reason.off": {
-    "message": "Off. Meetings label the whole call as one speaker.",
+    "message": "Off. Call recorded as one speaker.",
     "description": "Settings > Speaker labels: the status row with the switch off. voice/ui/settings.js (speakersPage, speakersReason)."
   },
   "settings.speakers.reason.platform": {
-    "message": "Speaker labels work on Windows only in this version.",
+    "message": "Windows only.",
     "description": "Settings > Speaker labels and the Meetings row: why labels are off on macOS or Linux. voice/ui/settings.js (speakersReason)."
   },
   "settings.speakers.reason.cpu": {
-    "message": "This processor lacks {missing}, which speaker labels need. Meetings label the whole call as one speaker.",
+    "message": "CPU lacks {missing}. Call recorded as one speaker.",
     "description": "Settings > Speaker labels and the Meetings row: the processor lacks instructions the speaker model needs. {missing}: a list of names such as \"AVX2 and BMI2\" or \"NEON and FP16\". voice/ui/settings.js (speakersReason)."
   },
   "settings.speakers.reason.runtime": {
-    "message": "The speaker label runtime is missing from this installation. Reinstall Rukoo Voice.",
+    "message": "Runtime missing. Reinstall Rukoo Voice.",
     "description": "Settings > Speaker labels and the Meetings row: the NeMo runtime files next to Voice are missing or don't match. voice/ui/settings.js (speakersReason)."
   },
   "settings.speakers.reason.notPublished": {
-    "message": "Speaker labels aren't available on macOS yet. Meetings label the whole call as one speaker.",
+    "message": "Not yet on macOS. Call recorded as one speaker.",
     "description": "Settings > Speaker labels and the Meetings row: this platform's NeMo runtime isn't published yet, which is macOS today. Not an installation problem, so it doesn't ask for a reinstall. voice/ui/settings.js (speakersReason)."
   },
   "settings.speakers.reason.runtimeFailed": {
-    "message": "The speaker label runtime couldn't start. Voice tries again after a restart.",
+    "message": "Runtime failed to start. Restart Voice to retry.",
     "description": "Settings > Speaker labels and the Meetings row: the speaker worker failed to load since Voice started; Error details shows why. voice/ui/settings.js (speakersReason, speakersPage)."
   },
   "settings.speakers.reason.model": {
-    "message": "Download the speaker model to label speakers.",
+    "message": "Download model to label speakers.",
     "description": "Settings > Speaker labels and the Meetings row: the Nemotron model isn't on this computer. voice/ui/settings.js (speakersReason)."
   },
   "settings.speakers.reason.modelDamaged": {
-    "message": "The speaker model is damaged. Remove it and download it again.",
+    "message": "Model damaged. Remove and re-download.",
     "description": "Settings > Speaker labels and the Meetings row: the Nemotron model failed its check since Voice started; Error details shows why. voice/ui/settings.js (speakersReason, speakersPage)."
   },
   "settings.speakers.reason.key": {
-    "message": "Transcription and labels wait for a {provider} API key. Add it in API keys.",
+    "message": "Add {provider} key in API keys.",
     "description": "Settings > Speaker labels and the Meetings row: meetings stream to a realtime model at the provider's own host, which can't start without the provider's API key. API keys is the page with that key (settings.keys.title). {provider}: provider name such as Mistral. voice/ui/settings.js (reasonText)."
   },
   "settings.speakers.reason.keyForm": {
-    "message": "Transcription and labels wait for a {provider} API key. Add it in Meeting transcription.",
+    "message": "Add {provider} key in Meeting transcription.",
     "description": "Settings > Speaker labels and the Meetings row: meetings stream to a realtime model at a proxy or custom server, which can't start without that server's API key. Meeting transcription is the page with that key (settings.meetingTranscription.title). {provider}: provider name such as Mistral. voice/ui/settings.js (reasonText)."
   },
   "settings.speakers.reason.consent": {
-    "message": "Transcription and labels wait until you agree to stream meeting audio to {provider}.",
+    "message": "Agree to stream audio to {provider}.",
     "description": "Settings > Speaker labels and the Meetings row: meetings stream to a realtime model and the user hasn't agreed to streaming. {provider}: provider name such as Mistral. voice/ui/settings.js (speakersReason)."
   },
   "settings.speakers.gpu": {
@@ -1405,15 +1420,15 @@
     "description": "Settings > Speaker labels: checkbox for local Nemotron GPU acceleration. voice/ui/settings.js (speakersGpuRow)."
   },
   "settings.speakers.gpuHelp": {
-    "message": "Use your graphics processor for local speaker labels in new meetings. Falls back to the CPU when unavailable.",
+    "message": "Use GPU for local labels; falls back to CPU.",
     "description": "Settings > Speaker labels: description under the GPU acceleration checkbox; a meeting keeps the choice it started with. voice/ui/settings.js (speakersGpuRow)."
   },
   "settings.speakers.gpuCpuOnly": {
-    "message": "This installation includes the CPU runtime only, so new meetings will still use the CPU.",
+    "message": "CPU runtime only; meetings use CPU.",
     "description": "Settings > Speaker labels: note shown under the GPU acceleration checkbox when enabled on a CPU-only speaker runtime. voice/ui/settings.js (speakersGpuRow)."
   },
   "settings.speakers.stopped": {
-    "message": "Speaker labels stopped for the current meeting. Recording and transcription go on.",
+    "message": "Labels stopped for this meeting. Audio and text continue.",
     "description": "Settings > Speaker labels: warning row when the speaker worker failed for a meeting that is still transcribing. voice/ui/settings.js (builtInCard, diarizationStatus)."
   },
   "settings.speakers.modelInstalled": {
@@ -1425,27 +1440,27 @@
     "description": "Settings > Meeting transcription and Speaker labels: group title of the section that says who tells the voices in a meeting apart. voice/ui/settings.js (diarizationSections)."
   },
   "settings.diarization.builtIn": {
-    "message": "Built-in speaker diarization",
+    "message": "Built-in speaker labels",
     "description": "Settings > Meeting transcription: title of the callout when the meeting model (Mistral's realtime model) labels speakers itself. voice/ui/settings.js (builtInCard)."
   },
   "settings.diarization.builtInHelp": {
-    "message": "Mistral Realtime tells the voices on the call apart in the same stream it transcribes.",
+    "message": "Mistral Realtime labels voices while transcribing.",
     "description": "Settings > Meeting transcription: text under Built-in speaker diarization. voice/ui/settings.js (builtInCard)."
   },
   "settings.diarization.none": {
-    "message": "No built-in speaker diarization",
+    "message": "No built-in speaker labels",
     "description": "Settings > Meeting transcription: title of the callout when the meeting model doesn't label speakers, so a separate provider does. voice/ui/settings.js (noBuiltInRow)."
   },
   "settings.diarization.noneHelp": {
-    "message": "This transcription model doesn't tell voices apart. The provider below labels the speakers, during the meeting or afterwards when you start it.",
+    "message": "Use the provider below for live or post-meeting labels.",
     "description": "Settings > Meeting transcription: text under No built-in speaker diarization. voice/ui/settings.js (noBuiltInRow)."
   },
   "settings.diarization.noneHelpSaved": {
-    "message": "The saved transcription model doesn't tell voices apart. The provider below labels the speakers, during the meeting or afterwards when you start it.",
+    "message": "Saved model has no labels. Use the provider below.",
     "description": "Settings > Meeting transcription: text under No built-in speaker diarization while the transcription form above has an unsaved change, such as a realtime model typed and not saved; it names the saved model so it isn't read as the one in the form. voice/ui/settings.js (noBuiltInRow)."
   },
   "settings.diarization.unsaved": {
-    "message": "Speaker labels follow the saved transcription. Save the meeting transcription above to apply its changes.",
+    "message": "Follows saved transcription. Save above to apply.",
     "description": "Settings > Meeting transcription: note in the diarization callout while the transcription form above has an unsaved provider, server or model that would change whether speakers come built in or where the audio goes. The callout, audio route, live switch and status below keep describing the saved transcription until that form is saved. voice/ui/settings.js (builtInCard, noBuiltInRow)."
   },
   "settings.diarization.live": {
@@ -1453,19 +1468,19 @@
     "description": "Settings > Meeting transcription and Speaker labels: switch for live speaker labels in new meetings. voice/ui/settings.js (builtInCard, diarizationCard)."
   },
   "settings.diarization.liveHelpBuiltIn": {
-    "message": "Mistral labels the voices while it transcribes. Applies to meetings you start from now on.",
+    "message": "Mistral labels live. New meetings only.",
     "description": "Settings > Meeting transcription: description of Identify speakers during meetings when Mistral's realtime model labels them. voice/ui/settings.js (builtInCard)."
   },
   "settings.diarization.liveHelpNemotron": {
-    "message": "Nemotron labels the voices on this computer while a meeting records. Applies to meetings you start from now on.",
+    "message": "Nemotron labels locally. New meetings only.",
     "description": "Settings > Meeting transcription: description of Identify speakers during meetings with Nemotron chosen, when no audio route line shows above it because no audio leaves the computer. voice/ui/settings.js (diarizationCard)."
   },
   "settings.diarization.liveHelpPyannote": {
-    "message": "Streams the call audio to pyannoteAI while a meeting records. Applies to meetings you start from now on.",
+    "message": "Streams call audio to pyannoteAI. New meetings only.",
     "description": "Settings > Meeting transcription: description of Identify speakers during meetings with pyannoteAI chosen, when no audio route line shows above it (a pyannoteAI server at localhost with local transcription). voice/ui/settings.js (diarizationCard)."
   },
   "settings.diarization.liveHelpRoute": {
-    "message": "Labels the voices while a meeting records. Applies to meetings you start from now on.",
+    "message": "Labels while recording. New meetings only.",
     "description": "Settings > Meeting transcription and Speaker labels: description of Identify speakers during meetings when the audio route line right above it already says where speaker labels send the audio, so it says only what the switch does and when. voice/ui/settings.js (diarizationCard)."
   },
   "settings.diarization.provider": {
@@ -1473,7 +1488,7 @@
     "description": "Settings > Meeting transcription: label of the list of speaker diarization providers. voice/ui/settings.js (diarizationCard)."
   },
   "settings.diarization.nemotron": {
-    "message": "Nemotron (on this computer)",
+    "message": "Nemotron (local)",
     "description": "Settings > Meeting transcription > Diarization provider: choice for local Nemotron. voice/ui/settings.js (DIARIZATION_LABELS)."
   },
   "settings.diarization.pyannote": {
@@ -1481,39 +1496,39 @@
     "description": "Settings > Meeting transcription > Diarization provider: choice for pyannoteAI's cloud service. pyannoteAI is a product name. voice/ui/settings.js (DIARIZATION_LABELS)."
   },
   "settings.diarization.nemotronHelp": {
-    "message": "Nemotron identifies speakers on this computer. NVIDIA Nemotron 3 Diarization tells apart up to eight voices.",
+    "message": "Local NVIDIA Nemotron 3 (up to 8 voices).",
     "description": "Settings > Meeting transcription: help under Diarization provider with Nemotron chosen. voice/ui/settings.js (diarizationCard)."
   },
   "settings.diarization.pyannoteHelp": {
-    "message": "pyannoteAI's cloud service, with your own API key. No audio goes there until you agree below.",
+    "message": "Cloud service with your own key, after consent.",
     "description": "Settings > Meeting transcription: help under Diarization provider with pyannoteAI chosen. voice/ui/settings.js (diarizationCard)."
   },
   "settings.diarization.route.textLocal": {
-    "message": "Transcription stays on this computer.",
+    "message": "Transcription: local.",
     "description": "Settings > Meeting transcription and Speaker labels: first sentence of the audio route line under Diarization provider, when the meeting transcription runs on this computer (Orukeet, or a provider at localhost). Shown only when some audio leaves the computer. voice/ui/settings.js (audioRoute)."
   },
   "settings.diarization.route.textCloud": {
-    "message": "Transcription goes to {provider}.",
+    "message": "Transcription: {provider}.",
     "description": "Settings > Meeting transcription and Speaker labels: first sentence of the audio route line when a cloud provider transcribes meetings. {provider}: provider name such as Mistral. voice/ui/settings.js (audioRoute)."
   },
   "settings.diarization.route.textBuiltIn": {
-    "message": "Transcription and live speaker labels go to {provider}.",
+    "message": "Transcription + live labels: {provider}.",
     "description": "Settings > Meeting transcription and Speaker labels: first sentence of the audio route line when a realtime model transcribes and labels speakers in one stream, with live labels on. {provider}: provider name such as Mistral. voice/ui/settings.js (audioRoute)."
   },
   "settings.diarization.route.labelsLocal": {
-    "message": "Speaker labels stay on this computer.",
+    "message": "Labels: local.",
     "description": "Settings > Meeting transcription and Speaker labels: second sentence of the audio route line when Nemotron labels the speakers on this computer. voice/ui/settings.js (audioRoute)."
   },
   "settings.diarization.route.labelsLocalManual": {
-    "message": "Manual speaker labeling stays on this computer.",
+    "message": "Manual labels: local.",
     "description": "Settings > Meeting transcription and Speaker labels: second sentence of the audio route line when the transcription labels live and Nemotron only diarizes the meetings the user starts by hand in Rukoo Mail. voice/ui/settings.js (audioRoute)."
   },
   "settings.diarization.route.labelsStream": {
-    "message": "Speaker labels stream call audio to pyannoteAI.",
+    "message": "Live labels: streams call to pyannoteAI.",
     "description": "Settings > Meeting transcription and Speaker labels: second sentence of the audio route line when pyannoteAI labels new meetings live, from the call audio streamed to it. pyannoteAI is a product name. voice/ui/settings.js (audioRoute)."
   },
   "settings.diarization.route.labelsUpload": {
-    "message": "Manual speaker labeling uploads the chosen track to pyannoteAI.",
+    "message": "Manual labels: uploads chosen track to pyannoteAI.",
     "description": "Settings > Meeting transcription and Speaker labels: second sentence of the audio route line when pyannoteAI only diarizes meetings the user starts by hand in Rukoo Mail, which uploads the recording track they choose (call or microphone). voice/ui/settings.js (audioRoute)."
   },
   "settings.diarization.post": {
@@ -1521,7 +1536,7 @@
     "description": "Settings > Meeting transcription: group title of the provider card when the meeting model labels speakers itself; the provider then only works on finished meetings. voice/ui/settings.js (diarizationSections)."
   },
   "settings.diarization.postIntro": {
-    "message": "For splitting your microphone into voices, or diarizing a finished meeting again. You start it by hand from a meeting in Rukoo Mail; it never runs by itself.",
+    "message": "Run manually on finished meetings in Rukoo Mail.",
     "description": "Settings > Meeting transcription: paragraph under Post-meeting diarization. voice/ui/settings.js (diarizationSections)."
   },
   "settings.diarization.ready": {
@@ -1529,11 +1544,11 @@
     "description": "Settings > Meeting transcription > Post-meeting diarization: green status pill when the provider can diarize finished meetings. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.readyPyannote": {
-    "message": "Ready. New meetings get speaker labels from pyannoteAI.",
+    "message": "Ready for new meetings (pyannoteAI).",
     "description": "Settings > Meeting transcription: the status row when pyannoteAI labels new meetings live. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.readyPost": {
-    "message": "Ready to diarize finished meetings. Start it from a meeting in Rukoo Mail.",
+    "message": "Ready for finished meetings.",
     "description": "Settings > Meeting transcription > Post-meeting diarization: the status row when the provider can diarize finished meetings. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.manual": {
@@ -1541,7 +1556,7 @@
     "description": "Settings > Meeting transcription: grey status pill when live labels are off and finished meetings can be diarized by hand. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.manualReady": {
-    "message": "Off during meetings. Diarize a finished meeting by hand in Rukoo Mail.",
+    "message": "Live off. Run manually in Rukoo Mail.",
     "description": "Settings > Meeting transcription: the status row with Manual. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.manualValue": {
@@ -1553,55 +1568,55 @@
     "description": "Settings > Meeting transcription: grey status pill for a diarization provider chosen in the list and not saved yet. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.notSavedHelp": {
-    "message": "Save to use {provider} for speaker diarization.",
+    "message": "Save to use {provider}.",
     "description": "Settings > Meeting transcription: the status row with Not saved. {provider}: Nemotron or pyannoteAI. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.notSavedLive": {
-    "message": "Save to use {provider} and identify speakers during meetings.",
+    "message": "Save to use {provider} live.",
     "description": "Settings > Meeting transcription: the status row with Not saved, for a diarization provider chosen and not saved while the live switch shows on; Save applies both. {provider}: Nemotron or pyannoteAI. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.notSavedManual": {
-    "message": "Save to use {provider}, with speaker labels off during meetings.",
+    "message": "Save to use {provider} (live off).",
     "description": "Settings > Meeting transcription: the status row with Not saved, for a diarization provider chosen and not saved while the live switch shows off; Save applies both. {provider}: Nemotron or pyannoteAI. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.notSavedLiveOn": {
-    "message": "Save to identify speakers during meetings.",
+    "message": "Save to enable live labels.",
     "description": "Settings > Meeting transcription: the status row with Not saved, when only the live switch waits for Save and shows on. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.notSavedLiveOff": {
-    "message": "Save to stop identifying speakers during meetings.",
+    "message": "Save to turn live labels off.",
     "description": "Settings > Meeting transcription: the status row with Not saved, when only the live switch waits for Save and shows off. voice/ui/settings.js (diarizationStatus)."
   },
   "settings.diarization.notSavedBuiltIn": {
-    "message": "Save speaker diarization below to apply this.",
+    "message": "Save diarization below to apply.",
     "description": "Settings > Meeting transcription: note in the Built-in speaker diarization callout when its live switch waits for the Save of the diarization provider form below, which has an unsaved provider. voice/ui/settings.js (builtInCard)."
   },
   "settings.diarization.keyDropped": {
-    "message": "Saving removes the pyannoteAI API key from this computer.",
+    "message": "Saving removes the pyannoteAI key.",
     "description": "Settings > Meeting transcription: note above Save when Nemotron replaces a saved pyannoteAI that has a key. voice/ui/settings.js (nemotronSettings)."
   },
   "settings.diarization.removeKey": {
-    "message": "Remove saved key",
+    "message": "Remove key",
     "description": "Settings > Meeting transcription: button beside the saved pyannoteAI key, and the confirming button of its dialog. It deletes the key at once, without the form's Save. voice/ui/settings.js (pyannoteSettings, act)."
   },
   "settings.diarization.removeKeyTitle": {
-    "message": "Remove the saved pyannoteAI key?",
+    "message": "Remove pyannoteAI key?",
     "description": "Settings > Meeting transcription: title of the dialog that confirms Remove saved key. pyannoteAI is a product name. voice/ui/settings.js (act)."
   },
   "settings.diarization.removeKeyBody": {
-    "message": "Voice removes the key right away, without waiting for Save. Cloud speaker labels stop until you add a new key.",
+    "message": "Deletes the key immediately. Cloud labels stop until you add one.",
     "description": "Settings > Meeting transcription: text of the dialog that confirms Remove saved key. Save is the form's button (common.save). voice/ui/settings.js (act)."
   },
   "settings.diarization.leaveTitle": {
-    "message": "Discard speaker label changes?",
+    "message": "Discard changes?",
     "description": "Settings > Meeting transcription and Speaker labels: title of the dialog Back opens when the speaker diarization form has changes that aren't saved. voice/ui/settings.js (back)."
   },
   "settings.diarization.leaveBody": {
-    "message": "Your changes to speaker diarization aren't saved. Discard them, or keep editing and save them.",
+    "message": "Unsaved speaker settings will be lost.",
     "description": "Settings > Meeting transcription and Speaker labels: text of the dialog Back opens when the speaker diarization form has changes that aren't saved. voice/ui/settings.js (back)."
   },
   "settings.diarization.discard": {
-    "message": "Discard changes",
+    "message": "Discard",
     "description": "Settings > Meeting transcription and Speaker labels: button in the leave dialog that drops the unsaved speaker diarization changes and goes back. voice/ui/settings.js (back)."
   },
   "settings.diarization.keepEditing": {
@@ -1609,23 +1624,23 @@
     "description": "Settings > Meeting transcription and Speaker labels: button in the leave dialog that closes it and stays on the page with the changes. voice/ui/settings.js (back)."
   },
   "settings.diarization.reason.key": {
-    "message": "Add a pyannoteAI API key to identify speakers.",
+    "message": "Add a pyannoteAI key.",
     "description": "Settings > Meeting transcription, Speaker labels and the Meetings row: pyannoteAI can't run without its API key. voice/ui/settings.js (PYANNOTE_REASONS)."
   },
   "settings.diarization.reason.consent": {
-    "message": "Agree to send meeting audio to pyannoteAI to identify speakers.",
+    "message": "Agree to send audio to pyannoteAI.",
     "description": "Settings > Meeting transcription, Speaker labels and the Meetings row: pyannoteAI waits for the cloud audio agreement. voice/ui/settings.js (PYANNOTE_REASONS)."
   },
   "settings.diarization.reason.config": {
-    "message": "Check the pyannoteAI endpoint and model, then save.",
+    "message": "Check endpoint and model, then save.",
     "description": "Settings > Meeting transcription, Speaker labels and the Meetings row: pyannoteAI's saved endpoint or model isn't valid. voice/ui/settings.js (PYANNOTE_REASONS)."
   },
   "settings.diarization.reason.cpu": {
-    "message": "This processor lacks {missing}, which Nemotron needs.",
+    "message": "CPU lacks {missing}.",
     "description": "Settings > Meeting transcription > Post-meeting diarization: Nemotron can't run on this processor. {missing}: a list of names such as \"AVX2 and BMI2\". voice/ui/settings.js (POST_REASONS)."
   },
   "settings.diarization.reason.notPublished": {
-    "message": "Nemotron isn't available on macOS yet.",
+    "message": "Not yet on macOS.",
     "description": "Settings > Meeting transcription > Post-meeting diarization: this platform's NeMo runtime isn't published yet. voice/ui/settings.js (POST_REASONS)."
   },
   "settings.diarization.test": {
@@ -1637,31 +1652,31 @@
     "description": "Settings > Meeting transcription: status beside Test connection while the test runs. voice/ui/settings.js (diarizationTestLine)."
   },
   "settings.diarization.testOk": {
-    "message": "pyannoteAI accepts this key",
+    "message": "Key accepted",
     "description": "Settings > Meeting transcription: green result of a Test connection that passed. voice/ui/settings.js (diarizationTestLine)."
   },
   "settings.diarization.testError.auth": {
-    "message": "pyannoteAI doesn't accept this API key.",
+    "message": "API key rejected.",
     "description": "Settings > Meeting transcription: Test connection failed, the key is wrong or revoked. voice/ui/settings.js (DIARIZATION_TEST_ERRORS)."
   },
   "settings.diarization.testError.network": {
-    "message": "Voice can't reach {host}.",
+    "message": "Can't reach {host}.",
     "description": "Settings > Meeting transcription: Test connection failed without a connection. {host}: the endpoint's host name, such as api.pyannote.ai. voice/ui/settings.js (DIARIZATION_TEST_ERRORS)."
   },
   "settings.diarization.testError.timeout": {
-    "message": "{host} didn't answer in time.",
+    "message": "{host} timed out.",
     "description": "Settings > Meeting transcription: Test connection got no answer in time. {host}: the endpoint's host name. voice/ui/settings.js (DIARIZATION_TEST_ERRORS)."
   },
   "settings.diarization.testError.provider": {
-    "message": "pyannoteAI refused the request.",
+    "message": "Request refused.",
     "description": "Settings > Meeting transcription: Test connection failed at pyannoteAI for another reason, such as missing credits; Error details shows the app's English message. voice/ui/settings.js (DIARIZATION_TEST_ERRORS)."
   },
   "settings.diarization.testError.config": {
-    "message": "Check the endpoint, and enter the API key to test it.",
+    "message": "Enter a valid endpoint and API key.",
     "description": "Settings > Meeting transcription: Test connection refused before it ran: the endpoint isn't valid, or no key is typed and the saved key is for another server. voice/ui/settings.js (DIARIZATION_TEST_ERRORS)."
   },
   "settings.diarization.testError.failed": {
-    "message": "The test failed.",
+    "message": "Test failed.",
     "description": "Settings > Meeting transcription: Test connection failed for an unknown reason; Error details shows why. voice/ui/settings.js (diarizationTestLine)."
   },
   "settings.diarization.model": {
@@ -1669,7 +1684,7 @@
     "description": "Settings > Meeting transcription: label of the list of pyannoteAI models for diarizing finished meetings. voice/ui/settings.js (pyannoteSettings)."
   },
   "settings.diarization.modelHelp": {
-    "message": "Used when you diarize a finished meeting. Streaming during meetings uses pyannoteAI's {live} model.",
+    "message": "For finished meetings. Live uses {live}.",
     "description": "Settings > Meeting transcription: help under Post-meeting model. {live}: the live model's name, Live-1. voice/ui/settings.js (pyannoteSettings)."
   },
   "settings.diarization.recommended": {
@@ -1677,67 +1692,67 @@
     "description": "Settings > Meeting transcription > Post-meeting model: the default choice. {model}: a model name such as Precision-3. voice/ui/settings.js (pyannoteSettings)."
   },
   "settings.diarization.consent.title": {
-    "message": "Voice sends meeting audio to pyannoteAI",
+    "message": "Send audio to pyannoteAI",
     "description": "Settings > Meeting transcription: heading of the cloud audio disclosure for pyannoteAI. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.introStream": {
-    "message": "While a meeting records, Voice streams its call audio to pyannoteAI, which tells the voices apart. When you diarize a finished meeting in Rukoo Mail, Voice uploads that meeting's recording. Pausing stops the stream.",
+    "message": "Streams call audio live and uploads finished recordings you diarize. Pausing stops the stream.",
     "description": "Settings > Meeting transcription: first paragraph of the pyannoteAI disclosure while live labels are on. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.introBatch": {
-    "message": "Nothing is sent while meetings record. When you diarize a finished meeting in Rukoo Mail, Voice uploads that meeting's recording to pyannoteAI, which tells the voices apart.",
+    "message": "Nothing sends live. Uploads finished recordings only when you diarize them in Rukoo Mail.",
     "description": "Settings > Meeting transcription: first paragraph of the pyannoteAI disclosure while pyannoteAI only diarizes finished meetings. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.sentValue": {
-    "message": "The call or microphone track of the finished meeting you choose to diarize",
+    "message": "Chosen call or mic track",
     "description": "Settings > Meeting transcription: what goes to pyannoteAI when it only diarizes finished meetings. Rukoo Mail uploads one track per action, the call or the microphone, whichever the user starts. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.sentValueStream": {
-    "message": "Call audio streams while a meeting records. Manual speaker labeling uploads the call or microphone track you choose.",
+    "message": "Live call stream; chosen call or mic track on manual run",
     "description": "Settings > Meeting transcription: what goes to pyannoteAI while live labels are on. Two sentences: the live stream of the call audio, and the one track (call or microphone) a manual action in Rukoo Mail uploads. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.notSentValue": {
-    "message": "Transcripts, your notes and agent chats in Rukoo",
+    "message": "Transcripts, notes, agent chats",
     "description": "Settings > Meeting transcription: what never goes to pyannoteAI. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.keptValue": {
-    "message": "According to pyannoteAI's policy, uploaded files are deleted after 48 hours and job results after 24 hours. Live streams aren't stored and are processed in the EEA. Audio is never used to train models.",
+    "message": "Uploads deleted after 48 h, results after 24 h. Live streams not stored (EEA). No audio is used for training.",
     "description": "Settings > Meeting transcription: retention at pyannoteAI, from its data policy. EEA: European Economic Area. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.renew": {
-    "message": "Your agreement covers uploads of finished meetings only. Agree again to also stream call audio during meetings.",
+    "message": "Current consent covers uploads only. Re-agree to stream live.",
     "description": "Settings > Meeting transcription: note in the pyannoteAI disclosure when live labels are on and the saved agreement covers uploads only. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.agree": {
-    "message": "Upload recordings I choose to diarize to pyannoteAI at {host}",
+    "message": "Upload chosen recordings to pyannoteAI ({host})",
     "description": "Settings > Meeting transcription: the pyannoteAI consent checkbox while it only diarizes finished meetings. Saved with the form. {host}: the endpoint's host name, such as api.pyannote.ai. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.agreeStream": {
-    "message": "Stream call audio during meetings and upload recordings I choose to diarize to pyannoteAI at {host}",
+    "message": "Stream live calls and upload chosen recordings to pyannoteAI ({host})",
     "description": "Settings > Meeting transcription: the pyannoteAI consent checkbox while live labels are on; an agreement for uploads only doesn't cover streaming. {host}: the endpoint's host name. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.again": {
-    "message": "Another server asks again.",
+    "message": "Changing server asks again.",
     "description": "Settings > Meeting transcription: line under the checked pyannoteAI consent checkbox while live labels are on. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.againBatch": {
-    "message": "Another server asks again, and so does identifying speakers during meetings.",
+    "message": "Changing server or turning live on asks again.",
     "description": "Settings > Meeting transcription: line under the checked pyannoteAI consent checkbox while it only diarizes finished meetings. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.waiting": {
-    "message": "Without your consent, no audio goes to pyannoteAI. Meetings still record and transcribe.",
+    "message": "No audio sent without consent. Recording and transcription continue.",
     "description": "Settings > Meeting transcription: line under the unchecked pyannoteAI consent checkbox. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.waitingRenew": {
-    "message": "Until you agree again, nothing streams during meetings. Finished meetings you diarize are still uploaded, and saving the form keeps that agreement.",
+    "message": "Live streaming paused until you agree. Manual uploads stay enabled.",
     "description": "Settings > Meeting transcription: line under the unchecked streaming checkbox while the saved pyannoteAI agreement covers uploads of finished meetings only. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.linkHelp": {
-    "message": "The transcription model decides whether speaker diarization comes built in.",
+    "message": "Set by your transcription model.",
     "description": "Settings > Speaker labels: description of the row that opens Meeting transcription. voice/ui/settings.js (speakersPage)."
   },
   "settings.storage.local": {
-    "message": "On this computer",
+    "message": "Local",
     "description": "Settings > Storage: group title. voice/ui/settings.js (storagePage)."
   },
   "settings.storage.folder": {
@@ -1745,19 +1760,19 @@
     "description": "Settings > Storage: row with the folder that holds meeting audio and transcripts. voice/ui/settings.js (storagePage)."
   },
   "settings.storage.usage": {
-    "message": "Uses {size}. {free} free on this drive.",
+    "message": "{size} used · {free} free",
     "description": "Settings > Storage: line under the recordings folder. {size}, {free}: sizes such as \"2.4 GB\". voice/ui/settings.js (storagePage)."
   },
   "settings.storage.disk": {
-    "message": "When the disk fills up, Voice drops the video first, then the frames, and never the audio.",
+    "message": "When full, Voice drops video, then frames; audio stays.",
     "description": "Settings > Storage: paragraph about what Voice stops first when the disk fills up during a meeting that records the screen. voice/ui/settings.js (storagePage)."
   },
   "settings.sync.title": {
-    "message": "Sync to your bucket",
+    "message": "Bucket sync",
     "description": "Settings > Storage: switch for uploading meetings to the user's own S3-compatible storage. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.help": {
-    "message": "Encrypted on this computer before upload. Audio uploads during the meeting, video after it.",
+    "message": "Encrypted locally. Audio uploads live, video after.",
     "description": "Settings > Storage: description of the sync switch. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.service": {
@@ -1781,7 +1796,7 @@
     "description": "Settings > Storage: field label for the name of the bucket. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.prefix": {
-    "message": "Folder in the bucket",
+    "message": "Folder prefix",
     "description": "Settings > Storage: field label for the folder in the bucket that Voice uploads into. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.accessKey": {
@@ -1797,23 +1812,23 @@
     "description": "Settings > Storage: button that checks Voice can write, read, list and delete in the bucket. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.testOk": {
-    "message": "Connected to the bucket",
+    "message": "Connected",
     "description": "Settings > Storage: result of a Test connection that passed. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.encrypted": {
-    "message": "Encrypted on this computer before upload",
+    "message": "Encrypted before upload",
     "description": "Settings > Storage: static row with a check mark. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.videoAfter": {
-    "message": "Video uploads after the meeting",
+    "message": "Video uploads after meeting",
     "description": "Settings > Storage: static row with a check mark. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.recovery": {
-    "message": "Save the encryption key",
+    "message": "Encryption key",
     "description": "Settings > Storage: row that shows the key on request. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.recoveryHelp": {
-    "message": "Without this key, nobody can open the files in your bucket, you included.",
+    "message": "Required to decrypt files in your bucket.",
     "description": "Settings > Storage: description of Save the encryption key. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.waiting": {
@@ -1828,15 +1843,15 @@
     "description": "Settings > Storage: group title above the sync cards, after On this computer. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.needsTest": {
-    "message": "Test the connection before you turn sync on.",
+    "message": "Test connection before enabling sync.",
     "description": "Settings > Storage: description of the sync switch while it waits for a passed Test connection; also the message when the app refuses to turn sync on. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.refused": {
-    "message": "Voice didn't save the marked field. Fix it before you test the connection or turn sync on.",
+    "message": "Fix the highlighted field first.",
     "description": "Settings > Storage: beside Test connection and as the sync switch's description while a connection field shows a value the app refused, such as an http:// endpoint; the field is marked. voice/ui/settings.js (syncConnectionCard)."
   },
   "settings.sync.backfill": {
-    "message": "Voice then also uploads the meetings on this computer now, newest first.",
+    "message": "Existing local meetings upload newest first.",
     "description": "Settings > Storage: added to the sync switch description while sync is off. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.testing": {
@@ -1844,47 +1859,47 @@
     "description": "Settings > Storage: status beside Test connection while the test runs. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.otherKeys": {
-    "message": "This bucket also holds meetings saved with another encryption key. Use that key to open them.",
+    "message": "Bucket contains meetings from another key.",
     "description": "Settings > Storage: note after a passed Test connection and on the encryption key card when the bucket has meetings under another key. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.error.endpoint": {
-    "message": "Check the endpoint URL. It starts with https://.",
+    "message": "URL must start with https://.",
     "description": "Settings > Storage: Test connection failed, or the app refused the endpoint: the URL is wrong or not https. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.error.network": {
-    "message": "Voice can't reach the endpoint.",
+    "message": "Can't reach endpoint.",
     "description": "Settings > Storage: Test connection or an upload failed: no connection to the endpoint. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.error.auth": {
-    "message": "The bucket doesn't accept this access key and secret.",
+    "message": "Access key or secret rejected.",
     "description": "Settings > Storage: Test connection or an upload failed: the access key or secret is wrong. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.error.bucket": {
-    "message": "There's no bucket with this name at this endpoint.",
+    "message": "Bucket not found.",
     "description": "Settings > Storage: Test connection or an upload failed: the bucket does not exist. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.error.clock": {
-    "message": "This computer's clock is off. Set it right and test again.",
+    "message": "System clock is off. Sync time and retry.",
     "description": "Settings > Storage: Test connection or an upload failed: the bucket refused the request time. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.error.permission": {
-    "message": "This key may not write, read, list or delete in the bucket. Voice needs all four.",
+    "message": "Key needs read, write, list, and delete access.",
     "description": "Settings > Storage: Test connection or an upload failed: the access key lacks a permission. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.error.noSecret": {
-    "message": "Save the secret access key first.",
+    "message": "Save secret key first.",
     "description": "Settings > Storage: Test connection failed: no secret access key is saved. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.error.keyDenied": {
-    "message": "macOS didn't let Voice open the saved secret. Test again and choose Always Allow when macOS asks.",
+    "message": "macOS blocked keychain access. Retry and click Always Allow.",
     "description": "Settings > Storage: Test connection, or uploads, stopped because the user chose Deny in macOS's keychain dialog for the bucket secret. 'Always Allow' is the button in macOS's dialog; use the name macOS shows in this language. voice/ui/settings.js (SYNC_ERRORS)."
   },
   "settings.sync.error.failed": {
-    "message": "The test failed.",
+    "message": "Test failed.",
     "description": "Settings > Storage: Test connection failed for another reason; Error details shows the app's English message. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.upToDate": {
-    "message": "Everything is in the bucket",
+    "message": "Up to date",
     "description": "Settings > Storage: status under the sync switch when nothing waits to upload. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.lastUpload": {
@@ -1892,11 +1907,11 @@
     "description": "Settings > Storage: line under Everything is in the bucket. {time}: a date and time such as \"Oct 30, 2026, 3:38 PM\". voice/ui/settings.js (syncSection)."
   },
   "settings.sync.live": {
-    "message": "Audio and frames go up while the meeting records",
+    "message": "Uploading audio and frames live",
     "description": "Settings > Storage: status under the sync switch while a meeting records and uploads as its files close. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.retrying": {
-    "message": "Can't reach the bucket. Voice keeps trying.",
+    "message": "Bucket unreachable. Retrying.",
     "description": "Settings > Storage: status under the sync switch while uploads fail and Voice tries again. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.waitingSince": {
@@ -1904,13 +1919,13 @@
     "description": "Settings > Storage: line under the retrying status. {time}: when the oldest waiting file was queued, a date and time. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keptLocal": {
-    "message": "Audio stays on this computer until it's in the bucket, as long as 10 GB stay free.",
+    "message": "Audio stays local until uploaded (10 GB free kept).",
     "description": "Settings > Storage: line under the retrying, stopped and paused statuses. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.lostLocal": {
     "message": {
-      "one": "The disk was almost full, so Voice removed {count} file before it reached the bucket.",
-      "other": "The disk was almost full, so Voice removed {count} files before they reached the bucket."
+      "one": "Disk full: removed {count} unuploaded file.",
+      "other": "Disk full: removed {count} unuploaded files."
     },
     "description": "Settings > Storage: warning line under the sync switch. {count}: files removed from this computer before they uploaded. voice/ui/settings.js (syncSection)."
   },
@@ -1919,35 +1934,35 @@
     "description": "Settings > Storage: status under the sync switch when the bucket refused; the reason follows. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.paused": {
-    "message": "Uploads paused. Test the connection to go on.",
+    "message": "Paused. Test connection to resume.",
     "description": "Settings > Storage: status under the sync switch while it is on but a connection field or the secret changed since the last passed Test connection. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.unavailable": {
-    "message": "Voice can't open its list of uploads, so nothing uploads.",
+    "message": "Upload queue unavailable; sync paused.",
     "description": "Settings > Storage: status under the sync switch while it is on but the sync store (queue.db) didn't open: locked, damaged or from a newer Voice. Error details follow. voice/ui/settings.js (syncUnavailableCard)."
   },
   "settings.sync.unavailableHeld": {
-    "message": "While sync is on, Voice keeps meeting audio on this computer, as long as 10 GB stay free. Turn it off and Voice removes audio again as Keep audio says.",
+    "message": "Audio stays local while sync is on (10 GB free kept). Turn off to resume Keep audio.",
     "description": "Settings > Storage: line under settings.sync.unavailable. 'Keep audio' is the name of the setting settings.meetings.retention. voice/ui/settings.js (syncUnavailableCard)."
   },
   "settings.sync.keyUnreadable": {
-    "message": "Voice can't open its encryption key on this computer. Use your saved key.",
+    "message": "Can't read local key. Enter your saved key.",
     "description": "Settings > Storage: status under the sync switch when the key file cannot be decrypted, with a button to enter the saved key. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyDenied": {
-    "message": "macOS didn't let Voice open its encryption key in the keychain. Choose Try again, then Always Allow when macOS asks.",
+    "message": "Keychain blocked. Click Try again, then Always Allow.",
     "description": "Settings > Storage: status under the sync switch after the user chose Deny in macOS's keychain dialog, with a Try again button (common.tryAgain). 'Always Allow' is the button in macOS's dialog; use the name macOS shows in this language. voice/ui/settings.js (syncStatus)."
   },
   "settings.sync.unlocking": {
-    "message": "Waiting for the keychain. If macOS asks whether Voice may use it, choose Always Allow.",
+    "message": "Unlocking keychain. Choose Always Allow if asked.",
     "description": "Settings > Storage: status under the sync switch while Voice waits for macOS to open its encryption key, usually for the answer to the keychain dialog. 'Always Allow' is the button in macOS's dialog. Only macOS reports this state. voice/ui/settings.js (syncStatus)."
   },
   "settings.sync.keyNotSaved": {
-    "message": "You haven't saved it yet.",
+    "message": "Not saved yet.",
     "description": "Settings > Storage: line on the encryption key row, in the warning color, until the user says they saved the key. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keySaved": {
-    "message": "Saved. Key {id}",
+    "message": "Saved · {id}",
     "description": "Settings > Storage: line on the encryption key row after the user saved it. {id}: the first 8 hex characters of the key id. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyShow": {
@@ -1955,11 +1970,11 @@
     "description": "Settings > Storage: button that opens the dialog with the recovery code. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyTitle": {
-    "message": "Your encryption key",
+    "message": "Encryption key",
     "description": "Settings > Storage: title of the dialog that shows the recovery code. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyHelp": {
-    "message": "Keep it somewhere safe, such as a password manager. With this key, another computer can open the meetings in your bucket.",
+    "message": "Store in a password manager to open bucket meetings on other computers.",
     "description": "Settings > Storage: text under the recovery code in its dialog. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyCopy": {
@@ -1971,19 +1986,19 @@
     "description": "Settings > Storage: the Copy button after it copied the code. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyCopyFailed": {
-    "message": "Couldn't copy the key. Try again.",
+    "message": "Copy failed. Try again.",
     "description": "Settings > Storage: line beside the Copy button in the key dialog when copying failed. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyDone": {
-    "message": "I saved it",
+    "message": "Saved",
     "description": "Settings > Storage: filled button in the key dialog: the user saved the code, and the dialog closes. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyUse": {
-    "message": "Use a key from another computer",
+    "message": "Use existing key",
     "description": "Settings > Storage: button, and the title of the dialog where the user pastes a saved recovery code. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyUseHelp": {
-    "message": "Paste the key you saved. This computer then opens the meetings in your bucket and uploads new ones with that key.",
+    "message": "Paste your saved key to open and sync this bucket.",
     "description": "Settings > Storage: text in the dialog for a key from another computer. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyUseButton": {
@@ -1991,23 +2006,23 @@
     "description": "Settings > Storage: filled button in the dialog for a key from another computer. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyInvalid": {
-    "message": "That isn't a Rukoo Voice key. Check it for typos.",
+    "message": "Invalid Rukoo Voice key.",
     "description": "Settings > Storage: error in the dialog for a key from another computer: the code is not a key. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyInUse": {
-    "message": "This computer already uploaded meetings with its own key, so it keeps that key.",
+    "message": "Already uploaded with local key; can't switch.",
     "description": "Settings > Storage: error in the dialog for a key from another computer: this computer uploaded under its own key. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyScreen": {
-    "message": "Stop the meeting's screen recording before you show or enter a key.",
+    "message": "Stop screen recording first.",
     "description": "Settings > Storage: message when a key dialog is refused or closed because a meeting records the screen. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.keyProtect": {
-    "message": "Voice can't hide this window from screen sharing right now, so it doesn't show the key.",
+    "message": "Can't hide window from screen sharing; key hidden.",
     "description": "Settings > Storage: message when the window could not be excluded from screen capture before a key dialog. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.retention": {
-    "message": "Keep in the bucket",
+    "message": "Bucket retention",
     "description": "Settings > Storage: row title with the bucket retention choice. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.retentionKeep": {
@@ -2023,15 +2038,15 @@
     "description": "Settings > Storage: bucket retention choice. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.retentionHelp": {
-    "message": "After this, Voice removes a meeting's audio, frames and video from the bucket. The transcript stays.",
+    "message": "Removes audio, frames, and video after this. Transcripts stay.",
     "description": "Settings > Storage: description of Keep in the bucket. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.cache": {
-    "message": "Fetched media on this computer",
+    "message": "Local media cache",
     "description": "Settings > Storage: row title with the limit on audio, frames and video that came back from the bucket. voice/ui/settings.js (cacheRow)."
   },
   "settings.sync.cacheHelp": {
-    "message": "Audio, frames and video that came back from your bucket use {size} now. Past the limit, what you used longest ago goes first. Meetings you keep on this computer in Rukoo don't count.",
+    "message": "Using {size}. Least recently used media clears first; kept meetings excluded.",
     "description": "Settings > Storage: description of the fetched media limit; size is how much the fetched media uses now, such as 1.3 GB. voice/ui/settings.js (cacheRow)."
   },
   "settings.sync.cache2": {
@@ -2047,11 +2062,11 @@
     "description": "Settings > Storage: fetched media limit choice. voice/ui/settings.js (cacheRow)."
   },
   "settings.sync.pull": {
-    "message": "Meetings from your other computers",
+    "message": "Other computers",
     "description": "Settings > Storage: row title about meetings that come from the user's other computers through the bucket. voice/ui/settings.js (pullRow)."
   },
   "settings.sync.pullHelp": {
-    "message": "A meeting that finished on another computer comes here by itself, as text. Its audio, frames and video stay in your bucket until you play or open them.",
+    "message": "Transcripts sync automatically; media downloads on demand.",
     "description": "Settings > Storage: description of the row about meetings from other computers. voice/ui/settings.js (pullRow)."
   },
   "settings.sync.pullAt": {
@@ -2059,17 +2074,17 @@
     "description": "Settings > Storage: when Voice last looked in the bucket for meetings from other computers. {time}: a date and time such as \"Oct 30, 2026, 3:38 PM\". voice/ui/settings.js (pullRow)."
   },
   "settings.sync.pullRunning": {
-    "message": "Checking the bucket…",
+    "message": "Checking…",
     "description": "Settings > Storage: while Voice looks in the bucket for meetings from other computers. voice/ui/settings.js (pullRow)."
   },
   "settings.sync.pullFailed": {
-    "message": "The last check stopped. Voice tries again in a few minutes.",
+    "message": "Check failed. Retrying soon.",
     "description": "Settings > Storage: the last look for meetings from other computers failed. voice/ui/settings.js (pullRow)."
   },
   "settings.sync.restoreAvailable": {
     "message": {
-      "one": "{count} meeting in your bucket isn't on this computer",
-      "other": "{count} meetings in your bucket aren't on this computer"
+      "one": "{count} meeting in bucket not on this computer",
+      "other": "{count} meetings in bucket not on this computer"
     },
     "description": "Settings > Storage: row title with the Restore button. {count}: meetings in the bucket missing here. voice/ui/settings.js (syncSection)."
   },
@@ -2078,7 +2093,7 @@
     "description": "Settings > Storage: button that restores the meetings from the bucket. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.restoreHelp": {
-    "message": "These didn't finish on their computer, or couldn't come here by themselves. Restore brings their transcripts now; audio comes back from the bucket when it's needed.",
+    "message": "Brings missing transcripts now; media downloads on demand.",
     "description": "Settings > Storage: description of the restore row. voice/ui/settings.js (syncSection)."
   },
   "settings.sync.restoring": {
@@ -2102,19 +2117,19 @@
     "description": "Settings > Rukoo: description of the status row while connected. {version}: Rukoo's version such as 2.2.0. {protocol}: bridge protocol number. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.notRunningHelp": {
-    "message": "Start Rukoo to see your meetings next to your agent.",
+    "message": "Open Rukoo to view meetings.",
     "description": "Settings > Rukoo: description of the status row while no Rukoo is connected. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.rukooOutdatedHelp": {
-    "message": "Update Rukoo to use it with this version of Voice.",
+    "message": "Update Rukoo to match Voice.",
     "description": "Settings > Rukoo: description of the status row for Rukoo needs an update. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.voiceOutdatedHelp": {
-    "message": "Update Voice to use it with this version of Rukoo.",
+    "message": "Update Voice to match Rukoo.",
     "description": "Settings > Rukoo: description of the status row for Voice needs an update. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.refusedHelp": {
-    "message": "The token didn't match. Make a new token if this keeps happening.",
+    "message": "Token mismatch. Generate a new token.",
     "description": "Settings > Rukoo: description of the status row for Connection refused. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.address": {
@@ -2126,7 +2141,7 @@
     "description": "Settings > Rukoo: row with the path of the file through which Rukoo finds Voice. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.behind": {
-    "message": "Events Rukoo hasn't received",
+    "message": "Pending events",
     "description": "Settings > Rukoo: row whose value is a count; helpful when the transcript in Rukoo looks behind. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.token": {
@@ -2134,19 +2149,19 @@
     "description": "Settings > Rukoo: row about the secret in the discovery file that Rukoo connects with. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.newToken": {
-    "message": "Make a new token",
+    "message": "Rotate token",
     "description": "Settings > Rukoo: button that replaces the token in the discovery file. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.newTokenHelp": {
-    "message": "Disconnects Rukoo, which reconnects with the new token. For when the token may have leaked.",
+    "message": "Reconnects Rukoo with a fresh token.",
     "description": "Settings > Rukoo: description of Make a new token. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.newTokenDone": {
-    "message": "New token made",
+    "message": "Token updated",
     "description": "Settings > Rukoo: line after Make a new token succeeded. voice/ui/settings.js (rukooPage)."
   },
   "settings.rukoo.about": {
-    "message": "Rukoo finds Voice through this file. Only your user account can read it. Meetings need Rukoo; dictation works without it.",
+    "message": "Only your account can read this file. Dictation works without Rukoo.",
     "description": "Settings > Rukoo: paragraph under the connection card. voice/ui/settings.js (rukooPage)."
   },
   "settings.general.language": {
@@ -2170,7 +2185,7 @@
     "description": "Settings > About: switch for the daily update check, off by default. voice/ui/settings.js (mainPage)."
   },
   "settings.updates.help": {
-    "message": "Voice asks GitHub for new Voice releases once a day. GitHub sees your IP address.",
+    "message": "Checks GitHub daily (shares your IP).",
     "description": "Settings > About: description of Check for updates. voice/ui/settings.js (mainPage)."
   },
   "settings.updates.checkNow": {
@@ -2182,15 +2197,15 @@
     "description": "Settings > About: value of Check now while it runs. voice/ui/settings.js (updatesValue)."
   },
   "settings.updates.available": {
-    "message": "Voice {version} is available",
+    "message": "Voice {version} available",
     "description": "Settings > About: value of Check now when a newer Voice exists. {version}: such as 0.2.0. voice/ui/settings.js (updatesValue)."
   },
   "settings.updates.upToDate": {
-    "message": "Voice is up to date",
+    "message": "Up to date",
     "description": "Settings > About: value of Check now when no newer Voice exists. voice/ui/settings.js (updatesValue)."
   },
   "settings.updates.failed": {
-    "message": "Couldn't reach GitHub. Try again later.",
+    "message": "GitHub unreachable. Try later.",
     "description": "Settings > About: value of Check now when the check failed. voice/ui/settings.js (updatesValue)."
   },
   "settings.about.import": {
@@ -2206,7 +2221,7 @@
     "description": "Settings > About: value of Import from Ownkey before any import; also the group title of the settings Voice didn't take over. voice/ui/settings.js (mainPage, importPage)."
   },
   "settings.about.logs": {
-    "message": "Open the logs folder",
+    "message": "Logs folder",
     "description": "Settings > About: row that shows Voice's log files in Explorer. voice/ui/settings.js (mainPage)."
   },
   "settings.about.licenses": {
@@ -2218,31 +2233,31 @@
     "description": "Settings > About: static row with Voice's version. voice/ui/settings.js (mainPage)."
   },
   "settings.about.dev": {
-    "message": "Development copy",
+    "message": "Dev build",
     "description": "Settings > About: description of Version in a development copy (RUKOO_VOICE_DATA_DIR set). voice/ui/settings.js (mainPage)."
   },
   "settings.licenses.inter": {
-    "message": "Inter typeface by Rasmus Andersson, under the SIL Open Font License 1.1.",
+    "message": "Inter by Rasmus Andersson (SIL OFL 1.1).",
     "description": "Settings > About > Licenses: line in the dialog. voice/ui/settings.js (licensesDialog)."
   },
   "settings.licenses.orukeet": {
-    "message": "Orukeet speech model by Oruk AI, based on NVIDIA Parakeet TDT 0.6B v3. Weights under CC BY-SA 4.0.",
+    "message": "Orukeet by Oruk AI, based on NVIDIA Parakeet TDT 0.6B v3 (CC BY-SA 4.0).",
     "description": "Settings > About > Licenses: line in the dialog. voice/ui/settings.js (licensesDialog)."
   },
   "settings.licenses.nemotron": {
-    "message": "Nemotron 3 Diarization by NVIDIA, under the OpenMDW License 1.1, run through NeMo-Speech.cpp.",
+    "message": "Nemotron 3 Diarization by NVIDIA (OpenMDW 1.1) via NeMo-Speech.cpp.",
     "description": "Settings > About > Licenses: line in the dialog. voice/ui/settings.js (licensesDialog)."
   },
   "settings.licenses.beautifulUi": {
-    "message": "Parts of the interface follow Beautiful UI by Shane Levine, under the MIT License.",
+    "message": "Interface parts based on Beautiful UI by Shane Levine (MIT License).",
     "description": "Settings > About > Licenses: line in the dialog. voice/ui/settings.js (licensesDialog)."
   },
   "settings.import.config": {
-    "message": "Ownkey's settings",
+    "message": "Ownkey config",
     "description": "Settings > Import from Ownkey: row that says whether Ownkey's config file exists. voice/ui/settings.js (importPage)."
   },
   "settings.import.found": {
-    "message": "Found at {path}",
+    "message": "{path}",
     "description": "Settings > Import from Ownkey: description of Ownkey's settings. {path}: such as %APPDATA%\\Ownkey\\config.json. voice/ui/settings.js (importPage)."
   },
   "settings.import.notFound": {
@@ -2258,11 +2273,11 @@
     "description": "Settings > Import from Ownkey: value of Last import before any import. voice/ui/settings.js (importPage)."
   },
   "settings.import.models": {
-    "message": "Models in Ownkey's folder",
+    "message": "Ownkey models",
     "description": "Settings > Import from Ownkey: row listing the models Voice found in Ownkey's model folder. voice/ui/settings.js (importPage)."
   },
   "settings.import.modelsHelp": {
-    "message": "Voice uses them without downloading them again.",
+    "message": "Reused without re-downloading.",
     "description": "Settings > Import from Ownkey: line under the list of models. voice/ui/settings.js (importPage)."
   },
   "settings.import.noModels": {
@@ -2270,7 +2285,7 @@
     "description": "Settings > Import from Ownkey: value of Models in Ownkey's folder when it has none. voice/ui/settings.js (importPage)."
   },
   "settings.import.tookOver": {
-    "message": "What Voice took over",
+    "message": "Imported",
     "description": "Settings > Import from Ownkey: group title above the import report, one row per area. voice/ui/settings.js (importPage)."
   },
   "settings.import.keys": {
@@ -2294,23 +2309,23 @@
     "description": "Settings > Import from Ownkey: the imported audio retention. {retention}: one of the Keep audio choices. voice/ui/settings.js (importPage)."
   },
   "settings.import.consentKept": {
-    "message": "Consent to send meeting audio carried over",
+    "message": "Audio consent carried over",
     "description": "Settings > Import from Ownkey: Ownkey always allowed live cloud transcription, so Voice keeps that consent. voice/ui/settings.js (importPage)."
   },
   "settings.import.consentAsk": {
-    "message": "Asks for consent again",
+    "message": "Needs consent again",
     "description": "Settings > Import from Ownkey: a cloud meeting provider came over without consent; Settings asks again. voice/ui/settings.js (importPage)."
   },
   "settings.import.notSet": {
-    "message": "Not set in Ownkey",
+    "message": "Not set",
     "description": "Settings > Import from Ownkey: an area Ownkey's settings didn't have. voice/ui/settings.js (importPage)."
   },
   "settings.import.summaries": {
-    "message": "Summaries and remote analysis",
+    "message": "Summaries",
     "description": "Settings > Import from Ownkey: a setting Voice didn't take over. voice/ui/settings.js (importPage)."
   },
   "settings.import.summariesWhy": {
-    "message": "Rukoo's agent writes the meeting notes now, so Voice sends no meeting text to a rewrite provider.",
+    "message": "Handled by Rukoo's agent now.",
     "description": "Settings > Import from Ownkey: why summaries weren't taken over. voice/ui/settings.js (importPage)."
   },
   "settings.import.run": {
@@ -2322,23 +2337,23 @@
     "description": "Settings > Import from Ownkey: filled button after an earlier import, and the confirm button of its dialog. voice/ui/settings.js (importPage)."
   },
   "settings.import.readOnly": {
-    "message": "The import only reads Ownkey's files. Ownkey keeps working with its own settings.",
+    "message": "Read-only; Ownkey stays unchanged.",
     "description": "Settings > Import from Ownkey: line beside the import button. voice/ui/settings.js (importPage)."
   },
   "settings.import.confirmTitle": {
-    "message": "Replace Voice's settings with Ownkey's?",
+    "message": "Replace Voice settings with Ownkey?",
     "description": "Settings > Import from Ownkey: title of the dialog before Import again. voice/ui/settings.js (importPage)."
   },
   "settings.import.confirmBody": {
-    "message": "Your Voice dictionary and keys are overwritten.",
+    "message": "Overwrites your Voice settings, dictionary, and keys.",
     "description": "Settings > Import from Ownkey: body of the dialog before Import again. voice/ui/settings.js (importPage)."
   },
   "settings.import.dev": {
-    "message": "In development, the import runs only with --import-ownkey <copy>.",
+    "message": "Dev builds require --import-ownkey <copy>.",
     "description": "Settings > Import from Ownkey: note in a development copy, where the button is disabled. Keep \"--import-ownkey\" as it is: it's a command-line option. voice/ui/settings.js (importPage)."
   },
   "settings.import.failed": {
-    "message": "Couldn't import: {error}",
+    "message": "Import failed: {error}",
     "description": "Settings > Import from Ownkey: line after a failed import. {error}: the app's English error text. voice/ui/settings.js (importPage)."
   },
   "settings.keys.rightAlt": {
@@ -2374,11 +2389,11 @@
     "description": "Settings: key name, as printed on most keyboards. voice/ui/settings.js (keyName)."
   },
   "settings.keys.usedDictation": {
-    "message": "Used for dictation",
+    "message": "Dictation",
     "description": "Settings: hint beside a disabled key in a key list; the dictation key already uses it. voice/ui/settings.js (keyChoice)."
   },
   "settings.keys.usedRewrite": {
-    "message": "Used for voice edits",
+    "message": "Voice edits",
     "description": "Settings: hint beside a disabled key in a key list; the rewrite key already uses it. voice/ui/settings.js (keyChoice)."
   },
   "settings.keys.usedStop": {
@@ -2386,15 +2401,15 @@
     "description": "Settings: hint beside a disabled key in a key list; the stop key already uses it. voice/ui/settings.js (keyChoice)."
   },
   "settings.keys.ownkey": {
-    "message": "Ownkey answers this key too",
+    "message": "Also used by Ownkey",
     "description": "Settings: hint beside a key that the running Ownkey also listens on. voice/ui/settings.js (keyChoice)."
   },
   "settings.keys.dev": {
-    "message": "Development copies start with F13 and F14, so they don't answer Ownkey's keys.",
+    "message": "Dev builds default to F13 and F14.",
     "description": "Settings: note at the top of a key list in a development copy. voice/ui/settings.js (keyChoice)."
   },
   "settings.errors.failed": {
-    "message": "Couldn't change this setting.",
+    "message": "Change failed.",
     "description": "Settings: dialog body when the app refused a change; Error details shows why. voice/ui/settings.js (setValue)."
   }
 }
