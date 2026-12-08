@@ -1716,7 +1716,7 @@
     "description": "Settings > Meeting transcription: what never goes to pyannoteAI. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.keptValue": {
-    "message": "Uploads deleted after 48 h, results after 24 h. Live streams not stored (EEA). Never used for training.",
+    "message": "Uploads deleted after 48 h, results after 24 h. Live streams not stored (EEA). No audio is used for training.",
     "description": "Settings > Meeting transcription: retention at pyannoteAI, from its data policy. EEA: European Economic Area. voice/ui/settings.js (pyannoteConsentBlock)."
   },
   "settings.diarization.consent.renew": {

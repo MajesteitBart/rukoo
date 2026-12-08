@@ -488,7 +488,7 @@ check('turning live labels off for an unsaved pyannoteAI asks for uploads only, 
   await refusal('settings_save_provider', { save }); eq((await config()).meetings.liveSpeakers, false); });
 check('pyannoteAI\'s agreement follows the live switch: stream with it on, uploads only with it off', async () => { await diarized(MT, 'batch', 'pyannote-noconsent');
   like(await text(CONSENT), /Stream live calls and upload chosen recordings to pyannoteAI \(api\.pyannote\.ai\)/);
-  like(await text(CONSENT), /48 h[\s\S]*24 h[\s\S]*not stored \(EEA\)\. Never used for training\./);
+  like(await text(CONSENT), /48 h[\s\S]*24 h[\s\S]*not stored \(EEA\)\. No audio is used for training\./);
   like(await text('.diarization-status'), /Agree to send audio to pyannoteAI/); await tick(DCONSENT); let save = await saveDiarization(); eq(save.consent, true);
   eq(save.apiKey, null, 'the saved key stays and never comes back'); same((await config()).meetings.diarizationConsent, STREAM_AGREEMENT); await click(LIVE);
   await wait(`${CONSENT} :text("Upload chosen recordings to pyannoteAI (api.pyannote.ai)")`); eq(await checked(DCONSENT), true);

@@ -437,7 +437,7 @@
   "settings.diarization.consent.sentValue": "Gekozen gespreks- of microfoonspoor",
   "settings.diarization.consent.sentValueStream": "Live gespreksstream; gekozen gespreks- of microfoonspoor bij handmatig starten",
   "settings.diarization.consent.notSentValue": "Transcripties, notities, agentchats",
-  "settings.diarization.consent.keptValue": "Uploads weg na 48 u, resultaten na 24 u. Livestreams niet bewaard (EER). Nooit gebruikt voor training.",
+  "settings.diarization.consent.keptValue": "Uploads weg na 48 u, resultaten na 24 u. Livestreams niet bewaard (EER). Geen audio wordt gebruikt voor training.",
   "settings.diarization.consent.renew": "Huidige toestemming geldt alleen voor uploads. Ga opnieuw akkoord voor live.",
   "settings.diarization.consent.agree": "Gekozen opnamen uploaden naar pyannoteAI ({host})",
   "settings.diarization.consent.agreeStream": "Live streamen en gekozen opnamen uploaden naar pyannoteAI ({host})",

@@ -133,9 +133,18 @@ function placeRailPop(btn, pop) {
 function rowVisible(btn) {
   const r = btn.getBoundingClientRect();
   if (!r.width || !r.height) return false;
-  const host = btn.closest('.mt-list') || document.documentElement;
-  const hr = host.getBoundingClientRect();
-  return r.bottom > Math.max(0, hr.top) && r.top < Math.min(window.innerHeight, hr.bottom);
+  let top = 0, bottom = window.innerHeight;
+  for (const host of [btn.closest('.mt-list'), btn.closest('.sidebar')]) {
+    if (!host) continue;
+    const hr = host.getBoundingClientRect();
+    top = Math.max(top, hr.top);
+    bottom = Math.min(bottom, hr.bottom);
+  }
+  return r.bottom > top && r.top < bottom;
+}
+function focusedRailRow() {
+  const focused = document.activeElement instanceof Element ? document.activeElement.closest('.mt-nav[data-mt-open]') : null;
+  return focused && document.body.classList.contains('collapsed-sidebar') && rowVisible(focused) ? focused : null;
 }
 function showRailPop(btn) {
   if (!document.body.classList.contains('collapsed-sidebar') || !btn || !btn.dataset.mtOpen) return hideRailPop();
@@ -174,8 +183,8 @@ export function init(context) {
     if (!R.btn) return;
     const to = e.relatedTarget instanceof Element ? e.relatedTarget.closest('.mt-nav[data-mt-open]') : null;
     if (to === R.btn) return;
-    const focused = document.activeElement instanceof Element ? document.activeElement.closest('.mt-nav[data-mt-open]') : null;
-    if (focused && document.body.classList.contains('collapsed-sidebar') && rowVisible(focused)) {
+    const focused = focusedRailRow();
+    if (focused) {
       if (focused !== R.btn) showRailPop(focused);
       return;
     }
@@ -193,8 +202,10 @@ export function init(context) {
   });
   document.addEventListener('scroll', () => {
     if (!R.btn) return;
-    if (document.activeElement === R.btn && document.body.classList.contains('collapsed-sidebar') && rowVisible(R.btn) && R.pop && R.pop.matches(':popover-open')) {
-      placeRailPop(R.btn, R.pop);
+    const focused = focusedRailRow();
+    if (focused) {
+      if (focused === R.btn && R.pop && R.pop.matches(':popover-open')) placeRailPop(focused, R.pop);
+      else showRailPop(focused);
     } else {
       hideRailPop();
     }

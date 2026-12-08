@@ -564,7 +564,7 @@ test.describe("Recording, transcripts and playback", () => {
     await olderItem.focus();
     await expect(pop).toBeVisible();
     await expect(pop.locator('.mt-rail-pop-title')).toHaveText('July archive');
-    await expect(pop.locator('.mt-rail-pop-meta')).toContainText(/9/);
+    await expect(pop.locator('.mt-rail-pop-meta')).toContainText(/Jul 9, 2025|9 Jul 2025/);
     await olderItem.hover();
     await win.mouse.move(600, 300);
     await expect(pop).toBeVisible();
