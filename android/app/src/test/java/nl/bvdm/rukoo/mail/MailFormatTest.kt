@@ -112,6 +112,28 @@ class MailFormatTest {
             SignatureHtml.clean("<div style=\"color:#333;position:fixed;background:url(x)\" onclick=\"x()\"><b>Bart</b><br><a href=\"javascript:alert(1)\">bad</a> " +
                 "<a href=\"https://bvdm.ai\" class=\"x\">site</a><img src=\"https://bvdm.ai/logo.png\" width=\"80\"><img src=\"file:///etc/passwd\"><script>x</script><!-- c --></div>"))
     }
+    // A Gmail plain-text draft: CRLF lines, paragraphs, a "- " list and a numbered list.
+    private val plainMail = "Hi Sanne,\r\n\r\nThanks for the call. Two things:\r\n\r\n- the draft is in Drafts\r\n- the plan follows\r\n\r\n" +
+        "Next steps:\r\n1. Read it\r\n2. Reply by Friday\r\n\r\nGreetings,\r\nBart\r\n"
+    @Test fun `the reader keeps a plain-text mail's line breaks and an html mail's markup`() {
+        val expected = plainMail.replace("\r\n", "\n")
+        for ((light, darkEmails) in listOf(true to false, false to true)) {
+            val doc = MailFrame.document(MailText.textToHtml(plainMail), isHtml = false, light = light, darkEmails = darkEmails)
+            val text = org.jsoup.Jsoup.parse(doc).selectFirst("[data-rukoo-mail] > div[style*=pre-wrap]")!!.wholeText().replace("\r\n", "\n")
+            assertEquals(expected, text)
+        }
+        val html = "<p onclick=\"x()\">Hello <b>there</b></p>\n<pre>a\n  b</pre><div style=\"white-space:pre-line\">one\ntwo</div><span>x</span> <span>y</span>"
+        val doc = MailFrame.document(MailHtml.sanitize(html), isHtml = true, light = true, darkEmails = false)
+        assertTrue(doc, doc.contains("<p>Hello <b>there</b></p>\n<pre>a\n  b</pre><div style=\"white-space:pre-line\">one\ntwo</div><span>x</span> <span>y</span>"))
+    }
+    @Test fun `a quoted plain-text mail keeps its line breaks in the composer and the text part`() {
+        val expected = plainMail.replace("\r\n", "\n").trim()
+        assertEquals(expected, MailText.htmlToPlain(MailText.textToHtml(plainMail)))
+        val quote = Quote.block("-------- Original message --------\nFrom: Sanne <sanne@example.com>", MailText.textToHtml(plainMail))
+        assertEquals("-------- Original message --------\nFrom: Sanne <sanne@example.com>" to expected, Quote.parts(quote))
+        assertTrue(Quote.plain(quote).endsWith(expected.lines().joinToString("\n") { if (it.isEmpty()) ">" else "> $it" }))
+        assertEquals("one two", MailText.htmlToPlain("<div>one\n  two</div>"))
+    }
     // "Hi Sanne," / "" / bullets "one", "two" / a heading / numbered "a", "b" / "See the plan." with a link.
     private val sample = RichDoc(text = "Hi Sanne,\n\none\ntwo with bold\nNext steps\na\nb\nSee the plan.",
         marks = listOf(MarkRange(3, 8, Mark.BOLD), MarkRange(24, 28, Mark.BOLD), MarkRange(24, 28, Mark.ITALIC)), links = listOf(LinkRange(52, 56, "https://example.com/plan")),

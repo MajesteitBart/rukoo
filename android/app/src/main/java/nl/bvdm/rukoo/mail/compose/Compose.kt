@@ -134,7 +134,7 @@ object Quote {
     }
     fun parts(quoteHtml: String): Pair<String, String> {
         if (quoteHtml.isBlank()) return "" to ""
-        val doc = Jsoup.parse(normalize(quoteHtml))
+        val doc = Jsoup.parse(normalize(quoteHtml)).apply { outputSettings().prettyPrint(false) } // keeps a quoted plain-text mail's lines
         val head = doc.selectFirst("div[data-rukoo-quote]")?.let(::headText).orEmpty()
         return head to doc.selectFirst("blockquote")?.html()?.let { MailText.htmlToPlain(it) }.orEmpty().trim()
     }
