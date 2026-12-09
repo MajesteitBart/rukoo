@@ -209,6 +209,7 @@ object MailText {
     private val SPACES = Regex("[$JS_SPACE]+"); private val INVISIBLE = Regex("[\\u00A0\\u200C\\u200B\\u034F\\uFEFF]")
     private val URL = Regex("(https?://[^\\s<]+[^\\s<.,;:!?)\\]'\"])"); private val LINK_URL = Regex("^(https?:|mailto:)", RegexOption.IGNORE_CASE)
     private val SKIP = setOf("img", "style", "script", "head", "title", "meta", "link", "template", "noscript")
+    private val KEEPS_SPACE = Regex("(?:^|;)\\s*white-space\\s*:\\s*(?:pre|break-spaces)", RegexOption.IGNORE_CASE) // pre, pre-wrap, pre-line
     private const val SPACE = ' '.code.toByte(); private const val TAB = '\t'.code.toByte()
     private const val CR = '\r'.code.toByte(); private const val LF = '\n'.code.toByte()
     private const val EQUALS = '='.code.toByte(); private const val MAX_DEPTH = 100 // the same limit as signatures
@@ -326,7 +327,8 @@ object MailText {
             }, root)
         }
         private class ListState(val ordered: Boolean, var n: Int)
-        private fun element(el: Element, pre: Boolean, list: ListState?, depth: Int) {
+        private fun element(el: Element, inPre: Boolean, list: ListState?, depth: Int) {
+            val pre = inPre || KEEPS_SPACE.containsMatchIn(el.attr("style")) // textToHtml's plain text keeps its lines
             when (val tag = el.normalName()) {
                 in SKIP -> return
                 "br" -> { // flushBreaks leaves breaks at 0, as it was without one

@@ -462,6 +462,7 @@ $invertCss
         val parsed = Jsoup.parse(doc); val wrapper = parsed.selectFirst("[data-rukoo-mail]") ?: parsed.body()
         liftBody(parsed.body(), wrapper); defuse(parsed)
         if (isHtml) runCatching { clearCanvas(wrapper) } // cosmetic; mail it can't make sense of keeps its own colours
+        parsed.outputSettings().prettyPrint(false) // pretty printing collapses the lines of white-space:pre-wrap text, which plain-text mail is
         return parsed.outerHtml()
     }
     fun unprocessed(html: String, light: Boolean): String =
