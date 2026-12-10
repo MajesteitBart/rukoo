@@ -149,6 +149,8 @@ The app's update check reads the repository from `rukoo.releases` in `package.js
 
 The version is the next patch after the package version followed by `-nightly.<date>.<run>`, for example `v2.3.1-nightly.20261109.42`, so the next stable release is newer than the nightlies before it. When `package.json` already has a version that isn't released yet, the nightlies use that version instead of the next patch. The workflow keeps the 14 newest nightlies and deletes older ones with their tags, so a stable release stays within the 100 releases the update check reads. **Actions → Nightly desktop packages → Run workflow** starts one by hand; `force` builds even when the packages match the latest nightly or stable release. Nightly Mac packages are ad-hoc signed.
 
+Rukoo Voice has its own nightly workflow in `.github/workflows/voice-nightly.yml` (03:47 UTC, keeping the 10 newest Voice nightlies under `voice-v<version>`). See [voice/AGENTS.md](../voice/AGENTS.md#package).
+
 ### Signed Mac builds
 
 CI makes ad-hoc signed Mac packages. These are **not Developer ID signed or notarized**, and Gatekeeper may block downloaded builds. Signed public releases need the maintainer's Apple credentials, which this repository doesn't contain.
