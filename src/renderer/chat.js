@@ -1,6 +1,6 @@
-import { t, getLocale } from './i18n.js';
+import { t, getLocale, shortcutLabel } from './i18n.js';
 import { icons } from './icons.js';
-import { api, esc, $, hue, initials, toast, showMenu, fileSize } from './ui.js';
+import { api, esc, $, hue, initials, toast, showMenu, sideMenuPlace, fileSize } from './ui.js';
 import { sortRooms, dmTitle, displayName, roomBadge, modeBadge as badgeFor } from './chat-model.js';
 import { mountView } from './chat-view.js';
 import * as D from './chat-dialogs.js';
@@ -272,7 +272,19 @@ function keepSideScroll() {
   });
 }
 const navItem = (side, icon, label) => `<button class="nav-item ch-row-quiet" data-ch-side="${side}" title="${esc(label)}"><span class="ic">${icons[icon]}</span><span class="label">${esc(label)}</span></button>`;
-export function sidebarHtml() {
+// The workspace you're in, for the switcher: its tile, name and your role on the host. Null until there is one.
+export function workspaceRow() {
+  const s = CH.state;
+  const list = (s && s.workspaces) || [];
+  if (!s || !s.available || !s.storage || !s.signedIn || !list.length || CH.gone) return null;
+  const w = summary() || list[0];
+  const othersAsk = list.some((x) => x.id !== w.id && (x.attention > 0 || x.unread));
+  const role = t(`chat.roles.${['owner', 'admin', 'member', 'guest'].includes(w.role) ? w.role : 'member'}`);
+  return { tile: tileHtml(w, { dot: othersAsk }), name: w.name, sub: t('chat.workspace.sub', { role, host: s.host }), title: `${w.name} · ${t('chat.workspace.switch')}` };
+}
+// The desktop app shows the switcher at the sidebar's foot and on its section rail ({ switcher: false }); the browser
+// app keeps it at the top of the sidebar.
+export function sidebarHtml({ switcher = true } = {}) {
   keepSideFocus();
   keepSideScroll();
   const fill = '<div class="ch-side-fill" aria-hidden="true"></div>';
@@ -283,13 +295,13 @@ export function sidebarHtml() {
     if (!list.length && s.connection === 'connecting') return fill;
     return `<nav class="nav ch-nav" aria-label="${esc(t('chat.sidebar.label'))}"> ${navItem('make', 'plus', t('chat.workspace.make'))} ${navItem('join', 'link', t('chat.workspace.join'))} </nav>`;
   }
-  const w = summary() || list[0];
-  const othersAsk = list.some((x) => x.id !== w.id && (x.attention > 0 || x.unread));
-  const role = t(`chat.roles.${['owner', 'admin', 'member', 'guest'].includes(w.role) ? w.role : 'member'}`);
-  const sw = `<button class="account-switch ch-ws-switch" data-ch-side="workspaces" aria-haspopup="menu" title="${esc(`${w.name} · ${t('chat.workspace.switch')}`)}">${tileHtml(w, { dot: othersAsk })}<span class="who"><span class="name">${esc(w.name)}</span><span class="email">${esc(t('chat.workspace.sub', { role, host: s.host }))}</span></span><span class="chev">${icons.chevronUpDown}</span></button>`;
+  const row = workspaceRow();
+  const sw = switcher ? `<button class="account-switch ch-ws-switch" data-ch-side="workspaces" aria-haspopup="menu" title="${esc(row.title)}">${row.tile}<span class="who"><span class="name">${esc(row.name)}</span><span class="email">${esc(row.sub)}</span></span><span class="chev">${icons.chevronUpDown}</span></button>` : '';
   if (!CH.view) return sw + fill;
   const full = !isGuest();
-  const compose = full && ACTIONS.newMessage ? `<button class="btn compose-btn" data-ch-side="new-message" title="${esc(t('chat.sidebar.newMessageShortcut'))}">${icons.compose}<span>${esc(t('chat.sidebar.newMessage'))}</span></button>` : '';
+  // The desktop sidebar names the shortcut on the button; in a browser Ctrl+N is the browser's own.
+  const key = switcher ? '' : `<kbd class="side-kbd" aria-hidden="true">${esc(shortcutLabel('Ctrl+N'))}</kbd>`;
+  const compose = full && ACTIONS.newMessage ? `<button class="btn compose-btn" data-ch-side="new-message" title="${esc(t('chat.sidebar.newMessageShortcut'))}">${icons.compose}<span>${esc(t('chat.sidebar.newMessage'))}</span>${key}</button>` : '';
   const { channels, dms } = ordered();
   const shownDms = full ? dms : dms.filter((r) => r.closedReason);
   const addChannel = full && ACTIONS.addChannel ? `<button class="icon-btn xs" data-ch-side="channel-add" aria-haspopup="menu" title="${esc(t('chat.sidebar.addChannel'))}">${icons.plus}</button>` : '';
@@ -673,7 +685,7 @@ function workspaceMenu(anchor) {
   if (top.length) items.push({ separator: true }, ...top);
   items.push({ separator: true }, { icon: 'plus', label: t('chat.workspace.make'), action: () => D.makeWorkspace() }, { icon: 'link', label: t('chat.workspace.join'), action: () => D.joinWorkspace() });
   if (bottom.length) items.push({ separator: true }, ...bottom);
-  showMenu(anchor, items, { align: 'left' });
+  showMenu(anchor, items, sideMenuPlace(anchor));
 }
 export const makeWorkspace = () => D.makeWorkspace();
 export const openJoin = (link = '') => D.joinWorkspace(link);

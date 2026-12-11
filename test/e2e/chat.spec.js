@@ -85,7 +85,7 @@ test.describe('Team chat', () => {
       await expect(message('Count me in')).toHaveCount(0);
       await expect(log().locator('li.ch-msg')).toHaveCount(2);
       await expect(win.locator('section.chat .ch-main .ch-context')).toHaveCount(0);
-      await expect(win.locator('.sidebar .sync-status .t')).toHaveText('Connected', { timeout: 15000 });
+      await expect(win.locator('.mode-rail .sync-status .t')).toHaveText('Connected', { timeout: 15000 });
 
       // Olga answers again: the count and the time of the last reply follow at once, with the dot for something new, and
       // the log doesn't move or count it as a new message below.

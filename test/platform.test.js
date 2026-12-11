@@ -22,8 +22,8 @@ describe("Window chrome and email links", () => {
       assert.ok(bar.height <= (39 * zoom) / 100, `${zoom}%: the buttons end at or above the border`);
       assert.ok(bar.height > (38 * zoom) / 100, `${zoom}%: and less than a CSS pixel above it`);
     }
-    assert.deepEqual(titleBar(true), { color: '#141519', symbolColor: '#e6e8ee', height: 40 });
-    assert.deepEqual(titleBar(false), { color: '#f4f5f7', symbolColor: '#1a1c22', height: 40 });
+    assert.deepEqual(titleBar(true), { color: '#0f1013', symbolColor: '#e6e8ee', height: 40 });
+    assert.deepEqual(titleBar(false), { color: '#eef0f3', symbolColor: '#1a1c22', height: 40 });
   });
 
   test('email URLs arriving before ready are queued once and later URLs open immediately', () => {

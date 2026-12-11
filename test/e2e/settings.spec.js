@@ -252,8 +252,9 @@ test.describe("Visible modes", () => {
     await expect(modeSwitch('meeting').locator('.switch')).toHaveClass(/\bon\b/);
     expect(await app.evaluate(() => global.__semEngine.settings.hiddenModes)).toEqual(['mail', 'calendar']);
     await closeSettings();
-    // One mode: no tabs at all, and the window is in it.
-    await expect(win.locator('.titlebar-modes .mode-tabs')).toHaveCount(0);
+    // One mode: no tabs at all, while the rail keeps its foot, and the window is in it.
+    await expect(win.locator('.mode-rail .mode-tabs')).toHaveCount(0);
+    await expect(win.locator('.mode-rail [data-action="settings"]')).toBeVisible();
     await expect(shell()).toHaveClass(/meeting-mode/);
 
     // The window was in Mail when it last closed; after the restart it starts in Meet.
@@ -264,7 +265,7 @@ test.describe("Visible modes", () => {
     await closeApp(app);
     await launch();
     await expect(shell()).toHaveClass(/meeting-mode/, { timeout: 15000 });
-    await expect(win.locator('.titlebar-modes .mode-tabs')).toHaveCount(0);
+    await expect(win.locator('.mode-rail .mode-tabs')).toHaveCount(0);
     await expect(win.locator('.list-scroll')).toBeHidden();
 
     // Calendar back on: two tabs again, in their order.
@@ -273,9 +274,173 @@ test.describe("Visible modes", () => {
     await modeSwitch('calendar').click();
     await expect(modeSwitch('meeting')).toBeEnabled();
     await closeSettings();
-    await expect(win.locator('.titlebar-modes [role="tab"]')).toHaveText(['Calendar', 'Meet']);
+    await expect(win.locator('.mode-rail [role="tab"]')).toHaveText(['Calendar', 'Meet']);
     await win.keyboard.press('Control+2');
     await expect(shell()).toHaveClass(/calendar-mode/);
+  });
+
+  test('the section rail switches by click, arrow keys and Ctrl+number, and names the section in one popover', async () => {
+    await start({ language: 'en' });
+    const rail = win.locator('.mode-rail');
+    const tab = (mode) => rail.locator(`[data-mode="${mode}"]`);
+    const pop = win.locator('.mode-rail-pop');
+    await expect(rail.locator('[role="tab"]')).toHaveText(['Mail', 'Calendar', 'Meet']);
+    await expect(rail.locator('[role="tablist"]')).toHaveAttribute('aria-orientation', 'vertical');
+    // The rail is a card at a 4px inset in the nav card, which floats 8px from the window's left edge and runs the
+    // window's height inside its 8px margin; the brand sits at the rail's top.
+    const nav = win.locator('.nav-shell');
+    const [navBox, railBox0] = [await nav.boundingBox(), await rail.boundingBox()];
+    expect(navBox.x).toBe(8);
+    expect(railBox0.x).toBe(navBox.x + 4);
+    expect(navBox.y + navBox.height).toBe(await win.evaluate(() => innerHeight - 8));
+    await expect(rail.locator('.mode-rail-brand img:visible')).toHaveCount(1);
+    // The popover is the only tooltip: no native title on the tabs. One Tab stop, on the chosen section.
+    await expect(rail.locator('[title]')).toHaveCount(0);
+    await expect(tab('mail')).toHaveAttribute('tabindex', '0');
+    await expect(tab('calendar')).toHaveAttribute('tabindex', '-1');
+
+    // The pointer: the name and the shortcut 8px right of the tab, centred on it; it follows to the next tab and goes
+    // when the pointer leaves the rail.
+    await tab('calendar').hover();
+    await expect(pop).toBeVisible();
+    await expect(pop.locator('.mode-rail-pop-name')).toHaveText('Calendar');
+    await expect(pop.locator('kbd')).toHaveText(process.platform === 'darwin' ? '⌘+2' : 'Ctrl+2');
+    await pop.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)));
+    const [t, p] =[await tab('calendar').boundingBox(), await pop.boundingBox()];
+    expect(Math.abs(p.x - (t.x + t.width + 8))).toBeLessThanOrEqual(1);
+    expect(Math.abs(p.y + p.height / 2 - (t.y + t.height / 2))).toBeLessThanOrEqual(1);
+    await tab('meeting').hover();
+    await expect(pop.locator('.mode-rail-pop-name')).toHaveText('Meet');
+    await win.locator('.list-scroll').hover();
+    await expect(pop).toBeHidden();
+
+    // A click switches and leaves the popover closed.
+    await tab('calendar').click();
+    await expect(shell()).toHaveClass(/calendar-mode/);
+    await expect(tab('calendar')).toHaveAttribute('aria-selected', 'true');
+    await expect(tab('calendar')).toHaveAttribute('tabindex', '0');
+    await expect(pop).toBeHidden();
+
+    // The keyboard: the arrows, Home and End move the focus round the tabs and the popover with it; Escape closes the
+    // popover and Enter opens the focused section.
+    await tab('calendar').focus();
+    await win.keyboard.press('ArrowDown');
+    await expect(tab('meeting')).toBeFocused();
+    await expect(pop.locator('.mode-rail-pop-name')).toHaveText('Meet');
+    await win.keyboard.press('ArrowDown');
+    await expect(tab('mail')).toBeFocused();
+    await win.keyboard.press('End');
+    await expect(tab('meeting')).toBeFocused();
+    await win.keyboard.press('Home');
+    await expect(tab('mail')).toBeFocused();
+    await win.keyboard.press('ArrowUp');
+    await expect(tab('meeting')).toBeFocused();
+    await expect(shell()).toHaveClass(/calendar-mode/);
+    await win.keyboard.press('Escape');
+    await expect(pop).toBeHidden();
+    await win.keyboard.press('Enter');
+    await expect(shell()).toHaveClass(/meeting-mode/);
+    await expect(tab('meeting')).toHaveAttribute('aria-selected', 'true');
+
+    await win.keyboard.press('Control+1');
+    await expect(tab('mail')).toHaveAttribute('aria-selected', 'true');
+    await expect(win.locator('.list-scroll')).toBeVisible();
+
+    // The foot: the sync status, Settings and the account, each named in the same popover and with no title. The
+    // account's tile sits level with the account row at the sidebar's foot, which names the same account.
+    const foot = rail.locator('.mode-rail-foot');
+    const sync = foot.locator('[data-action="sync"]');
+    const account = foot.locator('.rail-avatar[data-action="accounts"]');
+    const row = win.locator('.sidebar .sidebar-account[data-action="accounts"]');
+    await expect(sync.locator('.t')).toHaveText(/Updated|Syncing|Not synced/);
+    await sync.hover();
+    await expect(pop.locator('.mode-rail-pop-name')).toHaveText(await sync.locator('.t').textContent());
+    await foot.locator('[data-action="settings"]').hover();
+    await expect(pop.locator('.mode-rail-pop-name')).toHaveText('Settings');
+    await account.hover();
+    await expect(pop.locator('.mode-rail-pop-name')).toHaveText(await row.locator('.name').textContent());
+    await expect(pop.locator('.mode-rail-pop-note')).toHaveText('demo@example.com');
+    await expect(row.locator('.email')).toHaveText('demo@example.com');
+    const [a, r] = [await account.boundingBox(), await row.boundingBox()];
+    expect(Math.round(a.width)).toBe(36);
+    expect(Math.abs(a.y + a.height / 2 - (r.y + r.height / 2))).toBeLessThanOrEqual(1);
+    expect(await account.evaluate((el) => getComputedStyle(el).borderRadius)).toBe('9px');
+    await account.click();
+    await expect(win.locator('.menu').getByText('Accounts and settings')).toBeVisible();
+    // Escape closes the menu and gives the focus back to the tile, whose popover names it for the keyboard; a second
+    // Escape closes that.
+    await win.keyboard.press('Escape');
+    await expect(win.locator('.menu')).toHaveCount(0);
+    await expect(account).toBeFocused();
+    await expect(pop.locator('.mode-rail-pop-name')).toHaveText(await row.locator('.name').textContent());
+    await win.keyboard.press('Escape');
+    await expect(pop).toBeHidden();
+
+    // The sidebar's head names the section and folds the sidebar away: the nav card shrinks to its rail, with Expand
+    // at its foot, and the workspace card starts 8px after it. Expand, or the chosen section's tab, brings the sidebar
+    // back.
+    const side = win.locator('.sidebar');
+    await expect(side.locator('.sidebar-title')).toHaveText('Mail');
+    await expect(foot.locator('[data-action="collapse"]')).toHaveCount(0);
+    await side.locator('.sidebar-head [data-action="collapse"]').click();
+    await expect(shell()).toHaveClass(/\bcollapsed\b/);
+    await expect(side).toBeHidden();
+    const expand = foot.locator('[data-action="collapse"]');
+    await expect(expand).toBeVisible();
+    await expect.poll(async () => Math.round((await nav.boundingBox()).width)).toBe(60);
+    const folded = await nav.boundingBox();
+    expect(Math.round((await win.locator('.workspace').boundingBox()).x)).toBe(Math.round(folded.x + folded.width + 8));
+    await expand.hover();
+    await expect(pop.locator('.mode-rail-pop-name')).toHaveText('Expand sidebar');
+    await expand.click();
+    await expect(side).toBeVisible();
+    await expect(shell()).not.toHaveClass(/\bcollapsed\b/);
+    await expect(expand).toHaveCount(0);
+    await side.locator('.sidebar-head [data-action="collapse"]').click();
+    await expect(side).toBeHidden();
+    await tab('mail').click();
+    await expect(side).toBeVisible();
+    await expect(tab('mail')).toHaveAttribute('aria-selected', 'true');
+    await tab('calendar').click();
+    await expect(side.locator('.sidebar-title')).toHaveText('Calendar');
+    await tab('mail').click();
+
+    // Too narrow for the sidebar: it folds, and Expand opens it over the workspace until a choice in it or Escape.
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1000, 900));
+    await expect(shell()).toHaveClass(/\bcollapsed\b/);
+    await expect(side).toBeHidden();
+    const left = (await win.locator('.workspace').boundingBox()).x;
+    await expand.click();
+    await expect(shell()).toHaveClass(/\bpeek\b/);
+    await expect(side).toBeVisible();
+    expect((await win.locator('.workspace').boundingBox()).x).toBe(left);
+    await win.keyboard.press('Escape');
+    await expect(side).toBeHidden();
+    await expand.click();
+    await side.locator('[data-view="sent"]').click();
+    await expect(side).toBeHidden();
+    await expect(win.locator('.list-head')).toContainText('Sent');
+    await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(1500, 950));
+    await expect(side).toBeVisible();
+
+    // The brand is the rail's, so the title bar leaves its own out; the search sits centred over the main column,
+    // from 8px after the nav card to the window's 8px margin.
+    await expect(win.locator('.titlebar-icon:visible')).toHaveCount(0);
+    await expect.poll(async () => Math.round((await nav.boundingBox()).width)).toBe(296);
+    const offCentre = async () => {
+      const [search, open] = [await win.locator('.titlebar-search').boundingBox(), await nav.boundingBox()];
+      const mainLeft = open.x + open.width + 8; const mainRight = await win.evaluate(() => innerWidth - 8);
+      return Math.abs(search.x + search.width / 2 - (mainLeft + mainRight) / 2);
+    };
+    await expect.poll(offCentre).toBeLessThanOrEqual(1);
+
+    // Settings covers the window: the nav card goes with the rest of the window's chrome, and the bar shows the brand.
+    await win.click('[data-action="settings"]');
+    await expect(rail).toBeHidden();
+    await expect(win.locator('.titlebar-icon:visible')).toHaveCount(1);
+    await closeSettings();
+    await expect(rail).toBeVisible();
+    await expect(win.locator('.titlebar-icon:visible')).toHaveCount(0);
   });
 });
 

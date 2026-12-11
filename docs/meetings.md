@@ -1,6 +1,6 @@
 # Meetings
 
-[Rukoo Voice](../voice/README.md) records your meetings on this computer: your microphone, the call audio and, if you want, the screen. Rukoo shows them as they happen, next to your agent. The **Meet** tab in the title bar, or `Ctrl+3`, replaces the message list and the reader with the meeting view.
+[Rukoo Voice](../voice/README.md) records your meetings on this computer: your microphone, the call audio and, if you want, the screen. Rukoo shows them as they happen, next to your agent. The **Meet** tab on the left of the window, or `Ctrl+3`, replaces the message list and the reader with the meeting view.
 
 Rukoo can't start Rukoo Voice. While Voice isn't running, the view says so and still shows the meetings Rukoo kept from before. With no meeting on screen it says where to open Voice and offers **Get Rukoo Voice**, the download for Windows or a Mac with Apple silicon from rukoo.io, and **Check again**, which looks for Voice for a few seconds. **Record a meeting** in the sidebar waits, with the reason under it. The sidebar's status line says Voice not running, Update needed when Rukoo or Voice is too old for the other (with **Check for updates** or **Update Rukoo Voice**), or Not connected when Rukoo refused Voice's connection file because other accounts on the computer can read it. Settings › Meetings & Voice offers the same steps. Choosing Meetings in the [setup wizard](setup.md) brings a step with Voice's downloads and install steps for Windows and macOS, and a card that turns green once Voice connects.
 

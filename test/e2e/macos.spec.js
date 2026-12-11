@@ -164,7 +164,7 @@ test.describe("Native desktop", () => {
           visible: true,
           env: { SEM_AGENT_FAKE: '1', SEM_WHATS_NEW: '0', SEM_ONBOARDING: '0' }
         });
-        win = await app.firstWindow();
+        win = await firstWindow(app, [1400, 950]);
         await expect(win.locator('.item').first()).toBeVisible();
         await win.click('[data-view="drafts"]');
         await expect(win.locator('.item', { hasText: 'Mac quit verification' })).toBeVisible();

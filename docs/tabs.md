@@ -1,12 +1,12 @@
 # Tabs
 
-The title bar has a tab for each part of Rukoo: Mail (`Ctrl+1`), Calendar (`Ctrl+2`), Meet (`Ctrl+3`) and, while the server of your [Rukoo account](account.md) has team chat, Chat (`Ctrl+4`). Settings → General → What Rukoo shows turns each of them on or off. Someone who only uses team chat can turn off Mail, Calendar and Meet; someone who only reads mail can turn off the rest.
+The rail on the left of the window has a tab for each part of Rukoo: Mail (`Ctrl+1`), Calendar (`Ctrl+2`), Meet (`Ctrl+3`) and, while the server of your [Rukoo account](account.md) has team chat, Chat (`Ctrl+4`). Settings → General → What Rukoo shows turns each of them on or off. Someone who only uses team chat can turn off Mail, Calendar and Meet; someone who only reads mail can turn off the rest.
 
 ## What turning a tab off does
 
 A tab you turn off is gone from the desktop app:
 
-- Its tab leaves the title bar, and its shortcut does nothing. With one tab left, the title bar shows no tabs at all.
+- Its tab leaves the rail on the left, and its shortcut does nothing. With one tab left, the rail shows no tabs at all.
 - The window leaves it at once, for the first tab that still shows, and starts in a tab that shows after a restart.
 - It sends no notifications, toasts or sounds, and counts nothing on the taskbar badge, the Dock or the tray icon. Its notifications close when you turn it off: those still on screen, and on Windows also those left in the notification center after their banner timed out. Rukoo keeps track of the last 20 per tab there and takes older ones down. Clicking one that stayed behind does nothing.
 - Mail off: new mail doesn't count on the badge or in the tray's tooltip, and New email leaves the tray menu. An email link (`mailto:`) opened with Rukoo starts no email; the main window says Mail is off and offers Turn on, which turns Mail on and then starts that email. Rukoo never asks you to add a mail account for it, and forgets the link when the notice goes, or after two minutes. An email or a draft you open from the chat panel or from the inbox sorting panel gets the same notice, and Turn on opens it as it is then: the draft the card has by then, and the same email even when the server numbered its folder anew. When the email is gone by then, a notice says so and nothing opens. Until then the email stays as it is, unread too, also when you turn Mail off while it was still loading. A chat you pick in the chat panel opens without its email.

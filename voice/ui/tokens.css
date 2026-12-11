@@ -26,8 +26,8 @@
 
 :root {
   /* styles.css :root */
-  --bg: #141519;
-  --panel: #1b1c21;
+  --bg: #0f1013;
+  --panel: #16171b;
   --panel-2: #212228;
   --raised: #25262d;
   --border: #2a2c33;
@@ -37,7 +37,7 @@
   --sel: #2c2f38;
   --chip: #2a2c34;
   --text: #ecedf1;
-  --text-2: #a7adba;
+  --text-2: #b3b8c4;
   --text-3: #9197a5;
   --accent: #7aa5f5;
   --accent-soft: rgba(122, 165, 245, 0.15);
@@ -99,7 +99,7 @@
 
 :root.light {
   /* styles.css :root.light */
-  --bg: #f3f4f6;
+  --bg: #eef0f3;
   --panel: #ffffff;
   --panel-2: #f8f9fb;
   --raised: #ffffff;
@@ -110,7 +110,7 @@
   --sel: #ebedf1;
   --chip: #eff1f4;
   --text: #16181d;
-  --text-2: #565c69;
+  --text-2: #4c5260;
   --text-3: #666b7a;
   --accent: #2f66d6;
   --accent-soft: rgba(47, 102, 214, 0.1);

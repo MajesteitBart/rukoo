@@ -44,7 +44,7 @@ export function sortStatusHtml() {
   schedule();
   if (!s) return '<div class="sort-slot"></div>';
   const l = line(s);
-  return `<div class="sort-slot"><button class="sort-status ${s}${s === 'sorting' && starting(activity) ? ' starting' : ''}" data-action="sort-activity" data-state="${s}" title="${esc(t('categories.activity.show'))}" aria-haspopup="dialog">
+  return `<div class="sort-slot"><button class="sort-status ${s}${s === 'sorting' && starting(activity) ? ' starting' : ''}" data-action="sort-activity" data-state="${s}" aria-haspopup="dialog">
     <span class="lead">${l.lead}</span><span class="t">${esc(l.text)}</span><span class="n">${esc(l.count)}</span></button></div>`;
 }
 function paint() {
@@ -118,7 +118,7 @@ function place() {
   if (!anchor) return;
   anchor.setAttribute('aria-expanded', 'true');
   const r = anchor.getBoundingClientRect();
-  const collapsed = Boolean(anchor.closest('.shell.collapsed'));
+  const collapsed = Boolean(anchor.closest('.mode-rail, .shell.collapsed'));
   panel.style.left = `${collapsed ? r.right + 8 : r.left}px`;
   panel.style.bottom = `${window.innerHeight - (collapsed ? r.bottom : r.top - 6)}px`;
 }

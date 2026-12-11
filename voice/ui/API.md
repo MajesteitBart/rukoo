@@ -147,7 +147,7 @@ The app has text of its own and reads it from `i18n/en.json` (the `message` fiel
 
 ## Settings
 
-Window `settings`, `settings.html`, 760 × 680, minimum 480 × 480, native decorations. The app sets the window's background to the theme's `--bg` (`#141519` dark, `#f3f4f6` light) before the page loads, so it doesn't flash white.
+Window `settings`, `settings.html`, 760 × 680, minimum 480 × 480, native decorations. The app sets the window's background to the theme's `--bg` (`#0f1013` dark, `#eef0f3` light) before the page loads, so it doesn't flash white.
 
 The page can open at a page or a group: `settings.html?page=<page>`, where `<page>` is `keys`, `transcription`, `dictionary`, `fillers`, `rewriting`, `meetingTranscription`, `speakers`, `storage`, `rukoo` or `import`, or one of the top page's groups `status`, `dictation`, `meetings`, `general`, `permissions`, `about`. The app can use it to open Settings at the import after the first start.
 

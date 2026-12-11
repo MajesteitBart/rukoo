@@ -86,7 +86,7 @@ Beautiful UI exists for this, and Rukoo's chat panel depends on it.
 
 - Check every change in dark and in light.
 - Check it in English and in Dutch. Every visible string goes through the catalogs in `src/i18n` (see `src/i18n/AGENTS.md`). Dutch labels are often longer, so let a row truncate with an ellipsis where it can't wrap, and give flex children `min-width: 0`.
-- The window can be narrow, and zoom runs from 80 to 200 percent. The sidebar collapses to an icon rail, and the chat panel can narrow until the effort button shows only its dial. Avoid fixed widths around text.
+- The window can be narrow, and zoom runs from 80 to 200 percent. The sidebar folds away beside the section rail and opens over the workspace where the window has no room for it, and the chat panel can narrow until the effort button shows only its dial. Avoid fixed widths around text.
 - Every action has a keyboard path. `:focus-visible` draws a 2px `--focus` outline; don't remove it without drawing something in its place.
 - Rukoo runs on touch screens, with swipe actions in the list. Anything revealed on hover needs another way in: a context menu, a shortcut, or a visible control on the selected row.
 - `body` is `user-select: none`. Turn selection back on for text people copy: the email, addresses, agent answers and drafts.

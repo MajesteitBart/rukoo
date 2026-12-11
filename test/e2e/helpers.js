@@ -176,7 +176,7 @@ async function signIn(win, person) {
 }
 
 async function openChat(win) {
-  const seg = win.locator('.titlebar-modes [data-mode="chat"]');
+  const seg = win.locator('.mode-rail [data-mode="chat"]');
   await expect(seg).toBeVisible({ timeout: 15000 });
   await seg.click();
   await expect(seg).toHaveAttribute('aria-selected', 'true');
@@ -226,7 +226,7 @@ async function serverMessages(server, person, wsId, conversation, text = null) {
 }
 
 async function connected(win) {
-  await expect(win.locator('.sidebar .sync-status .t')).toHaveText('Connected', { timeout: 20000 });
+  await expect(win.locator('.mode-rail .sync-status .t')).toHaveText('Connected', { timeout: 20000 });
 }
 
 async function directoryIn(app, win) {
