@@ -35,8 +35,8 @@ const PAGES: &[&str] = &[
 /// The page's `--bg`.
 fn background(theme: Theme) -> Color {
     match theme {
-        Theme::Dark => Color(0x14, 0x15, 0x19, 0xff),
-        Theme::Light => Color(0xf3, 0xf4, 0xf6, 0xff),
+        Theme::Dark => Color(0x0f, 0x10, 0x13, 0xff),
+        Theme::Light => Color(0xee, 0xf0, 0xf3, 0xff),
     }
 }
 

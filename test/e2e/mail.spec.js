@@ -1,5 +1,97 @@
 'use strict';
-const { test, expect, launchElectron, firstWindow, chooseDemo, writeSettings, closeApp, afterListRedraw } = require('./helpers');
+const { test, expect, launchElectron, firstWindow, chooseDemo, writeSettings, closeApp, afterListRedraw, english } = require('./helpers');
+
+english('with the sidebar folded the list title opens the views, folders and accounts, and New message sits beside it', async ({ desktop: { app, win } }) => {
+  const shell = win.locator('.shell'); const head = win.locator('.list-head');
+  const trigger = head.locator('[data-action="view-menu"]'); const newMessage = head.locator('[data-action="compose"]');
+  const menu = win.locator('.menu');
+  const row = (name) => menu.locator('button').filter({ has: win.locator('.ml').getByText(name, { exact: true }) });
+
+  // Beside the sidebar the title is a plain heading, and New message stays in the sidebar.
+  await expect(head.locator('h1')).toHaveText('Inbox');
+  await expect(trigger).toHaveCount(0);
+  await expect(newMessage).toHaveCount(0);
+  const indent = (el) => el.evaluate((node) => node.getBoundingClientRect().left - node.closest('.listpane').getBoundingClientRect().left);
+  const plain = await indent(head.locator('h1'));
+
+  // Folded, the title opens a menu, with its name where the plain heading had it, and New message sits before Sync.
+  // The sidebar glides shut first, and the workspace with it; the nav card ends as its 60px rail.
+  await win.locator('.sidebar-head [data-action="collapse"]').click();
+  await expect(shell).toHaveClass(/\bcollapsed\b/);
+  await expect.poll(async () => (await win.locator('.nav-shell').boundingBox()).width).toBe(60);
+  await expect(trigger).toBeVisible();
+  await expect(head.locator('h1')).toHaveText('Inbox');
+  await expect(trigger).toHaveAttribute('aria-haspopup', 'menu');
+  await expect(trigger).toHaveAttribute('title', 'Folders');
+  expect(Math.abs((await indent(trigger.locator('.list-title-text'))) - plain)).toBeLessThanOrEqual(0.5);
+  expect(await head.locator('.icon-btn').evaluateAll((els) => els.map((el) => el.dataset.action))).toEqual(['compose', 'sync', 'list-more']);
+
+  // The menu holds the sidebar's views with the current one marked, then the account's own folders.
+  await trigger.click();
+  await expect(menu).toBeVisible();
+  for (const name of ['Inbox', 'Starred', 'Drafts', 'Sent', 'Invoices', 'Travel']) await expect(row(name)).toHaveCount(1);
+  await expect(row('Inbox')).toHaveAttribute('aria-current', 'true');
+  await expect(menu.locator('.menu-heading')).toHaveText(['Folders']);
+  const box = await menu.boundingBox(); const at = await trigger.boundingBox();
+  expect(Math.abs(box.x - at.x)).toBeLessThanOrEqual(1);
+
+  // Escape gives the focus back to the title; Tab goes back to it and on to New message.
+  await win.keyboard.press('Escape');
+  await expect(menu).toHaveCount(0);
+  await expect(trigger).toBeFocused();
+  await win.keyboard.press('Enter');
+  await expect(menu).toBeVisible();
+  await win.keyboard.press('Tab');
+  await expect(menu).toHaveCount(0);
+  await expect(newMessage).toBeFocused();
+
+  // A view and a folder switch the list while the sidebar stays folded; the menu marks the new place.
+  await trigger.click();
+  await row('Drafts').click();
+  await expect(head.locator('h1')).toHaveText('Drafts');
+  await expect(shell).toHaveClass(/\bcollapsed\b/);
+  await expect(win.locator('.list-scroll')).toBeFocused();
+  await trigger.click();
+  await expect(row('Drafts')).toHaveAttribute('aria-current', 'true');
+  await row('Invoices').click();
+  await expect(head.locator('h1')).toHaveText('Invoices');
+
+  // Searching, the title names the results and opens nothing.
+  await win.locator('#search').fill('Thursday');
+  await expect(head.locator('h1')).toHaveText('Search results');
+  await expect(trigger).toHaveCount(0);
+  await win.click('[data-action="search-clear"]');
+  await expect(trigger).toBeVisible();
+
+  // New message opens the composer.
+  await newMessage.click();
+  await expect(win.locator('.composer .editor')).toBeVisible();
+  await win.keyboard.press('Escape');
+  await expect(win.locator('.composer')).toHaveCount(0, { timeout: 10000 });
+
+  // With a second account the menu lists the accounts too, and switches between them.
+  await app.evaluate(async () => {
+    const engine = global.__semEngine; const first = engine.accounts[0];
+    await engine.finishAdd({ ...first, id: 'second-demo', email: 'work@example.com', label: 'work@example.com', name: 'Work', color: '#e0a03c', createdAt: Date.now() });
+  });
+  await expect(trigger).toHaveAttribute('title', 'Folders and accounts');
+  await trigger.click();
+  await expect(menu.locator('.menu-heading')).toHaveText(['Folders', 'Accounts']);
+  await expect(menu.locator('.ms', { hasText: 'work@example.com' })).toHaveCount(1);
+  await row('All accounts').click();
+  await expect(head.locator('h1')).toHaveText('Inbox');
+  await expect(head.locator('.sub')).toContainText('All accounts');
+  await trigger.click();
+  await expect(row('All accounts')).toHaveAttribute('aria-current', 'true');
+  await expect(menu.locator('.menu-heading')).toHaveText(['Accounts']);
+  await win.keyboard.press('Escape');
+
+  // Expanded again, the title is plain and New message leaves the head.
+  await win.locator('.mode-rail [data-action="collapse"]').click();
+  await expect(shell).not.toHaveClass(/\bcollapsed\b/);
+  await expect(trigger).toHaveCount(0);
+  await expect(newMessage).toHaveCount(0);
+});
 
 test.describe("Inbox and message actions", () => {
   const fs = require('fs');

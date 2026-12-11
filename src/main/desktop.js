@@ -12,7 +12,7 @@ function underScrims(hex, scrims) {
 }
 function titleBar(dark, zoom = 100, { compose = false, scrims = 0 } = {}) {
   const height = compose ? Math.floor(((TITLE_BAR - 1) * zoom) / 100) : Math.round((TITLE_BAR * zoom) / 100);
-  const bar = dark ? { color: '#141519', symbolColor: '#e6e8ee', height } : { color: '#f4f5f7', symbolColor: '#1a1c22', height };
+  const bar = dark ? { color: '#0f1013', symbolColor: '#e6e8ee', height } : { color: '#eef0f3', symbolColor: '#1a1c22', height };
   return scrims > 0 ? { ...bar, color: underScrims(bar.color, scrims), symbolColor: underScrims(bar.symbolColor, scrims) } : bar;
 }
 function windowChrome(platform, bar) {

@@ -25,7 +25,7 @@ While the client's consent screen is unverified, Google shows a warning before y
 
 ## The sidebar and the list
 
-The sidebar has Inbox, VIPs, Starred, Drafts, Sent, Archive, Spam, Trash, Saved emails and your own folders. [Inbox categories](categories.md) show under Inbox. The sidebar collapses to an icon rail, and does so by itself in narrow windows. The "+" next to Folders makes a new folder.
+The sidebar has Inbox, VIPs, Starred, Drafts, Sent, Archive, Spam, Trash, Saved emails and your own folders. [Inbox categories](categories.md) show under Inbox. The sidebar folds away beside the rail of tabs, and does so by itself in narrow windows; there, Expand opens it over the list until you pick something or click outside it. The "+" next to Folders makes a new folder.
 
 Search sits in the title bar and covers the current folder, the current account or all accounts, including older mail on the server; see [What Rukoo keeps on your computer](#what-rukoo-keeps-on-your-computer). Quick filters above the list show Unread, Starred and Attachments.
 

@@ -176,7 +176,7 @@ test.describe("Recording, transcripts and playback", () => {
   async function setLanguage(language) {
     await win.evaluate((l) => window.mail.call('updateSettings', { language: l }), language);
     await expect(win.locator('html')).toHaveAttribute('lang', language);
-    await expect(win.locator('.titlebar-modes [data-mode="mail"] .mode-label')).toHaveText(language === 'nl' ? 'E-mail' : 'Mail');
+    await expect(win.locator('.mode-rail [data-mode="mail"] .mode-label')).toHaveText(language === 'nl' ? 'E-mail' : 'Mail');
   }
 
   for (const screen of ['frames', 'video']) {
@@ -504,7 +504,7 @@ test.describe("Recording, transcripts and playback", () => {
     await expect(view().locator('.mt-mark.is-silent .mt-line')).toHaveText(/^Gespreksaudio: vanaf hier geen geluid/);
   });
 
-  test('collapsed sidebar uses square record button and icon hover popovers, header menu omits rename, and speaker actions match people scale', async () => {
+  test('folding the sidebar leaves one rail and Expand or the Meet tab brings the meetings back, header menu omits rename, and speaker actions match people scale', async () => {
     const id = voiceStarts({ title: 'Design review', tracks: ['mic', 'call'] });
     say(id, 'mic', 1000, 'Let us check the layout.');
     say(id, 'call', 2000, 'Looks much cleaner.');
@@ -540,37 +540,37 @@ test.describe("Recording, transcripts and playback", () => {
     expect(sizes.actionHint).toBe(sizes.personSub);
     expect(sizes.actionLh).toBe(sizes.personLh);
 
-    await win.click('[data-action="collapse"]');
+    // Folding the sidebar leaves the nav card's rail: the meetings go with the sidebar, while the sections and Expand
+    // stay, and the workspace card starts 8px after the nav card.
+    const side = win.locator('.sidebar');
+    const expand = win.locator('.mode-rail [data-action="collapse"]');
+    await expect(side.locator('.sidebar-title')).toHaveText('Meet');
+    await expect(expand).toHaveCount(0);
+    await side.locator('.sidebar-head [data-action="collapse"]').click();
     await expect(win.locator('.shell')).toHaveClass(/collapsed/);
-    const recordBox = await win.locator('.mt-record-btn').boundingBox();
-    expect(Math.round(recordBox.width)).toBe(36);
-    expect(Math.round(recordBox.height)).toBe(36);
+    await expect(side).toBeHidden();
+    await expect(win.locator('.mt-record-btn')).toBeHidden();
+    await expect(win.locator('.mode-rail [data-mode="meeting"]')).toHaveAttribute('aria-selected', 'true');
+    await expect(expand).toBeVisible();
+    const nav = win.locator('.nav-shell');
+    await expect.poll(async () => Math.round((await nav.boundingBox()).width)).toBe(60);
+    const railBox = await nav.boundingBox();
+    expect(Math.round((await win.locator('.workspace').boundingBox()).x)).toBe(Math.round(railBox.x + railBox.width + 8));
+    // No meeting icons remain to point at, so no meeting popover.
+    await win.mouse.move(railBox.x + railBox.width + 20, 300);
+    await expect(win.locator('.mt-rail-pop')).toBeHidden();
 
-    const navItem = win.locator('.sidebar .mt-nav[data-mt-open]').first();
-    await expect(navItem.locator('svg')).toBeVisible();
-    await expect(navItem.locator('b')).toHaveCount(0);
-
-    await navItem.hover();
-    const pop = win.locator('.mt-rail-pop');
-    await expect(pop).toBeVisible();
-    await expect(pop.locator('.mt-rail-pop-title')).toHaveText('Design review');
-    await expect(pop.locator('.mt-rail-pop-meta')).toContainText(/\d{2}:\d{2}/);
-
-    await win.mouse.move(600, 300);
-    await expect(pop).toBeHidden();
-
-    // Older-year recording keeps the day number in the popover, and keyboard focus survives pointer departure.
-    const olderItem = win.locator(`.sidebar .mt-nav[data-mt-open="${olderId}"]`);
-    await olderItem.focus();
-    await expect(pop).toBeVisible();
-    await expect(pop.locator('.mt-rail-pop-title')).toHaveText('July archive');
-    await expect(pop.locator('.mt-rail-pop-meta')).toContainText(/Jul 9, 2025|9 Jul 2025/);
-    await olderItem.hover();
-    await win.mouse.move(600, 300);
-    await expect(pop).toBeVisible();
-    await win.keyboard.press('Escape');
-    await expect(pop).toBeHidden();
-    await win.click('[data-action="collapse"]');
+    // Expand brings the meetings back, and so does the Meet tab once the sidebar is folded again.
+    await expand.click();
+    await expect(side).toBeVisible();
+    await expect(win.locator('.shell')).not.toHaveClass(/collapsed/);
+    await expect(side.locator('.mt-nav[data-mt-open]', { hasText: 'Design review' })).toBeVisible();
+    await expect(side.locator('.mt-record-btn span')).toHaveText('Record a meeting');
+    await side.locator('.sidebar-head [data-action="collapse"]').click();
+    await expect(side).toBeHidden();
+    await win.locator('.mode-rail [data-mode="meeting"]').click();
+    await expect(side).toBeVisible();
+    await expect(side.locator('.mt-nav[data-mt-open="' + olderId + '"]')).toBeVisible();
   });
 });
 

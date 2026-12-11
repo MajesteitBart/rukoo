@@ -3,7 +3,7 @@ import { visibleModes, modeFor, withMode } from './modes.js';
 import { modeShownNow } from './mode-check.js';
 import { icons } from './icons.js';
 import { api, esc, $, $$, listTime, groupLabel, longDate, readerDate, hhmm, numericDate, fileSize, person, formatAddress, avatar, hue, initials, cleanPreview } from './ui.js';
-import { toast, dropToast, dropTaggedToast, showingToast, runToastAction, showMenu, closeMenu, menuOpen, confirmDialog, choiceDialog, applyTheme, onSystemThemeChange, isLight, afterDrag } from './ui.js';
+import { toast, dropToast, dropTaggedToast, showingToast, runToastAction, showMenu, sideMenuPlace, closeMenu, menuOpen, confirmDialog, choiceDialog, applyTheme, onSystemThemeChange, isLight, afterDrag } from './ui.js';
 import { fillFrame } from './mailframe.js';
 import { mountComposer } from './composer.js';
 import { openSettings, promptDialog } from './settings.js';
@@ -35,7 +35,11 @@ const FILTERS = [
   { id: 'all', get label() { return t('mailbox.filters.all'); } }, { id: 'unread', get label() { return t('mailbox.filters.unread'); } },
   { id: 'starred', get label() { return t('mailbox.filters.starred'); } }, { id: 'attachments', get label() { return t('mailbox.filters.attachments'); } }
 ];
-const LIST_MIN = 300, LIST_MAX = 640, SIDEBAR_W = 236, RAIL_W = 60, AGENT_MIN = 320, AGENT_MAX = 560;
+const LIST_MIN = 300, LIST_MAX = 640, SIDEBAR_W = 236, AGENT_MIN = 320, AGENT_MAX = 560;
+/* The floating navigation card at the window's left (styles.css .nav-shell): the 52px section rail inside a 4px inset,
+ * then the sidebar. Around the cards the window keeps an 8px margin, and 8px between the nav card and the main column,
+ * so the room the nav takes from the list and the reader is its card plus 24px. A section tab is 40px with a 4px gap. */
+const NAV_SHELL_W = 60, NAV_CHROME = NAV_SHELL_W + 24, MODE_TAB_STEP = 44, CARD_GAP = 8;
 const OVERLAY_QUERY = matchMedia('(max-width: 1239px)'); // The styles.css breakpoints, asked as the CSS asks them: at a fractional zoom innerWidth rounds (#47).
 const NARROW_QUERY = matchMedia('(max-width: 860px)');
 function viewWidth() { const w = window.innerWidth; return matchMedia(`(min-width: ${w}px)`).matches ? w : w - 1; }
@@ -381,9 +385,18 @@ function targets() {
 }
 const cursor = () => (S.cursorId && visibleRows().some((m) => m.id === S.cursorId) ? S.cursorId : S.selectedId);
 const agentDocked = () => Boolean(prefs.agentOpen) && !OVERLAY_QUERY.matches;
+// The rail shows in every window that runs, with the section tabs once two sections show. The CSS hides it on
+// Settings and setup.
+const modeRailShown = () => windowRuns();
+const navChromeWidth = () => (modeRailShown() ? NAV_CHROME : 0);
+// Folded, the sidebar takes no room: the rail keeps the sections, and Expand, at the window's edge. While the window is
+// too narrow to give it room, Expand opens it over the workspace instead (sidebarPeek).
+const sidebarWidth = () => (sidebarCollapsed() ? 0 : SIDEBAR_W);
+let sidebarPeek = false;
+let headFolded = null; // The fold the list's head was drawn for (renderListHead).
 function agentWidth() {
   let max = AGENT_MAX;
-  if (agentDocked()) max = Math.min(max, viewWidth() - (sidebarCollapsed() ? RAIL_W : SIDEBAR_W) - LIST_MIN - 420 - 4);
+  if (agentDocked()) max = Math.min(max, viewWidth() - navChromeWidth() - sidebarWidth() - CARD_GAP - LIST_MIN - 420 - 4);
   return Math.round(Math.max(AGENT_MIN, Math.min(max, Number(prefs.agentWidth) || 380)));
 }
 function sidebarCollapsed() {
@@ -393,14 +406,15 @@ function sidebarCollapsed() {
   return prefs.sidebarCollapsed;
 }
 function listWidth() {
-  const agent = agentDocked() ? agentWidth() + 2 : 0;
-  const max = Math.max(LIST_MIN, Math.min(LIST_MAX, viewWidth() - (sidebarCollapsed() ? RAIL_W : SIDEBAR_W) - agent - 2 - 420));
+  const agent = agentDocked() ? agentWidth() + CARD_GAP : 0;
+  const max = Math.max(LIST_MIN, Math.min(LIST_MAX, viewWidth() - navChromeWidth() - sidebarWidth() - agent - 2 - 420));
   return Math.round(Math.max(LIST_MIN, Math.min(max, prefs.listWidth)));
 }
 function renderShell() {
   const app = $('#app');
   if (!app.querySelector('.shell')) {
-    app.innerHTML = `<div class="shell"> <aside class="sidebar" data-i18n-aria-label="mailbox.layout.folders" aria-label="${esc(t('mailbox.layout.folders'))}"><div class="sidebar-main"></div></aside>
+    app.innerHTML = `<div class="shell app-shell"> <div class="nav-shell"> <nav class="mode-rail" hidden><div class="mode-rail-brand" aria-hidden="true"><img class="brand-dark" src="assets/rukoo-icon-dark.svg" alt="" /><img class="brand-light" src="assets/rukoo-icon.svg" alt="" /></div><div class="mode-rail-top"></div><div class="mode-rail-foot"></div></nav>
+      <aside class="sidebar" data-i18n-aria-label="mailbox.layout.folders" aria-label="${esc(t('mailbox.layout.folders'))}"><div class="sidebar-body"><div class="sidebar-head"></div><div class="sidebar-main"></div><div class="sidebar-foot-row"></div></div></aside> </div>
       <div class="workspace"> <section class="calendar" data-i18n-aria-label="calendar.title" aria-label="${esc(t('calendar.title'))}"></section>
         <section class="meeting" data-i18n-aria-label="meeting.title" aria-label="${esc(t('meeting.title'))}" data-tab="transcript"></section>
         <section class="chat" data-i18n-aria-label="chat.view.label" aria-label="${esc(t('chat.view.label'))}" data-thread="closed"></section>
@@ -420,7 +434,9 @@ function renderShell() {
     loadAgentPanel();
   }
   const shell = app.querySelector('.shell'); const collapsed = sidebarCollapsed();
-  shell.classList.toggle('collapsed', collapsed); shell.classList.toggle('expanded', S.expanded);
+  if (!collapsed) sidebarPeek = false;
+  const folded = collapsed && !sidebarPeek; // Out of sight. Peeking, it shows over the workspace and takes no room.
+  shell.classList.toggle('collapsed', folded); shell.classList.toggle('peek', collapsed && sidebarPeek); shell.classList.toggle('expanded', S.expanded);
   shell.classList.toggle('has-message', Boolean(S.selectedId) || (S.checked.size > 1 && !S.picking) || Boolean(S.composer));
   shell.classList.toggle('compact', S.data?.settings.density === 'compact'); shell.classList.toggle('selecting', S.checked.size > 0);
   shell.classList.toggle('agent-open', Boolean(prefs.agentOpen)); shell.classList.toggle('calendar-mode', calendarMode());
@@ -429,12 +445,14 @@ function renderShell() {
   document.body.classList.toggle('chat-mode', chatMode());
   const side = shell.querySelector('.sidebar');
   const sideLabel = calendarMode() ? 'calendar.sidebar.calendars' : meetingMode() ? 'meeting.sidebar.label' : chatMode() ? 'chat.sidebar.label' : 'mailbox.layout.folders';
-  side.dataset.i18nAriaLabel = sideLabel; side.setAttribute('aria-label', t(sideLabel));
-  root.style.setProperty('--sidebar-w', `${collapsed ? RAIL_W : SIDEBAR_W}px`); root.style.setProperty('--list-w', `${listWidth()}px`);
-  root.style.setProperty('--agent-w', `${agentWidth()}px`);
+  side.dataset.i18nAriaLabel = sideLabel; side.setAttribute('aria-label', t(sideLabel)); syncModeRail();
+  root.style.setProperty('--sidebar-w', `${sidebarWidth()}px`); root.style.setProperty('--list-w', `${listWidth()}px`);
+  root.style.setProperty('--agent-w', `${agentWidth()}px`); syncNavWidth();
   for (const b of $$('[data-agent-toggle]')) { b.classList.toggle('on', Boolean(prefs.agentOpen)); b.setAttribute('aria-pressed', String(Boolean(prefs.agentOpen))); }
   renderAgentChip(); document.body.classList.toggle('no-accounts', !S.data?.accounts.length && !chatOnly());
-  document.body.classList.toggle('chat-only', chatOnly()); document.body.classList.toggle('collapsed-sidebar', collapsed);
+  document.body.classList.toggle('chat-only', chatOnly()); document.body.classList.toggle('collapsed-sidebar', folded);
+  renderRailFoot(); // Expand comes and goes with the fold, which a narrower window can force.
+  if (S.data && headFolded !== null && headFolded !== folded) renderListHead(); // So do the title's menu and New message.
 }
 let agentPanel = null; // ---------- chat panel ---------- The panel loads on its own, so a fault in it never keeps the mailbox from opening (agents/gate.js).
 function loadAgentPanel() {
@@ -527,7 +545,9 @@ function bindResize(div, { set, origin, reset, arrow, settle }) {
 function bindAgentDivider() {
   bindResize($('.agent-divider'), {
     set: (w) => { prefs.agentWidth = Math.round(w); root.style.setProperty('--agent-w', `${agentWidth()}px`); root.style.setProperty('--list-w', `${listWidth()}px`); },
-    origin: () => { const right = $('.shell').getBoundingClientRect().right; return (x) => right - x; },
+    // The panel's right edge, inside the window's margin; the handle is the 8px gap before the panel, so the panel
+    // starts half of it after the pointer.
+    origin: () => { const right = $('.agentpane').getBoundingClientRect().right; const half = $('.agent-divider').offsetWidth / 2; return (x) => right - x - half; },
     reset: 380,
     arrow: (key) => agentWidth() + (key === 'ArrowLeft' ? 24 : -24),
     settle: (kind) => { if (kind !== 'reset') prefs.agentWidth = agentWidth(); savePrefs(); renderShell(); }
@@ -544,7 +564,7 @@ function renderSearch() {
     box.innerHTML = `<span class="s-ic">${icons.search}</span>
       <input id="search" type="search" autocomplete="off" spellcheck="false" data-i18n-aria-label="mailbox.search.label" aria-label="${esc(t('mailbox.search.label'))}"/>
       <button class="search-scope" data-action="search-scope" data-i18n-title="mailbox.search.scope" title="${esc(t('mailbox.search.scope'))}" aria-haspopup="menu"><span></span>${icons.chevronDown}</button>
-      <kbd class="search-kbd">${esc(shortcutLabel('Ctrl+E'))}</kbd>`;
+      <kbd class="search-kbd" aria-hidden="true"></kbd>`;
     const input = box.querySelector('input');
     input.addEventListener('input', () => { S.query = input.value; box.classList.toggle('has-text', Boolean(input.value)); scheduleRefresh(120); });
     input.addEventListener('keydown', (e) => {
@@ -571,7 +591,12 @@ function renderSearch() {
     box.addEventListener('mousedown', (e) => { if (e.target === input || e.target.closest('.search-scope')) return; e.preventDefault(); input.focus(); });
   }
   const input = box.querySelector('input');
-  box.title = `${t('mailbox.search.label')} (${shortcutLabel('Ctrl+E')})`;
+  // The shortcut the chosen key scheme gives Search (Settings > Keyboard): in the tooltip, and as a key in the field
+  // while it is empty.
+  const key = keyLabel('search'); const kbd = box.querySelector('.search-kbd');
+  box.title = key ? `${t('mailbox.search.label')} (${key})` : t('mailbox.search.label');
+  if (kbd.textContent !== key) kbd.textContent = key;
+  kbd.hidden = !key;
   input.placeholder = S.searchScope === 'view' ? t('mailbox.search.placeholder', { scope: viewLabel() }) : t('mailbox.search.placeholder', { scope: searchScopeLabel().toLowerCase() });
   box.querySelector('.search-scope span').textContent = searchScopeLabel();
   if (document.activeElement !== input && input.value !== S.query) input.value = S.query;
@@ -596,46 +621,164 @@ function syncStatus(accounts = calendarMode() ? calendar.syncAccounts() : scoped
   return { cls: 'ok', text, title: t('mailbox.sync.tooltip', { date: numericDate(syncedAt), time: hhmm(syncedAt) }) };
 }
 const footStatus = () => (meetingMode() ? meeting.footStatus() : chatMode() ? chat.footStatus() : syncStatus());
-setInterval(() => {
-  const el = $('.sync-status');
-  if (!el || !S.data) return;
-  const status = footStatus();
-  el.className = `sync-status ${status.cls}`; el.title = status.title; el.querySelector('.t').textContent = status.text;
-}, 30000);
+setInterval(() => { if (S.data) renderRailFoot(); }, 30000); // "Updated 2 minutes ago" moves on.
 const accountAvatar = (acc) => `<span class="avatar acc" style="--acc:${esc(acc.color || '#6f9cf2')}" aria-hidden="true">${esc((acc.name || acc.email).trim()[0] || '?').toUpperCase()}</span>`;
+/* The rail at the window's left edge (styles.css .mode-rail). At its top the sections, Mail, Calendar, Meet and Chat,
+ * as icon tabs. Each tab keeps its name for screen readers and shows it in a popover beside it on hover or keyboard
+ * focus, with its shortcut and what waits there. The order and Ctrl+1 to 4 match the keyboard handler below. At its foot
+ * what belongs to the whole window (renderRailFoot): an update, Jev's sorting, Expand while the sidebar is folded, the
+ * sync status, Settings and the account, each with the same popover. */
+const MODE_TABS = [
+  { value: 'mail', n: 1, icon: 'modeMail', label: () => t('calendar.mode.mail') },
+  { value: 'calendar', n: 2, icon: 'modeCalendar', label: () => t('calendar.mode.calendar') },
+  { value: 'meeting', n: 3, icon: 'modeMeeting', label: () => t('meeting.mode.label') },
+  { value: 'chat', n: 4, icon: 'modeChat', label: () => t('chat.mode.label') }
+];
+const currentMode = () => (calendarMode() ? 'calendar' : meetingMode() ? 'meeting' : chatMode() ? 'chat' : 'mail');
+// Whether the rail shows, in a window that runs. The CSS also hides it on Settings and setup.
+function syncModeRail() {
+  const shown = modeRailShown(); const rail = $('.mode-rail');
+  document.body.classList.toggle('has-mode-rail', shown); syncNavWidth();
+  if (!rail || rail.hidden === !shown) return false;
+  rail.hidden = !shown;
+  return true;
+}
+/* The nav card's width (styles.css .nav-shell): the rail, and the sidebar while it takes room. The title bar's search
+ * and the chat panel over a narrow window start 16px after it. When it changes, the sidebar glides open or shut, and
+ * the title bar follows it for as long (body.nav-moving); otherwise the bar keeps still, as when Settings closes. A
+ * peeking sidebar floats over the workspace and leaves the card's room as it was. */
+let navMoving = 0;
+function syncNavWidth() {
+  const width = `${modeRailShown() ? NAV_SHELL_W + (S.expanded ? 0 : sidebarWidth()) : 0}px`;
+  const was = root.style.getPropertyValue('--nav-shell-w');
+  if (was === width) return;
+  if (was && was !== '0px' && width !== '0px') {
+    document.body.classList.add('nav-moving'); clearTimeout(navMoving);
+    navMoving = setTimeout(() => document.body.classList.remove('nav-moving'), 360);
+  }
+  root.style.setProperty('--nav-shell-w', width);
+}
+// Sets a container's markup only when it changed, so focus and a hover stay put; the focused control is found again
+// by its action when the markup does change.
+const railKey = (b) => (b.dataset.mode ? `[data-mode="${b.dataset.mode}"]` : b.dataset.action ? `[data-action="${b.dataset.action}"]` : b.dataset.chSide ? `[data-ch-side="${b.dataset.chSide}"]` : '');
+const drawnHtml = new WeakMap();
+function patchHtml(el, html) {
+  if (!el || drawnHtml.get(el) === html) return false;
+  const had = document.activeElement instanceof HTMLElement && el.contains(document.activeElement) ? railKey(document.activeElement) : '';
+  el.innerHTML = html; drawnHtml.set(el, html);
+  if (had) el.querySelector(had)?.focus({ preventScroll: true });
+  return true;
+}
 function renderModeSwitch() {
-  const box = $('.titlebar-modes');
-  if (!box || !S.data) return;
-  const shown = shownModes();
-  if (shown.length < 2) { if (box.childElementCount) box.innerHTML = ''; box.style.minWidth = ''; return; }
-  const options = [
-    { value: 'mail', label: t('calendar.mode.mail'), title: t('calendar.mode.mailShortcut'), icon: 'unread' },
-    { value: 'calendar', label: t('calendar.mode.calendar'), title: t('calendar.mode.calendarShortcut'), icon: 'calendar' },
-    { value: 'meeting', label: t('meeting.mode.label'), title: t('meeting.mode.shortcut'), icon: 'mic' },
-    { value: 'chat', label: t('chat.mode.label'), title: t('chat.mode.shortcut'), icon: 'chat' }
-  ].filter((o) => shown.includes(o.value));
+  const rail = $('.mode-rail');
+  if (!rail || !S.data) return;
+  if (syncModeRail()) { root.style.setProperty('--list-w', `${listWidth()}px`); root.style.setProperty('--agent-w', `${agentWidth()}px`); }
+  if (rail.hidden) { hideModePop(); return; }
+  const top = rail.querySelector('.mode-rail-top'); const shown = shownModes();
+  // One section has no tabs: the rail keeps its foot.
+  if (shown.length < 2) { if (top.childElementCount) { hideModePop(); top.innerHTML = ''; } } else renderModeTabs(top, shown);
+  renderRailFoot();
+  if (modePop.btn && modePopOpen()) { const b = modePop.btn.isConnected ? modePop.btn : rail.querySelector(railKey(modePop.btn) || ':not(*)'); if (b) showModePop(b); else hideModePop(); }
+}
+function renderModeTabs(top, shown) {
+  const options = MODE_TABS.filter((o) => shown.includes(o.value)); const labels = options.map((o) => o.label());
   const withChat = shown.includes('chat');
   const all = BASE_MODES.every((m) => shown.includes(m));
-  const name = all ? t(withChat ? 'chat.mode.switchLabel' : 'calendar.mode.label') : new Intl.ListFormat(getLocale(), { type: 'disjunction' }).format(options.map((o) => o.label));
-  const shape = `${S.data.settings.language}|${shown.join(',')}`; let el = box.querySelector('.mode-tabs');
-  const kept = Boolean(el) && el.dataset.shape === shape;
-  if (kept) {
-    for (const b of el.querySelectorAll('[role="tab"]')) b.setAttribute('aria-selected', String(b.dataset.mode === prefs.mode));
-  } else {
-    box.innerHTML = `<div class="mode-tabs" role="tablist" aria-label="${esc(name)}">
-      <span class="mode-thumb" aria-hidden="true"></span>${options.map((o) => `<button role="tab" aria-selected="${o.value === prefs.mode}" data-mode="${esc(o.value)}" title="${esc(o.title)}"><span class="mode-ic">${icons[o.icon]}</span><span class="mode-label">${esc(o.label)}</span></button>`).join('')}</div>`;
-    el = box.querySelector('.mode-tabs'); el.dataset.shape = shape; watchModeTabs(el);
+  const name = all ? t(withChat ? 'chat.mode.switchLabel' : 'calendar.mode.label') : new Intl.ListFormat(getLocale(), { type: 'disjunction' }).format(labels);
+  const shape = `${S.data.settings.language}|${shown.join(',')}`; let el = top.querySelector('.mode-tabs');
+  if (!el || el.dataset.shape !== shape) {
+    hideModePop();
+    const mod = globalThis.mail?.platform === 'darwin' ? 'Meta' : 'Control';
+    top.innerHTML = `<div class="mode-tabs" role="tablist" aria-orientation="vertical" aria-label="${esc(name)}"><span class="mode-thumb" aria-hidden="true"></span>${options.map((o, i) => `<button type="button" role="tab" data-mode="${esc(o.value)}" aria-keyshortcuts="${mod}+${o.n}"><span class="mode-ic" aria-hidden="true">${icons[o.icon]}</span><span class="sr-only mode-label">${esc(labels[i])}</span></button>`).join('')}</div>`;
+    el = top.querySelector('.mode-tabs'); el.dataset.shape = shape;
   }
-  renderModeBadges(box); placeModeThumb(kept && el.dataset.on !== prefs.mode); el.dataset.on = prefs.mode;
+  // One Tab stop, on the chosen section; the arrow keys reach the others (bindModeTabs). The tile glides to it in CSS.
+  const tabs = [...el.querySelectorAll('[role="tab"]')]; const on = tabs.findIndex((b) => b.dataset.mode === prefs.mode);
+  tabs.forEach((b, i) => { b.setAttribute('aria-selected', String(i === on)); b.tabIndex = i === Math.max(0, on) ? 0 : -1; });
+  el.style.setProperty('--y', `${Math.max(0, on) * MODE_TAB_STEP}px`); el.classList.toggle('no-thumb', on < 0);
+  for (const tab of tabs) tabBadge(tab, modeBadge(tab.dataset.mode));
 }
-function renderModeBadges(box) {
-  const count = calendar.requestCount();
-  tabBadge(box.querySelector('[data-mode="calendar"]'), count ? { text: count > 99 ? '99+' : String(count), label: t('calendar.mode.calendarRequests', { count }) } : null);
-  const chatTab = box.querySelector('[data-mode="chat"]');
-  if (chatTab) {
-    const b = chat.modeBadge();
-    tabBadge(chatTab, b && b.count ? { text: b.text, label: t('chat.mode.badgeCount', { count: b.count }), cls: 'is-mention' } : b && b.dot ? { dot: true, label: t('chat.mode.badgeUnread') } : null);
+/* Who the window works as: in Chat the workspace (chat.js workspaceRow), elsewhere the mail account in view, or all of
+ * them. The rail's foot shows it as a 32px tile and the sidebar's foot as a name and a line under it, level with the
+ * tile; both open the same menu. */
+function accountInfo() {
+  if (chatMode()) {
+    const w = chat.workspaceRow();
+    if (w) return { attrs: 'data-ch-side="workspaces"', cls: 'ch-ws-switch', avatar: w.tile, name: w.name, sub: w.sub, title: w.title };
   }
+  const accounts = S.data?.accounts || [];
+  if (!accounts.length) return null;
+  const current = account(S.scope);
+  if (current) return { attrs: 'data-action="accounts"', avatar: accountAvatar(current), name: current.name || current.email.split('@')[0], sub: current.email, title: current.email };
+  const all = t('mailbox.search.allAccounts');
+  return { attrs: 'data-action="accounts"', avatar: allAccountsAvatar(), name: all, sub: t('mailbox.sidebar.accountCount', { count: accounts.length }), title: all };
+}
+const allAccountsAvatar = () => `<span class="avatar acc all" aria-hidden="true">${icons.inbox}</span>`;
+// A newer version: Restart once it has downloaded, otherwise its download page (or nothing while it downloads).
+function updateInfo() {
+  const u = S.updates && S.updates.available;
+  if (!u) return null;
+  const install = S.updates.install && S.updates.install.version === u.version ? S.updates.install : null;
+  if (install && install.status === 'ready') return { action: 'update-install', icon: 'sync', name: t('updates.button.restart'), note: t('updates.button.restartTitle', { version: u.version }) };
+  if (S.updates.install && (!install || install.status !== 'failed') && u.feed) return null;
+  return { action: 'update', icon: 'download', name: t('updates.button.label', { version: u.version }), note: t('updates.button.title', { version: u.version }) };
+}
+// A rail button carries its popover's text (showModePop) and no title, so there is one tooltip.
+const popAttrs = (name, note = '') => `data-pop="${esc(name)}"${note ? ` data-pop-note="${esc(note)}"` : ''}`;
+function renderRailFoot() {
+  const foot = $('.mode-rail-foot');
+  if (!foot || !S.data) return;
+  const status = footStatus(); const acc = accountInfo(); const update = updateInfo();
+  const folded = sidebarCollapsed() && !sidebarPeek; const expand = t('mailbox.sidebar.expand'); const settings = t('settings.title.short');
+  const html = (update ? `<button type="button" class="rail-btn rail-update" data-action="${update.action}" aria-label="${esc(update.name)}" ${popAttrs(update.name, update.note)}>${icons[update.icon]}</button>` : '')
+    + sortStatusHtml()
+    + (folded ? `<button type="button" class="rail-btn" data-action="collapse" aria-expanded="false" aria-label="${esc(expand)}" ${popAttrs(expand)}>${icons.panelLeft}</button>` : '')
+    + `<button type="button" class="rail-btn sync-status ${status.cls}" data-action="sync" ${popAttrs(status.text, status.title)}>${icons.sync}<span class="dot" aria-hidden="true"></span><span class="t sr-only">${esc(status.text)}</span></button>`
+    + `<button type="button" class="rail-btn" data-action="settings" aria-label="${esc(settings)}" ${popAttrs(settings)}>${icons.settings}</button>`
+    + (acc ? `<button type="button" class="rail-avatar" ${acc.attrs} aria-haspopup="menu" aria-label="${esc(acc.title)}" ${popAttrs(acc.name, acc.sub)}>${acc.avatar}</button>` : '');
+  // Jev's sorting repaints its slot in place (sort-activity.js); the markup kept for comparison is the one drawn here.
+  if (!patchHtml(foot, html)) return;
+  if (modePop.btn && modePopOpen() && !modePop.btn.isConnected) { const b = foot.querySelector(railKey(modePop.btn) || ':not(*)'); if (b) showModePop(b); else hideModePop(); }
+}
+// The sidebar's head names the section and folds the sidebar; its foot is the account (accountInfo).
+function renderSidebarFrame() {
+  const name = MODE_TABS.find((o) => o.value === currentMode()).label(); const collapse = t('mailbox.sidebar.collapse');
+  patchHtml($('.sidebar-head'), `<h2 class="sidebar-title">${esc(name)}</h2><button type="button" class="icon-btn sm" data-action="collapse" aria-expanded="true" title="${esc(collapse)}" aria-label="${esc(collapse)}">${icons.panelLeft}</button>`);
+  const acc = accountInfo();
+  patchHtml($('.sidebar-foot-row'), acc ? `<button type="button" class="sidebar-account${acc.cls ? ` ${acc.cls}` : ''}" ${acc.attrs} aria-haspopup="menu" title="${esc(acc.title)}"><span class="who"><span class="name">${esc(acc.name)}</span><span class="email">${esc(acc.sub)}</span></span><span class="more" aria-hidden="true">${icons.chevronUpDown}</span></button>` : '');
+}
+/* Folds the sidebar away, or brings it back. Where the window can't give it room, below 1100px or beside the docked
+ * chat panel, it opens over the workspace instead (styles.css .shell.peek), until a choice in it, a press outside it or
+ * Escape puts it away. The focus moves from the control that went to the one that took its place. */
+function toggleSidebar() {
+  const wasFolded = sidebarCollapsed() && !sidebarPeek;
+  const refocus = document.activeElement instanceof Element && document.activeElement.matches('[data-action="collapse"]');
+  if (sidebarPeek) sidebarPeek = false;
+  else {
+    const was = sidebarCollapsed();
+    if (prefs.agentOpen) prefs.sidebarWithAgent = was; else prefs.sidebarCollapsed = !was;
+    savePrefs();
+    sidebarPeek = was && sidebarCollapsed();
+  }
+  renderShell(); renderSidebar();
+  if (refocus) $(wasFolded ? '.sidebar-head [data-action="collapse"]' : '.mode-rail [data-action="collapse"]')?.focus();
+}
+function closePeek({ focus = false } = {}) {
+  if (!sidebarPeek) return;
+  sidebarPeek = false; renderShell(); renderRailFoot();
+  if (focus) $('.mode-rail [data-action="collapse"]')?.focus();
+}
+// What waits in a section: booking requests on Calendar in orange, chat messages for you in accent or a dot for other
+// unread chat. The tab shows the count on its corner, its accessible name says it, and the popover spells it out.
+function modeBadge(mode) {
+  if (mode === 'calendar') {
+    const count = calendar.requestCount();
+    return count ? { text: count > 99 ? '99+' : String(count), label: t('calendar.mode.calendarRequests', { count }), note: t('calendar.mode.requestsNote', { count }), tone: 'warn' } : null;
+  }
+  if (mode !== 'chat') return null;
+  const b = chat.modeBadge();
+  if (b && b.count) return { text: b.text, cls: 'is-mention', label: t('chat.mode.badgeCount', { count: b.count }), note: t('chat.mode.mentionsNote', { count: b.count }), tone: 'accent' };
+  return b && b.dot ? { dot: true, label: t('chat.mode.badgeUnread'), note: t('chat.mode.unreadNote'), tone: 'accent' } : null;
 }
 function tabBadge(tab, badge) {
   if (!tab) return;
@@ -651,34 +794,132 @@ function tabBadge(tab, badge) {
   }
   tab.setAttribute('aria-label', badge.label);
 }
-function placeModeThumb(glide = false) {
-  const tabs = $('.titlebar-modes .mode-tabs');
-  if (!tabs || !tabs.offsetWidth) return;
-  const copy = tabs.cloneNode(true);
-  copy.classList.add('is-measure'); copy.removeAttribute('role'); copy.setAttribute('aria-hidden', 'true'); tabs.after(copy);
-  const on = copy.querySelector('[aria-selected="true"]')?.getBoundingClientRect(); const left = copy.getBoundingClientRect().left;
-  for (const tab of copy.querySelectorAll('[data-mode="calendar"], [data-mode="chat"]')) {
-    tab.querySelector('.mode-dot')?.remove();
-    const count = tab.querySelector('.mode-badge') || tab.appendChild(document.createElement('span'));
-    count.className = 'mode-badge'; count.textContent = '99+';
+/* The rail's popover (styles.css .mode-rail-pop), 8px right of the button and centred on it. A tab shows the section's
+ * name, its shortcut and what waits there; a button at the foot shows its data-pop line and data-pop-note under it.
+ * The pointer opens it after 60ms, so a pass over the rail on the way to the sidebar shows nothing; once it shows, it
+ * follows the pointer from button to button at once. Keyboard focus opens it at once. A press, Escape, leaving the rail
+ * or the focus leaving the button closes it. The buttons have no title, so no second tooltip. */
+const modePop = { el: null, btn: null, timer: 0, leave: 0 };
+const modePopOpen = () => Boolean(modePop.el && modePop.el.matches(':popover-open'));
+const modeTabOf = (node) => (node instanceof Element ? node.closest('.mode-rail [role="tab"]') : null);
+const railBtnOf = (node) => (node instanceof Element ? node.closest('.mode-rail button') : null);
+function railPopHtml(btn) {
+  const o = MODE_TABS.find((m) => m.value === btn.dataset.mode);
+  if (o) {
+    const badge = modeBadge(o.value);
+    return `<span class="mode-rail-pop-row"><span class="mode-rail-pop-name">${esc(o.label())}</span><kbd>${esc(shortcutLabel(`Ctrl+${o.n}`))}</kbd></span>${badge ? `<span class="mode-rail-pop-note is-${badge.tone}"><i aria-hidden="true"></i>${esc(badge.note)}</span>` : ''}`;
   }
-  const widest = `${copy.getBoundingClientRect().width}px`;
-  copy.remove();
-  if (tabs.parentElement.style.minWidth !== widest) tabs.parentElement.style.minWidth = widest;
-  if (!on || !on.width) return;
-  const place = `${(on.left - left).toFixed(2)}|${on.width.toFixed(2)}`;
-  if (tabs.dataset.place === place) return;
-  tabs.dataset.place = place; tabs.classList.toggle('glides', glide); tabs.style.setProperty('--x', `${on.left - left}px`);
-  tabs.style.setProperty('--w', `${on.width}px`);
+  // Jev's sorting repaints its line in place (sort-activity.js), so the popover reads it from the button.
+  const sorting = btn.dataset.action === 'sort-activity';
+  const name = sorting ? t('categories.activity.show') : btn.dataset.pop;
+  const note = sorting ? [btn.querySelector('.t')?.textContent, btn.querySelector('.n')?.textContent].filter(Boolean).join(' · ') : btn.dataset.popNote;
+  if (!name) return '';
+  return `<span class="mode-rail-pop-row"><span class="mode-rail-pop-name">${esc(name)}</span></span>${note ? `<span class="mode-rail-pop-note">${esc(note)}</span>` : ''}`;
+}
+function showModePop(btn) {
+  clearTimeout(modePop.timer); clearTimeout(modePop.leave); modePop.timer = modePop.leave = 0;
+  const html = btn && btn.isConnected ? railPopHtml(btn) : '';
+  if (!html) return hideModePop();
+  if (!modePop.el) {
+    modePop.el = document.createElement('div'); modePop.el.className = 'mode-rail-pop';
+    modePop.el.setAttribute('popover', 'manual'); modePop.el.setAttribute('role', 'tooltip'); document.body.appendChild(modePop.el);
+  }
+  const pop = modePop.el;
+  modePop.btn = btn;
+  pop.innerHTML = html;
+  if (!pop.matches(':popover-open')) pop.showPopover();
+  const r = btn.getBoundingClientRect(); const h = pop.offsetHeight; // Its layout height: the entry animation scales it.
+  pop.style.left = `${Math.round(r.right + 8)}px`;
+  pop.style.top = `${Math.round(Math.max(8, Math.min(window.innerHeight - h - 8, r.top + (r.height - h) / 2)))}px`;
+}
+function hideModePop() {
+  clearTimeout(modePop.timer); clearTimeout(modePop.leave); modePop.timer = modePop.leave = 0; modePop.btn = null;
+  if (modePopOpen()) modePop.el.hidePopover();
+}
+// Back to the button the keyboard is on, if any, when the pointer leaves the buttons.
+function settleModePop() {
+  const btn = railBtnOf(document.activeElement);
+  if (btn && btn.matches(':focus-visible')) showModePop(btn); else hideModePop();
+}
+// The rail's foot and the sidebar's controls that act on the whole window.
+function windowAction(btn) {
+  switch (btn.dataset.action) {
+    case 'accounts': accountMenu(btn); return true;
+    case 'settings': openSettings(ctx); return true;
+    case 'sync':
+      if (meetingMode()) openSettings(ctx, { view: 'meetings' });
+      else if (chatMode()) chat.reconnect();
+      else if (calendarMode()) calendar.syncNow(); else syncNow();
+      return true;
+    case 'collapse': toggleSidebar(); return true;
+    case 'update': api('updatesOpen'); return true;
+    case 'update-install': api('updatesInstall'); return true;
+    case 'sort-activity': toggleSortPanel(btn); return true;
+    default: return false;
+  }
 }
 let modeTabsBound = false;
 function bindModeTabs() {
   if (modeTabsBound) return;
   modeTabsBound = true;
-  $('.titlebar-modes').addEventListener('click', (e) => { const tab = e.target.closest('[data-mode]'); if (tab) setMode(tab.dataset.mode); });
+  const rail = $('.mode-rail');
+  rail.addEventListener('click', (e) => {
+    const btn = railBtnOf(e.target);
+    if (!btn) return;
+    hideModePop();
+    if (btn.dataset.mode) {
+      // The chosen section again, with the sidebar folded: the sidebar comes back.
+      if (btn.dataset.mode === prefs.mode && sidebarCollapsed()) return toggleSidebar();
+      return setMode(btn.dataset.mode);
+    }
+    if (btn.dataset.chSide) { if (chatMode()) chat.sidebarClick(btn, e); return; }
+    windowAction(btn);
+  });
+  rail.addEventListener('pointerdown', () => hideModePop());
+  rail.addEventListener('pointerover', (e) => {
+    const btn = railBtnOf(e.target);
+    if (!btn || e.pointerType === 'touch') return;
+    clearTimeout(modePop.leave); modePop.leave = 0;
+    if (modePopOpen()) { if (btn !== modePop.btn) showModePop(btn); return; }
+    clearTimeout(modePop.timer); modePop.timer = setTimeout(() => showModePop(btn), 60);
+  });
+  rail.addEventListener('pointerout', (e) => {
+    if (!railBtnOf(e.target) || railBtnOf(e.relatedTarget)) return;
+    clearTimeout(modePop.timer); modePop.timer = 0;
+    if (!modePopOpen()) return;
+    // The 4px between two buttons keeps it a moment, so gliding down the rail doesn't flicker; leaving the rail doesn't.
+    if (e.relatedTarget instanceof Node && rail.contains(e.relatedTarget)) { clearTimeout(modePop.leave); modePop.leave = setTimeout(settleModePop, 90); } else settleModePop();
+  });
+  rail.addEventListener('focusin', (e) => { const btn = railBtnOf(e.target); if (btn && btn.matches(':focus-visible')) showModePop(btn); });
+  rail.addEventListener('focusout', (e) => { if (!railBtnOf(e.relatedTarget) && modePop.btn === e.target) hideModePop(); });
+  rail.addEventListener('keydown', (e) => {
+    const btn = railBtnOf(e.target);
+    if (!btn || e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+    // Enter and Space press the button; the section's own keys (the calendar's Enter) must not take them.
+    if (e.key === 'Enter' || e.key === ' ') { e.stopPropagation(); return; }
+    const tab = modeTabOf(btn);
+    if (!tab) return;
+    const tabs = [...rail.querySelectorAll('[role="tab"]')]; const i = tabs.indexOf(tab); const n = tabs.length;
+    const next = { ArrowDown: tabs[(i + 1) % n], ArrowUp: tabs[(i - 1 + n) % n], Home: tabs[0], End: tabs[n - 1] }[e.key];
+    if (!next) return;
+    e.preventDefault(); e.stopPropagation(); next.focus();
+  });
+  document.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    if (modePopOpen()) {
+      hideModePop();
+      if (railBtnOf(e.target)) { e.preventDefault(); e.stopPropagation(); }
+      return;
+    }
+    // Escape puts the peeking sidebar away, after any menu or dialog of its own.
+    if (sidebarPeek && !menuOpen() && !sortPanelOpen() && !document.querySelector('.page, .scrim')) { e.preventDefault(); e.stopPropagation(); closePeek({ focus: true }); }
+  }, true);
+  // A press on the workspace, the chat panel or the title bar puts the peeking sidebar away.
+  document.addEventListener('pointerdown', (e) => {
+    if (sidebarPeek && e.target instanceof Element && e.target.closest('.workspace, .agentpane, .agent-divider, .titlebar')) closePeek();
+  }, true);
+  window.addEventListener('blur', () => hideModePop()); window.addEventListener('resize', () => hideModePop());
 }
-let modeTabsResize = null;
-function watchModeTabs(tabs) { modeTabsResize ||= new ResizeObserver(() => placeModeThumb()); modeTabsResize.disconnect(); modeTabsResize.observe(tabs); }
 function setMode(mode) {
   if (mode === prefs.mode || !modeShown(mode)) return;
   if (chatOnly() && mode !== 'chat') { openSetup(ctx, { added: () => setMode(modeShown('mail') ? 'mail' : mode), offerChatOnly: true }); return; }
@@ -699,21 +940,6 @@ function openMeeting(id) {
   if (!modeShown('meeting')) return modeOffNotice('meeting', { run: () => openMeeting(id) });
   setMode('meeting'); meeting.open(id);
 }
-function updateButton() {
-  const u = S.updates && S.updates.available;
-  if (!u) return '';
-  const install = S.updates.install && S.updates.install.version === u.version ? S.updates.install : null;
-  if (install && install.status === 'ready') return `<button class="update-btn" data-action="update-install" title="${esc(t('updates.button.restartTitle', { version: u.version }))}">${icons.sync}<span>${esc(t('updates.button.restart'))}</span></button>`;
-  if (S.updates.install && (!install || install.status !== 'failed') && u.feed) return '';
-  return `<button class="update-btn" data-action="update" title="${esc(t('updates.button.title', { version: u.version }))}">${icons.download}<span>${esc(t('updates.button.label', { version: u.version }))}</span></button>`;
-}
-function sidebarFoot() {
-  const status = footStatus();
-  return `${updateButton()}${sortStatusHtml()}<div class="sidebar-foot">
-      <button class="sync-status ${status.cls}" data-action="sync" title="${esc(status.title)}"><span class="dot"></span><span class="t">${esc(status.text)}</span></button>
-      <button class="icon-btn" data-action="settings" data-i18n-title="settings.title.short" title="${esc(t('settings.title.short'))}">${icons.settings}</button>
-      <button class="icon-btn" data-action="collapse" title="${sidebarCollapsed() ? t('mailbox.sidebar.expand') : t('mailbox.sidebar.collapse')}">${icons.panelLeft}</button> </div>`;
-}
 let mailDrag = false, sidebarStale = false;
 function startMailDrag() { mailDrag = true; document.body.classList.add('dragging-mail'); afterDrag(endMailDrag); }
 function endMailDrag() {
@@ -722,56 +948,106 @@ function endMailDrag() {
   $$('.nav-item.drop-target').forEach((x) => x.classList.remove('drop-target'));
   if (sidebarStale) renderSidebar();
 }
-function renderSidebar() {
-  if (mailDrag) { sidebarStale = true; return; }
-  sidebarStale = false; renderModeSwitch();
-  const other = calendarMode() ? calendar : meetingMode() ? meeting : chatMode() ? chat : null;
-  if (other) { $('.sidebar-main').innerHTML = other.sidebarHtml() + sidebarFoot(); return; }
-  const el = $('.sidebar-main'); const counts = S.counts; const current = account(S.scope); const accounts = S.data.accounts;
+/* What the sidebar lists, which the list's title menu lists too while the sidebar is folded (viewMenu): the views
+ * nobody hid, with an account's own folders such as Archive only where an account in view has one, the inbox's
+ * categories and the folders the account made itself. */
+function mailViews() {
   const hidden = new Set(S.data.settings.hiddenViews || []);
   const roles = new Set(scopedAccounts().flatMap((a) => a.folders.map((f) => f.role)));
-  const fmt = (n) => (n > 999 ? '999+' : String(n));
-  const countHtml = (v, n) => (!v.count || !n ? '' : `<span class="count ${v.count}" aria-label="${esc(t(v.id === 'drafts' ? 'mailbox.sidebar.draftCount' : 'mailbox.sidebar.unreadCount', { count: n }))}">${fmt(n)}</span>`);
-  const views = VIEWS.filter((v) => !hidden.has(v.id) && (!v.role || roles.has(v.id)));
-  const subs = S.categories && S.categories.enabled ? S.categories.categories : [];
+  return VIEWS.filter((v) => !hidden.has(v.id) && (!v.role || roles.has(v.id)));
+}
+const inboxCategories = () => (S.categories && S.categories.enabled ? S.categories.categories : []);
+function userFolders(acc) {
+  const hidden = new Set(S.data.settings.hiddenViews || []);
+  return acc ? acc.folders.filter((f) => !f.role && !hidden.has(`folder:${f.path}`)) : [];
+}
+const categoryUnread = (c) => (S.view === 'inbox' ? S.list.filter((m) => m.unread && m.category === c.id).length : 0);
+const viewCurrent = (id) => S.view === id && !(id === 'inbox' && inboxCategories().length && S.category);
+const categoryCurrent = (c) => S.view === 'inbox' && S.category === c.id;
+const folderCurrent = (path) => S.view === 'folder' && S.folder === path;
+const countText = (n) => (n > 999 ? '999+' : String(n));
+// A category of the inbox in view only filters the list; another view, category or folder loads its own.
+function goToView(view, category = null) {
+  if (view === 'inbox') S.category = category || null;
+  if (category && S.view === 'inbox' && !S.query.trim()) {
+    clearChecks(); S.filter = 'all'; renderSidebar(); renderList();
+    return reconcileReader();
+  }
+  S.view = view; S.folder = null;
+  return changeView();
+}
+function goToFolder(path) { S.view = 'folder'; S.folder = path; changeView(); api('openFolder', S.scope, path).catch((err) => toast(err.message)); }
+/* The folded sidebar's views, folders and accounts, from the list's title (renderListHead), each with the sidebar's
+ * icon, count and current mark. A choice puts the focus in the list, as a new section does (switchMode). */
+function viewMenu(anchor) {
+  const counts = S.counts || { views: {}, folders: {} };
+  const then = (go) => () => { go(); $('.list-scroll')?.focus(); };
+  const items = [];
+  for (const v of mailViews()) {
+    const n = (v.count && counts.views[v.id]) || 0;
+    items.push({ icon: v.icon, label: v.label, hint: n ? countText(n) : '', current: viewCurrent(v.id), action: then(() => goToView(v.id)) });
+    if (v.id !== 'inbox') continue;
+    for (const c of inboxCategories()) {
+      const unread = categoryUnread(c);
+      items.push({ icon: `<span class="cdot" style="--cat:${esc(c.color)}"></span>`, label: c.name, hint: unread ? countText(unread) : '', current: categoryCurrent(c), action: then(() => goToView('inbox', c.id)) });
+    }
+  }
+  const folders = userFolders(account(S.scope));
+  if (folders.length) {
+    items.push({ separator: true }, { heading: t('mailbox.layout.folders') });
+    for (const f of folders) {
+      const n = counts.folders[f.path] || 0;
+      items.push({ icon: `<span class="fdot" style="--h:${hue(f.name)}"></span>`, label: f.name, hint: n ? countText(n) : '', current: folderCurrent(f.path), action: then(() => goToFolder(f.path)) });
+    }
+  }
+  if (S.data.accounts.length > 1) {
+    const accounts = [{ ...allAccountsItem(), icon: allAccountsAvatar() }, ...S.data.accounts.map(accountItem)];
+    items.push({ separator: true }, { heading: t('mailbox.layout.accounts') }, ...accounts.map((a) => ({ ...a, action: then(a.action) })));
+  }
+  showMenu(anchor, items, { align: 'left' });
+}
+function renderSidebar() {
+  if (mailDrag) { sidebarStale = true; return; }
+  sidebarStale = false; renderModeSwitch(); renderSidebarFrame();
+  const other = calendarMode() ? calendar : meetingMode() ? meeting : chatMode() ? chat : null;
+  if (other) { $('.sidebar-main').innerHTML = other === chat ? chat.sidebarHtml({ switcher: false }) : other.sidebarHtml(); return; }
+  const el = $('.sidebar-main'); const counts = S.counts; const current = account(S.scope);
+  const countHtml = (v, n) => (!v.count || !n ? '' : `<span class="count ${v.count}" aria-label="${esc(t(v.id === 'drafts' ? 'mailbox.sidebar.draftCount' : 'mailbox.sidebar.unreadCount', { count: n }))}">${countText(n)}</span>`);
+  const subs = inboxCategories();
   const subRows = () => subs.map((c) => {
-    const on = S.view === 'inbox' && S.category === c.id;
-    const n = S.view === 'inbox' ? S.list.filter((m) => m.unread && m.category === c.id).length : 0;
+    const on = categoryCurrent(c); const n = categoryUnread(c);
     const off = c.inbox === false;
     const mark = off ? `<span class="cat-off" role="img" aria-label="${esc(t('mailbox.categories.hidden'))}">${icons.eyeOff}</span>` : '';
     return `<button class="nav-item nav-sub ${on ? 'active' : ''}" data-view="inbox" data-category="${esc(c.id)}" style="--cat:${esc(c.color)}" title="${esc(off ? t('mailbox.categories.hiddenTitle', { name: c.name }) : c.name)}"><span class="ic"><span class="cdot"></span></span><span class="label">${esc(c.name)}</span>${mark}${n ? `<span class="count">${n}</span>` : ''}</button>`;
   }).join('');
-  const viewRows = views.map((v) => {
-    const active = S.view === v.id && !(v.id === 'inbox' && subs.length && S.category);
+  const viewRows = mailViews().map((v) => {
+    const active = viewCurrent(v.id);
     return `<button class="nav-item ${active ? 'active' : ''}" data-view="${v.id}" ${v.drop ? `data-drop-role="${v.drop}"` : ''} title="${esc(v.label)}" ${active ? 'aria-current="page"' : ''}><span class="ic">${icons[v.icon]}</span><span class="label">${esc(v.label)}</span>${countHtml(v, counts.views[v.id] || 0)}</button>${v.id === 'inbox' ? subRows() : ''}`;
   }).join('');
   let folderRows = '';
   if (current) {
-    const user = current.folders.filter((f) => !f.role && !hidden.has(`folder:${f.path}`));
-    folderRows = `<div class="nav-section"><span data-i18n="mailbox.layout.folders">${esc(t('mailbox.layout.folders'))}</span><button class="icon-btn xs" data-action="new-folder" data-i18n-title="mailbox.folders.new" title="${esc(t('mailbox.folders.new'))}">${icons.plus}</button></div>` + user.map((f) => {
-      const active = S.view === 'folder' && S.folder === f.path; const n = counts.folders[f.path] || 0;
-      return `<button class="nav-item ${active ? 'active' : ''}" data-folder="${esc(f.path)}" data-drop-path="${esc(f.path)}" title="${esc(f.name)}" ${active ? 'aria-current="page"' : ''}><span class="ic fdot" style="--h:${hue(f.name)}"><i></i><b>${esc(initials({ name: f.name }).slice(0, 1))}</b></span><span class="label">${esc(f.name)}</span>${n ? `<span class="count muted">${fmt(n)}</span>` : ''}</button>`;
+    folderRows = `<div class="nav-section"><span data-i18n="mailbox.layout.folders">${esc(t('mailbox.layout.folders'))}</span><button class="icon-btn xs" data-action="new-folder" data-i18n-title="mailbox.folders.new" title="${esc(t('mailbox.folders.new'))}">${icons.plus}</button></div>` + userFolders(current).map((f) => {
+      const active = folderCurrent(f.path); const n = counts.folders[f.path] || 0;
+      return `<button class="nav-item ${active ? 'active' : ''}" data-folder="${esc(f.path)}" data-drop-path="${esc(f.path)}" title="${esc(f.name)}" ${active ? 'aria-current="page"' : ''}><span class="ic fdot" style="--h:${hue(f.name)}"><i></i><b>${esc(initials({ name: f.name }).slice(0, 1))}</b></span><span class="label">${esc(f.name)}</span>${n ? `<span class="count muted">${countText(n)}</span>` : ''}</button>`;
     }).join('');
   }
-  const who = current
-    ? `${accountAvatar(current)}<span class="who"><span class="name">${esc(current.name || current.email.split('@')[0])}</span><span class="email">${esc(current.email)}</span></span>`
-    : `<span class="avatar acc all" aria-hidden="true">${icons.inbox}</span><span class="who"><span class="name" data-i18n="mailbox.search.allAccounts">${esc(t('mailbox.search.allAccounts'))}</span><span class="email">${esc(t('mailbox.sidebar.accountCount', { count: accounts.length }))}</span></span>`;
   el.innerHTML = `
-    <button class="account-switch" data-action="accounts" aria-haspopup="menu" title="${esc(current ? current.email : t('mailbox.search.allAccounts'))}">${who}<span class="chev">${icons.chevronUpDown}</span></button>
-    <button class="btn compose-btn" data-action="compose" title="${esc(tip(t('composer.titles.new'), 'compose'))}">${icons.compose}<span data-i18n="composer.titles.new">${esc(t('composer.titles.new'))}</span></button>
-    <nav class="nav" data-i18n-aria-label="mailbox.layout.folders" aria-label="${esc(t('mailbox.layout.folders'))}">${viewRows}${folderRows}</nav> ${sidebarFoot()}`;
+    <button class="btn compose-btn" data-action="compose" title="${esc(tip(t('composer.titles.new'), 'compose'))}">${icons.compose}<span data-i18n="composer.titles.new">${esc(t('composer.titles.new'))}</span>${keyLabel('compose') ? `<kbd class="side-kbd" aria-hidden="true">${esc(keyLabel('compose'))}</kbd>` : ''}</button>
+    <nav class="nav" data-i18n-aria-label="mailbox.layout.folders" aria-label="${esc(t('mailbox.layout.folders'))}">${viewRows}${folderRows}</nav>`;
 }
+function accountItem(a) {
+  const name = (a.name || '').trim(); const counts = S.counts?.accounts || {};
+  return { icon: accountAvatar(a), label: name || a.email, sub: name && name.toLowerCase() !== a.email.toLowerCase() ? a.email : '', hint: counts[a.id] ? String(counts[a.id]) : '', current: S.scope === a.id, action: () => switchScope(a.id) };
+}
+const allAccountsItem = () => ({ icon: 'inbox', label: t('mailbox.search.allAccounts'), hint: S.counts?.all ? String(S.counts.all) : '', current: S.scope === 'all', action: () => switchScope('all') });
 function accountMenu(anchor) {
-  const accounts = S.data.accounts; const counts = S.counts.accounts || {};
-  const items = accounts.map((a) => {
-    const name = (a.name || '').trim();
-    return { icon: accountAvatar(a), label: name || a.email, sub: name && name.toLowerCase() !== a.email.toLowerCase() ? a.email : '', hint: counts[a.id] ? String(counts[a.id]) : '', current: S.scope === a.id, action: () => switchScope(a.id) };
-  });
-  if (accounts.length > 1) items.push({ icon: 'inbox', get label() { return t('mailbox.search.allAccounts'); }, hint: S.counts.all ? String(S.counts.all) : '', current: S.scope === 'all', action: () => switchScope('all') });
+  const accounts = S.data.accounts;
+  const items = accounts.map(accountItem);
+  if (accounts.length > 1) items.push(allAccountsItem());
   items.push({ separator: true });
   items.push({ icon: 'plus', get label() { return t('settings.accounts.add'); }, action: () => openSetup(ctx, { first: false }) });
   items.push({ icon: 'settings', get label() { return t('settings.accounts.overview'); }, action: () => openSettings(ctx) });
-  showMenu(anchor, items, { align: 'left' });
+  showMenu(anchor, items, sideMenuPlace(anchor));
 }
 function switchScope(scope) { S.scope = scope; if (S.view === 'folder') { S.view = 'inbox'; S.folder = null; } changeView(); }
 function bindSidebar() {
@@ -782,33 +1058,17 @@ function bindSidebar() {
     if (calendarMode() && calendar.sidebarClick(t)) return;
     if (meetingMode() && meeting.sidebarClick(t)) return;
     if (chatMode() && chat.sidebarClick(t, e)) return;
-    switch (t.dataset.action) {
-      case 'accounts': return accountMenu(t);
-      case 'compose': return compose({ mode: 'new' });
-      case 'settings': return openSettings(ctx);
-      case 'sync':
-        if (meetingMode()) return openSettings(ctx, { view: 'meetings' });
-        if (chatMode()) return chat.reconnect();
-        return calendarMode() ? calendar.syncNow() : syncNow();
-      case 'collapse':
-        if (prefs.agentOpen) prefs.sidebarWithAgent = sidebarCollapsed(); else prefs.sidebarCollapsed = !sidebarCollapsed();
-        savePrefs(); renderShell();
-        return renderSidebar();
-      case 'new-folder': return newFolder();
-      case 'update': return api('updatesOpen');
-      case 'update-install': return api('updatesInstall');
-      case 'sort-activity': return toggleSortPanel(t);
-    }
-    if (t.dataset.view) {
-      if (t.dataset.view === 'inbox') S.category = t.dataset.category || null;
-      if (t.dataset.category && S.view === 'inbox' && !S.query.trim()) {
-        clearChecks(); S.filter = 'all'; renderSidebar(); renderList();
-        return reconcileReader();
-      }
-      S.view = t.dataset.view; S.folder = null;
-      return changeView();
-    }
-    if (t.dataset.folder) { S.view = 'folder'; S.folder = t.dataset.folder; changeView(); api('openFolder', S.scope, S.folder).catch((err) => toast(err.message)); }
+    if (windowAction(t)) return;
+    if (t.dataset.action === 'compose') return compose({ mode: 'new' });
+    if (t.dataset.action === 'new-folder') return newFolder();
+    if (t.dataset.view) return goToView(t.dataset.view, t.dataset.category);
+    if (t.dataset.folder) goToFolder(t.dataset.folder);
+  });
+  // A choice that leaves the sidebar, a view, a folder, a room, a meeting, a day or something new to write, puts the
+  // peeking sidebar away once it has been made.
+  el.addEventListener('click', (e) => {
+    const b = e.target.closest('button');
+    if (sidebarPeek && b && b.matches('[data-view], [data-folder], [data-ch-open], [data-mt-open], [data-mini-day], [data-action="compose"], [data-cal="new"], [data-ch-side="new-message"], [data-mt-side="record"]')) closePeek();
   });
   const target = (e) => e.target.closest('[data-drop-role], [data-drop-path]'); // Taken on dragenter as well as dragover: Chromium refuses a drop after an untaken dragenter (as in agent/panel.js).
   const accept = (e) => {
@@ -881,12 +1141,22 @@ function listTitle() {
 }
 const drawn = new WeakMap();
 function drawHtml(el, html) { if (drawn.get(el) === html) return; el.innerHTML = html; drawn.set(el, html); }
+/* With the sidebar folded the title opens its views, folders and accounts (viewMenu), and New message sits before Sync.
+ * Searching, the title names the results and stays plain. renderShell draws the head again when the fold changes. */
 function renderListHead() {
   const head = $('.list-head'); const { title, sub, hint, color } = listTitle();
+  const searching = Boolean(S.query.trim()); const folded = sidebarCollapsed() && !sidebarPeek;
+  headFolded = folded;
   head.classList.toggle('cat-head', Boolean(color));
   if (color) head.style.setProperty('--cat', color); else head.style.removeProperty('--cat');
-  drawHtml(head, `<div class="list-title"><h1>${esc(title)}</h1><div class="sub"${hint ? ` title="${esc(hint)}"` : ''}>${esc(sub)}</div></div>
-    ${S.query.trim() ? `<button class="tbtn" data-action="search-clear" data-i18n-title="mailbox.search.clearShortcut" title="${esc(t('mailbox.search.clearShortcut'))}">${icons.close}<span data-i18n="common.actions.clear">${esc(t('common.actions.clear'))}</span></button>` : ''}
+  const menuTip = t(S.data.accounts.length > 1 ? 'mailbox.layout.foldersAndAccounts' : 'mailbox.layout.folders');
+  const heading = folded && !searching
+    ? `<h1 class="has-menu"><button type="button" class="list-title-btn" data-action="view-menu" aria-haspopup="menu" title="${esc(menuTip)}"><span class="list-title-text">${esc(title)}</span><span class="list-title-chev" aria-hidden="true">${icons.chevronDown}</span></button></h1>`
+    : `<h1>${esc(title)}</h1>`;
+  const newMessage = t('composer.titles.new');
+  drawHtml(head, `<div class="list-title">${heading}<div class="sub"${hint ? ` title="${esc(hint)}"` : ''}>${esc(sub)}</div></div>
+    ${searching ? `<button class="tbtn" data-action="search-clear" data-i18n-title="mailbox.search.clearShortcut" title="${esc(t('mailbox.search.clearShortcut'))}">${icons.close}<span data-i18n="common.actions.clear">${esc(t('common.actions.clear'))}</span></button>` : ''}
+    ${folded ? `<button class="icon-btn list-compose-btn" data-action="compose" title="${esc(tip(newMessage, 'compose'))}" aria-label="${esc(newMessage)}">${icons.compose}</button>` : ''}
     <button class="icon-btn" data-action="sync" title="${esc(tip(t('mailbox.actions.sync'), 'sync'))}">${icons.sync}</button>
     <button class="icon-btn" data-action="list-more" data-i18n-title="common.actions.moreOptions" title="${esc(t('common.actions.moreOptions'))}" aria-haspopup="menu">${icons.more}</button>`);
 }
@@ -1227,6 +1497,8 @@ function bindList() {
 function listAction(action, btn) {
   switch (action) {
     case 'new-mail': return showNewRows();
+    case 'compose': return compose({ mode: 'new' });
+    case 'view-menu': return viewMenu(btn);
     case 'sync': return syncNow();
     case 'search-clear': return clearSearch();
     case 'search-everywhere': S.searchScope = S.data.accounts.length > 1 && S.scope !== 'all' ? 'account' : 'all'; return refresh();

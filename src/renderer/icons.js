@@ -115,7 +115,13 @@ export const icons = {
   car: p('<rect x="3.5" y="11.5" width="17" height="5.5" rx="1.5"/><path d="m5.5 11.5 1.6-4a2 2 0 0 1 1.9-1.3h6a2 2 0 0 1 1.9 1.3l1.6 4M6.5 17v2M17.5 17v2"/><path d="M7 14.2h.01M17 14.2h.01" stroke-width="2.2"/>'),
   ball: p('<circle cx="12" cy="12" r="8.5"/><path d="M6.2 5.8c2.4 3.4 2.4 9 0 12.4M17.8 5.8c-2.4 3.4-2.4 9 0 12.4"/>'),
   bulb: p('<path d="M9.5 17.5h5M10.3 20.5h3.4"/><path d="M8.7 14.3a5.5 5.5 0 1 1 6.6 0c-.5.4-.8 1-.8 1.7v1.5h-5V16c0-.7-.3-1.3-.8-1.7z"/>'),
-  heart: p('<path d="M12 19.5s-7.5-4.5-7.5-10A4 4 0 0 1 12 7.3a4 4 0 0 1 7.5 2.2c0 5.5-7.5 10-7.5 10z"/>')
+  heart: p('<path d="M12 19.5s-7.5-4.5-7.5-10A4 4 0 0 1 12 7.3a4 4 0 0 1 7.5 2.2c0 5.5-7.5 10-7.5 10z"/>'),
+  // The section rail's icons (app.js renderModeSwitch). Each draws a .mode-ic-fill shape under its strokes, which the
+  // rail tints on the chosen section only (styles.css); stroke="none" keeps that shape out of sight anywhere else.
+  modeMail: p('<rect class="mode-ic-fill" x="3.5" y="5.5" width="17" height="13" rx="3" stroke="none"/><rect x="3.5" y="5.5" width="17" height="13" rx="3"/><path d="m4.1 7.6 6.85 4.75a1.85 1.85 0 0 0 2.1 0L19.9 7.6"/>'),
+  modeCalendar: p('<rect class="mode-ic-fill" x="3.75" y="5.25" width="16.5" height="15.25" rx="3.5" stroke="none"/><rect x="3.75" y="5.25" width="16.5" height="15.25" rx="3.5"/><path d="M8.25 3.5V7M15.75 3.5V7M3.75 10h16.5"/><rect x="10.3" y="13.6" width="3.4" height="3.4" rx="1" fill="currentColor" stroke="none"/>'),
+  modeMeeting: p('<rect class="mode-ic-fill" x="3.4" y="6.25" width="12" height="11.5" rx="3" stroke="none"/><path class="mode-ic-fill" d="M15.4 10.3 19 8.1Q20.65 7.2 20.65 9v6q0 1.8-1.65.9l-3.6-2.2z" stroke="none"/><rect x="3.4" y="6.25" width="12" height="11.5" rx="3"/><path d="M15.4 10.3 19 8.1Q20.65 7.2 20.65 9v6q0 1.8-1.65.9l-3.6-2.2"/>'),
+  modeChat: p('<path class="mode-ic-fill" d="M7.25 4.5h9.5a3.75 3.75 0 0 1 3.75 3.75v5a3.75 3.75 0 0 1-3.75 3.75H11.6l-3.3 2.6c-.5.4-1.05.1-1.05-.5V17A3.75 3.75 0 0 1 3.5 13.25v-5A3.75 3.75 0 0 1 7.25 4.5z" stroke="none"/><path d="M7.25 4.5h9.5a3.75 3.75 0 0 1 3.75 3.75v5a3.75 3.75 0 0 1-3.75 3.75H11.6l-3.3 2.6c-.5.4-1.05.1-1.05-.5V17A3.75 3.75 0 0 1 3.5 13.25v-5A3.75 3.75 0 0 1 7.25 4.5z"/><path d="M8 8.75h8M8 12.75h5"/>')
 };
 export const emojiGroupIcons = Object.freeze({
   'smileys-emotion': 'smile', 'people-body': 'person', 'animals-nature': 'leaf', 'food-drink': 'cup', 'travel-places': 'car', activities: 'ball',

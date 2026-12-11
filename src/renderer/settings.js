@@ -221,7 +221,7 @@ export function openSettings(ctx, { view, id = null, state = null, section: star
   };
   const showChat = async () => {
     for (let i = 0; i < 50; i++) {
-      const tab = document.querySelector('.titlebar-modes [data-mode="chat"]');
+      const tab = document.querySelector('.mode-rail [data-mode="chat"]');
       if (tab) return void (tab.getAttribute('aria-selected') !== 'true' && tab.click());
       await sleep(100);
     }

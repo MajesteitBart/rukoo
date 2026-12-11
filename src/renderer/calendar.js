@@ -1,4 +1,4 @@
-import { t, getLocale } from './i18n.js';
+import { t, getLocale, shortcutLabel } from './i18n.js';
 import { icons } from './icons.js';
 import { api, esc, $, $$, hhmm, avatar, toast, segmented, setSegmented, showMenu, closeMenu, dialog, KEEP_OPEN, runToastAction } from './ui.js';
 import { h } from './dom.js';
@@ -229,7 +229,7 @@ function accountSideHtml(a) {
 }
 export function sidebarHtml() {
   keepSideFocus();
-  return `<button class="btn compose-btn" data-cal="new" title="${esc(t('calendar.event.newShortcut'))}">${icons.calendarPlus}<span>${esc(t('calendar.event.new'))}</span></button> ${sideMiniHtml()}
+  return `<button class="btn compose-btn" data-cal="new" title="${esc(t('calendar.event.newShortcut'))}">${icons.calendarPlus}<span>${esc(t('calendar.event.new'))}</span><kbd class="side-kbd" aria-hidden="true">${esc(shortcutLabel('Ctrl+N'))}</kbd></button> ${sideMiniHtml()}
     <nav class="nav" aria-label="${esc(t('calendar.sidebar.calendars'))}">${accounts().map(accountSideHtml).join('')}</nav>`;
 }
 export function sidebarClick(btn) {

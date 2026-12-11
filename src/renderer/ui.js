@@ -216,6 +216,12 @@ export function closeMenu({ refocus = false } = {}) {
 export const menuOpen = () => Boolean(openMenu);
 export const menuCount = () => menusOpened;
 export function closeMenuNumber(n) { if (n && openMenu && menusOpened === n) closeMenu(); }
+// Where an account or workspace menu opens: 8px right of the section rail's avatar with its foot level with the
+// avatar's, above the account row at the sidebar's foot, or under a switcher at the sidebar's top.
+export function sideMenuPlace(anchor) {
+  if (anchor.closest('.mode-rail')) { const r = anchor.getBoundingClientRect(); return { at: { x: r.right + 8, y: r.bottom } }; }
+  return { align: 'left', above: Boolean(anchor.closest('.sidebar-account')) };
+}
 export function showMenu(anchor, items, { above = false, at = null, align = 'right' } = {}) {
   closeMenu();
   const menu = document.createElement('div');
@@ -244,7 +250,7 @@ export function showMenu(anchor, items, { above = false, at = null, align = 'rig
   if (at) {
     left = Math.min(at.x, window.innerWidth - mw - 8);
     top = at.y + mh > window.innerHeight - 8 ? Math.max(8, at.y - mh) : at.y;
-    menu.style.transformOrigin = 'top left';
+    menu.style.transformOrigin = top < at.y ? 'bottom left' : 'top left';
   } else {
     const r = anchor.getBoundingClientRect();
     left = align === 'left' ? r.left : r.right - mw;
