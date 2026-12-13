@@ -1,13 +1,11 @@
 // Files in team chat (WORKSPACES.md, Rich messages): the links devices upload and download with, and the two routes
-// those links lead to. A file's bytes go between the device and the file store (filestore.js: the WORKSPACE_FILES
-// bucket or an S3-compatible one) through this Worker and never through the workspace's object, which only keeps
-// track of uploads and keys (workspace.js).
+// they lead to. Bytes go between the device and the file store (filestore.js) through this Worker, never through the
+// workspace's object, which only keeps track of uploads and keys (workspace.js).
 //
-// A link is <files origin>/v1/workspaces/{w}/files/<token>. The token is the capability: a PUT or GET with it needs no
-// session. It is <payload>.<mac>, the payload base64url JSON { k: 'put' | 'get', w, f, key, exp } and the mac an HMAC of
-// it under PEPPER, signed and checked the way socket tickets are (workspaces.js). A put link names the upload and lives
-// as long as its reservation. A get link names the file's key in the store and lives 60 seconds, so a download that
-// started can finish while a new one needs a member's access again.
+// A link is <files origin>/v1/workspaces/{w}/files/<payload>.<mac>, a capability that needs no session: base64url JSON
+// { k: 'put' | 'get', w, f, key, exp } and its HMAC under PEPPER, as with socket tickets (workspaces.js). A put link
+// lives as long as its reservation; a get link names the file's key and lives 60 seconds, so a download that started
+// can finish while a new one needs a member's access again.
 
 import { fromBase64url, hmac, sameBytes, toBase64url, utf8 } from './bytes.js';
 import { filesOn, filesOrigin, workspaceObject } from './config.js';
@@ -20,19 +18,8 @@ export const DOWNLOAD_TIME = 60 * 1000;
 // Types a download keeps. Anything else is sent as application/octet-stream, so no stored file is ever served as HTML,
 // SVG or a script.
 const SERVED = new Set([
-  'image/png',
-  'image/jpeg',
-  'image/gif',
-  'image/webp',
-  'image/avif',
-  'application/pdf',
-  'text/plain',
-  'video/mp4',
-  'video/webm',
-  'audio/mpeg',
-  'audio/ogg',
-  'audio/webm',
-  'audio/wav'
+  ...'image/png image/jpeg image/gif image/webp image/avif application/pdf text/plain'.split(' '),
+  ...'video/mp4 video/webm audio/mpeg audio/ogg audio/webm audio/wav'.split(' ')
 ]);
 
 export function filesOff() {
@@ -44,9 +31,7 @@ export function needFiles(env) {
   if (!filesOn(env)) throw filesOff();
 }
 
-async function mac(env, payload) {
-  return hmac(env.PEPPER, `workspace-file\n${payload}`);
-}
+const mac = (env, payload) => hmac(env.PEPPER, `workspace-file\n${payload}`);
 
 // A signed link for claims, at the files origin.
 export async function fileLink(env, url, claims) {
@@ -62,12 +47,10 @@ async function claimsOf(env, id, token, kind) {
   const given = fromBase64url(signature ?? '');
   if (more.length > 0 || !payload || !given) return null;
   if (!sameBytes(given, await mac(env, payload))) return null;
-  let claims;
+  let claims = null;
   try {
     claims = JSON.parse(new TextDecoder().decode(fromBase64url(payload)));
-  } catch {
-    return null;
-  }
+  } catch {}
   if (!claims || claims.w !== id || claims.k !== kind || typeof claims.f !== 'string' || !Number.isSafeInteger(claims.exp)) return null;
   return claims;
 }
@@ -95,7 +78,6 @@ async function upload(request, env, id, claims, ctx) {
   const started = await stub.startAttempt(claims.f, length);
   if (started.status !== 200) return send(started);
   const { key, size, type, name, sha256 } = started.attempt;
-
   const work = (async () => {
     let received = 0;
     const counter = new TransformStream({
@@ -105,15 +87,10 @@ async function upload(request, env, id, claims, ctx) {
       }
     });
     const fixed = new FixedLengthStream(size);
-    // When the store refuses the bytes it stops reading, which fails the pipe too. The put's error is the one that
-    // says what happened.
+    // When the store refuses the bytes it stops reading, which fails the pipe too. The put's error says what happened.
     const piping = request.body.pipeThrough(counter).pipeTo(fixed.writable).catch(() => {});
-    let failure = null;
-    try {
-      await store.put(key, fixed.readable, { size, sha256, contentType: type, name });
-    } catch (err) {
-      failure = err;
-    }
+    const putting = store.put(key, fixed.readable, { size, sha256, contentType: type, name });
+    const failure = await putting.then(() => null, (err) => err);
     await piping;
     const done = await stub.finishAttempt(claims.f, key, size, failure === null);
     if (done.gone) await store.delete([key]).catch(() => {});

@@ -1,9 +1,6 @@
 // Static icon markup only; never pass user or app text through here.
-
-// The pill's icons: Beautiful UI's set from Rukoo's src/renderer/agent/bui.js, on a 24 grid, as
-// [paths, default stroke width]. Width 0 means a filled shape. pause, screen and monitor are new, drawn in that
-// style: screen marks the screen notices, monitor (a screen with a chevron to the next one) the button that moves
-// the screen recording to the next monitor.
+// The pill's icons: Beautiful UI's set from Rukoo's src/renderer/agent/bui.js on a 24 grid, as [paths, default stroke width];
+// width 0 means a filled shape. pause, screen (the screen notices) and monitor (the next-monitor button) are drawn in that style.
 // Beautiful UI (beautifului.dev), MIT License, Copyright (c) 2026 Shane Levine.
 const PILL = {
   stop: ['<rect x="4.5" y="4.5" width="15" height="15" rx="3" fill="currentColor" stroke="none"/>', 0],
@@ -15,18 +12,15 @@ const PILL = {
   screen: ['<rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M8.5 20.5h7M12 16.5v4"/>', 1.8],
   monitor: ['<rect x="3" y="4" width="18" height="12.5" rx="2.5"/><path d="M8.5 20.5h7M12 16.5v4M10.8 7.8l2.6 2.45-2.6 2.45"/>', 1.8]
 };
-
 export function pillIcon(name, size, strokeWidth) {
   const [paths, defaultWidth] = PILL[name];
   const width = strokeWidth ?? defaultWidth;
   const stroke = width ? `stroke="currentColor" stroke-width="${width}" stroke-linecap="round" stroke-linejoin="round"` : 'stroke="none"';
   return `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" ${stroke} aria-hidden="true" data-icon="${name}">${paths}</svg>`;
 }
-
 // Settings uses Rukoo's app icons from src/renderer/icons.js: a 24 grid with 1.6px round strokes.
 const p = (d) =>
   `<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${d}</svg>`;
-
 export const icons = {
   back: p('<path d="m15 4-8 8 8 8"/>'),
   chevronRight: p('<path d="m10 7 5 5-5 5"/>'),

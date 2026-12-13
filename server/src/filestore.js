@@ -1,25 +1,15 @@
-// Where the files of team chat live (WORKSPACES.md, Files): an R2 bucket bound as WORKSPACE_FILES, or a bucket in any
-// S3-compatible service named by the five WORKSPACE_FILES_S3_* settings. The binding wins when both are there.
-// Without either, files are off. fileStore(env) answers null then, or an object every caller uses the same way:
-//
-//   put(key, body, { size, sha256, contentType, name })  body is a stream of exactly size bytes, or the bytes
-//                                                        themselves. Throws DigestMismatch when they don't have the
-//                                                        declared SHA-256, and then leaves no object under key.
-//   get(key)                                             { body, size, contentType, name }, or null when it's gone.
-//                                                        size is null when the store doesn't say it.
-//   delete(keys)                                         Deletes every key; a key that is already gone counts as
-//                                                        deleted. Throws when any delete failed, with the keys that
-//                                                        failed in err.failed when the store knows them.
-//   list({ prefix, cursor, limit })                      { keys, cursor }: one page, and the cursor of the next or
-//                                                        null.
-//   batch                                                The most keys one delete call and one list page should hold.
-//   kind                                                 'r2' or 's3': which kind of store it is.
-//
-// The S3 store signs every request with AWS Signature Version 4 (sigv4.js). Its errors and logs never hold the secret
-// key, an Authorization header or a signature, and never an error body, in which S3 may repeat what it signed.
+// Where the files of team chat live (WORKSPACES.md, Files): the R2 bucket bound as WORKSPACE_FILES, else a bucket in
+// any S3-compatible service named by the five WORKSPACE_FILES_S3_* settings, else nowhere (fileStore answers null).
+// Both stores answer alike. put(key, body, { size, sha256, contentType, name }) takes a stream of exactly size bytes
+// or the bytes, and throws DigestMismatch, leaving no object, when they don't match sha256. get(key) gives { body,
+// size, contentType, name }, size null when unknown, or null when gone. delete(keys) counts a missing key as deleted
+// and throws when any failed, with the failed keys in err.failed when known. list({ prefix, cursor, limit }) gives one
+// page, { keys, cursor }. batch is the most keys for one delete or list page; kind is 'r2' or 's3'. The S3 store signs
+// with SigV4 (sigv4.js); its errors and logs never hold the secret key, an Authorization header, a signature or an
+// error body, in which S3 may repeat what it signed.
 
 import { fromBase64url, toBase64url, utf8 } from './bytes.js';
-import { EMPTY_SHA256, encodeRfc3986, sign } from './sigv4.js';
+import { EMPTY_SHA256, encodeRfc3986, hex, sha256Hex, sign } from './sigv4.js';
 
 export const S3_SETTINGS = [
   'WORKSPACE_FILES_S3_ENDPOINT',
@@ -34,20 +24,16 @@ export const S3_SETTINGS = [
 const R2_BATCH = 1000;
 const S3_BATCH = 40;
 const DELETES_AT_ONCE = 8;
-// How long S3 may take. request: a list, a delete, the headers of a download, and the answer to an upload once its
-// last byte went. idle: how long an upload may go without a byte moving. error: the body of a refusal, read for its
-// code. upload: all of an upload, from its first byte to S3's answer, which lets 25 MiB through at 8 KB/s. It must
-// stay well below the two hours a workspace counts an upload's attempt as under way (ATTEMPT_TIME in workspace.js):
-// deleting a workspace waits for every attempt younger than that, and an upload still writing after it could land
-// once the deletion has listed the bucket, and outlive the workspace. The hour between them leaves time for the
-// attempt's ending to reach the workspace. Nothing caps how long a device takes to fetch a file, which R2 doesn't
-// either. Tests shorten them.
+// How long S3 may take. request: a list, a delete, a download's headers, an upload's answer after its last byte.
+// idle: an upload without a byte moving. error: reading a refusal's body for its code. upload: all of an upload, which
+// lets 25 MiB through at 8 KB/s and must stay well below ATTEMPT_TIME in workspace.js (two hours): deleting a workspace
+// waits only for younger attempts, so an upload still writing after that could land once the deletion listed the
+// bucket, and outlive the workspace. A download's body is never timed, as with R2. Tests shorten them.
 export const S3_TIME = { request: 30 * 1000, idle: 60 * 1000, error: 5 * 1000, upload: 60 * 60 * 1000 };
-// Bytes the Worker holds itself, such as a link card's image, go to S3 within a minute plus a second per 64 KiB, and
-// within S3_TIME.upload.
+// Bytes the Worker holds itself, such as a link card's image: a minute plus a second per 64 KiB, within S3_TIME.upload.
 const putTime = (size) => 60 * 1000 + Math.ceil(size / 65536) * 1000;
-// Bytes of an error answer read for its code, at most.
-const ERROR_BYTES = 16384;
+const ERROR_BYTES = 16384; // of an error answer, read for its code
+const timedOut = () => new DOMException('No answer in time.', 'TimeoutError');
 
 // The bytes didn't have the SHA-256 they were declared with. files.js answers it the same way for every store.
 export class DigestMismatch extends Error {
@@ -76,17 +62,19 @@ export class S3Unreachable extends Error {
   }
 }
 
-// A download's 404 says the object is gone when S3 calls it NoSuchKey or says nothing more. NoSuchBucket, from a wrong
-// bucket name or endpoint, is a refusal like any other: the objects may well still be there. A delete asks more: only
-// NoSuchKey counts (store.delete).
+// A download's 404 means gone when S3 says NoSuchKey or nothing more. NoSuchBucket, from a wrong bucket name or
+// endpoint, is a refusal like any other: the objects may well still be there. A delete counts only NoSuchKey.
 const missing = (err) => err.status === 404 && (err.code === null || err.code === 'NoSuchKey');
+
+// Each settings problem is logged once per isolate, not on every request that asks whether files are on.
+const told = new Set();
 
 export function fileStore(env) {
   if (env.WORKSPACE_FILES) return r2Store(env.WORKSPACE_FILES);
   const { settings, problem } = s3Settings(env);
-  if (problem) {
-    tellOnce(problem);
-    return null;
+  if (problem && !told.has(problem)) {
+    told.add(problem);
+    console.error(problem);
   }
   return settings ? s3Store(settings) : null;
 }
@@ -94,39 +82,29 @@ export function fileStore(env) {
 // The S3 settings: { settings } when all five are there and make sense, { problem } when only some are or one is
 // wrong, and {} when none is set. A problem names settings, never their values.
 export function s3Settings(env) {
-  const values = S3_SETTINGS.map((name) => (env[name] === undefined || env[name] === null ? '' : String(env[name]).trim()));
+  const off = (reason) => ({ problem: `Files in team chat are off: ${reason}` });
+  const values = S3_SETTINGS.map((name) => String(env[name] ?? '').trim());
   const missing = S3_SETTINGS.filter((name, i) => !values[i]);
   if (missing.length === S3_SETTINGS.length) return {};
   if (missing.length) {
     const names = missing.length === 1 ? missing[0] : `${missing.slice(0, -1).join(', ')} and ${missing.at(-1)}`;
-    return {
-      problem: `Files in team chat are off: an S3 store needs all five WORKSPACE_FILES_S3_* settings, and ${names} ${missing.length === 1 ? 'is' : 'are'} not set.`
-    };
+    return off(`an S3 store needs all five WORKSPACE_FILES_S3_* settings, and ${names} ${missing.length === 1 ? 'is' : 'are'} not set.`);
   }
   const [endpoint, region, bucket, accessKeyId, secretAccessKey] = values;
   const base = URL.parse(endpoint);
   // http only to this machine, for a local stand-in; everything else goes over https.
   const local = base && base.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(base.hostname);
   if (!base || !(base.protocol === 'https:' || local) || base.search || base.hash || base.username || base.password) {
-    return { problem: 'Files in team chat are off: WORKSPACE_FILES_S3_ENDPOINT must be an https address, such as https://objects.example.com, without a query.' };
+    return off('WORKSPACE_FILES_S3_ENDPOINT must be an https address, such as https://objects.example.com, without a query.');
   }
   if (!/^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$/.test(bucket)) {
-    return { problem: 'Files in team chat are off: WORKSPACE_FILES_S3_BUCKET must be a bucket name of 3 to 63 lowercase letters, digits, dots and hyphens.' };
+    return off('WORKSPACE_FILES_S3_BUCKET must be a bucket name of 3 to 63 lowercase letters, digits, dots and hyphens.');
   }
   if (!/^[A-Za-z0-9_-]{1,64}$/.test(region)) {
-    return { problem: 'Files in team chat are off: WORKSPACE_FILES_S3_REGION must be a region name such as europe-2.' };
+    return off('WORKSPACE_FILES_S3_REGION must be a region name such as europe-2.');
   }
-  return {
-    settings: { origin: base.origin, host: base.host, basePath: base.pathname.replace(/\/+$/, ''), region, bucket, accessKeyId, secretAccessKey }
-  };
-}
-
-// Each problem is logged once per isolate, not on every request that asks whether files are on.
-const told = new Set();
-function tellOnce(problem) {
-  if (told.has(problem)) return;
-  told.add(problem);
-  console.error(problem);
+  const basePath = base.pathname.replace(/\/+$/, '');
+  return { settings: { origin: base.origin, host: base.host, basePath, region, bucket, accessKeyId, secretAccessKey } };
 }
 
 // ---- R2 ----
@@ -162,14 +140,10 @@ function r2Store(bucket) {
 
 // ---- S3 ----
 
-const hex = (bytes) => [...new Uint8Array(bytes)].map((b) => b.toString(16).padStart(2, '0')).join('');
-
 // A file's name travels as S3 user metadata, which takes ASCII only and which AWS and MinIO cap at 2 KB: base64url of
 // the UTF-8, at most 1,360 characters for the longest name a reservation takes (255 code points of 4 bytes each).
 // Percent-encoding would take up to 3,060.
-function nameHeader(name) {
-  return toBase64url(utf8(String(name ?? '')));
-}
+const nameHeader = (name) => toBase64url(utf8(String(name ?? '')));
 
 function nameFrom(header) {
   const bytes = header === null ? null : fromBase64url(header);
@@ -183,25 +157,17 @@ function bytesOf(body) {
   throw new TypeError('A file body must be a stream or bytes.');
 }
 
-// An S3 error code is a name such as NoSuchKey or XAmzContentSHA256Mismatch: a letter, then letters and digits.
-// Anything else in <Code>, such as a hex string a service repeated from the request, is dropped, so a signature never
-// reaches an error message or a log.
-function s3Code(text) {
-  return /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(text) && !/^[0-9A-Fa-f]+$/.test(text) ? text : null;
-}
-
-// The first ERROR_BYTES of an error answer, for its <Code>, within S3_TIME.error. Only those are copied, whatever the
-// size of the chunks they come in. The rest, which can repeat the string S3 signed, is dropped unread. A body that
-// doesn't arrive in time, or breaks off, has no code.
+// The S3 error code in the first ERROR_BYTES of a refusal, read within S3_TIME.error whatever the chunk sizes; the
+// rest, which can repeat the string S3 signed, is dropped unread, and a body that is late or breaks off has none. Only
+// a name such as NoSuchKey or XAmzContentSHA256Mismatch counts, never a hex string a service repeated from the
+// request, so a signature never reaches an error message or a log.
 async function errorCode(res) {
   if (!res.body) return null;
   const reader = res.body.getReader();
   const head = new Uint8Array(ERROR_BYTES);
   let length = 0;
   let timer;
-  const late = new Promise((resolve) => {
-    timer = setTimeout(() => resolve(null), S3_TIME.error);
-  });
+  const late = new Promise((resolve) => (timer = setTimeout(() => resolve(null), S3_TIME.error)));
   try {
     while (length < ERROR_BYTES) {
       const step = await Promise.race([reader.read(), late]);
@@ -217,9 +183,8 @@ async function errorCode(res) {
     clearTimeout(timer);
     reader.cancel().catch(() => {});
   }
-  const text = new TextDecoder().decode(head.subarray(0, length));
-  const code = /<Code>([^<]*)<\/Code>/.exec(text)?.[1];
-  return code === undefined ? null : s3Code(code);
+  const code = /<Code>([^<]*)<\/Code>/.exec(new TextDecoder().decode(head.subarray(0, length)))?.[1];
+  return code !== undefined && /^[A-Za-z][A-Za-z0-9]{0,63}$/.test(code) && !/^[0-9A-Fa-f]+$/.test(code) ? code : null;
 }
 
 async function refusal(op, res) {
@@ -242,11 +207,10 @@ export function decodeXml(text) {
 }
 
 // A ListObjectsV2 answer: the keys of its <Contents>, and the continuation token when <IsTruncated> says there is
-// more. Only a whole answer counts: one cut short would pass for the last page, and deleting a workspace would then
-// leave objects behind. It must end its <ListBucketResult>, give every entry exactly one key that isn't empty, agree
-// with its <KeyCount> when it has one, and say true or false in <IsTruncated>, with a continuation token when true.
-// An element counts with or without attributes and whitespace in its tags, as in <Contents xmlns="…">: missing one
-// would leave its object behind. Anything else throws.
+// more. Only a whole answer counts, since one cut short would pass for the last page and deleting a workspace would
+// leave objects behind: it must end its <ListBucketResult>, give every entry exactly one non-empty key (tags count with
+// or without attributes and whitespace, as in <Contents xmlns="…">), agree with any <KeyCount>, and say true or false
+// in <IsTruncated>, with a continuation token when true. Anything else throws.
 const opening = (name) => new RegExp(`<${name}(?=[\\s>/])`, 'g');
 const element = (name) => new RegExp(`<${name}(?:\\s[^>]*)?>([\\s\\S]*?)</${name}\\s*>`, 'g');
 export function readList(xml) {
@@ -283,17 +247,8 @@ function s3Store(s) {
   }
 
   async function request(op, method, path, { query = [], headers = {}, payloadHash = EMPTY_SHA256, body, signal }) {
-    const signed = await sign({
-      method,
-      host: s.host,
-      path,
-      query,
-      headers,
-      payloadHash,
-      region: s.region,
-      accessKeyId: s.accessKeyId,
-      secretAccessKey: s.secretAccessKey
-    });
+    const { host, region, accessKeyId, secretAccessKey } = s;
+    const signed = await sign({ method, host, path, query, headers, payloadHash, region, accessKeyId, secretAccessKey });
     const url = `${s.origin}${path}${signed.query ? `?${signed.query}` : ''}`;
     try {
       return await fetch(url, { method, headers: signed.headers, body, signal, redirect: 'manual' });
@@ -304,10 +259,18 @@ function s3Store(s) {
     }
   }
 
+  // One DELETE: null when the key is gone (204, or 404 NoSuchKey from some services), else the refusal. A 404 without
+  // a code may mean a wrong bucket or endpoint, so the key stays in the trash for another try.
+  async function deleteOne(key) {
+    const res = await request('DELETE', 'DELETE', objectPath(key), { signal: AbortSignal.timeout(S3_TIME.request) });
+    if (res.ok) await res.body?.cancel();
+    const err = res.ok ? null : await refusal('DELETE', res);
+    return err?.status === 404 && err.code === 'NoSuchKey' ? null : err;
+  }
+
   const store = {
     kind: 's3',
     batch: S3_BATCH,
-
     // The service checks x-amz-content-sha256 against the bytes. The bytes are hashed here as well, as they stream,
     // and an object whose bytes turn out different is deleted again: the answer doesn't rest on the service's check.
     async put(key, body, { size, sha256, contentType, name }) {
@@ -315,23 +278,20 @@ function s3Store(s) {
       const headers = { 'content-type': contentType || 'application/octet-stream', 'x-amz-meta-name': nameHeader(name) };
       if (!(body instanceof ReadableStream)) {
         const bytes = bytesOf(body);
-        if (hex(await crypto.subtle.digest('SHA-256', bytes)) !== sha256) throw new DigestMismatch();
-        const time = Math.min(putTime(bytes.byteLength), S3_TIME.upload);
-        const res = await request('PUT', 'PUT', path, { headers, payloadHash: sha256, body: bytes, signal: AbortSignal.timeout(time) });
+        if ((await sha256Hex(bytes)) !== sha256) throw new DigestMismatch();
+        const signal = AbortSignal.timeout(Math.min(putTime(bytes.byteLength), S3_TIME.upload));
+        const res = await request('PUT', 'PUT', path, { headers, payloadHash: sha256, body: bytes, signal });
         if (!res.ok) throw mismatchOr(await refusal('PUT', res));
         await res.body?.cancel();
         return;
       }
-      // The body goes to S3 with its exact length, and every chunk passes through a digest on its way. Stopping cancels
-      // the body, which ends the device's upload too. The chunks are copied by hand rather than piped: the runtime
-      // can't pipe one of its own streams, such as a tee branch of a FixedLengthStream's output, into another of its
-      // own, such as a DigestStream or a second FixedLengthStream, and a pipe from a stream that waits for a device
-      // doesn't stop until the device sends again.
-      //
-      // The request stops when no byte moved for S3_TIME.idle, S3 hasn't answered S3_TIME.request after the last one,
-      // or the whole of it took S3_TIME.upload.
+      // The body goes to S3 with its exact length, each chunk through a digest on its way; stopping cancels the body,
+      // which ends the device's upload too. Chunks are copied by hand: the runtime can't pipe one of its own streams
+      // (a tee branch of a FixedLengthStream) into another (a DigestStream or FixedLengthStream), and a pipe from a
+      // stream waiting for a device doesn't stop until the device sends again. The request stops after S3_TIME.idle
+      // without a byte moving, S3_TIME.request without an answer after the last one, or S3_TIME.upload in all.
       const late = new AbortController();
-      const stop = () => late.abort(new DOMException('No answer in time.', 'TimeoutError'));
+      const stop = () => late.abort(timedOut());
       let timer = null;
       let settled = false;
       const watch = (ms) => {
@@ -346,20 +306,16 @@ function s3Store(s) {
       const reader = body.getReader();
       const sized = new FixedLengthStream(size);
       const writer = sized.writable.getWriter();
-      // The body's own failure, such as a device that hung up halfway. It breaks the request to S3 as well, but it is
-      // what happened, and it is what put throws.
+      // The body's own failure, such as a device that hung up halfway: it breaks the request too, but put throws it.
       let broken = null;
       let stopping = false;
       const feeding = (async () => {
         try {
           for (;;) {
-            let step;
-            try {
-              step = await reader.read();
-            } catch (err) {
+            const step = await reader.read().catch((err) => {
               if (!stopping) broken = err ?? new Error('The body broke off.');
               throw err;
-            }
+            });
             if (step.done) break;
             watch(S3_TIME.idle);
             await hasher.write(step.value);
@@ -400,23 +356,17 @@ function s3Store(s) {
       }
       await res.body?.cancel();
       await feeding;
-      let actual = null;
-      try {
-        actual = hex(await digest.digest);
-      } catch {
-        // No digest means no proof: the object goes like one that didn't match.
-      }
-      if (actual !== sha256) {
+      // No digest means no proof: the object goes like one that didn't match.
+      if ((await digest.digest.then(hex, () => null)) !== sha256) {
         await store.delete([key]).catch(() => {});
         throw new DigestMismatch();
       }
     },
-
     async get(key) {
       const path = objectPath(key);
       // Only the answer's headers are timed. The body goes on to a device, which takes as long as it needs, as with R2.
       const waiting = new AbortController();
-      const timer = setTimeout(() => waiting.abort(new DOMException('No answer in time.', 'TimeoutError')), S3_TIME.request);
+      const timer = setTimeout(() => waiting.abort(timedOut()), S3_TIME.request);
       let res;
       try {
         res = await request('GET', 'GET', path, { signal: waiting.signal });
@@ -428,8 +378,7 @@ function s3Store(s) {
         if (missing(err)) return null;
         throw err;
       }
-      // An answer without a Content-Length, or with one that is no number, leaves the size unknown, and the download
-      // then goes without one.
+      // Without a Content-Length, or with one that is no number, the size is unknown and the download goes without one.
       const length = res.headers.get('content-length');
       return {
         body: res.body,
@@ -438,10 +387,7 @@ function s3Store(s) {
         name: nameFrom(res.headers.get('x-amz-meta-name'))
       };
     },
-
-    // One DELETE per key, eight at a time. S3 answers 204 for a key that isn't there; some services answer 404
-    // NoSuchKey, which counts as gone too. Any other answer fails, a 404 without a code or with a body that couldn't
-    // be read among them: the bucket or endpoint may be wrong, and the key stays in the trash for another try.
+    // One DELETE per key, DELETES_AT_ONCE at a time, each key tried once.
     async delete(keys) {
       const all = [...new Set(keys)];
       const failures = [];
@@ -449,16 +395,8 @@ function s3Store(s) {
       const lane = async () => {
         while (next < all.length) {
           const key = all[next++];
-          try {
-            const res = await request('DELETE', 'DELETE', objectPath(key), { signal: AbortSignal.timeout(S3_TIME.request) });
-            if (res.ok) await res.body?.cancel();
-            else {
-              const err = await refusal('DELETE', res);
-              if (!(err.status === 404 && err.code === 'NoSuchKey')) failures.push({ key, err });
-            }
-          } catch (err) {
-            failures.push({ key, err });
-          }
+          const err = await deleteOne(key).catch((thrown) => thrown);
+          if (err) failures.push({ key, err });
         }
       };
       await Promise.all(Array.from({ length: Math.min(DELETES_AT_ONCE, all.length) }, lane));
@@ -468,13 +406,8 @@ function s3Store(s) {
         throw err;
       }
     },
-
     async list({ prefix, cursor = null, limit = S3_BATCH }) {
-      const query = [
-        ['list-type', '2'],
-        ['prefix', prefix],
-        ['max-keys', String(Math.max(1, Math.min(1000, limit)))]
-      ];
+      const query = Object.entries({ 'list-type': '2', prefix, 'max-keys': String(Math.max(1, Math.min(1000, limit))) });
       if (cursor) query.push(['continuation-token', cursor]);
       const res = await request('LIST', 'GET', bucketPath, { query, signal: AbortSignal.timeout(S3_TIME.request) });
       if (!res.ok) throw await refusal('LIST', res);

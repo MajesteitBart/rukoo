@@ -4,7 +4,7 @@ import { s3Vars } from './test/fixtures/fake-s3.js';
 
 // Tests run against the real Worker and Durable Object in the local Workers runtime, with wrangler.jsonc's settings.
 // The secrets and the operator settings are set here so a developer's own .dev.vars doesn't change the results. The
-// local runtime can't place objects in a jurisdiction, so JURISDICTION is empty; test/info.test.js checks the routing
+// local runtime can't place objects in a jurisdiction, so JURISDICTION is empty; test/account.test.js checks the routing
 // to one separately.
 //
 // The files bucket is commented out in wrangler.jsonc, so a fork that deploys it unchanged runs without files; the

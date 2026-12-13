@@ -19,16 +19,14 @@ if (nav) {
 
 /* ---------- sections fade up as they arrive ---------- */
 
-const revealer = new IntersectionObserver(
-  (entries) => {
-    for (const e of entries) {
-      if (!e.isIntersecting) continue;
-      e.target.classList.add('in');
-      revealer.unobserve(e.target);
-    }
-  },
-  { rootMargin: '0px 0px -8% 0px', threshold: 0.12 }
-);
+const reveal = (entries) => {
+  for (const e of entries) {
+    if (!e.isIntersecting) continue;
+    e.target.classList.add('in');
+    revealer.unobserve(e.target);
+  }
+};
+const revealer = new IntersectionObserver(reveal, { rootMargin: '0px 0px -8% 0px', threshold: 0.12 });
 $$('.reveal').forEach((el) => revealer.observe(el));
 
 /* ---------- the pigeon: eyes follow the pointer, blink, and it coos when clicked ---------- */
@@ -59,17 +57,14 @@ if (birds.length && !reduce) {
   });
   birds.forEach((b) => seen.observe(b.svg));
 
-  addEventListener(
-    'pointermove',
-    (e) => {
-      if (e.pointerType === 'touch') return;
-      px = e.clientX;
-      py = e.clientY;
-      lastMove = performance.now();
-      wake();
-    },
-    { passive: true }
-  );
+  const follow = (e) => {
+    if (e.pointerType === 'touch') return;
+    px = e.clientX;
+    py = e.clientY;
+    lastMove = performance.now();
+    wake();
+  };
+  addEventListener('pointermove', follow, { passive: true });
 
   function wake() {
     if (!frame) frame = requestAnimationFrame(tick);
@@ -147,8 +142,7 @@ const playCoo = () => {
 
 for (const bird of $$('button.pigeon')) {
   let clicks = 0;
-  const bubble = document.createElement('span');
-  bubble.className = 'coo';
+  const bubble = Object.assign(document.createElement('span'), { className: 'coo' });
   bubble.setAttribute('aria-live', 'polite');
   bird.append(bubble);
   let hide;
@@ -183,16 +177,14 @@ for (const btn of themeBtns) {
 const stack = $('[data-stack]');
 const stackBtn = $('[data-stack-btn]');
 if (stack && stackBtn) {
-  const hot = $('[data-stack-hot]');
-  const set = (open) => {
+  const toggle = () => {
+    const open = stack.dataset.open !== 'true';
     stack.dataset.open = String(open);
     stackBtn.setAttribute('aria-pressed', String(open));
     $('span', stackBtn).textContent = open ? 'Fold the stack' : 'Unfold the stack';
     $('use', stackBtn).setAttribute('href', `/assets/icons.svg#caret-${open ? 'up' : 'down'}`);
   };
-  const toggle = () => set(stack.dataset.open !== 'true');
-  stackBtn.addEventListener('click', toggle);
-  hot.addEventListener('click', toggle);
+  for (const el of [stackBtn, $('[data-stack-hot]')]) el.addEventListener('click', toggle);
 }
 
 /* ---------- platform: your own download comes first, and Macs see ⌘ for Ctrl ---------- */
@@ -271,11 +263,9 @@ if (termCopy && navigator.clipboard) {
 
 /* ---------- the agent demo ----------
    A replica of Rukoo's chat panel. Every string comes from the app: the scripted demo agent
-   (src/main/agents/fake.js) and the English catalog. Clark drafts a reply to Sanne, then plans
-   the follow-ups and waits for you to approve. Nothing here sends anything anywhere.
-   One change from the scripted agent: "Confirm the call" is an open task (a numbered circle, no
-   pill, as the app draws "todo") instead of "Done", because the reply is only drafted and sending
-   it is still yours. */
+   (src/main/agents/fake.js) and the English catalog. Nothing here sends anything anywhere.
+   One change from the scripted agent: "Confirm the call" stays an open task (a numbered circle, as
+   the app draws "todo") instead of "Done", because the reply is only drafted and sending it is yours. */
 
 const demo = $('[data-demo]');
 if (demo) {
@@ -313,14 +303,14 @@ if (demo) {
   };
   // While the agent works the quick actions step aside, as they do in the app.
   const busy = (on) => sugg.classList.toggle('busy', on);
-  const tool = (row, name, label) => {
-    const t = document.createElement('span');
-    t.className = 'ap-tool';
+  // A tool call: a spinner while it runs, then a check.
+  const tool = async (row, name, label, ms, g) => {
+    const t = Object.assign(document.createElement('span'), { className: 'ap-tool' });
     t.innerHTML = `${icon(name)}${label}<i class="spin"></i>`;
     row.append(t);
-    return t;
+    await wait(ms, g);
+    $('.spin', t).replaceWith(Object.assign(document.createElement('span'), { innerHTML: icon('check', 'ic ok') }));
   };
-  const toolDone = (t) => t.querySelector('.spin').replaceWith(Object.assign(document.createElement('span'), { innerHTML: icon('check', 'ic ok') }));
   const setPane = (name) => {
     for (const [k, el] of Object.entries(panes)) el.hidden = k !== name;
   };
@@ -350,12 +340,8 @@ if (demo) {
     think.classList.remove('live');
     think.innerHTML = `${icon('sparkle')}<span>Thought for 1s</span>${icon('caret-down')}`;
     const row = add('<div class="ap-tools"></div>');
-    const t1 = tool(row, 'envelope-simple', 'Looked at your screen');
-    await wait(650, g);
-    toolDone(t1);
-    const t2 = tool(row, 'magnifying-glass', 'Searched your mail');
-    await wait(900, g);
-    toolDone(t2);
+    await tool(row, 'envelope-simple', 'Looked at your screen', 650, g);
+    await tool(row, 'magnifying-glass', 'Searched your mail', 900, g);
     await wait(200, g);
     await say('I checked your earlier mail with Sanne and kept the reply short.', g);
     await wait(350, g);
@@ -374,11 +360,8 @@ if (demo) {
     await say('Done. The draft is in the composer.', g);
     busy(false);
     scroll();
-    const next = $('[data-act="tasks"]', sugg);
-    next.classList.add('nudge');
-    nudgeTimer = setTimeout(() => {
-      if (g === gen && inView) start('tasks', true);
-    }, 6500);
+    $('[data-act="tasks"]', sugg).classList.add('nudge');
+    nudgeTimer = setTimeout(() => g === gen && inView && start('tasks', true), 6500);
   }
 
   async function tasks(g) {
@@ -406,9 +389,7 @@ if (demo) {
     await wait(400, g);
     await say("I'll add them once you approve.", g);
     scroll();
-    const yes = $('.yes', card);
-    const no = $('.no', card);
-    yes.classList.add('nudge');
+    $('.yes', card).classList.add('nudge');
     const decide = async (ok) => {
       if (g !== gen || card.classList.contains('resolved')) return;
       card.classList.add('resolved');
@@ -431,8 +412,8 @@ if (demo) {
       busy(false);
       scroll();
     };
-    yes.addEventListener('click', () => decide(true).catch(() => {}));
-    no.addEventListener('click', () => decide(false).catch(() => {}));
+    $('.yes', card).addEventListener('click', () => decide(true).catch(() => {}));
+    $('.no', card).addEventListener('click', () => decide(false).catch(() => {}));
   }
 
   function start(act, keepComposer = false) {
@@ -453,13 +434,11 @@ if (demo) {
   for (const b of $$('button', sugg)) b.addEventListener('click', () => start(b.dataset.act, b.dataset.act === 'tasks'));
   $('[data-replay]', demo).addEventListener('click', () => start('reply'));
 
-  new IntersectionObserver(
-    ([e]) => {
-      inView = e.isIntersecting;
-      if (inView && !started) setTimeout(() => !started && start('reply'), reduce ? 0 : 500);
-    },
-    { threshold: 0.45 }
-  ).observe(demo);
+  const watch = ([e]) => {
+    inView = e.isIntersecting;
+    if (inView && !started) setTimeout(() => !started && start('reply'), reduce ? 0 : 500);
+  };
+  new IntersectionObserver(watch, { threshold: 0.45 }).observe(demo);
 }
 
 /* ---------- early access: the form posts to the site's Worker, which emails Bart ---------- */

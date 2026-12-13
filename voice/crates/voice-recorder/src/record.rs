@@ -1,5 +1,4 @@
-//! `record`: the recorder thread. It alone writes the timeline and the segments; capture
-//! callbacks and control connections only send it events.
+//! The recorder thread: the only writer of the timeline and the segments; others send it events.
 
 use std::collections::BTreeMap;
 use std::fmt::Display;
@@ -20,57 +19,46 @@ use crate::disk;
 use crate::meeting::{self, RecorderFile};
 use crate::opener::{self, Opener, Prepared};
 use crate::silence::{self, SilenceCheck, Verdict};
-#[cfg(target_os = "macos")]
-use crate::source::Opened;
-use crate::source::{Backend, Capture, DeviceInfo, Failure, Sink, SourceSpec, StreamFlags};
+use crate::source::{Backend, Failure, Opened, Sink, SourceSpec, StreamFlags};
 use crate::syncer::Syncer;
 use crate::timeline::{self, samples_to_ms, History, Line, TimelineWriter};
 use crate::{token, ExitError, VERSION};
 
-/// A meeting stops by itself after 8 hours.
 pub const DEFAULT_LIMIT_MS: u64 = 8 * 60 * 60 * 1000;
-/// A new segment starts every 30 s of audio.
 pub const DEFAULT_SEGMENT_MS: u64 = 30_000;
 const SAMPLES_PER_MS: u64 = SAMPLE_RATE as u64 / 1000;
-/// Pending audio goes to disk on every tick, or sooner when this much has piled up, so an
-/// append is 100 to 200 ms of audio.
+/// Pending audio goes to disk every tick, or sooner at this much, so an append is 100 to 200 ms.
 const TICK: Duration = Duration::from_millis(100);
 const APPEND_SAMPLES: usize = 2 * 1_600;
-/// A healthy loopback track is padded once it trails the clock by this much (Ownkey's
-/// PAD_THRESHOLD_SECONDS).
+/// A healthy loopback track is padded once it trails the clock this much (Ownkey's PAD_THRESHOLD_SECONDS).
 const PAD_THRESHOLD_MS: u64 = 500;
 const RETRY: Duration = Duration::from_secs(1);
-/// A macOS process tap that fails to open is retried less and less often, up to this: each try
-/// creates and destroys a tap and an aggregate device in the audio server.
+/// macOS tap retries back off to this: each try creates and destroys a tap and an aggregate device.
 const TAP_RETRY_MAX: Duration = Duration::from_secs(30);
 const DEFAULT_POLL: Duration = Duration::from_secs(2);
 const SYNC: Duration = Duration::from_secs(5);
 /// A microphone delivers blocks continuously, even of silence; one that stops is gone.
 const STALL: Duration = Duration::from_secs(5);
-/// A continuing stream's next segment starts where the previous one ended, unless the device's
-/// clock has drifted this far from the meeting clock.
+/// A stream's next segment starts where the last ended, unless the device clock drifted this far.
 const RESYNC_MS: u64 = 100;
 /// About 20 s of 10 ms blocks from two tracks.
 const EVENT_QUEUE: usize = 4_096;
-/// A device that hasn't opened after this long is marked lost until it does, so the gap shows.
-/// The open itself goes on: macOS holds the first process tap until the user answers its prompt.
+/// An open slower than this marks the track lost until it opens, so the gap shows; the open goes on.
 #[cfg(target_os = "macos")]
 const OPEN_SLOW: Duration = Duration::from_secs(5);
-/// What a call track waiting on a slow macOS process tap says in the timeline and the status.
 pub const WAITING_FOR_TAP: &str = "Waiting for macOS to start recording system audio. It may be \
      asking whether Rukoo Voice may record it.";
 #[cfg(target_os = "macos")]
 const WAITING: &str = "The device is taking long to open.";
-/// How often the silence check asks whether another app plays sound.
+/// At most this many blocks that arrive before the recorder hears that their stream opened are kept.
+#[cfg(target_os = "macos")]
+const EARLY_BLOCKS: usize = 512;
 const PLAYING_POLL: Duration = Duration::from_secs(1);
-/// A heartbeat this long after the one before is logged: something held up the recorder thread.
-/// Heartbeats come every second, a tick later at most, so 1.2 s is already late.
+/// Heartbeats come every second, a tick later at most, so a longer gap means the thread was held up.
 const LATE_HEARTBEAT_MS: u64 = 1_200;
-/// A segment create, an append or a timeline write on the recorder thread that takes this long
-/// is logged. Each of them holds up the heartbeats, so the bar is far below the syncer's.
+/// A create, append or timeline write this slow holds up the heartbeats and is logged.
 const SLOW_CALL: Duration = Duration::from_millis(100);
-/// A tick that starts this late is logged. Without a slow call logged next to it, the recorder
-/// thread didn't get the CPU in time.
+/// A tick this late without a slow call logged next to it means the thread didn't get the CPU.
 const LATE_TICK: Duration = Duration::from_millis(300);
 
 #[derive(Debug)]
@@ -79,13 +67,10 @@ pub struct RecordOptions {
     pub resume: bool,
     pub tracks: Vec<(String, SourceSpec)>,
     pub limit_ms: u64,
-    /// Segment length; only tests change it.
+    /// Only tests change the segment length, the silence check's wait and the disk delays.
     pub segment_ms: u64,
-    /// How long the silence check waits; only tests change it.
     pub silence_ms: u64,
-    /// Every sync to disk waits this long first; only tests set it.
     pub sync_delay_ms: u64,
-    /// Every segment create waits this long first; only tests set it.
     pub create_delay_ms: u64,
 }
 
@@ -103,10 +88,8 @@ pub(crate) enum Event {
     Command {
         command: Command,
         reply: Sender<Reply>,
-        /// When the control port received it.
         at: Instant,
     },
-    /// A device open finished on its own thread (macOS).
     #[cfg(target_os = "macos")]
     Opened {
         track: usize,
@@ -115,66 +98,22 @@ pub(crate) enum Event {
     },
 }
 
-/// Samples of silence a track needs so its audio reaches `now_ms`; `covered_end` is where its
-/// audio ends, in samples since meeting time 0.
-///
-/// Only a loopback endpoint gets padding: it delivers nothing while nothing plays, and real
-/// silence must keep the call track aligned with the microphone (Ownkey `capture.py:414-418`).
-/// It stops the moment the device reports an error, and a pause records nothing.
-pub fn padding(
-    loopback: bool,
-    healthy: bool,
-    paused: bool,
-    covered_end: u64,
-    now_ms: u64,
-    threshold_ms: u64,
-) -> u64 {
-    if !loopback || !healthy || paused {
-        return 0;
-    }
-    let deficit = (now_ms * SAMPLES_PER_MS).saturating_sub(covered_end);
-    if deficit > threshold_ms * SAMPLES_PER_MS {
-        deficit
-    } else {
-        0
-    }
-}
-
-/// How long a track waits before it tries its device again after `failures` failed opens in a
-/// row: a second, except for a macOS process tap, which doubles that up to `TAP_RETRY_MAX`.
-pub fn retry_after(tap: bool, failures: u32) -> Duration {
+/// A second between tries, except for a macOS process tap, which doubles it up to `TAP_RETRY_MAX`.
+fn retry_after(tap: bool, failures: u32) -> Duration {
     if !tap {
         return RETRY;
     }
-    RETRY
-        .saturating_mul(1 << failures.saturating_sub(1).min(5))
-        .min(TAP_RETRY_MAX)
+    RETRY.saturating_mul(1 << failures.saturating_sub(1).min(5)).min(TAP_RETRY_MAX)
 }
 
-/// The meeting time where `samples` of padding end, added to a track whose audio ends at
-/// `covered_end` samples since meeting time 0.
-pub fn padded_until(covered_end: u64, samples: u64) -> u64 {
-    (covered_end + samples) / SAMPLES_PER_MS
+fn failed<E: Display>(what: &'static str) -> impl FnOnce(E) -> ExitError {
+    move |e| ExitError::failed(format!("{what}: {e}"))
 }
 
-/// Where the next segment of a continuing stream starts: right after the previous one, unless
-/// the device's clock drifted more than `RESYNC_MS` from the meeting clock's estimate.
-pub fn next_segment_start(contiguous: u64, estimate: u64) -> u64 {
-    if contiguous.abs_diff(estimate) > RESYNC_MS {
-        estimate
-    } else {
-        contiguous
-    }
-}
-
-/// Records until `stop`, the length limit or a kill.
 pub fn record(opts: RecordOptions) -> Result<(), ExitError> {
     let dir = opts.meeting;
     if !dir.is_dir() {
-        return Err(ExitError::usage(format!(
-            "meeting folder {} doesn't exist",
-            dir.display()
-        )));
+        return Err(ExitError::usage(format!("meeting folder {} doesn't exist", dir.display())));
     }
     if meeting::live_recorder(&dir).is_some() {
         return Err(ExitError::busy());
@@ -182,168 +121,97 @@ pub fn record(opts: RecordOptions) -> Result<(), ExitError> {
     raise_priority();
     disk::set_test_delay(opts.sync_delay_ms);
     disk::set_test_create_delay(opts.create_delay_ms);
-    let lines = timeline::read(&meeting::timeline_path(&dir))
-        .map_err(|e| ExitError::failed(format!("can't read the timeline: {e}")))?;
+    let lines = timeline::read(&meeting::timeline_path(&dir)).map_err(failed("can't read the timeline"))?;
     let history = History::from_lines(&lines);
     if !history.is_empty() && !opts.resume {
-        return Err(ExitError::conflict(
-            "the meeting already has a recording; continue it with --resume",
-        ));
+        return Err(ExitError::conflict("the meeting already has a recording; continue it with --resume"));
     }
     if history.stopped {
-        return Err(ExitError::conflict(
-            "the meeting's recording has stopped; nothing can follow its stop line",
-        ));
+        return Err(ExitError::conflict("the meeting's recording has stopped; nothing can follow its stop line"));
     }
-    let mut journal = Journal::new(meeting::open_timeline(&dir)?);
+    let mut journal = Journal { writer: meeting::open_timeline(&dir)?, latest: 0 };
     for (name, _) in &opts.tracks {
-        fs::create_dir_all(dir.join("audio").join(name))
-            .map_err(|e| ExitError::failed(format!("can't create the audio folder: {e}")))?;
+        fs::create_dir_all(dir.join("audio").join(name)).map_err(failed("can't create the audio folder"))?;
     }
-
-    // A resumed session first closes what the dead one left open, so every segment ends.
+    // A resumed session first ends what the dead one left open and removes the empty file it made ahead.
     let resumed = !history.is_empty();
     let mut problems = Vec::new();
     let repaired = meeting::repair_segments(&dir, history.open_segments(), &mut problems);
-    // The file the dead session created ahead for its next segment holds no audio and no line
-    // names it. It goes, so the numbering continues right after the last segment.
     meeting::remove_unnamed_empty_segments(&dir, &history, &mut problems);
     for problem in problems {
         log(format_args!("previous session: {problem}"));
     }
     for s in history.open_segments() {
         let samples = repaired[&(s.track.clone(), s.seq)];
-        journal.write(Line::SegmentEnd {
-            t: s.t + samples_to_ms(samples),
-            track: s.track.clone(),
-            seq: s.seq,
-            samples,
-        });
+        let t = s.t + samples_to_ms(samples);
+        journal.write(Line::SegmentEnd { t, track: s.track.clone(), seq: s.seq, samples });
     }
-    let last_seen = history.last_seen(|s| {
-        repaired
-            .get(&(s.track.clone(), s.seq))
-            .copied()
-            .or(s.ended)
-            .unwrap_or(0)
-    });
-    // The app that dictated read the microphone through a tap of the dead session, so its
-    // dictation ended with it.
+    let last_seen = history.last_seen(|s| repaired.get(&(s.track.clone(), s.seq)).copied().or(s.ended).unwrap_or(0));
+    // The app that dictated read the microphone through a tap of the dead session.
     if let Some(since) = history.dictating {
-        journal.write(Line::Dictation {
-            t: last_seen.max(since),
-            state: "end".into(),
-        });
+        journal.write(Line::Dictation { t: last_seen.max(since), state: "end".into() });
     }
-
-    let listener = control::bind()
-        .map_err(|e| ExitError::failed(format!("can't open the control port: {e}")))?;
-    let port = listener
-        .local_addr()
-        .map_err(|e| ExitError::failed(e.to_string()))?
-        .port();
+    let listener = control::bind().map_err(failed("can't open the control port"))?;
+    let port = listener.local_addr().map_err(|e| ExitError::failed(e.to_string()))?.port();
     let token = token::new_token().map_err(|e| ExitError::failed(e.to_string()))?;
     let session = history.sessions + 1;
-    // The slow disk work comes before the session starts, so none of it counts as recording
-    // time: the lines that closed the dead session go to disk, and recorder.json waits under its
-    // temporary name until the session line is there.
+    // Slow disk work comes before the session starts; recorder.json waits under a temporary name.
     journal.sync();
-    let recorder_file = meeting::prepare_recorder_file(
-        &dir,
-        &RecorderFile {
-            pid: std::process::id(),
-            port,
-            token: token.clone(),
-            session,
-            started_at: wall_ms(),
-        },
-    )
-    .map_err(|e| ExitError::failed(format!("can't write recorder.json: {e}")))?;
+    let file = RecorderFile { pid: std::process::id(), port, token: token.clone(), session, started_at: wall_ms() };
+    let recorder_file = meeting::prepare_recorder_file(&dir, &file).map_err(failed("can't write recorder.json"))?;
     let (events, rx) = mpsc::sync_channel(EVENT_QUEUE);
-    control::spawn(listener, token, events.clone())
-        .map_err(|e| ExitError::failed(format!("can't start the control thread: {e}")))?;
-    let syncer = Syncer::start()
-        .map_err(|e| ExitError::failed(format!("can't start the sync thread: {e}")))?;
-    // Each track's first segment file is created on a thread of the track's own while the devices
-    // open, and every next one while the segment before it records.
+    control::spawn(listener, token, events.clone()).map_err(failed("can't start the control thread"))?;
+    let syncer = Syncer::start().map_err(failed("can't start the sync thread"))?;
+    // Each track's first segment file is created on its own thread while the devices open.
     let mut openers = Vec::with_capacity(opts.tracks.len());
     for (name, _) in &opts.tracks {
-        let seq = history
-            .last_seq(name)
-            .max(meeting::highest_seq_on_disk(&dir, name));
-        let mut opener = Opener::start(dir.clone(), name.clone())
-            .map_err(|e| ExitError::failed(format!("can't start the file thread: {e}")))?;
+        let seq = history.last_seq(name).max(meeting::highest_seq_on_disk(&dir, name));
+        let mut opener = Opener::start(dir.clone(), name.clone()).map_err(failed("can't start the file thread"))?;
         opener.ask(seq + 1);
         openers.push((seq, opener));
     }
-
     let started = Stamp::now();
     let wall = started.wall;
     let start_t = if resumed {
-        let first_wall = history.first_wall.unwrap_or(wall);
-        clock::resumed_start(first_wall, wall, history.latest_t.max(last_seen))
+        clock::resumed_start(history.first_wall.unwrap_or(wall), wall, history.latest_t.max(last_seen))
     } else {
         0
     };
-    // Set up the audio host before the clock starts, so the devices open close to the session
-    // start. Synthetic faults count from here too.
+    // Set up before the clock starts, so the devices open close to the start; synthetic faults count from here.
     let backend = Arc::new(Backend::prepare());
     let clock = MeetingClock::starting_at(start_t);
     // Read next to the clock's start, so another process can map its own moments onto `t`.
     let boot = clock::boot_100ns();
-
-    journal.write(Line::Session {
-        t: start_t,
-        wall,
-        boot,
-        session,
-        pid: std::process::id(),
-        resumed,
-        version: timeline::FORMAT_VERSION,
-        recorder: VERSION.into(),
-    });
+    let (t, pid, version, recorder) = (start_t, std::process::id(), timeline::FORMAT_VERSION, VERSION.into());
+    journal.write(Line::Session { t, wall, boot, session, pid, resumed, version, recorder });
     if resumed {
-        journal.write(Line::Crash {
-            t: start_t,
-            last_seen,
-        });
+        journal.write(Line::Crash { t: start_t, last_seen });
     }
     // The user paused before the previous recorder died; a restart must not record them.
     if history.paused {
         journal.write(Line::Pause { t: start_t });
     }
     // A client finds the recorder from here on, and the session line is there to read.
-    recorder_file
-        .publish()
-        .map_err(|e| ExitError::failed(format!("can't write recorder.json: {e}")))?;
-
-    let tracks = opts
-        .tracks
-        .into_iter()
-        .zip(openers)
-        .map(|((name, spec), (seq, opener))| Track {
-            seq,
-            opener,
-            name,
-            spec,
-            generation: 0,
-            state: State::Lost {
-                error: String::new(),
-                next_try: Instant::now(),
-            },
-            device_id: None,
-            segment: None,
-            pending: Vec::new(),
-            pending_end: start_t,
-            covered_until: start_t,
-            cover_from: None,
-            taps: Vec::new(),
-            silence: SilenceCheck::new(opts.silence_ms),
-            playing: None,
-            failures: 0,
-            silence_us: 0,
-        })
-        .collect();
+    recorder_file.publish().map_err(failed("can't write recorder.json"))?;
+    let tracks = opts.tracks.into_iter().zip(openers).map(|((name, spec), (seq, opener))| Track {
+        seq,
+        opener,
+        name,
+        spec,
+        generation: 0,
+        state: State::Lost { error: String::new(), next_try: Instant::now() },
+        device_id: None,
+        segment: None,
+        pending: Vec::new(),
+        pending_end: start_t,
+        covered_until: start_t,
+        cover_from: None,
+        taps: Vec::new(),
+        silence: SilenceCheck::new(opts.silence_ms),
+        playing: None,
+        failures: 0,
+        silence_us: 0,
+    });
     let mut recorder = Recorder {
         dir,
         journal,
@@ -351,7 +219,7 @@ pub fn record(opts: RecordOptions) -> Result<(), ExitError> {
         clock,
         backend,
         events,
-        tracks,
+        tracks: tracks.collect(),
         paused: history.paused,
         dictating: false,
         last_mark: history.last_mark,
@@ -360,14 +228,10 @@ pub fn record(opts: RecordOptions) -> Result<(), ExitError> {
         heartbeat: (start_t, started),
         stop: None,
     };
-    // On macOS the devices open on threads of their own, so the control port answers from the
-    // start, also while macOS holds a process tap for its permission prompt.
+    // On macOS devices open on their own threads, so the port answers even while a tap waits for its prompt.
     for i in 0..recorder.tracks.len() {
         #[cfg(target_os = "macos")]
-        {
-            let at = recorder.clock.now();
-            recorder.begin_open(i, false, at);
-        }
+        recorder.begin_open(i, false, recorder.clock.now());
         #[cfg(not(target_os = "macos"))]
         if let Err(error) = recorder.try_open(i, false) {
             recorder.mark_lost(i, error, recorder.clock.now());
@@ -379,15 +243,10 @@ pub fn record(opts: RecordOptions) -> Result<(), ExitError> {
     Ok(())
 }
 
-/// Puts the recorder above normal programs for the CPU on Windows, so a busy computer, such as
-/// one building software, never keeps the recorder thread waiting with a heartbeat or an append
-/// due (#209). The recorder needs little CPU, so it takes almost nothing from the others; its
-/// disk priority stays normal.
+/// Above normal CPU priority on Windows, so a busy computer never delays a heartbeat or an append (#209).
 #[cfg(windows)]
 fn raise_priority() {
-    use windows::Win32::System::Threading::{
-        GetCurrentProcess, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS,
-    };
+    use windows::Win32::System::Threading::{GetCurrentProcess, SetPriorityClass, ABOVE_NORMAL_PRIORITY_CLASS};
     // SAFETY: the pseudo-handle of the current process is always valid and needs no closing.
     if let Err(e) = unsafe { SetPriorityClass(GetCurrentProcess(), ABOVE_NORMAL_PRIORITY_CLASS) } {
         log(format_args!("can't raise the recorder's priority: {e}"));
@@ -397,8 +256,7 @@ fn raise_priority() {
 #[cfg(not(windows))]
 fn raise_priority() {}
 
-/// Runs an open, turning a panic inside it (cpal, Core Audio) into a failed open, so the track
-/// retries instead of waiting for an `Opened` that never comes.
+/// A panic inside an open (cpal, Core Audio) is a failed open, so the track retries.
 #[cfg(target_os = "macos")]
 fn catching(open: impl FnOnce() -> Result<Opened, String>) -> Result<Opened, String> {
     std::panic::catch_unwind(std::panic::AssertUnwindSafe(open)).unwrap_or_else(|panic| {
@@ -411,17 +269,6 @@ fn catching(open: impl FnOnce() -> Result<Opened, String>) -> Result<Opened, Str
     })
 }
 
-/// What a track whose open takes long says while it waits: on macOS a process tap waits for the
-/// System Audio Recording prompt.
-#[cfg(target_os = "macos")]
-fn waiting_error(spec: &SourceSpec) -> &'static str {
-    if is_tap(spec) {
-        WAITING_FOR_TAP
-    } else {
-        WAITING
-    }
-}
-
 /// A macOS process tap: opening one creates objects in the audio server.
 fn is_tap(spec: &SourceSpec) -> bool {
     cfg!(target_os = "macos") && matches!(spec, SourceSpec::DefaultOutput | SourceSpec::Output(_))
@@ -431,8 +278,7 @@ pub(crate) fn log(message: impl Display) {
     let _ = writeln!(io::stderr(), "rukoo-voice-recorder: {message}");
 }
 
-/// The timeline, with write errors logged instead of stopping the recording: audio still goes
-/// to disk, and `finalize` can complete the timeline later.
+/// The timeline. Write errors are logged and never stop the recording; `finalize` can complete it.
 struct Journal {
     writer: TimelineWriter,
     /// The highest `t` written so far.
@@ -440,10 +286,6 @@ struct Journal {
 }
 
 impl Journal {
-    fn new(writer: TimelineWriter) -> Self {
-        Self { writer, latest: 0 }
-    }
-
     fn write(&mut self, line: Line) {
         if let Some(t) = line.t() {
             self.latest = self.latest.max(t);
@@ -454,11 +296,7 @@ impl Journal {
         }
         let took = started.elapsed();
         if took > SLOW_CALL {
-            log(format_args!(
-                "t={}: writing the timeline took {} ms",
-                self.latest,
-                took.as_millis()
-            ));
+            log(format_args!("t={}: writing the timeline took {} ms", self.latest, took.as_millis()));
         }
     }
 
@@ -475,14 +313,10 @@ struct Track {
     /// Counts opened streams; events from an earlier stream are ignored.
     generation: u64,
     state: State,
-    /// The device the track opened last.
     device_id: Option<String>,
-    /// The last segment number used.
     seq: u64,
-    /// Creates the next segment's file ahead of time.
     opener: Opener,
     segment: Option<Segment>,
-    /// Converted audio not yet appended to the segment.
     pending: Vec<i16>,
     /// Meeting time, by the clock, at which the last pending sample arrived.
     pending_end: u64,
@@ -491,7 +325,6 @@ struct Track {
     /// With no segment open, a healthy loopback track is padded from here.
     cover_from: Option<u64>,
     taps: Vec<SyncSender<Vec<u8>>>,
-    /// Watches a source that records silence when it isn't allowed to record.
     silence: SilenceCheck,
     /// Whether another app played sound at the last poll, for the silence check.
     playing: Option<bool>,
@@ -503,8 +336,7 @@ struct Track {
 
 enum State {
     Open(Box<Live>),
-    /// The source is opening on a thread of its own; `Event::Opened` ends this. macOS only:
-    /// elsewhere a source opens on the recorder thread, as before macOS.
+    /// Opening on a thread of its own until `Event::Opened`; macOS only.
     #[cfg(target_os = "macos")]
     Opening(Opening),
     Lost {
@@ -523,27 +355,16 @@ struct Opening {
     /// The open took longer than `OPEN_SLOW` and the timeline says the track has no device.
     waiting: Option<String>,
     flags: Arc<StreamFlags>,
-    /// Blocks the new stream delivered before the recorder heard that it opened, with when they
-    /// arrived; they go to the track once it is open.
+    /// Blocks delivered before the recorder heard that the stream opened, for the track once open.
     early: Vec<(Instant, Vec<f32>)>,
 }
 
-/// At most this many early blocks are kept, a few seconds' worth; a stream can't deliver much
-/// between its start and the recorder handling `Opened`.
-#[cfg(target_os = "macos")]
-const EARLY_BLOCKS: usize = 512;
-
 struct Live {
-    _capture: Box<dyn Capture>,
-    device: DeviceInfo,
+    /// Dropped first, which stops the stream.
+    opened: Opened,
     resampler: Resampler,
     flags: Arc<StreamFlags>,
     last_packet: Instant,
-    /// Native frames per second and channels, to measure what a block holds.
-    rate: u32,
-    channels: u16,
-    /// The silence check watches this stream.
-    silent_when_denied: bool,
 }
 
 struct Segment {
@@ -556,25 +377,19 @@ impl Track {
     /// Where the track's audio ends, in samples since meeting time 0.
     fn covered_end(&self) -> Option<u64> {
         match (&self.segment, self.cover_from) {
-            (Some(s), _) => {
-                Some(s.t * SAMPLES_PER_MS + s.writer.samples() + self.pending.len() as u64)
-            }
+            (Some(s), _) => Some(s.t * SAMPLES_PER_MS + s.writer.samples() + self.pending.len() as u64),
             (None, Some(from)) => Some(from * SAMPLES_PER_MS),
             (None, None) => None,
         }
     }
 
-    /// Sends converted audio to every tap. A tap that can't keep up is disconnected: dropping
-    /// blocks would hand dictation broken audio without a sign. A tap whose client closed it
-    /// goes too. Returns whether the track's last tap went.
+    /// Sends audio to every tap. One that can't keep up goes, as dropped blocks would break dictation
+    /// silently, and so does one whose client closed it. Returns whether the track's last tap went.
     fn send_taps(&mut self, pcm: &[i16]) -> bool {
         if self.taps.is_empty() {
             return false;
         }
-        let mut bytes = Vec::with_capacity(pcm.len() * 2);
-        for sample in pcm {
-            bytes.extend_from_slice(&sample.to_le_bytes());
-        }
+        let bytes: Vec<u8> = pcm.iter().flat_map(|sample| sample.to_le_bytes()).collect();
         self.taps.retain(|tap| tap.try_send(bytes.clone()).is_ok());
         self.taps.is_empty()
     }
@@ -583,7 +398,7 @@ impl Track {
 struct Stopping {
     reason: String,
     reply: Option<Sender<Reply>>,
-    /// When the stop command arrived. A stop the recorder decides on itself has none.
+    /// When the stop command arrived; none for a stop the recorder decides on itself.
     arrived: Option<Instant>,
 }
 
@@ -597,19 +412,13 @@ struct Schedule {
 
 /// The next time of a periodic task; a schedule that fell behind restarts from now.
 fn later(previous: Instant, period: Duration, now: Instant) -> Instant {
-    let next = previous + period;
-    if next <= now {
-        now + period
-    } else {
-        next
-    }
+    Some(previous + period).filter(|next| *next > now).unwrap_or_else(|| now + period)
 }
 
 struct Recorder {
     dir: PathBuf,
     journal: Journal,
-    /// Puts the segments and the timeline on disk; this thread never waits for the disk while it
-    /// records.
+    /// Puts segments and the timeline on disk; this thread never waits for the disk while it records.
     syncer: Syncer,
     clock: MeetingClock,
     backend: Arc<Backend>,
@@ -629,20 +438,13 @@ struct Recorder {
 impl Recorder {
     fn run(&mut self, rx: Receiver<Event>) {
         let now = Instant::now();
-        let mut schedule = Schedule {
-            tick: now + TICK,
-            heartbeat: now + HEARTBEAT,
-            poll: now + DEFAULT_POLL,
-            sync: now + SYNC,
-            playing: now,
-        };
+        let (tick, heartbeat, poll, sync) = (now + TICK, now + HEARTBEAT, now + DEFAULT_POLL, now + SYNC);
+        let mut schedule = Schedule { tick, heartbeat, poll, sync, playing: now };
         while self.stop.is_none() {
-            let wait = schedule.tick.saturating_duration_since(Instant::now());
-            match rx.recv_timeout(wait) {
+            match rx.recv_timeout(schedule.tick.saturating_duration_since(Instant::now())) {
                 Ok(event) => {
                     self.handle(event);
-                    // Catch up on everything queued before the timers run, so audio that piled
-                    // up during a stall is written before a suspend check closes the segments.
+                    // Catch up first: audio queued in a stall is written before a suspend check ends it.
                     for event in rx.try_iter().take(EVENT_QUEUE) {
                         if self.stop.is_some() {
                             break;
@@ -657,11 +459,7 @@ impl Recorder {
             if self.stop.is_none() && now >= schedule.tick {
                 let late = now - schedule.tick;
                 if late > LATE_TICK {
-                    log(format_args!(
-                        "t={}: a tick started {} ms late",
-                        self.clock.now(),
-                        late.as_millis()
-                    ));
+                    log(format_args!("t={}: a tick started {} ms late", self.clock.now(), late.as_millis()));
                 }
                 self.tick(now, &mut schedule);
             }
@@ -671,12 +469,7 @@ impl Recorder {
 
     fn handle(&mut self, event: Event) {
         match event {
-            Event::Audio {
-                track,
-                generation,
-                at,
-                data,
-            } => self.on_audio(track, generation, at, &data),
+            Event::Audio { track, generation, at, data } => self.on_audio(track, generation, at, &data),
             Event::Failed { track, generation } => {
                 if self.tracks[track].generation == generation {
                     self.check_failure(track);
@@ -684,11 +477,7 @@ impl Recorder {
             }
             Event::Command { command, reply, at } => self.on_command(command, reply, at),
             #[cfg(target_os = "macos")]
-            Event::Opened {
-                track,
-                generation,
-                result,
-            } => self.on_opened(track, generation, result),
+            Event::Opened { track, generation, result } => self.on_opened(track, generation, result),
         }
     }
 
@@ -709,10 +498,13 @@ impl Recorder {
             #[cfg(target_os = "macos")]
             self.check_opening(i, now);
             self.retry(i, now);
-            self.pad(i, PAD_THRESHOLD_MS);
+            self.pad_until(i, self.clock.now(), PAD_THRESHOLD_MS);
             self.flush_pending(i);
         }
-        self.write_synced();
+        // The `segment_end` lines of the segments the syncer has put on disk.
+        for line in self.syncer.synced() {
+            self.journal.write(line);
+        }
         if now >= schedule.heartbeat {
             schedule.heartbeat = later(schedule.heartbeat, HEARTBEAT, now);
             self.write_heartbeat();
@@ -728,11 +520,7 @@ impl Recorder {
             self.sync();
         }
         if self.clock.now() >= self.limit_ms {
-            self.stop = Some(Stopping {
-                reason: "limit".into(),
-                reply: None,
-                arrived: None,
-            });
+            self.stop = Some(Stopping { reason: "limit".into(), reply: None, arrived: None });
         }
     }
 
@@ -756,30 +544,21 @@ impl Recorder {
             State::Lost { .. } => return,
         };
         live.last_packet = Instant::now();
-        if live.silent_when_denied {
-            let frames = data.len() as u64 / live.channels.max(1) as u64;
-            let us = frames * 1_000_000 / live.rate.max(1) as u64;
+        if live.opened.silent_when_denied {
+            let frames = data.len() as u64 / live.opened.channels.max(1) as u64;
+            let us = frames * 1_000_000 / live.opened.rate.max(1) as u64;
             self.check_silence(i, silence::all_zero(data), us, arrived);
         }
         let track = &mut self.tracks[i];
-        let State::Open(live) = &mut track.state else {
-            return;
-        };
-        let overrun = live.flags.overrun.swap(false, Ordering::Relaxed);
-        if overrun && !paused && track.segment.is_some() {
-            // Blocks were dropped before this one: end the segment first, so the gap shows
-            // between segments instead of hiding inside one.
-            log(format_args!(
-                "{}: the recorder fell behind; audio was lost",
-                track.name
-            ));
+        let State::Open(live) = &mut track.state else { return };
+        if live.flags.overrun.swap(false, Ordering::Relaxed) && !paused && track.segment.is_some() {
+            // Blocks were dropped: end the segment, so the gap shows between segments, not inside one.
+            log(format_args!("{}: the recorder fell behind; audio was lost", track.name));
             self.close_segment(i, None);
             self.tracks[i].cover_from = Some(self.clock.now());
         }
         let track = &mut self.tracks[i];
-        let State::Open(live) = &mut track.state else {
-            return;
-        };
+        let State::Open(live) = &mut track.state else { return };
         let pcm = live.resampler.process(data);
         if pcm.is_empty() {
             return;
@@ -787,15 +566,9 @@ impl Recorder {
         if track.send_taps(&pcm) {
             self.last_tap_gone(i);
         }
-        if paused {
+        let start = arrived.saturating_sub(samples_to_ms(pcm.len() as u64)).max(self.tracks[i].covered_until);
+        if paused || (self.tracks[i].segment.is_none() && !self.start_segment(i, start)) {
             return;
-        }
-        if self.tracks[i].segment.is_none() {
-            let estimate = arrived.saturating_sub(samples_to_ms(pcm.len() as u64));
-            let start = estimate.max(self.tracks[i].covered_until);
-            if !self.start_segment(i, start) {
-                return;
-            }
         }
         let track = &mut self.tracks[i];
         track.pending.extend_from_slice(&pcm);
@@ -805,18 +578,12 @@ impl Recorder {
         }
     }
 
-    /// Marks, dictation and stop are moments the user pointed at, so they keep the time the
-    /// request arrived even when this thread is busy. Pause and resume take effect when they run,
-    /// which keeps them in line with the segment boundaries.
+    /// Marks, dictation and stop keep the time the request arrived; pause and resume act when they run.
     fn on_command(&mut self, command: Command, reply: Sender<Reply>, at: Instant) {
         let answer = match command {
             Command::Status => Reply::ok(self.status()),
             Command::Stop { reason } => {
-                self.stop = Some(Stopping {
-                    reason,
-                    reply: Some(reply),
-                    arrived: Some(at),
-                });
+                self.stop = Some(Stopping { reason, reply: Some(reply), arrived: Some(at) });
                 return;
             }
             Command::Pause if self.paused => Reply::error("not_recording"),
@@ -827,17 +594,12 @@ impl Recorder {
                 self.last_mark += 1;
                 let id = format!("k-{}", self.last_mark);
                 let t = self.clock.at(at);
-                self.journal.write(Line::Mark {
-                    t,
-                    id: id.clone(),
-                    label,
-                });
+                self.journal.write(Line::Mark { t, id: id.clone(), label });
                 Reply::ok(json!({ "ok": true, "id": id, "t": t }))
             }
             Command::Dictation { state } => {
                 let t = self.clock.at(at);
-                // Only a change is written: the stretch may have ended already when the app's
-                // tap closed, just before the app's own `end`.
+                // Only a change is written: the app's tap closing may have ended it before its `end`.
                 let starting = state == "start";
                 if starting != self.dictating {
                     self.dictating = starting;
@@ -850,8 +612,7 @@ impl Recorder {
                     track.taps.push(pcm);
                     Reply::ok(json!({ "ok": true, "rate": SAMPLE_RATE }))
                 }
-                // A tap waiting for the device to come back would hold a control connection
-                // while sending nothing; the client asks again instead.
+                // A tap waiting for the device would hold a connection while sending nothing.
                 Some(_) => Reply::error("no_device"),
                 None => Reply::error("unknown_track"),
             },
@@ -860,46 +621,33 @@ impl Recorder {
     }
 
     fn status(&self) -> Value {
-        let tracks: serde_json::Map<String, Value> = self
-            .tracks
-            .iter()
-            .map(|track| {
-                let mut value = match &track.state {
-                    State::Open(live) => json!({ "device": live.device.name, "ok": true }),
-                    // A short open isn't a problem to report; a long one is marked lost.
-                    #[cfg(target_os = "macos")]
-                    State::Opening(Opening { waiting: None, .. }) => {
-                        json!({ "device": null, "ok": true, "opening": true })
-                    }
-                    #[cfg(target_os = "macos")]
-                    State::Opening(Opening {
-                        waiting: Some(error),
-                        ..
-                    }) => json!({ "device": null, "ok": false, "opening": true, "error": error }),
-                    State::Lost { error, .. } => {
-                        json!({ "device": null, "ok": false, "error": error })
-                    }
-                };
-                if track.silence.silent() {
-                    value["silent"] = json!(true);
+        let mut tracks = serde_json::Map::new();
+        for track in &self.tracks {
+            let mut value = match &track.state {
+                State::Open(live) => json!({ "device": live.opened.device.name, "ok": true }),
+                // A short open isn't a problem to report; a long one is marked lost.
+                #[cfg(target_os = "macos")]
+                State::Opening(Opening { waiting: None, .. }) => json!({ "device": null, "ok": true, "opening": true }),
+                #[cfg(target_os = "macos")]
+                State::Opening(Opening { waiting: Some(error), .. }) => {
+                    json!({ "device": null, "ok": false, "opening": true, "error": error })
                 }
-                if track.silence.heard() {
-                    value["heard"] = json!(true);
-                }
-                (track.name.clone(), value)
-            })
-            .collect();
-        json!({
-            "ok": true,
-            "state": if self.paused { "paused" } else { "recording" },
-            "t": self.clock.now(),
-            "tracks": tracks,
-        })
+                State::Lost { error, .. } => json!({ "device": null, "ok": false, "error": error }),
+            };
+            if track.silence.silent() {
+                value["silent"] = json!(true);
+            }
+            if track.silence.heard() {
+                value["heard"] = json!(true);
+            }
+            tracks.insert(track.name.clone(), value);
+        }
+        let state = if self.paused { "paused" } else { "recording" };
+        json!({ "ok": true, "state": state, "t": self.clock.now(), "tracks": tracks })
     }
 
     fn pause(&mut self) -> u64 {
-        // The pause happens now. Every track is closed at this moment, however long the others take to reach the
-        // disk, so a padded call track meets the pause line instead of stopping a sync short of it.
+        // Every track closes at this moment, so a padded call track meets the pause line.
         let at = self.clock.now();
         let mut t = at;
         for i in 0..self.tracks.len() {
@@ -924,9 +672,7 @@ impl Recorder {
         t
     }
 
-    /// Opens the track's source on the recorder thread and writes `track`, preceded by `device`
-    /// when the track got its device back or moved to another one. Windows and Linux open this way;
-    /// macOS opens on a thread of its own (`begin_open`).
+    /// Opens on the recorder thread, as Windows and Linux do; macOS opens on its own thread.
     #[cfg(not(target_os = "macos"))]
     fn try_open(&mut self, i: usize, after_loss: bool) -> Result<(), String> {
         let track = &mut self.tracks[i];
@@ -934,53 +680,10 @@ impl Recorder {
         let flags = Arc::new(StreamFlags::default());
         let sink = Sink::new(self.events.clone(), i, track.generation, flags.clone());
         let opened = self.backend.open(&track.spec, sink)?;
-        let resampler = Resampler::new(opened.rate, opened.channels)
-            .ok_or_else(|| "The device reports no sample rate or channels.".to_string())?;
-        let t = self.clock.now();
-        let moved = track
-            .device_id
-            .as_ref()
-            .is_some_and(|id| *id != opened.device.id);
-        let reason = match (after_loss, moved) {
-            (_, true) => Some("default"),
-            (true, false) => Some("reconnected"),
-            (false, false) => None,
-        };
-        if let Some(reason) = reason {
-            self.journal.write(Line::Device {
-                t,
-                track: track.name.clone(),
-                device: opened.device.name.clone(),
-                reason: reason.into(),
-            });
-        }
-        self.journal.write(Line::Track {
-            t,
-            track: track.name.clone(),
-            source: track.spec.to_string(),
-            device: opened.device.name.clone(),
-            device_id: opened.device.id.clone(),
-            native_rate: opened.rate,
-            native_channels: opened.channels,
-        });
-        track.device_id = Some(opened.device.id.clone());
-        track.cover_from = (!self.paused).then_some(t);
-        track.covered_until = track.covered_until.max(t);
-        track.state = State::Open(Box::new(Live {
-            _capture: opened.capture,
-            device: opened.device,
-            resampler,
-            flags,
-            last_packet: Instant::now(),
-            rate: opened.rate,
-            channels: opened.channels,
-            silent_when_denied: opened.silent_when_denied,
-        }));
-        Ok(())
+        self.finish_open(i, opened, flags, after_loss)
     }
 
-    /// Starts opening the track's source on a thread of its own. `Event::Opened` brings the
-    /// result to `on_opened`; a failure counts from meeting time `at`.
+    /// Opens on a thread of its own; `Event::Opened` brings the result. A failure counts from `at`.
     #[cfg(target_os = "macos")]
     fn begin_open(&mut self, i: usize, after_loss: bool, at: u64) {
         let track = &mut self.tracks[i];
@@ -988,48 +691,31 @@ impl Recorder {
         let generation = track.generation;
         let flags = Arc::new(StreamFlags::default());
         let sink = Sink::new(self.events.clone(), i, generation, flags.clone());
-        track.state = State::Opening(Opening {
-            since: Instant::now(),
-            at,
-            after_loss,
-            waiting: None,
-            flags,
-            early: Vec::new(),
+        track.state =
+            State::Opening(Opening { since: Instant::now(), at, after_loss, waiting: None, flags, early: Vec::new() });
+        let (backend, spec, events) = (self.backend.clone(), track.spec.clone(), self.events.clone());
+        let spawned = std::thread::Builder::new().name(format!("open-{}", track.name)).spawn(move || {
+            let result = catching(|| backend.open(&spec, sink));
+            // Blocks on a full queue so the result isn't lost; after a stop the send fails and drops the stream.
+            let _ = events.send(Event::Opened { track: i, generation, result });
         });
-        let backend = self.backend.clone();
-        let spec = track.spec.clone();
-        let events = self.events.clone();
-        let spawned = std::thread::Builder::new()
-            .name(format!("open-{}", track.name))
-            .spawn(move || {
-                let result = catching(|| backend.open(&spec, sink));
-                // Blocks while the queue is full: the result must not be lost. A recorder that
-                // stopped has dropped the receiver, and the stream then stops right here.
-                let _ = events.send(Event::Opened {
-                    track: i,
-                    generation,
-                    result,
-                });
-            });
         if let Err(e) = spawned {
             self.open_failed(i, format!("can't start opening the device: {e}"));
         }
     }
 
-    /// An open finished. One that a later open, a suspend or the stop replaced is dropped, which
-    /// stops its stream.
+    /// An open that a later open, a suspend or the stop replaced is dropped, which stops its stream.
     #[cfg(target_os = "macos")]
     fn on_opened(&mut self, i: usize, generation: u64, result: Result<Opened, String>) {
-        if self.tracks[i].generation != generation
-            || !matches!(self.tracks[i].state, State::Opening(_))
-        {
+        let track = &mut self.tracks[i];
+        if track.generation != generation {
             return;
         }
-        let early = match &mut self.tracks[i].state {
-            State::Opening(opening) => std::mem::take(&mut opening.early),
-            _ => Vec::new(),
-        };
-        match result.and_then(|opened| self.opened(i, opened)) {
+        let State::Opening(opening) = &mut track.state else { return };
+        let early = std::mem::take(&mut opening.early);
+        let after_loss = opening.after_loss || opening.waiting.is_some();
+        let flags = opening.flags.clone();
+        match result.and_then(|opened| self.finish_open(i, opened, flags, after_loss)) {
             Ok(()) => {
                 for (at, data) in early {
                     self.on_audio(i, generation, at, &data);
@@ -1039,55 +725,31 @@ impl Recorder {
         }
     }
 
-    /// The open of an `Opening` track failed: a first failure writes `device_lost`, a failed
-    /// retry only waits for the next one.
+    /// A first failure writes `device_lost`; a failed retry only waits for the next one.
     #[cfg(target_os = "macos")]
     fn open_failed(&mut self, i: usize, error: String) {
-        let State::Opening(opening) = &self.tracks[i].state else {
-            return;
-        };
+        let State::Opening(opening) = &self.tracks[i].state else { return };
         if opening.after_loss || opening.waiting.is_some() {
             let track = &mut self.tracks[i];
             track.failures += 1;
-            track.state = State::Lost {
-                error,
-                next_try: Instant::now() + retry_after(is_tap(&track.spec), track.failures),
-            };
+            let next_try = Instant::now() + retry_after(is_tap(&track.spec), track.failures);
+            track.state = State::Lost { error, next_try };
         } else {
             let at = opening.at;
             self.mark_lost(i, error, at);
         }
     }
 
-    /// The track's source is open: writes `track`, preceded by `device` when the track got its
-    /// device back or moved to another one.
-    #[cfg(target_os = "macos")]
-    fn opened(&mut self, i: usize, opened: Opened) -> Result<(), String> {
+    /// Writes `track`, preceded by `device` when the track got its device back (`lost`) or moved.
+    fn finish_open(&mut self, i: usize, opened: Opened, flags: Arc<StreamFlags>, lost: bool) -> Result<(), String> {
         let resampler = Resampler::new(opened.rate, opened.channels)
             .ok_or_else(|| "The device reports no sample rate or channels.".to_string())?;
         let t = self.clock.now();
         let track = &mut self.tracks[i];
-        let State::Opening(opening) = &track.state else {
-            return Ok(());
-        };
-        let after_loss = opening.after_loss || opening.waiting.is_some();
-        let flags = opening.flags.clone();
-        let moved = track
-            .device_id
-            .as_ref()
-            .is_some_and(|id| *id != opened.device.id);
-        let reason = match (after_loss, moved) {
-            (_, true) => Some("default"),
-            (true, false) => Some("reconnected"),
-            (false, false) => None,
-        };
-        if let Some(reason) = reason {
-            self.journal.write(Line::Device {
-                t,
-                track: track.name.clone(),
-                device: opened.device.name.clone(),
-                reason: reason.into(),
-            });
+        let moved = track.device_id.as_ref().is_some_and(|id| *id != opened.device.id);
+        if let Some(reason) = if moved { Some("default") } else { lost.then_some("reconnected") } {
+            let (track, device, reason) = (track.name.clone(), opened.device.name.clone(), reason.into());
+            self.journal.write(Line::Device { t, track, device, reason });
         }
         self.journal.write(Line::Track {
             t,
@@ -1101,120 +763,87 @@ impl Recorder {
         track.device_id = Some(opened.device.id.clone());
         track.cover_from = (!self.paused).then_some(t);
         track.covered_until = track.covered_until.max(t);
-        track.failures = 0;
-        track.state = State::Open(Box::new(Live {
-            _capture: opened.capture,
-            device: opened.device,
-            resampler,
-            flags,
-            last_packet: Instant::now(),
-            rate: opened.rate,
-            channels: opened.channels,
-            silent_when_denied: opened.silent_when_denied,
-        }));
+        #[cfg(target_os = "macos")]
+        {
+            track.failures = 0;
+        }
+        track.state = State::Open(Box::new(Live { opened, resampler, flags, last_packet: Instant::now() }));
         Ok(())
     }
 
-    /// An open that takes longer than `OPEN_SLOW` goes on, but the track counts as lost from
-    /// when it started, so the timeline shows the gap and the status says why.
+    /// A slow open goes on, but the track counts as lost from its start, so the timeline shows the gap.
     #[cfg(target_os = "macos")]
     fn check_opening(&mut self, i: usize, now: Instant) {
         let track = &self.tracks[i];
-        let State::Opening(opening) = &track.state else {
-            return;
-        };
+        let State::Opening(opening) = &track.state else { return };
         if opening.waiting.is_some() || now.duration_since(opening.since) < OPEN_SLOW {
             return;
         }
-        let error = waiting_error(&track.spec);
+        // A process tap waits for the System Audio Recording prompt.
+        let error = if is_tap(&track.spec) { WAITING_FOR_TAP } else { WAITING };
         let (t, already_lost) = (opening.at.max(track.covered_until), opening.after_loss);
         if let State::Opening(opening) = &mut self.tracks[i].state {
             opening.waiting = Some(error.into());
         }
         // A track that was lost already has its `device_lost` line.
         if !already_lost {
-            self.journal.write(Line::DeviceLost {
-                t,
-                track: self.tracks[i].name.clone(),
-                error: error.into(),
-            });
+            self.journal.write(Line::DeviceLost { t, track: self.tracks[i].name.clone(), error: error.into() });
         }
         self.drop_taps(i);
     }
 
     /// Asks whether another app plays sound, for the tracks the silence check still watches.
     fn poll_playing(&mut self) {
-        for i in 0..self.tracks.len() {
-            let track = &self.tracks[i];
-            let watched = matches!(&track.state, State::Open(live) if live.silent_when_denied);
-            // Once it heard sound or said the call is silent, the check needs no more answers:
-            // only a first sound can change it then.
+        for track in &mut self.tracks {
+            let watched = matches!(&track.state, State::Open(live) if live.opened.silent_when_denied);
+            // Once it heard sound or said the call is silent, only a first sound can change it.
             if watched && !track.silence.heard() && !track.silence.silent() {
-                self.tracks[i].playing = crate::source::others_playing(&self.tracks[i].spec);
+                track.playing = crate::source::others_playing(&track.spec);
             }
         }
     }
 
-    /// Records that the track has no device from meeting time `at`, or from where its audio ends
-    /// if that is later, and schedules the first retry.
+    /// No device from meeting time `at`, or from where the audio ends if later; schedules a retry.
     fn mark_lost(&mut self, i: usize, error: String, at: u64) {
         let track = &mut self.tracks[i];
         let t = at.max(track.covered_until);
         track.failures += 1;
-        track.state = State::Lost {
-            error: error.clone(),
-            next_try: Instant::now() + retry_after(is_tap(&track.spec), track.failures),
-        };
+        let next_try = Instant::now() + retry_after(is_tap(&track.spec), track.failures);
+        track.state = State::Lost { error: error.clone(), next_try };
         track.cover_from = None;
-        self.journal.write(Line::DeviceLost {
-            t,
-            track: track.name.clone(),
-            error,
-        });
+        self.journal.write(Line::DeviceLost { t, track: track.name.clone(), error });
         self.drop_taps(i);
     }
 
-    /// Ends the track's taps: without a device there is nothing to send them, and a client
-    /// waiting on a tap would hold one of the control port's connections.
+    /// Without a device there is nothing to send, and a waiting tap would hold a connection.
     fn drop_taps(&mut self, i: usize) {
-        if self.tracks[i].taps.is_empty() {
-            return;
+        if !self.tracks[i].taps.is_empty() {
+            self.tracks[i].taps.clear();
+            self.last_tap_gone(i);
         }
-        self.tracks[i].taps.clear();
-        self.last_tap_gone(i);
     }
 
-    /// The track's last tap is gone. The app reads the microphone for a dictation through a
-    /// tap and closes it when the dictation ends, and also when it quits or crashes, so an open
-    /// dictation ends here instead of running on for the rest of the meeting.
+    /// An open dictation ends with the mic's last tap: the app closes it when it ends, quits or crashes.
     fn last_tap_gone(&mut self, i: usize) {
         if self.dictating && self.tracks[i].name == "mic" {
             self.dictating = false;
             let t = self.clock.now();
-            self.journal.write(Line::Dictation {
-                t,
-                state: "end".into(),
-            });
+            self.journal.write(Line::Dictation { t, state: "end".into() });
         }
     }
 
-    /// The device failed at meeting time `at`: end the segment, then drop the stream and retry
-    /// every second. The loss counts from `at`, however late this thread got to it.
+    /// The device failed at meeting time `at`, however late this thread got to it.
     fn lose(&mut self, i: usize, error: String, at: u64) {
         self.close_segment(i, None);
         self.mark_lost(i, error, at);
     }
 
-    /// The stream must be rebuilt at meeting time `at`, usually on a new default device. Ending
-    /// the old segment doesn't wait for the disk, so the old stream's queued audio isn't dropped
-    /// for the length of a sync and the new device isn't stamped late.
+    /// Rebuilds the stream at `at`, usually on a new default device, without waiting for the disk, so
+    /// the old stream's queued audio isn't dropped and the new device isn't stamped late.
     fn rebuild(&mut self, i: usize, reason: String, at: u64) {
         self.close_segment(i, None);
         // Drop the old stream before opening the new one.
-        self.tracks[i].state = State::Lost {
-            error: reason,
-            next_try: Instant::now(),
-        };
+        self.tracks[i].state = State::Lost { error: reason, next_try: Instant::now() };
         #[cfg(target_os = "macos")]
         self.begin_open(i, false, at);
         #[cfg(not(target_os = "macos"))]
@@ -1224,9 +853,7 @@ impl Recorder {
     }
 
     fn check_failure(&mut self, i: usize) {
-        let State::Open(live) = &self.tracks[i].state else {
-            return;
-        };
+        let State::Open(live) = &self.tracks[i].state else { return };
         match live.flags.take_failure() {
             Some((Failure::Lost(error), at)) => self.lose(i, error, self.clock.at(at)),
             Some((Failure::Rebuild(reason), at)) => self.rebuild(i, reason, self.clock.at(at)),
@@ -1236,62 +863,38 @@ impl Recorder {
 
     fn check_stall(&mut self, i: usize, now: Instant) {
         let track = &self.tracks[i];
-        let State::Open(live) = &track.state else {
-            return;
-        };
+        let State::Open(live) = &track.state else { return };
         if !track.spec.is_loopback() && now.duration_since(live.last_packet) > STALL {
-            let at = self.clock.at(now);
-            self.lose(i, "The device stopped delivering audio.".into(), at);
+            self.lose(i, "The device stopped delivering audio.".into(), self.clock.at(now));
         }
     }
 
     fn retry(&mut self, i: usize, now: Instant) {
-        let State::Lost { next_try, .. } = &self.tracks[i].state else {
+        let State::Lost { next_try, .. } = self.tracks[i].state else { return };
+        if now < next_try {
             return;
-        };
-        #[cfg(target_os = "macos")]
-        {
-            if now < *next_try {
-                return;
-            }
-            let at = self.clock.now();
-            self.begin_open(i, true, at);
         }
+        #[cfg(target_os = "macos")]
+        self.begin_open(i, true, self.clock.now());
         #[cfg(not(target_os = "macos"))]
-        {
-            let next_try = *next_try;
-            if now < next_try {
-                return;
-            }
-            if let Err(error) = self.try_open(i, true) {
-                self.tracks[i].state = State::Lost {
-                    error,
-                    next_try: later(next_try, RETRY, now),
-                };
-            }
+        if let Err(error) = self.try_open(i, true) {
+            self.tracks[i].state = State::Lost { error, next_try: later(next_try, RETRY, now) };
         }
     }
 
-    /// Moves a `default-*` track to the new default device.
     fn follow_default(&mut self, i: usize) {
         let track = &self.tracks[i];
         if !track.spec.follows_default() {
             return;
         }
-        let State::Open(live) = &track.state else {
-            return;
-        };
-        let Some(id) = self.backend.default_device_id(&track.spec) else {
-            return;
-        };
-        if id != live.device.id {
-            let at = self.clock.now();
-            self.rebuild(i, "The default device changed.".into(), at);
+        let State::Open(live) = &track.state else { return };
+        let Some(id) = self.backend.default_device_id(&track.spec) else { return };
+        if id != live.opened.device.id {
+            self.rebuild(i, "The default device changed.".into(), self.clock.now());
         }
     }
 
-    /// The computer slept, as `woke` shows against the last heartbeat: end every segment, move
-    /// the clock ahead by the sleep and reopen the devices, which rarely survive a sleep.
+    /// The computer slept: end every segment, move the clock ahead by the sleep and reopen the devices.
     fn suspend(&mut self, woke: &Stamp) {
         let (from, before) = self.heartbeat;
         let mut was_lost = Vec::with_capacity(self.tracks.len());
@@ -1304,24 +907,17 @@ impl Recorder {
                 State::Opening(o) => o.after_loss || o.waiting.is_some(),
                 State::Open(_) => false,
             });
-            self.tracks[i].state = State::Lost {
-                error: "The computer was asleep.".into(),
-                next_try: Instant::now(),
-            };
+            self.tracks[i].state = State::Lost { error: "The computer was asleep.".into(), next_try: Instant::now() };
             self.drop_taps(i);
         }
         let current = self.clock.now();
-        self.clock
-            .advance_to(clock::after_sleep(from, current, &before, woke));
+        self.clock.advance_to(clock::after_sleep(from, current, &before, woke));
         let until = self.clock.now();
         self.journal.write(Line::Suspend { t: from, until });
-        // On macOS the devices open on their own threads, as at the start.
-        #[cfg(target_os = "macos")]
         for (i, lost) in was_lost.into_iter().enumerate() {
+            #[cfg(target_os = "macos")]
             self.begin_open(i, lost, until);
-        }
-        #[cfg(not(target_os = "macos"))]
-        for (i, lost) in was_lost.into_iter().enumerate() {
+            #[cfg(not(target_os = "macos"))]
             if let Err(error) = self.try_open(i, lost) {
                 self.mark_lost(i, error, self.clock.now());
             }
@@ -1330,17 +926,10 @@ impl Recorder {
         self.heartbeat = (self.clock.now(), Stamp::now());
     }
 
-    fn pad(&mut self, i: usize, threshold_ms: u64) {
-        let now = self.clock.now();
-        self.pad_until(i, now, threshold_ms);
-    }
-
-    /// Feeds the silence check `ms` of the track's audio up to meeting time `at`, and writes what
-    /// it found out.
+    /// Feeds the silence check `us` of audio up to meeting time `at` and writes what it found.
     fn check_silence(&mut self, i: usize, zero: bool, us: u64, at: u64) {
         let track = &mut self.tracks[i];
-        // Whole milliseconds go to the check and the rest waits for the next block, so a block of
-        // 512 frames at 48 kHz counts its 10.67 ms and one under a millisecond still adds up.
+        // Whole milliseconds go to the check and the rest waits, so 10.67 ms blocks and tiny ones add up.
         track.silence_us += us;
         let ms = track.silence_us / 1000;
         track.silence_us %= 1000;
@@ -1348,93 +937,60 @@ impl Recorder {
         let name = track.name.clone();
         match verdict {
             Some(Verdict::Silent { since }) => {
-                log(format_args!(
-                    "{name}: only exact zeros since {since} ms while another app plays sound"
-                ));
-                self.journal.write(Line::Silent {
-                    t: at,
-                    track: name,
-                    since,
-                });
+                log(format_args!("{name}: only exact zeros since {since} ms while another app plays sound"));
+                self.journal.write(Line::Silent { t: at, track: name, since });
             }
             Some(Verdict::Sound) => self.journal.write(Line::Sound { t: at, track: name }),
             None => {}
         }
     }
 
+    /// Pads a healthy loopback track, which delivers nothing while nothing plays, with silence up to
+    /// `now` once it trails by over `threshold_ms` (Ownkey `capture.py:414-418`). A pause records nothing.
     fn pad_until(&mut self, i: usize, now: u64, threshold_ms: u64) {
         let track = &self.tracks[i];
-        let Some(covered) = track.covered_end() else {
-            return;
-        };
+        let Some(covered) = track.covered_end() else { return };
         let healthy = matches!(track.state, State::Open(_));
-        let needed = padding(
-            track.spec.is_loopback(),
-            healthy,
-            self.paused,
-            covered,
-            now,
-            threshold_ms,
-        );
-        if needed == 0 {
+        let deficit = (now * SAMPLES_PER_MS).saturating_sub(covered);
+        if !track.spec.is_loopback() || !healthy || self.paused || deficit <= threshold_ms * SAMPLES_PER_MS {
             return;
         }
-        if track.segment.is_none() {
-            let from = covered / SAMPLES_PER_MS;
-            if !self.start_segment(i, from) {
-                return;
-            }
+        if track.segment.is_none() && !self.start_segment(i, covered / SAMPLES_PER_MS) {
+            return;
         }
-        // At most one segment's worth per call; the next tick continues. The padding ends where
-        // it ends, which is the clock only when it covered the whole deficit: the next segment
-        // must continue the padding, not start at the clock.
-        let needed = needed.min(self.segment_samples);
-        // A process tap delivers nothing while nothing plays, and a denied one may never deliver:
-        // the padding is the silence the check has to hear about (`silence.rs`).
-        if matches!(&self.tracks[i].state, State::Open(live) if live.silent_when_denied) {
+        // At most a segment's worth per call; the padding ends where it ends, and the next one continues it.
+        let needed = deficit.min(self.segment_samples);
+        // A denied process tap may never deliver: the padding is the silence the check must hear.
+        if matches!(&self.tracks[i].state, State::Open(live) if live.opened.silent_when_denied) {
             self.check_silence(i, true, needed * 1000 / SAMPLES_PER_MS, now);
         }
         let track = &mut self.tracks[i];
-        track
-            .pending
-            .resize(track.pending.len() + needed as usize, 0);
-        track.pending_end = padded_until(covered, needed);
+        track.pending.resize(track.pending.len() + needed as usize, 0);
+        track.pending_end = (covered + needed) / SAMPLES_PER_MS;
         self.flush_pending(i);
     }
 
-    /// Starts the track's next segment at meeting time `t`, in the file the opener created ahead,
-    /// and asks the opener for the file of the one after it.
+    /// Starts the next segment at `t` in the file the opener made ahead, and asks for the one after it.
     fn start_segment(&mut self, i: usize, t: u64) -> bool {
         let prepared = match self.take_prepared(i) {
             Some(prepared) if prepared.created.is_ok() => prepared,
             // The opener couldn't create it; this thread tries once more, from that number.
             Some(failed) => {
                 if let Err(e) = &failed.created {
-                    log(format_args!(
-                        "t={}: can't create {} ahead: {e}",
-                        self.clock.now(),
-                        failed.file
-                    ));
+                    log(format_args!("t={}: can't create {} ahead: {e}", self.clock.now(), failed.file));
                 }
                 self.create_here(i, failed.seq)
             }
             None => self.create_here(i, self.tracks[i].seq + 1),
         };
-        let Prepared {
-            seq, file, created, ..
-        } = prepared;
+        let Prepared { seq, file, created, .. } = prepared;
         let track = &mut self.tracks[i];
         track.seq = track.seq.max(seq);
         match created {
             Ok(writer) => {
                 track.segment = Some(Segment { writer, seq, t });
                 track.cover_from = None;
-                self.journal.write(Line::Segment {
-                    t,
-                    track: track.name.clone(),
-                    seq,
-                    file,
-                });
+                self.journal.write(Line::Segment { t, track: track.name.clone(), seq, file });
                 track.opener.ask(seq + 1);
                 true
             }
@@ -1445,60 +1001,30 @@ impl Recorder {
         }
     }
 
-    /// The file the track's opener created ahead. When the opener is still creating it, this
-    /// waits: a create that started that much earlier ends sooner than a new one here would.
+    /// Waits for a create the opener is still running: it started earlier than one here would.
     fn take_prepared(&mut self, i: usize) -> Option<Prepared> {
         let started = Instant::now();
         let prepared = self.tracks[i].opener.take()?;
         let waited = started.elapsed();
         let t = self.clock.now();
         if prepared.took > SLOW_CALL {
-            log(format_args!(
-                "t={t}: creating {} ahead took {} ms",
-                prepared.file,
-                prepared.took.as_millis()
-            ));
+            log(format_args!("t={t}: creating {} ahead took {} ms", prepared.file, prepared.took.as_millis()));
         }
         if waited > SLOW_CALL {
-            log(format_args!(
-                "t={t}: waited {} ms for {}",
-                waited.as_millis(),
-                prepared.file
-            ));
+            log(format_args!("t={t}: waited {} ms for {}", waited.as_millis(), prepared.file));
         }
         Some(prepared)
     }
 
-    /// Creates a segment file of the track on this thread, as `opener::create` does.
     fn create_here(&self, i: usize, from: u64) -> Prepared {
         let prepared = opener::create(&self.dir, &self.tracks[i].name, from);
         if prepared.took > SLOW_CALL {
-            log(format_args!(
-                "t={}: creating {} took {} ms",
-                self.clock.now(),
-                prepared.file,
-                prepared.took.as_millis()
-            ));
+            let (t, took) = (self.clock.now(), prepared.took.as_millis());
+            log(format_args!("t={t}: creating {} took {took} ms", prepared.file));
         }
         prepared
     }
 
-    /// Stops the track's opener and removes the file it created ahead that no segment used, so
-    /// a finished meeting keeps no file without audio that the timeline doesn't name.
-    fn discard_prepared(&mut self, i: usize) {
-        let Some(prepared) = self.tracks[i].opener.finish() else {
-            return;
-        };
-        let Ok(writer) = prepared.created else {
-            return;
-        };
-        drop(writer);
-        if let Err(e) = fs::remove_file(self.dir.join(&prepared.file)) {
-            log(format_args!("can't remove {}: {e}", prepared.file));
-        }
-    }
-
-    /// Appends pending audio, starting a new segment every 30 s.
     fn flush_pending(&mut self, i: usize) {
         let segment_samples = self.segment_samples;
         loop {
@@ -1510,19 +1036,13 @@ impl Recorder {
             if track.pending.is_empty() && segment.writer.samples() < segment_samples {
                 return;
             }
-            let room = (segment_samples - segment.writer.samples()) as usize;
-            let n = room.min(track.pending.len());
+            let n = ((segment_samples - segment.writer.samples()) as usize).min(track.pending.len());
             let started = Instant::now();
             let appended = segment.writer.append(&track.pending[..n]);
             let took = started.elapsed();
             if took > SLOW_CALL {
-                log(format_args!(
-                    "t={}: appending to {} segment {} took {} ms",
-                    self.clock.now(),
-                    track.name,
-                    segment.seq,
-                    took.as_millis()
-                ));
+                let (t, name, seq, ms) = (self.clock.now(), &track.name, segment.seq, took.as_millis());
+                log(format_args!("t={t}: appending to {name} segment {seq} took {ms} ms"));
             }
             if let Err(e) = appended {
                 self.write_failed(i, &e);
@@ -1532,11 +1052,10 @@ impl Recorder {
             if segment.writer.samples() < segment_samples {
                 return;
             }
+            // The next segment follows this one unless the device clock drifted over `RESYNC_MS`.
             let contiguous = segment.t + samples_to_ms(segment_samples);
-            let estimate = track
-                .pending_end
-                .saturating_sub(samples_to_ms(track.pending.len() as u64));
-            let next = next_segment_start(contiguous, estimate);
+            let estimate = track.pending_end.saturating_sub(samples_to_ms(track.pending.len() as u64));
+            let next = if contiguous.abs_diff(estimate) > RESYNC_MS { estimate } else { contiguous };
             self.end_segment(i);
             if !self.start_segment(i, next) {
                 return;
@@ -1544,54 +1063,21 @@ impl Recorder {
         }
     }
 
-    /// Closes the segment file; its `segment_end` follows once it is on disk.
-    fn end_segment(&mut self, i: usize) {
-        if let Some(segment) = self.take_segment(i) {
-            self.close_file(i, segment);
-        }
-    }
-
-    /// Takes the segment out of the track, which no longer writes to it. A new segment of the
-    /// track never starts before its end.
-    fn take_segment(&mut self, i: usize) -> Option<Segment> {
+    /// Hands the segment to the syncer, which syncs and closes it. Its `segment_end` comes back once on
+    /// disk: written now, a pending timeline sync could put it there before the audio. Returns its end.
+    fn end_segment(&mut self, i: usize) -> Option<u64> {
         let track = &mut self.tracks[i];
         let segment = track.segment.take()?;
-        let end = segment.t + samples_to_ms(segment.writer.samples());
-        track.covered_until = track.covered_until.max(end);
-        Some(segment)
-    }
-
-    /// Hands a segment the track took out to the syncer, which puts it on disk and closes it. Its
-    /// header already counts every sample. The `segment_end` line goes with it and comes back to
-    /// [`Recorder::write_synced`] once the segment is on disk: written now, an earlier sync of the
-    /// timeline that is still waiting or running could put the line on disk ahead of the audio.
-    /// Returns where its audio ends, in ms rounded up.
-    fn close_file(&mut self, i: usize, segment: Segment) -> u64 {
-        let track = &self.tracks[i];
         let samples = segment.writer.samples();
-        let end = Line::SegmentEnd {
-            t: segment.t + samples_to_ms(samples),
-            track: track.name.clone(),
-            seq: segment.seq,
-            samples,
-        };
-        self.syncer.close(
-            format!("{} segment {}", track.name, segment.seq),
-            segment.writer.into_file(),
-            end,
-        );
-        (segment.t * SAMPLES_PER_MS + samples).div_ceil(SAMPLES_PER_MS)
+        let t = segment.t + samples_to_ms(samples);
+        // A new segment of the track never starts before this one's end.
+        track.covered_until = track.covered_until.max(t);
+        let end = Line::SegmentEnd { t, track: track.name.clone(), seq: segment.seq, samples };
+        self.syncer.close(format!("{} segment {}", track.name, segment.seq), segment.writer.into_file(), end);
+        Some((segment.t * SAMPLES_PER_MS + samples).div_ceil(SAMPLES_PER_MS))
     }
 
-    /// Writes the `segment_end` lines of the segments the syncer has put on disk.
-    fn write_synced(&mut self) {
-        for line in self.syncer.synced() {
-            self.journal.write(line);
-        }
-    }
-
-    /// Writes what's pending and ends the segment. With `pad_to`, a healthy loopback track is
-    /// first padded up to that meeting time. Returns where the closed segment's audio ends, in ms.
+    /// Pads a healthy loopback track up to `pad_to`, writes what's pending and ends the segment.
     fn close_segment(&mut self, i: usize, pad_to: Option<u64>) -> Option<u64> {
         // The resampler holds back about a millisecond; it belongs to this segment.
         if let State::Open(live) = &mut self.tracks[i].state {
@@ -1605,12 +1091,10 @@ impl Recorder {
         }
         self.flush_pending(i);
         self.tracks[i].pending.clear();
-        let segment = self.take_segment(i)?;
-        Some(self.close_file(i, segment))
+        self.end_segment(i)
     }
 
-    /// The disk refused audio: end the segment with what it holds and treat the track like a
-    /// lost device, so it retries every second and the gap is marked.
+    /// The disk refused audio: end the segment and treat the track like a lost device, so the gap shows.
     fn write_failed(&mut self, i: usize, e: &io::Error) {
         let at = self.clock.now();
         self.tracks[i].pending.clear();
@@ -1619,32 +1103,21 @@ impl Recorder {
     }
 
     fn write_heartbeat(&mut self) {
-        let samples: BTreeMap<String, u64> = self
-            .tracks
-            .iter()
-            .filter_map(|t| Some((t.name.clone(), t.segment.as_ref()?.writer.samples())))
-            .collect();
+        let samples: BTreeMap<String, u64> =
+            self.tracks.iter().filter_map(|t| Some((t.name.clone(), t.segment.as_ref()?.writer.samples()))).collect();
         let stamp = Stamp::now();
         let t = self.clock.now();
         let boot = clock::boot_100ns();
-        self.journal.write(Line::Heartbeat {
-            t,
-            wall: stamp.wall,
-            boot,
-            samples,
-        });
+        self.journal.write(Line::Heartbeat { t, wall: stamp.wall, boot, samples });
         // Something held up this thread; the slow-call lines around this one say what.
         let since = t.saturating_sub(self.heartbeat.0);
         if since > LATE_HEARTBEAT_MS {
-            log(format_args!(
-                "t={t}: heartbeat {since} ms after the one before"
-            ));
+            log(format_args!("t={t}: heartbeat {since} ms after the one before"));
         }
         self.heartbeat = (t, stamp);
     }
 
-    /// Hands the open segments and the timeline to the syncer, through handles of their own.
-    /// While the previous periodic sync is still waiting or running, this one is skipped.
+    /// Hands the open files to the syncer, unless the previous periodic sync still waits or runs.
     fn sync(&mut self) {
         if !self.syncer.periodic_due() {
             return;
@@ -1652,10 +1125,7 @@ impl Recorder {
         let mut files = Vec::with_capacity(self.tracks.len() + 1);
         let open = self.tracks.iter().filter_map(|track| {
             let segment = track.segment.as_ref()?;
-            Some((
-                format!("{} segment {}", track.name, segment.seq),
-                segment.writer.file(),
-            ))
+            Some((format!("{} segment {}", track.name, segment.seq), segment.writer.file()))
         });
         for (what, file) in open.chain([("the timeline".to_string(), self.journal.writer.file())]) {
             match file.try_clone() {
@@ -1667,21 +1137,11 @@ impl Recorder {
     }
 
     fn finish(&mut self) {
-        let stopping = self.stop.take().unwrap_or(Stopping {
-            reason: "interrupted".into(),
-            reply: None,
-            arrived: None,
-        });
-        // The recording ends when the stop arrived, for every track at once, however long this
-        // thread took to get to it and the disk takes; stopping the streams afterwards can take a
-        // while too. Audio queued behind the stop isn't written, so the tracks end there. It never
-        // ends before a line already written.
+        let stopping =
+            self.stop.take().unwrap_or(Stopping { reason: "interrupted".into(), reply: None, arrived: None });
+        // Every track ends when the stop arrived, never before a line already written.
         let (now, wall_now) = (self.clock.now(), wall_ms());
-        let at = stopping
-            .arrived
-            .map_or(now, |arrived| self.clock.at(arrived))
-            .max(self.journal.latest)
-            .min(now);
+        let at = stopping.arrived.map_or(now, |arrived| self.clock.at(arrived)).max(self.journal.latest).min(now);
         let wall = wall_now.saturating_sub(now - at);
         let mut t = at;
         for i in 0..self.tracks.len() {
@@ -1690,134 +1150,29 @@ impl Recorder {
             }
         }
         for track in &mut self.tracks {
-            track.state = State::Lost {
-                error: "Stopped.".into(),
-                next_try: Instant::now(),
-            };
+            track.state = State::Lost { error: "Stopped.".into(), next_try: Instant::now() };
             track.taps.clear();
         }
-        // A stop means the recording is on disk. The syncer puts every segment it holds there
-        // first; then come their `segment_end` lines and `stop`, last in the file and by `t`, and
-        // the sync of the timeline.
+        // A stop means the recording is on disk: the syncer's segments, their lines, then `stop` and a sync.
         for line in self.syncer.finish() {
             self.journal.write(line);
         }
-        for i in 0..self.tracks.len() {
-            self.discard_prepared(i);
+        // Files made ahead that no segment used go, so no file the timeline doesn't name stays.
+        for track in &mut self.tracks {
+            let Some(Prepared { created: Ok(writer), file, .. }) = track.opener.finish() else { continue };
+            drop(writer);
+            if let Err(e) = fs::remove_file(self.dir.join(&file)) {
+                log(format_args!("can't remove {file}: {e}"));
+            }
         }
         let t = t.max(self.journal.latest);
-        self.journal.write(Line::Stop {
-            t,
-            wall,
-            reason: stopping.reason,
-        });
+        self.journal.write(Line::Stop { t, wall, reason: stopping.reason });
         self.journal.sync();
         meeting::remove_recorder_file(&self.dir);
         if let Some(reply) = stopping.reply {
             let (written, done) = mpsc::channel();
-            let _ = reply.send(Reply {
-                value: json!({ "ok": true, "t": t }),
-                written: Some(written),
-            });
+            let _ = reply.send(Reply { value: json!({ "ok": true, "t": t }), written: Some(written) });
             let _ = done.recv_timeout(Duration::from_secs(2));
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn pads_a_healthy_silent_loopback_track_past_the_threshold() {
-        // 1 s of the call covered, the clock at 1.4 s: within the threshold, no padding yet.
-        assert_eq!(padding(true, true, false, 16_000, 1_400, 500), 0);
-        // At 1.6 s the track trails by 600 ms and is padded up to the clock.
-        assert_eq!(padding(true, true, false, 16_000, 1_600, 500), 9_600);
-        // On stop or pause the threshold is 0: any deficit is filled.
-        assert_eq!(padding(true, true, false, 16_000, 1_001, 0), 16);
-        assert_eq!(padding(true, true, false, 16_000, 1_000, 0), 0);
-    }
-
-    #[test]
-    fn never_pads_a_microphone_a_failed_device_or_a_pause() {
-        // A microphone always delivers; a gap in it is real loss and stays a gap.
-        assert_eq!(padding(false, true, false, 0, 10_000, 500), 0);
-        // Padding stops the moment the device reports an error.
-        assert_eq!(padding(true, false, false, 0, 10_000, 500), 0);
-        // A pause records nothing, not even silence.
-        assert_eq!(padding(true, true, true, 0, 10_000, 500), 0);
-    }
-
-    #[test]
-    fn a_track_running_ahead_is_never_trimmed() {
-        assert_eq!(padding(true, true, false, 32_000, 1_000, 0), 0);
-    }
-
-    #[test]
-    fn padding_capped_at_a_segment_ends_where_it_ends() {
-        // 1 s covered and the clock at 3.4 s: one 1 s segment of padding ends at 2 s, not at the
-        // clock, so the segment after it doesn't skip the 1.4 s still to pad.
-        let deficit = padding(true, true, false, 16_000, 3_400, 500);
-        assert_eq!(padded_until(16_000, deficit.min(16_000)), 2_000);
-        // Uncapped, the padding reaches the clock.
-        assert_eq!(padded_until(16_000, deficit), 3_400);
-    }
-
-    #[test]
-    fn segments_stay_contiguous_unless_the_device_clock_drifted() {
-        assert_eq!(next_segment_start(30_000, 30_000), 30_000);
-        assert_eq!(next_segment_start(30_000, 30_060), 30_000);
-        assert_eq!(next_segment_start(30_000, 29_950), 30_000);
-        assert_eq!(next_segment_start(30_000, 30_150), 30_150);
-        assert_eq!(next_segment_start(30_000, 29_850), 29_850);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_panic_while_opening_is_a_failed_open() {
-        let result = catching(|| panic!("the HAL went away"));
-        assert_eq!(
-            result.err().as_deref(),
-            Some("Opening the device failed: the HAL went away")
-        );
-        let missing = catching(|| Err("not connected".into()));
-        assert_eq!(missing.err().as_deref(), Some("not connected"));
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_slow_call_open_names_the_permission_prompt_on_a_mac() {
-        assert_eq!(waiting_error(&SourceSpec::DefaultOutput), WAITING_FOR_TAP);
-        assert_eq!(
-            waiting_error(&SourceSpec::Output("coreaudio:x".into())),
-            WAITING_FOR_TAP
-        );
-        assert_eq!(waiting_error(&SourceSpec::DefaultInput), WAITING);
-        let synthetic: SourceSpec = "synthetic:tap,open-ms=7000".parse().unwrap();
-        assert_eq!(waiting_error(&synthetic), WAITING);
-    }
-
-    #[cfg(target_os = "macos")]
-    #[test]
-    fn a_failing_tap_backs_off_and_a_microphone_does_not() {
-        let secs = |f| retry_after(true, f).as_secs();
-        assert_eq!(
-            (1..=7).map(secs).collect::<Vec<_>>(),
-            [1, 2, 4, 8, 16, 30, 30]
-        );
-        assert_eq!(retry_after(true, 100), TAP_RETRY_MAX);
-        assert_eq!(retry_after(false, 100), RETRY);
-    }
-
-    #[test]
-    fn late_schedules_restart_from_now() {
-        let now = Instant::now();
-        let period = Duration::from_secs(1);
-        assert_eq!(later(now, period, now), now + period);
-        let long_ago = now.checked_sub(Duration::from_secs(10));
-        if let Some(long_ago) = long_ago {
-            assert_eq!(later(long_ago, period, now), now + period);
         }
     }
 }

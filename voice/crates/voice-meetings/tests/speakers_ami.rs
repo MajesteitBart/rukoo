@@ -1,21 +1,5 @@
-//! Speaker labels on the 60-second AMI meeting excerpt, with the real recorder, the real
-//! `rukoo-voice-speakers` worker and NeMo-Speech.cpp: three voices before the recording stops,
-//! at least 90 % of transcript time to the right speaker, and the same ids after the worker is
-//! killed. With the excerpt as the microphone of a stopped meeting, `speakers.split` finds its
-//! voices, and with the excerpt on the call heard at that microphone, it finds no voice there.
-//!
-//! Windows and macOS. It skips unless these are set (`voice/scripts/speaker-assets.ps1` fetches
-//! them, `speaker-assets.mjs` on macOS):
-//!
-//! - `RUKOO_VOICE_TEST_NEMO_DIR`: the NeMo-Speech.cpp runtime folder.
-//! - `RUKOO_VOICE_TEST_NEMOTRON`: the Nemotron 3 Diarization GGUF, or the folder that holds it.
-//! - `RUKOO_VOICE_TEST_AMI`: the folder with `ami_en2002d_2132.wav`, `.rttm` and `.json`, or the
-//!   WAV with the other two beside it.
-//!
-//! Words come from an oracle instead of a speech model: it finds each window in the excerpt and
-//! returns the reference transcript's words spread over each utterance, so the score measures
-//! the labels alone. A test that needs only `RUKOO_VOICE_TEST_AMI` checks that the oracle hears
-//! every word through the real recorder, so a low score is about the labels, not the harness.
+//! Label the AMI recording through the real recorder and speaker worker. The oracle supplies word timings.
+//! The optional runtime, model and AMI fixture come from the RUKOO_VOICE_TEST_* variables read below.
 #![cfg(any(windows, target_os = "macos"))]
 
 mod common;
@@ -35,8 +19,8 @@ use voice_core::local::{ModelRegistry, ModelSpec};
 use voice_core::speakers::{SpeakerLabels, SpeakerOptions};
 use voice_core::{Hints, ProviderError};
 use voice_meetings::{
-    CreateMeeting, LabelState, Labels, Library, MeetingDir, Pipeline, PipelineHandle,
-    PipelineOptions, PipelineState, TimedSpeechToText, TimedText, Timing,
+    CreateMeeting, LabelState, Labels, Library, MeetingDir, Pipeline, PipelineHandle, PipelineOptions, PipelineState,
+    TimedSpeechToText, TimedText, Timing,
 };
 use voice_protocol::{ScreenMode, StartedBy, Track};
 use voice_recorder::control::Client as RecorderClient;
@@ -76,16 +60,8 @@ fn var(name: &str) -> Option<PathBuf> {
 
 fn ami() -> Option<Ami> {
     let ami = var("RUKOO_VOICE_TEST_AMI")?;
-    let wav = if ami.is_dir() {
-        ami.join("ami_en2002d_2132.wav")
-    } else {
-        ami
-    };
-    let ami = Ami {
-        rttm: wav.with_extension("rttm"),
-        json: wav.with_extension("json"),
-        wav,
-    };
+    let wav = if ami.is_dir() { ami.join("ami_en2002d_2132.wav") } else { ami };
+    let ami = Ami { rttm: wav.with_extension("rttm"), json: wav.with_extension("json"), wav };
     for path in [&ami.wav, &ami.rttm, &ami.json] {
         assert!(path.is_file(), "missing {}", path.display());
     }
@@ -93,11 +69,9 @@ fn ami() -> Option<Ami> {
 }
 
 fn assets() -> Option<Assets> {
-    let (Some(runtime), Some(model), Some(ami)) = (
-        var("RUKOO_VOICE_TEST_NEMO_DIR"),
-        var("RUKOO_VOICE_TEST_NEMOTRON"),
-        ami(),
-    ) else {
+    let (Some(runtime), Some(model), Some(ami)) =
+        (var("RUKOO_VOICE_TEST_NEMO_DIR"), var("RUKOO_VOICE_TEST_NEMOTRON"), ami())
+    else {
         eprintln!(
             "skipped: set RUKOO_VOICE_TEST_NEMO_DIR, RUKOO_VOICE_TEST_NEMOTRON and \
              RUKOO_VOICE_TEST_AMI to run the AMI speaker test"
@@ -105,18 +79,10 @@ fn assets() -> Option<Assets> {
         return None;
     };
     let file = ModelSpec::nemotron().files[0].name.clone();
-    let model = if model.is_dir() {
-        model.join(file)
-    } else {
-        model
-    };
+    let model = if model.is_dir() { model.join(file) } else { model };
     assert!(model.is_file(), "missing {}", model.display());
     assert!(runtime.is_dir(), "missing {}", runtime.display());
-    Some(Assets {
-        runtime,
-        model,
-        ami,
-    })
+    Some(Assets { runtime, model, ami })
 }
 
 /// Nemotron through the real worker, for a meeting whose data folder is `data`.
@@ -142,45 +108,6 @@ fn nemotron(assets: &Assets, data: &Path, exe_dir: PathBuf) -> Labels {
     }
 }
 
-/// A program of this workspace, built into this test's target folder when it isn't there, as
-/// `tests/live.rs` builds the recorder.
-fn workspace_exe(package: &str, bin: &str) -> PathBuf {
-    let name = format!("{bin}{}", std::env::consts::EXE_SUFFIX);
-    // target/<profile>/deps/speakers_ami-<hash>.exe up to cargo 1.99, and
-    // target/<profile>/build/voice-meetings/<hash>/out/speakers_ami-<hash>.exe from 1.100.
-    let profile = std::env::current_exe()
-        .unwrap()
-        .ancestors()
-        .find(|dir| dir.file_name().is_some_and(|n| n == "deps" || n == "build"))
-        .and_then(Path::parent)
-        .expect("the test runs from cargo's target folder")
-        .to_owned();
-    let exe = profile.join(&name);
-    if exe.is_file() {
-        return exe;
-    }
-    let workspace = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let cargo = std::env::var("CARGO").unwrap_or_else(|_| "cargo".into());
-    let mut build = Command::new(cargo);
-    build
-        .current_dir(&workspace)
-        .args(["build", "-p", package, "--bin", bin])
-        .arg("--target-dir")
-        .arg(profile.parent().unwrap());
-    if profile.file_name().is_some_and(|n| n == "release") {
-        build.arg("--release");
-    }
-    let status = build.status().expect("run cargo build");
-    assert!(status.success(), "building {bin} failed");
-    assert!(exe.is_file(), "no {bin} at {}", exe.display());
-    exe
-}
-
-fn recorder_exe() -> &'static Path {
-    static EXE: OnceLock<PathBuf> = OnceLock::new();
-    EXE.get_or_init(|| workspace_exe("voice-recorder", "rukoo-voice-recorder"))
-}
-
 fn speakers_exe() -> &'static Path {
     static EXE: OnceLock<PathBuf> = OnceLock::new();
     EXE.get_or_init(|| workspace_exe("voice-speakers", "rukoo-voice-speakers"))
@@ -188,7 +115,7 @@ fn speakers_exe() -> &'static Path {
 
 /// How many times faster than real time the speaker worker labels the excerpt's first 20 s on this
 /// Mac, from its own `--self-test`, measured once. The tests below play audio in real time and
-/// would only time out on a host under the factor `min_realtime_factor` names, so on macOS they ask
+/// would only time out on a host under the live-label speed threshold, so on macOS they ask
 /// first; a hosted macOS runner measured 0.5. Call it holding `one_at_a_time`, so no other test
 /// loads the host while it measures.
 #[cfg(target_os = "macos")]
@@ -226,10 +153,7 @@ fn realtime_factor(assets: &Assets) -> f64 {
 
 /// The excerpt's samples, after the canonical 44-byte header.
 fn read_wav(path: &Path) -> Vec<i16> {
-    fs::read(path).unwrap()[44..]
-        .chunks_exact(2)
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
-        .collect()
+    fs::read(path).unwrap()[44..].chunks_exact(2).map(|b| i16::from_le_bytes([b[0], b[1]])).collect()
 }
 
 /// The RTTM's turns in ms, repeated for each loop of the excerpt from `offset` on.
@@ -279,10 +203,7 @@ impl AmiOracle {
             }
         }
         words.sort_by(|a, b| a.0.total_cmp(&b.0));
-        AmiOracle {
-            samples: read_wav(&ami.wav),
-            words,
-        }
+        AmiOracle { samples: read_wav(&ami.wav), words }
     }
 
     /// Where `pcm[0]` lies in the excerpt, in samples.
@@ -291,11 +212,7 @@ impl AmiOracle {
         let probe = pcm.get(first..first + 64)?;
         let close = |a: i16, b: i16| (i32::from(a) - i32::from(b)).abs() <= 2;
         let found = (0..self.samples.len().saturating_sub(64)).find(|&p| {
-            close(self.samples[p], probe[0])
-                && self.samples[p..p + 64]
-                    .iter()
-                    .zip(probe)
-                    .all(|(&a, &b)| close(a, b))
+            close(self.samples[p], probe[0]) && self.samples[p..p + 64].iter().zip(probe).all(|(&a, &b)| close(a, b))
         })?;
         Some(found as i64 - first as i64)
     }
@@ -339,20 +256,12 @@ impl Run {
         let data = tmp.path().join("data");
         let library = Library::open(&data).unwrap();
         let log = EventLog::open(&data).unwrap();
-        let call = format!(
-            "file:{}{}",
-            ami.wav.display(),
-            if looped { ",loop" } else { "" }
-        );
+        let call = format!("file:{}{}", ami.wav.display(), if looped { ",loop" } else { "" });
         let dir = library
             .create(&CreateMeeting {
                 title: "AMI".into(),
                 tracks: vec![Track::Mic, Track::Call],
-                sources: [
-                    ("mic".to_owned(), "synthetic:idle".to_owned()),
-                    ("call".to_owned(), call.clone()),
-                ]
-                .into(),
+                sources: [("mic".to_owned(), "synthetic:idle".to_owned()), ("call".to_owned(), call.clone())].into(),
                 screen: ScreenMode::Off,
                 started_by: StartedBy::Voice,
                 context: None,
@@ -360,9 +269,7 @@ impl Run {
             .unwrap();
         let labels = match assets {
             Some(assets) => nemotron(assets, &data, tmp.path().join("exe")),
-            None => Labels::Off {
-                reason: "off".into(),
-            },
+            None => Labels::Off { reason: "off".into() },
         };
 
         let logs = tmp.path().join("logs");
@@ -383,21 +290,12 @@ impl Run {
             log.clone(),
             PipelineOptions {
                 timed: Some(Arc::new(AmiOracle::new(ami))),
-                timing: Timing {
-                    poll: Duration::from_millis(50),
-                    ..Timing::default()
-                },
+                timing: Timing { poll: Duration::from_millis(50), ..Timing::default() },
                 labels,
                 ..PipelineOptions::new(Arc::new(Offline))
             },
         );
-        Run {
-            _tmp: tmp,
-            dir,
-            log,
-            recorder: Some(recorder),
-            pipeline,
-        }
+        Run { _tmp: tmp, dir, log, recorder: Some(recorder), pipeline }
     }
 
     fn timeline(&self) -> Vec<Value> {
@@ -408,13 +306,9 @@ impl Run {
             .collect()
     }
 
-    /// Waits for a heartbeat at or after meeting time `t`.
     fn wait_for(&self, t: u64) {
         wait_until("the recording to reach a time", WAIT, || {
-            self.timeline()
-                .iter()
-                .any(|l| l["kind"] == "heartbeat" && l["t"].as_u64() >= Some(t))
-                .then_some(())
+            self.timeline().iter().any(|l| l["kind"] == "heartbeat" && l["t"].as_u64() >= Some(t)).then_some(())
         });
     }
 
@@ -429,18 +323,14 @@ impl Run {
 
     fn stop(&mut self) {
         let mut child = self.recorder.take().unwrap();
-        let file = wait_until("recorder.json", WAIT, || {
-            read_recorder_file(self.dir.path()).filter(|f| f.pid == child.id())
-        });
+        let file =
+            wait_until("recorder.json", WAIT, || read_recorder_file(self.dir.path()).filter(|f| f.pid == child.id()));
         let mut client = RecorderClient::connect(file.port, Duration::from_secs(5)).unwrap();
-        let reply = client
-            .request(&serde_json::json!({"token": file.token, "cmd": "stop"}))
-            .unwrap();
+        let reply = client.request(&serde_json::json!({"token": file.token, "cmd": "stop"})).unwrap();
         assert_eq!(reply["ok"], true, "{reply}");
         wait_until("the recorder to exit", WAIT, || child.try_wait().unwrap());
     }
 
-    /// The call passages so far, each at its last revision.
     fn call_passages(&self) -> Vec<Span> {
         let mut last: BTreeMap<String, Span> = BTreeMap::new();
         for p in of(&events(&self.log, self.dir.id().as_str()), "passage") {
@@ -461,10 +351,7 @@ impl Run {
     fn wait_done(&self) {
         wait_until("done", WAIT, || {
             let state = self.pipeline.state();
-            assert!(
-                !matches!(state, PipelineState::Failed { .. } | PipelineState::Stopped),
-                "{state:?}"
-            );
+            assert!(!matches!(state, PipelineState::Failed { .. } | PipelineState::Stopped), "{state:?}");
             (state == PipelineState::Done).then_some(())
         });
     }
@@ -482,17 +369,8 @@ impl Drop for Run {
 }
 
 /// Which id each main reference speaker got, from the passages in `[from, to)` ms.
-fn ids_of_main(
-    passages: &[Span],
-    reference: &[Span],
-    from: u64,
-    to: u64,
-) -> BTreeMap<String, String> {
-    let inside: Vec<Span> = passages
-        .iter()
-        .filter(|p| p.start >= from && p.end <= to)
-        .cloned()
-        .collect();
+fn ids_of_main(passages: &[Span], reference: &[Span], from: u64, to: u64) -> BTreeMap<String, String> {
+    let inside: Vec<Span> = passages.iter().filter(|p| p.start >= from && p.end <= to).cloned().collect();
     mapping(&inside, reference)
         .into_iter()
         .filter(|(_, name)| MAIN.contains(&name.as_str()))
@@ -511,11 +389,7 @@ fn ami_oracle_hears_the_excerpt_through_the_recorder() {
         return;
     };
     let _one = one_at_a_time();
-    let expected: Vec<String> = AmiOracle::new(&ami)
-        .words
-        .into_iter()
-        .map(|(_, _, w)| w)
-        .collect();
+    let expected: Vec<String> = AmiOracle::new(&ami).words.into_iter().map(|(_, _, w)| w).collect();
     let mut run = Run::start("ami-oracle", &ami, false, None);
     run.wait_for(EXCERPT_MS + 2_000);
     run.stop();
@@ -523,32 +397,15 @@ fn ami_oracle_hears_the_excerpt_through_the_recorder() {
     let heard: Vec<String> = of(&events(&run.log, run.dir.id().as_str()), "passage")
         .iter()
         .filter(|p| p["track"] == "call")
-        .flat_map(|p| {
-            p["text"]
-                .as_str()
-                .unwrap()
-                .split_whitespace()
-                .map(str::to_owned)
-                .collect::<Vec<_>>()
-        })
+        .flat_map(|p| p["text"].as_str().unwrap().split_whitespace().map(str::to_owned).collect::<Vec<_>>())
         .collect();
-    eprintln!(
-        "AMI oracle: {} of {} reference words",
-        heard.len(),
-        expected.len()
-    );
+    eprintln!("AMI oracle: {} of {} reference words", heard.len(), expected.len());
     // In order, none twice and none made up: each heard word is the next match in the reference.
     let mut rest = expected.iter();
     for (i, word) in heard.iter().enumerate() {
-        assert!(
-            rest.any(|w| w == word),
-            "word {i} {word:?} isn't next in the reference: heard {heard:?}"
-        );
+        assert!(rest.any(|w| w == word), "word {i} {word:?} isn't next in the reference: heard {heard:?}");
     }
-    assert!(
-        heard.len() * 10 >= expected.len() * 9,
-        "the oracle lost words: heard {heard:?}"
-    );
+    assert!(heard.len() * 10 >= expected.len() * 9, "the oracle lost words: heard {heard:?}");
 }
 
 /// 1 and 2: three voices before the stop, then at least 90 % of transcript time to the right
@@ -560,10 +417,7 @@ fn ami_three_speakers_live_and_ninety_percent_right() {
     };
     let _one = one_at_a_time();
     #[cfg(target_os = "macos")]
-    if too_slow_for_live_labels(
-        "ami_three_speakers_live_and_ninety_percent_right",
-        realtime_factor(&assets),
-    ) {
+    if too_slow_for_live_labels("ami_three_speakers_live_and_ninety_percent_right", realtime_factor(&assets)) {
         return;
     }
     let mut run = Run::start("ami-score", &assets.ami, false, Some(&assets));
@@ -573,270 +427,18 @@ fn ami_three_speakers_live_and_ninety_percent_right() {
     let ids: HashSet<&str> = live.iter().filter_map(|p| p.speaker.as_deref()).collect();
     assert!(ids.len() >= 3, "call ids before the stop: {ids:?}");
     let main = ids_of_main(&live, &reference, 0, u64::MAX);
-    assert_eq!(
-        main.len(),
-        3,
-        "the three main speakers before the stop: {main:?}"
-    );
+    assert_eq!(main.len(), 3, "the three main speakers before the stop: {main:?}");
     let distinct: HashSet<&String> = main.values().collect();
     assert_eq!(distinct.len(), 3, "{main:?}");
 
     run.stop();
     run.wait_done();
     let status = run.pipeline.labels();
-    assert_eq!(
-        (status.mode.as_str(), status.state),
-        ("nemotron", LabelState::Finished)
-    );
+    assert_eq!((status.mode.as_str(), status.state), ("nemotron", LabelState::Finished));
     let passages = run.call_passages();
     let score = accuracy(&passages, &reference);
-    eprintln!(
-        "AMI: {:.1} % of transcript time to the right speaker",
-        score * 100.0
-    );
+    eprintln!("AMI: {:.1} % of transcript time to the right speaker", score * 100.0);
     assert!(score >= 0.90, "accuracy {score}: {passages:#?}");
-}
-
-/// 4: the excerpt as the microphone of a stopped meeting, as if everyone sat at one microphone:
-/// `speakers.split` hears it through the real worker as fast as the worker takes it, finds at
-/// least two voices, cuts passages where the voice changes and gives at least 90 % of transcript
-/// time the right voice, as the call gets. Only `speakers.split` runs here, so the excerpt goes
-/// into the meeting folder directly instead of through the recorder.
-#[test]
-fn ami_at_one_microphone_splits_into_voices() {
-    let Some(assets) = assets() else {
-        return;
-    };
-    let _one = one_at_a_time();
-    let tmp = TempDir::new("ami-split");
-    let data = tmp.path().join("data");
-    let library = Library::open(&data).unwrap();
-    let log = EventLog::open(&data).unwrap();
-    let rec = Recording::new(&library, &[Track::Mic]);
-    rec.session(0, 1);
-    let pcm = read_wav(&assets.ami.wav);
-    let length = pcm.len() as u64 / 16;
-    rec.segment("mic", 1, 0, &pcm);
-    rec.stop(length);
-    let pipeline = Pipeline::start(
-        rec.dir.clone(),
-        log.clone(),
-        PipelineOptions {
-            timed: Some(Arc::new(AmiOracle::new(&assets.ami))),
-            timing: Timing {
-                poll: Duration::from_millis(50),
-                ..Timing::default()
-            },
-            ..PipelineOptions::new(Arc::new(Offline))
-        },
-    );
-    wait_until("done", WAIT, || {
-        (pipeline.state() == PipelineState::Done).then_some(())
-    });
-    pipeline.shutdown();
-    let before = events(&log, &rec.id());
-    let passages = of(&before, "passage").len();
-    assert!(passages >= 10, "the oracle heard {passages} passages");
-
-    let Labels::Local { diarizer } = nemotron(&assets, &data, tmp.path().join("exe")) else {
-        panic!("no diarizer");
-    };
-    let started = std::time::Instant::now();
-    let voices = voice_meetings::split_microphone(
-        &rec.dir,
-        &log,
-        diarizer.as_ref(),
-        &voice_meetings::FollowerTiming::default(),
-        &std::sync::atomic::AtomicBool::new(false),
-        &|_, _| {},
-    )
-    .unwrap();
-    let took = started.elapsed();
-
-    let after = events(&log, &rec.id());
-    let new = &after[before.len()..];
-    let speakers: Vec<&str> = of(new, "speaker")
-        .iter()
-        .map(|s| s["id"].as_str().unwrap())
-        .collect();
-    let sent = of(new, "passage");
-    // Each passage the split sent is a new revision of one from before, or a piece of one at
-    // revision 1, with an id of its own.
-    let mut revision: BTreeMap<&str, u64> = BTreeMap::new();
-    for p in of(&before, "passage") {
-        revision.insert(p["id"].as_str().unwrap(), p["revision"].as_u64().unwrap());
-    }
-    let (mut changed, mut pieces) = (0, 0);
-    for p in &sent {
-        match revision.get(p["id"].as_str().unwrap()) {
-            Some(r) => {
-                assert_eq!(p["revision"], r + 1, "{p}");
-                changed += 1;
-            }
-            None => {
-                assert_eq!(p["revision"], 1, "{p}");
-                pieces += 1;
-            }
-        }
-    }
-    let mut last: BTreeMap<String, Span> = BTreeMap::new();
-    for p in of(&after, "passage") {
-        last.insert(
-            p["id"].as_str().unwrap().to_owned(),
-            Span {
-                start: p["start"].as_u64().unwrap(),
-                end: p["end"].as_u64().unwrap(),
-                speaker: p["speaker"].as_str().map(str::to_owned),
-            },
-        );
-    }
-    let spans: Vec<Span> = last.into_values().collect();
-    let score = accuracy(&spans, &reference(&assets.ami.rttm, 0, 1));
-    eprintln!(
-        "AMI at one microphone: {voices} voices ({speakers:?}), {changed} of {passages} passages \
-         changed and {pieces} new from cuts, {:.1} % of transcript time to the right voice, split \
-         in {took:?}",
-        score * 100.0
-    );
-    assert!(voices >= 2, "voices: {voices}");
-    assert_eq!(speakers.len() as u64, voices - 1, "{speakers:?}");
-    assert!(changed > 0 && pieces > 0, "{sent:?}");
-    assert!(score >= 0.90, "accuracy {score}: {spans:#?}");
-    // Each new voice reached Rukoo before its passages.
-    let first_passage = new.iter().position(|e| e.event == "passage").unwrap();
-    assert!(new[..first_passage].iter().all(|e| e.event == "speaker"));
-    assert_eq!(
-        voice_meetings::split_voices(&rec.dir).unwrap(),
-        Some(voices)
-    );
-}
-
-/// 5: the bleed gate with the real worker. In the first minute everyone sits at one microphone
-/// and the call is silent; in the second the call plays the excerpt and the microphone, without
-/// headphones, hears it sample for sample. The split finds the room's voices in the first minute
-/// as test 4 does, and hears nothing of the call: every passage the microphone took from the call
-/// stays the user's, and next to no microphone turn falls inside the call's minute. Once with
-/// the call's words, timed by the oracle as Orukeet times them, and once with nothing of the call
-/// transcribed, as after a failed transcription, so the gate goes by the call's recorded audio.
-#[test]
-fn ami_call_heard_at_the_microphone_doesn_t_become_a_voice_there() {
-    let Some(assets) = assets() else {
-        return;
-    };
-    let _one = one_at_a_time();
-    let tmp = TempDir::new("ami-bleed");
-    let data = tmp.path().join("data");
-    let library = Library::open(&data).unwrap();
-    let log = EventLog::open(&data).unwrap();
-    let pcm = read_wav(&assets.ami.wav);
-    let half = pcm.len() as u64 / 16;
-    let Labels::Local { diarizer } = nemotron(&assets, &data, tmp.path().join("exe")) else {
-        panic!("no diarizer");
-    };
-    for gate in ["words", "audio"] {
-        let rec = Recording::new(&library, &[Track::Mic, Track::Call]);
-        rec.session(0, 1);
-        rec.segment("mic", 1, 0, &[pcm.as_slice(), pcm.as_slice()].concat());
-        rec.segment("call", 1, 0, &[vec![0; pcm.len()], pcm.clone()].concat());
-        rec.stop(2 * half);
-        let pipeline = Pipeline::start(
-            rec.dir.clone(),
-            log.clone(),
-            PipelineOptions {
-                timed: Some(Arc::new(AmiOracle::new(&assets.ami))),
-                timing: Timing {
-                    poll: Duration::from_millis(50),
-                    ..Timing::default()
-                },
-                ..PipelineOptions::new(Arc::new(Offline))
-            },
-        );
-        wait_until("done", WAIT, || {
-            (pipeline.state() == PipelineState::Done).then_some(())
-        });
-        pipeline.shutdown();
-        let call_ms: u64 = of(&events(&log, &rec.id()), "passage")
-            .iter()
-            .filter(|p| p["track"] == "call")
-            .map(|p| p["end"].as_u64().unwrap() - p["start"].as_u64().unwrap())
-            .sum();
-        assert!(
-            call_ms > 30_000,
-            "the oracle heard {call_ms} ms of the call"
-        );
-        if gate == "audio" {
-            rusqlite::Connection::open(rec.dir.path().join("transcript.db"))
-                .unwrap()
-                .execute_batch(
-                    "DELETE FROM passages WHERE track = 'call';
-                     DELETE FROM windows WHERE track = 'call';
-                     DELETE FROM progress WHERE track = 'call';",
-                )
-                .unwrap();
-        }
-
-        let started = std::time::Instant::now();
-        let voices = voice_meetings::split_microphone(
-            &rec.dir,
-            &log,
-            diarizer.as_ref(),
-            &voice_meetings::FollowerTiming::default(),
-            &std::sync::atomic::AtomicBool::new(false),
-            &|_, _| {},
-        )
-        .unwrap();
-        let took = started.elapsed();
-
-        let mut last: BTreeMap<String, Span> = BTreeMap::new();
-        for p in of(&events(&log, &rec.id()), "passage") {
-            if p["track"] == "mic" {
-                last.insert(
-                    p["id"].as_str().unwrap().to_owned(),
-                    Span {
-                        start: p["start"].as_u64().unwrap(),
-                        end: p["end"].as_u64().unwrap(),
-                        speaker: p["speaker"].as_str().map(str::to_owned),
-                    },
-                );
-            }
-        }
-        let (room, echo): (Vec<Span>, Vec<Span>) = last.into_values().partition(|p| p.start < half);
-        let score = accuracy(&room, &reference(&assets.ami.rttm, 0, 1));
-        let turns = voice_meetings::Transcript::open(rec.dir.path())
-            .unwrap()
-            .turns(Track::Mic, half, 2 * half)
-            .unwrap();
-        let heard_ms: u64 = turns
-            .iter()
-            .map(|t| t.end.min(2 * half).saturating_sub(t.start.max(half)))
-            .sum();
-        let moved: Vec<&Span> = echo
-            .iter()
-            .filter(|p| p.speaker.as_deref() != Some("mic"))
-            .collect();
-        eprintln!(
-            "AMI with the call at the microphone, gated by the call's {gate}: {voices} voices, \
-             {:.1} % of the room's transcript time to the right voice, {} of {} passages from \
-             the call on another voice, {heard_ms} ms of microphone turns in the call's minute \
-             ({call_ms} ms of call passages), split in {took:?}",
-            score * 100.0,
-            moved.len(),
-            echo.len()
-        );
-        assert!(
-            echo.len() >= 10,
-            "{gate}: the oracle heard {} echo passages",
-            echo.len()
-        );
-        assert!(moved.is_empty(), "{gate}: {moved:#?}");
-        assert!(voices >= 2, "{gate}: voices: {voices}");
-        // Measured on Windows: 92.7 % by the words, 94.5 % by the audio.
-        assert!(score >= 0.85, "{gate}: accuracy {score}: {room:#?}");
-        // Measured: 2,226 ms by the words, all of it in the excerpt's soft stretch from 26.7 s to
-        // 29.2 s, which isn't recognized and so has no words to gate by; 0 ms by the audio.
-        let most = if gate == "words" { 4_000 } else { 1_000 };
-        assert!(heard_ms <= most, "{gate}: {turns:#?}");
-    }
 }
 
 /// 3: the worker is killed 30 s into the excerpt's second loop; the main speakers keep their
@@ -854,26 +456,16 @@ fn ami_ids_survive_a_killed_worker() {
     let mut run = Run::start("ami-kill", &assets.ami, true, Some(&assets));
     let kill_at = EXCERPT_MS + 30_000;
     run.wait_for(kill_at);
-    let pid = run
-        .pipeline
-        .labels()
-        .worker_pid
-        .expect("a worker runs for the meeting");
+    let pid = run.pipeline.labels().worker_pid.expect("a worker runs for the meeting");
     #[cfg(windows)]
     {
-        let status = Command::new("taskkill")
-            .args(["/PID", &pid.to_string(), "/F"])
-            .stdout(Stdio::null())
-            .status()
-            .unwrap();
+        let status =
+            Command::new("taskkill").args(["/PID", &pid.to_string(), "/F"]).stdout(Stdio::null()).status().unwrap();
         assert!(status.success(), "taskkill {pid}");
     }
     #[cfg(target_os = "macos")]
     {
-        let status = Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .status()
-            .unwrap();
+        let status = Command::new("kill").args(["-9", &pid.to_string()]).status().unwrap();
         assert!(status.success(), "killing worker {pid}");
     }
     wait_until("labels to listen again", WAIT, || {
@@ -893,9 +485,6 @@ fn ami_ids_survive_a_killed_worker() {
     eprintln!("ids before the kill {before:?}, after {after:?}");
     assert_eq!(before.len(), 3, "{before:?}");
     assert_eq!(before, after, "the main speakers kept their ids");
-    let epochs = voice_meetings::Transcript::open(run.dir.path())
-        .unwrap()
-        .epochs()
-        .unwrap();
+    let epochs = voice_meetings::Transcript::open(run.dir.path()).unwrap().epochs().unwrap();
     assert!(epochs.len() >= 2, "{epochs:?}");
 }

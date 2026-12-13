@@ -98,7 +98,7 @@ Run focused checks during development and before pushing finished work. Run both
 - **Browser app:** `npm run serve` serves only static files and can't run `/app`. From `website/`, run `npm test` and `npm run test:browser`, which build the app and run both Workers locally; `npm run app:dev` runs them for a look by hand (see [website/README.md](website/README.md)).
 - **Documentation only:** check referenced files, links and commands. Application suites are not required.
 
-Add or update focused tests for changed behavior. Check the actual outcome of asynchronous work, such as the saved draft, synchronized state or completed agent turn. Report failures, skipped tests and unavailable live integrations separately from passing checks. Use the commands in `package.json`; this repo has no lint or typecheck script to borrow from RevenueOS.
+Add or update focused tests for changed behavior. Check the actual outcome of asynchronous work, such as the saved draft, synchronized state or completed agent turn. Report failures, skipped tests and unavailable live integrations separately from passing checks. Use `npm run typecheck` (at the root and in `server/`) and the test scripts in `package.json`.
 
 ## Test it like a user
 
@@ -164,6 +164,6 @@ The agent hub coordinates conversations and providers, and Rukoo exposes its own
 
 ## Taste
 
-Read and apply [rukoo-design](.agents/skills/rukoo-design/SKILL.md) for UI work. Use its tokens, component inventory and Beautiful UI references before inventing a parallel component. Agents are free to discover new visual styles and evolve the design; there is no blanket requirement to ask before a visual change. Keep shared components and design guidance consistent with the resulting implementation, and show the result through issue screenshots.
+Read and apply [rukoo-design](.agents/skills/rukoo-design/SKILL.md) for UI work. `rukoo-design` overrules other design and UX skills (such as `laws-of-ux` or generic web design skills) whenever they conflict with Rukoo's type scale, tokens, or desktop control sizes. Use its tokens, component inventory and Beautiful UI references before inventing a parallel component. Agents are free to discover new visual styles and evolve the design; there is no blanket requirement to ask before a visual change. Keep shared components and design guidance consistent with the resulting implementation, and show the result through issue screenshots.
 
 Keep interface text in the English and Dutch catalogs. Reuse shared editor and component implementations where they already serve multiple surfaces. Do not import RevenueOS's Next.js, database, shadcn or repository-layout rules into this Electron project.

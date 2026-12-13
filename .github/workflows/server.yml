@@ -54,6 +54,7 @@ jobs:
           cache: npm
           cache-dependency-path: server/package-lock.json
       - run: npm ci
+      - run: npm run typecheck
       - run: npm test
       # The bundle and the bvdm settings the deploy below uses, without the token.
       - run: npx wrangler deploy --dry-run --env bvdm --outdir "$RUNNER_TEMP/rukoo-account"

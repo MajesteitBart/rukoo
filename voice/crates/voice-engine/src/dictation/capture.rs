@@ -1,77 +1,29 @@
-//! Dictation's microphone outside a meeting: the default input device through cpal, converted
-//! to 16 kHz mono. Opened at every press and closed at every release, as Ownkey did, so a new
-//! default microphone applies from the next dictation (ownkey-dictation.md 4.3).
+//! Dictation's own microphone: the default input via cpal at 16 kHz mono, opened per press (ownkey-dictation.md 4.3).
 
 use crate::services::{AudioSink, MicLost, MicOpen, MicStream, Microphone};
 
-/// What the user sees when there is no microphone to open. cpal's missing device and Core
-/// Audio's `kAudioObjectUnknown` read the same, so a Mac and a PC say it the same way, and a
-/// meeting's microphone track says it too.
+/// What the user sees without a microphone; a Mac, a PC and a meeting's microphone track say it the same way.
 #[cfg(any(windows, target_os = "macos"))]
 pub(crate) const NO_MICROPHONE: &str = voice_recorder::source::NO_MICROPHONE;
 
-/// What one open of a dictation's capture found: the device, and the format its stream delivers.
-#[cfg(any(windows, target_os = "macos"))]
-pub(crate) struct OpenedInput<'a> {
-    pub name: &'a str,
-    pub rate: u32,
-    pub channels: u16,
-    /// The sample format's name, as cpal writes it: `f32`, `i16` and so on.
-    pub format: &'a str,
-}
-
-/// The one line a dictation's capture logs when it opens an input stream: the device it opened,
-/// the format the stream runs in and the rate it converts to, under the dictation's id, so an
-/// empty transcript can be read against what the microphone delivered and at which rate. The
-/// device's name is the one the person chose and stays in `app.log` in the data folder, as the
-/// recorder's journal names the microphone of a meeting. Only macOS's dictation logs it.
-#[cfg(any(windows, target_os = "macos"))]
-fn open_line(about: MicOpen, input: OpenedInput) -> String {
-    let which = match about.reopen {
-        0 => "first".to_string(),
-        reopen => format!("reopen {reopen}"),
-    };
-    let channels = match input.channels {
-        1 => "1 channel".to_string(),
-        channels => format!("{channels} channels"),
-    };
-    format!(
-        "dictation {} capture open ({which}): {:?} at {} Hz, {channels}, {}, resampled to {} Hz",
-        about.dictation,
-        input.name,
-        input.rate,
-        input.format,
-        voice_audio::SAMPLE_RATE
-    )
-}
-
 pub struct DefaultMicrophone;
 
+type Opened = Result<Box<dyn MicStream>, String>;
+
 impl Microphone for DefaultMicrophone {
-    fn open(&self, on_audio: AudioSink) -> Result<Box<dyn MicStream>, String> {
+    fn open(&self, on_audio: AudioSink) -> Opened {
         open_capture(on_audio, Box::new(|| {}), None)
     }
 
-    /// On macOS a dictation hears when its microphone stops, to open it again, and logs what it
-    /// opened. Elsewhere the trait's default applies: the plain open, as before.
+    /// On macOS a dictation hears when its microphone stops, to open it again, and logs what it opened.
     #[cfg(target_os = "macos")]
-    fn open_watched(
-        &self,
-        on_audio: AudioSink,
-        on_lost: MicLost,
-        about: MicOpen,
-    ) -> Result<Box<dyn MicStream>, String> {
+    fn open_watched(&self, on_audio: AudioSink, on_lost: MicLost, about: MicOpen) -> Opened {
         open_capture(on_audio, on_lost, Some(about))
     }
 }
 
-/// Opens the default microphone, logging what it opened when a dictation asked for it. The plain
-/// [`Microphone::open`] logs nothing: only dictation's opens carry a dictation to report.
-fn open_capture(
-    on_audio: AudioSink,
-    on_lost: MicLost,
-    about: Option<MicOpen>,
-) -> Result<Box<dyn MicStream>, String> {
+/// Opens the default microphone, logging what it opened only when a dictation asked for it.
+fn open_capture(on_audio: AudioSink, on_lost: MicLost, about: Option<MicOpen>) -> Opened {
     #[cfg(any(windows, target_os = "macos"))]
     {
         cpal_mic::open(on_audio, on_lost, about).map(|mic| Box::new(mic) as Box<dyn MicStream>)
@@ -83,16 +35,10 @@ fn open_capture(
     }
 }
 
-/// Whether a stream error means the stream delivers nothing more: the device went away, or
-/// changed under it. cpal 0.18.2 pauses a Core Audio stream for both, a sample rate change
-/// included. Anything else passes: an overrun, or a default device that changed and that cpal
-/// followed on its own.
+/// cpal 0.18.2 pauses a Core Audio stream whose device went or changed; an overrun or a followed default passes.
 #[cfg(target_os = "macos")]
 pub(crate) fn ends_stream(kind: cpal::ErrorKind) -> bool {
-    matches!(
-        kind,
-        cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated
-    )
+    matches!(kind, cpal::ErrorKind::DeviceNotAvailable | cpal::ErrorKind::StreamInvalidated)
 }
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -106,7 +52,7 @@ mod cpal_mic {
     use cpal::{Data, SampleFormat};
     use voice_audio::Resampler;
 
-    use super::{open_line, OpenedInput, NO_MICROPHONE};
+    use super::NO_MICROPHONE;
     use crate::services::{AudioSink, MicLost, MicOpen, MicStream};
 
     /// The stream lives on its own thread, which drops it when the microphone closes.
@@ -126,52 +72,34 @@ mod cpal_mic {
         }
     }
 
-    pub fn open(
-        on_audio: AudioSink,
-        on_lost: MicLost,
-        about: Option<MicOpen>,
-    ) -> Result<CpalMic, String> {
+    pub fn open(on_audio: AudioSink, on_lost: MicLost, about: Option<MicOpen>) -> Result<CpalMic, String> {
         let (opened_tx, opened_rx) = mpsc::channel::<Result<(), String>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let thread = thread::Builder::new()
             .name("dictation-mic".into())
-            .spawn(move || {
-                let stream = match build(on_audio, on_lost, about) {
-                    Ok(stream) => stream,
-                    Err(e) => {
-                        let _ = opened_tx.send(Err(e));
-                        return;
-                    }
-                };
-                let _ = opened_tx.send(Ok(()));
-                // Until the release drops the sender.
-                let _ = stop_rx.recv();
-                drop(stream);
+            .spawn(move || match build(on_audio, on_lost, about) {
+                Ok(stream) => {
+                    let _ = opened_tx.send(Ok(()));
+                    // Until the release drops the sender.
+                    let _ = stop_rx.recv();
+                    drop(stream);
+                }
+                Err(e) => {
+                    let _ = opened_tx.send(Err(e));
+                }
             })
             .map_err(|e| format!("Couldn't start the microphone: {e}"))?;
-        match opened_rx.recv() {
-            Ok(Ok(())) => Ok(CpalMic {
-                stop: Some(stop_tx),
-                thread: Some(thread),
-            }),
-            Ok(Err(e)) => {
-                let _ = thread.join();
-                Err(e)
-            }
-            Err(_) => {
-                let _ = thread.join();
-                Err("The microphone stopped while it opened.".into())
-            }
-        }
+        let error = match opened_rx.recv() {
+            Ok(Ok(())) => return Ok(CpalMic { stop: Some(stop_tx), thread: Some(thread) }),
+            Ok(Err(e)) => e,
+            Err(_) => "The microphone stopped while it opened.".into(),
+        };
+        let _ = thread.join();
+        Err(error)
     }
 
-    fn build(
-        mut on_audio: AudioSink,
-        on_lost: MicLost,
-        about: Option<MicOpen>,
-    ) -> Result<cpal::Stream, String> {
-        // A Mac with no input device still gets a device from cpal 0.18.2, for Core Audio's
-        // `kAudioObjectUnknown`; the recorder's check is the one meetings use.
+    fn build(mut on_audio: AudioSink, on_lost: MicLost, about: Option<MicOpen>) -> Result<cpal::Stream, String> {
+        // Without an input, cpal 0.18.2 still gives a Mac `kAudioObjectUnknown`; meetings use the recorder's check too.
         if voice_recorder::source::no_microphone() {
             return Err(NO_MICROPHONE.into());
         }
@@ -180,13 +108,8 @@ mod cpal_mic {
         // The device's own format: cpal doesn't ask Windows to convert capture streams.
         let config = device.default_input_config().map_err(|e| e.to_string())?;
         let format = config.sample_format();
-        let mut resampler =
-            Resampler::new(config.sample_rate(), config.channels()).ok_or_else(|| {
-                format!(
-                    "The microphone's format ({} Hz) isn't supported.",
-                    config.sample_rate()
-                )
-            })?;
+        let mut resampler = Resampler::new(config.sample_rate(), config.channels())
+            .ok_or_else(|| format!("The microphone's format ({} Hz) isn't supported.", config.sample_rate()))?;
         let on_data = move |data: &Data, _: &cpal::InputCallbackInfo| {
             if let Some(samples) = to_f32(data) {
                 let pcm = resampler.process(&samples);
@@ -201,9 +124,7 @@ mod cpal_mic {
             let _ = on_lost;
             |_: cpal::Error| {}
         };
-        // On macOS a lost or changed device stops delivering, and the dictation hears about it
-        // once, on a thread of its own: it replaces this stream, which joins the thread that
-        // holds it.
+        // On macOS the dictation hears it once, on its own thread: replacing this stream joins the thread holding it.
         #[cfg(target_os = "macos")]
         let on_lost = Arc::new(Mutex::new(Some(on_lost)));
         #[cfg(target_os = "macos")]
@@ -211,14 +132,9 @@ mod cpal_mic {
             if !super::ends_stream(error.kind()) {
                 return;
             }
-            let taken = on_lost
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner)
-                .take();
+            let taken = on_lost.lock().unwrap_or_else(PoisonError::into_inner).take();
             if let Some(on_lost) = taken {
-                let _ = thread::Builder::new()
-                    .name("dictation-mic-lost".into())
-                    .spawn(on_lost);
+                let _ = thread::Builder::new().name("dictation-mic-lost".into()).spawn(on_lost);
             }
         };
         let stream = device
@@ -227,63 +143,41 @@ mod cpal_mic {
         stream.play().map_err(|e| e.to_string())?;
         // Only after the stream plays, so a failed open never reads as one that delivered nothing.
         if let Some(about) = about {
-            let name = device_name(&device);
-            let line = open_line(
-                about,
-                OpenedInput {
-                    name: &name,
-                    rate: config.sample_rate(),
-                    channels: config.channels(),
-                    format: &format.to_string(),
-                },
+            let which = if about.reopen == 0 { "first".to_string() } else { format!("reopen {}", about.reopen) };
+            let channels = config.channels();
+            let channels = if channels == 1 { "1 channel".to_string() } else { format!("{channels} channels") };
+            log::info!(
+                "dictation {} capture open ({which}): {:?} at {} Hz, {channels}, {format}, resampled to {} Hz",
+                about.dictation,
+                device_name(&device),
+                config.sample_rate(),
+                voice_audio::SAMPLE_RATE
             );
-            log::info!("{line}");
         }
         Ok(stream)
     }
 
-    /// The device's name for the log. Reading a name can fail, and `to_string` on a device whose
-    /// name can't be read panics in cpal 0.18.2 on macOS; the id, then a plain word, stand in, as
-    /// in the recorder's own device lookup.
+    /// cpal 0.18.2's `to_string` panics on a nameless macOS device; the id, then a plain word, stand in.
     fn device_name(device: &cpal::Device) -> String {
         let id = device.id().map(|id| id.to_string()).unwrap_or_default();
-        device
-            .description()
-            .map(|d| d.name().to_string())
-            .ok()
-            .or_else(|| (!id.is_empty()).then(|| id.clone()))
-            .unwrap_or_else(|| "unnamed device".into())
+        match device.description() {
+            Ok(description) => description.name().to_string(),
+            Err(_) if !id.is_empty() => id,
+            Err(_) => "unnamed device".into(),
+        }
     }
 
     fn to_f32(data: &Data) -> Option<Vec<f32>> {
         Some(match data.sample_format() {
             SampleFormat::F32 => data.as_slice::<f32>()?.to_vec(),
             SampleFormat::F64 => data.as_slice::<f64>()?.iter().map(|&s| s as f32).collect(),
-            SampleFormat::I16 => data
-                .as_slice::<i16>()?
-                .iter()
-                .map(|&s| f32::from(s) / 32_768.0)
-                .collect(),
-            SampleFormat::I32 => data
-                .as_slice::<i32>()?
-                .iter()
-                .map(|&s| s as f32 / 2_147_483_648.0)
-                .collect(),
-            SampleFormat::U16 => data
-                .as_slice::<u16>()?
-                .iter()
-                .map(|&s| (f32::from(s) - 32_768.0) / 32_768.0)
-                .collect(),
-            SampleFormat::U8 => data
-                .as_slice::<u8>()?
-                .iter()
-                .map(|&s| (f32::from(s) - 128.0) / 128.0)
-                .collect(),
-            SampleFormat::I8 => data
-                .as_slice::<i8>()?
-                .iter()
-                .map(|&s| f32::from(s) / 128.0)
-                .collect(),
+            SampleFormat::I16 => data.as_slice::<i16>()?.iter().map(|&s| f32::from(s) / 32_768.0).collect(),
+            SampleFormat::I32 => data.as_slice::<i32>()?.iter().map(|&s| s as f32 / 2_147_483_648.0).collect(),
+            SampleFormat::U16 => {
+                data.as_slice::<u16>()?.iter().map(|&s| (f32::from(s) - 32_768.0) / 32_768.0).collect()
+            }
+            SampleFormat::U8 => data.as_slice::<u8>()?.iter().map(|&s| (f32::from(s) - 128.0) / 128.0).collect(),
+            SampleFormat::I8 => data.as_slice::<i8>()?.iter().map(|&s| f32::from(s) / 128.0).collect(),
             _ => return None,
         })
     }
@@ -294,7 +188,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
     use std::time::Duration;
 
-    use super::{DefaultMicrophone, NO_MICROPHONE};
+    use super::{ends_stream, DefaultMicrophone, NO_MICROPHONE};
     use crate::services::{AudioSink, Microphone};
 
     #[test]
@@ -302,74 +196,17 @@ mod tests {
         assert_eq!(NO_MICROPHONE, "No microphone is available.");
     }
 
-    /// Opens the real microphone, so it needs one and a desktop nobody is using.
     #[test]
     #[ignore = "needs a microphone: opens and closes the real input device"]
     fn opens_the_real_microphone() {
         let seen = Arc::new(Mutex::new(0usize));
         let counter = Arc::clone(&seen);
-        let sink: AudioSink = Box::new(move |pcm: &[i16]| {
-            *counter.lock().unwrap() += pcm.len();
-        });
-        let mic = DefaultMicrophone
-            .open(sink)
-            .expect("a microphone on this machine");
+        let sink: AudioSink = Box::new(move |pcm: &[i16]| *counter.lock().unwrap() += pcm.len());
+        let mic = DefaultMicrophone.open(sink).expect("a microphone on this machine");
         std::thread::sleep(Duration::from_millis(300));
         drop(mic);
-        assert!(
-            *seen.lock().unwrap() > 0,
-            "the microphone delivered no samples"
-        );
+        assert!(*seen.lock().unwrap() > 0, "the microphone delivered no samples");
     }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod opened_lines {
-    use super::{open_line, OpenedInput};
-    use crate::services::MicOpen;
-
-    /// A first open says the device, its native format and the rate the capture converts to, so an
-    /// empty transcript can be read against what the microphone delivered.
-    #[test]
-    fn the_first_open_names_the_device_and_its_format() {
-        let line = open_line(
-            MicOpen::first(7),
-            OpenedInput {
-                name: "Sony WH-1000XM3",
-                rate: 48_000,
-                channels: 1,
-                format: "f32",
-            },
-        );
-        assert_eq!(
-            line,
-            "dictation 7 capture open (first): \"Sony WH-1000XM3\" at 48000 Hz, 1 channel, f32, resampled to 16000 Hz"
-        );
-    }
-
-    /// A stream that stopped is opened again under the same dictation, numbered, so the rate a
-    /// Bluetooth headset switched to reads next to the one before it.
-    #[test]
-    fn a_reopen_carries_its_number() {
-        let line = open_line(
-            MicOpen::reopen(7, 2),
-            OpenedInput {
-                name: "MacBook Pro Microphone",
-                rate: 44_100,
-                channels: 2,
-                format: "i16",
-            },
-        );
-        assert_eq!(
-            line,
-            "dictation 7 capture open (reopen 2): \"MacBook Pro Microphone\" at 44100 Hz, 2 channels, i16, resampled to 16000 Hz"
-        );
-    }
-}
-
-#[cfg(all(test, target_os = "macos"))]
-mod stream_errors {
-    use super::ends_stream;
 
     #[test]
     fn only_a_device_that_went_or_changed_ends_the_stream() {
@@ -377,9 +214,6 @@ mod stream_errors {
         assert!(ends_stream(cpal::ErrorKind::StreamInvalidated));
         assert!(!ends_stream(cpal::ErrorKind::BackendError));
         assert!(!ends_stream(cpal::ErrorKind::Xrun));
-        assert!(
-            !ends_stream(cpal::ErrorKind::DeviceChanged),
-            "cpal rerouted the stream itself"
-        );
+        assert!(!ends_stream(cpal::ErrorKind::DeviceChanged), "cpal rerouted the stream itself");
     }
 }

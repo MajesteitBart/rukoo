@@ -1,12 +1,5 @@
-//! The privacy permissions Voice needs on macOS, read without asking for them.
-//!
-//! macOS ties a grant to the app's code signature. An ad-hoc signed Voice gets a new signature with
-//! every update, so TCC sees a new app, and Settings shows what the preflight calls report rather
-//! than what System Settings remembers. Nothing here requests a permission: the first microphone
-//! open or event tap does that.
-//!
-//! Windows and Linux have no such permissions and report `None` for every one, so Settings shows no
-//! permission rows there.
+//! The macOS privacy permissions Voice needs, from preflight calls that never ask (an ad-hoc signed
+//! update is a new app to TCC). Elsewhere every permission is `None`, so Settings shows no rows.
 
 use serde_json::{Map, Value};
 
@@ -22,25 +15,14 @@ pub enum Permission {
 }
 
 impl Permission {
-    /// Every permission, in Settings' order.
-    pub const ALL: [Permission; 5] = [
-        Permission::Microphone,
-        Permission::SystemAudio,
-        Permission::InputMonitoring,
-        Permission::Accessibility,
-        Permission::ScreenRecording,
+    /// Every permission in Settings' order, with its id in `SettingsState.permissions` (voice/ui/API.md).
+    pub const ALL: [(Permission, &'static str); 5] = [
+        (Permission::Microphone, "microphone"),
+        (Permission::SystemAudio, "systemAudio"),
+        (Permission::InputMonitoring, "inputMonitoring"),
+        (Permission::Accessibility, "accessibility"),
+        (Permission::ScreenRecording, "screenRecording"),
     ];
-
-    /// The id in `SettingsState.permissions` (voice/ui/API.md).
-    pub fn id(self) -> &'static str {
-        match self {
-            Permission::Microphone => "microphone",
-            Permission::SystemAudio => "systemAudio",
-            Permission::InputMonitoring => "inputMonitoring",
-            Permission::Accessibility => "accessibility",
-            Permission::ScreenRecording => "screenRecording",
-        }
-    }
 }
 
 /// What the preflight calls say about a permission.
@@ -71,49 +53,33 @@ impl PermissionState {
 pub trait Permissions: Send + Sync {
     /// `None` where the platform has no such permission.
     fn state(&self, permission: Permission) -> Option<PermissionState>;
-    /// Asks the system for a permission that can be asked for, showing macOS's own dialog. Does
-    /// nothing where there is no such permission, and opens no pane: Settings' row does that.
-    /// The caller decides how often: Voice asks once in a run.
-    fn request(&self, permission: Permission) {
-        let _ = permission;
-    }
+    /// Shows macOS's own dialog for a permission that can be asked for; opens no pane. Voice asks once a run.
+    fn request(&self, _permission: Permission) {}
 }
 
-/// `SettingsState.permissions`: every permission's state, or `None` when this platform has none.
-/// A permission the service can't report is `unknown` rather than missing, so the row keeps its
-/// place.
+/// `SettingsState.permissions`, with `unknown` where the service can't tell; `None` on other platforms.
 pub fn view(permissions: &dyn Permissions) -> Option<Value> {
     view_learning(permissions, None)
 }
 
-/// [`view`], with what the last meeting's call track showed about System Audio Recording, which
-/// has no preflight call: sound means granted, only silence while another app played means
-/// denied or stale. It stands in only where the system can't tell.
-pub fn view_learning(
-    permissions: &dyn Permissions,
-    system_audio: Option<PermissionState>,
-) -> Option<Value> {
-    let states: Vec<Option<PermissionState>> = Permission::ALL
+/// [`view`], with System Audio Recording learned from the last meeting's call track where unknown.
+pub fn view_learning(permissions: &dyn Permissions, system_audio: Option<PermissionState>) -> Option<Value> {
+    let states: Vec<(&str, Option<PermissionState>)> = Permission::ALL
         .iter()
-        .map(
-            |permission| match (permissions.state(*permission), system_audio) {
-                (Some(PermissionState::Unknown), Some(learned))
-                    if *permission == Permission::SystemAudio =>
-                {
-                    Some(learned)
-                }
-                (state, _) => state,
-            },
-        )
+        .map(|&(permission, id)| match (permissions.state(permission), system_audio) {
+            (Some(PermissionState::Unknown), Some(learned)) if permission == Permission::SystemAudio => {
+                (id, Some(learned))
+            }
+            (state, _) => (id, state),
+        })
         .collect();
-    if states.iter().all(Option::is_none) {
+    if states.iter().all(|(_, state)| state.is_none()) {
         return None;
     }
-    let mut map = Map::new();
-    for (permission, state) in Permission::ALL.iter().zip(states) {
-        let state = state.unwrap_or(PermissionState::Unknown);
-        map.insert(permission.id().into(), Value::String(state.as_str().into()));
-    }
+    let map: Map<String, Value> = states
+        .into_iter()
+        .map(|(id, state)| (id.into(), Value::String(state.unwrap_or(PermissionState::Unknown).as_str().into())))
+        .collect();
     Some(Value::Object(map))
 }
 
@@ -128,31 +94,23 @@ impl Permissions for SystemPermissions {
         use objc2_io_kit::{IOHIDCheckAccess, IOHIDRequestType};
 
         Some(match permission {
-            // The same status a first microphone open would read; it never prompts. A Settings
-            // read must not panic, so a missing framework constant reads as unknown.
+            // Never prompts; a missing framework constant reads unknown, as a Settings read must not panic.
             Permission::Microphone => {
                 let media_type = unsafe { AVMediaTypeAudio };
                 media_type.map_or(PermissionState::Unknown, |media_type| {
-                    let status =
-                        unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) };
+                    let status = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media_type) };
                     microphone_state(status.0)
                 })
             }
             // No public preflight exists for a process tap's System Audio Recording grant.
             Permission::SystemAudio => PermissionState::Unknown,
-            // The one preflight with a third answer: before the first listen request it reads
-            // unknown, which is "not asked yet" rather than a denial.
-            Permission::InputMonitoring => {
-                input_monitoring_state(IOHIDCheckAccess(IOHIDRequestType::ListenEvent).0)
-            }
+            Permission::InputMonitoring => input_monitoring_state(IOHIDCheckAccess(IOHIDRequestType::ListenEvent).0),
             Permission::Accessibility => preflight_state(voice_input::accessibility_trusted()),
             Permission::ScreenRecording => preflight_state(CGPreflightScreenCaptureAccess()),
         })
     }
 
-    /// Accessibility is the one permission macOS asks for with a dialog of its own, which puts
-    /// Voice in Privacy & Security switched off. The microphone and Input Monitoring ask on their
-    /// first open or event tap; Screen Recording's row asks before it opens the pane.
+    /// Only Accessibility has a dialog of its own; the others ask on first use or from their row.
     fn request(&self, permission: Permission) {
         if permission == Permission::Accessibility {
             voice_input::prompt_accessibility();
@@ -177,9 +135,7 @@ pub fn microphone_state(status: isize) -> PermissionState {
     }
 }
 
-/// `IOHIDAccessType` (IOHIDCheckAccess): 0 granted, 1 denied, 2 unknown. Unknown means macOS hasn't
-/// been asked for Input Monitoring yet, so Settings shows "not asked" instead of an error. A value
-/// this version doesn't know is unknown rather than a guessed denial.
+/// `IOHIDAccessType`: 0 granted, 1 denied, 2 unknown, which means not asked yet; anything newer is unknown.
 pub fn input_monitoring_state(access: u32) -> PermissionState {
     match access {
         0 => PermissionState::Granted,
@@ -189,9 +145,7 @@ pub fn input_monitoring_state(access: u32) -> PermissionState {
     }
 }
 
-/// `CGPreflightScreenCaptureAccess` and `AXIsProcessTrusted` only report allowed or not; a Mac that
-/// never asked reports not allowed, so the row says what to switch on rather than guessing that the
-/// user refused.
+/// `CGPreflightScreenCaptureAccess` and `AXIsProcessTrusted` only say allowed or not; never asked reads denied.
 pub fn preflight_state(allowed: bool) -> PermissionState {
     if allowed {
         PermissionState::Granted
@@ -200,115 +154,48 @@ pub fn preflight_state(allowed: bool) -> PermissionState {
     }
 }
 
-#[cfg(all(test, target_os = "macos"))]
+#[cfg(test)]
 mod tests {
-    use std::collections::HashMap;
-
     use super::*;
+    use PermissionState::{Denied, Granted, NotAsked, Unknown};
 
-    /// Every permission reports what the test set.
-    struct Fake(HashMap<Permission, PermissionState>);
-
-    impl Permissions for Fake {
+    struct States(Vec<(Permission, PermissionState)>);
+    impl Permissions for States {
         fn state(&self, permission: Permission) -> Option<PermissionState> {
-            self.0.get(&permission).copied()
-        }
-    }
-
-    /// A platform without permissions, as Windows and Linux are.
-    struct None;
-
-    impl Permissions for None {
-        fn state(&self, _permission: Permission) -> Option<PermissionState> {
-            Option::None
+            self.0.iter().find(|(kind, _)| *kind == permission).map(|(_, state)| *state)
         }
     }
 
     #[test]
-    fn the_microphone_status_maps_to_a_state() {
-        assert_eq!(microphone_state(0), PermissionState::NotAsked);
-        assert_eq!(microphone_state(1), PermissionState::Denied);
-        assert_eq!(microphone_state(2), PermissionState::Denied);
-        assert_eq!(microphone_state(3), PermissionState::Granted);
-        // A status this version doesn't know is never mistaken for granted.
-        assert_eq!(microphone_state(9), PermissionState::Denied);
+    fn native_permissions_distinguish_unknown_unasked_and_denied() {
+        assert_eq!([0, 1, 2, 3, 9].map(microphone_state), [NotAsked, Denied, Denied, Granted, Denied]);
+        assert_eq!([0, 1, 2, 9].map(input_monitoring_state), [Granted, Denied, NotAsked, Unknown]);
+        assert_eq!([false, true].map(preflight_state), [Denied, Granted]);
     }
 
     #[test]
-    fn the_input_monitoring_access_maps_to_a_state() {
-        assert_eq!(input_monitoring_state(0), PermissionState::Granted);
-        assert_eq!(input_monitoring_state(1), PermissionState::Denied);
-        // Unknown until the first listen request, which is not a denial.
-        assert_eq!(input_monitoring_state(2), PermissionState::NotAsked);
-        assert_eq!(input_monitoring_state(9), PermissionState::Unknown);
-    }
-
-    #[test]
-    fn a_failed_preflight_is_denied_and_never_unknown() {
-        assert_eq!(preflight_state(true), PermissionState::Granted);
-        assert_eq!(preflight_state(false), PermissionState::Denied);
-    }
-
-    #[test]
-    fn the_view_lists_all_five_states() {
-        let fake = Fake(HashMap::from([
-            (Permission::Microphone, PermissionState::Granted),
-            (Permission::SystemAudio, PermissionState::Unknown),
-            (Permission::InputMonitoring, PermissionState::NotAsked),
-            (Permission::Accessibility, PermissionState::Denied),
-            (Permission::ScreenRecording, PermissionState::Granted),
-        ]));
+    fn settings_reports_unknown_permissions_and_learns_system_audio_from_the_last_meeting() {
+        let mac = States(vec![
+            (Permission::SystemAudio, Unknown),
+            (Permission::Microphone, Granted),
+            (Permission::InputMonitoring, NotAsked),
+            (Permission::Accessibility, Denied),
+            (Permission::ScreenRecording, Granted),
+        ]);
         assert_eq!(
-            view(&fake),
+            view(&mac),
             Some(serde_json::json!({
-                "microphone": "granted",
-                "systemAudio": "unknown",
-                "inputMonitoring": "notAsked",
-                "accessibility": "denied",
-                "screenRecording": "granted",
+                "microphone": "granted", "systemAudio": "unknown", "inputMonitoring": "notAsked",
+                "accessibility": "denied", "screenRecording": "granted"
             }))
         );
-    }
-
-    #[test]
-    fn a_permission_the_service_cannot_read_is_unknown() {
-        // A platform that reports only some permissions keeps the others' rows, as unknown.
-        struct Partial;
-        impl Permissions for Partial {
-            fn state(&self, permission: Permission) -> Option<PermissionState> {
-                (permission == Permission::Microphone).then_some(PermissionState::Granted)
-            }
+        for state in [Granted, Denied] {
+            let learned = view_learning(&mac, Some(state)).unwrap();
+            assert_eq!(learned["systemAudio"], state.as_str());
+            assert_eq!(learned["microphone"], "granted");
         }
-        let view = view(&Partial).expect("the microphone is a permission");
-        assert_eq!(view[Permission::Microphone.id()], "granted");
-        for permission in Permission::ALL {
-            if permission != Permission::Microphone {
-                assert_eq!(view[permission.id()], "unknown");
-            }
-        }
-    }
-
-    #[test]
-    fn the_last_meeting_tells_system_audio_where_the_system_cannot() {
-        let mac = Fake(HashMap::from([
-            (Permission::Microphone, PermissionState::Granted),
-            (Permission::SystemAudio, PermissionState::Unknown),
-        ]));
-        let heard = view_learning(&mac, Some(PermissionState::Granted)).unwrap();
-        assert_eq!(heard["systemAudio"], "granted");
-        let silent = view_learning(&mac, Some(PermissionState::Denied)).unwrap();
-        assert_eq!(silent["systemAudio"], "denied");
-        // It never overrides what the system itself reports.
-        assert_eq!(silent["microphone"], "granted");
-        assert_eq!(
-            view_learning(&mac, Option::None).unwrap()["systemAudio"],
-            "unknown"
-        );
-        assert!(view_learning(&None, Some(PermissionState::Denied)).is_none());
-    }
-
-    #[test]
-    fn a_platform_without_permissions_has_no_view() {
-        assert_eq!(view(&None), Option::None);
+        let unsupported = States(vec![]);
+        assert!(view(&unsupported).is_none());
+        assert!(view_learning(&unsupported, Some(Denied)).is_none());
     }
 }

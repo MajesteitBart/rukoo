@@ -3,8 +3,8 @@
 Builds the NeMo-Speech.cpp runtime that Rukoo Voice's speaker worker loads.
 
 .DESCRIPTION
-Builds NVIDIA NeMo-Speech.cpp at the commit pinned in manifest.json (next to this script) with the selected backend and
-the asr profile, which contains diarization, and stages the runtime folder Voice ships as nemo_speech\:
+Builds NVIDIA NeMo-Speech.cpp at the commit pinned in manifest.json (CPU) or manifest-vulkan.json (Vulkan) with the asr profile for
+diarization. Voice ships the CPU folder as nemo_speech\ and the optional Vulkan folder as nemo_speech_vulkan\:
 
   nemo_speech_asr_c.dll, nemo_speech_asr.dll, ggml.dll, ggml-base.dll, ggml-cpu.dll
   msvcp140.dll, vcruntime140.dll, vcruntime140_1.dll    the Visual C++ runtime the DLLs need, from this toolset
@@ -59,14 +59,12 @@ param(
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version 2.0
 
-$Manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Raw | ConvertFrom-Json
+$manifestName = if ($Backend -eq 'vulkan') { 'manifest-vulkan.json' } else { 'manifest.json' }
+$Manifest = Get-Content -LiteralPath (Join-Path $PSScriptRoot $manifestName) -Raw | ConvertFrom-Json
 $Libraries = @('nemo_speech_asr_c.dll', 'nemo_speech_asr.dll', 'ggml.dll', 'ggml-base.dll', 'ggml-cpu.dll')
 if ($Backend -eq 'vulkan') {
   if (-not $env:VULKAN_SDK) { throw 'Set VULKAN_SDK to an installed LunarG Vulkan SDK before building the Vulkan runtime.' }
   $Libraries += 'ggml-vulkan.dll'
-  $Manifest.name += '-vulkan'
-  $Manifest.build = $Manifest.build.Replace('cpu backend', 'vulkan backend')
-  $Manifest.flags | Add-Member -NotePropertyName GGML_VULKAN -NotePropertyValue ON
 }
 $Crt = @('msvcp140.dll', 'vcruntime140.dll', 'vcruntime140_1.dll')
 $Licenses = @('LICENSE', 'NOTICE', 'THIRD_PARTY_NOTICES.md')

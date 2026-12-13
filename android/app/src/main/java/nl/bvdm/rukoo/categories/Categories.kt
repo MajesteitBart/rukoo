@@ -1,611 +1,153 @@
 package nl.bvdm.rukoo.categories
 
+import android.content.Context
 import java.io.File
+import java.io.IOException
 import java.security.MessageDigest
 import java.text.Collator
+import java.text.Normalizer
 import java.util.Locale
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
 import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.CoroutineStart
-import kotlinx.coroutines.Deferred
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.coroutineScope
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.StateFlow
-import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.filter
-import kotlinx.coroutines.flow.map
-import kotlinx.coroutines.launch
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.sync.*
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonNull
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.doubleOrNull
-import kotlinx.serialization.json.put
+import kotlinx.serialization.json.*
+import nl.bvdm.rukoo.R
+import nl.bvdm.rukoo.account.AccountKeys
 import nl.bvdm.rukoo.account.AccountService
-import nl.bvdm.rukoo.core.AppLog
+import nl.bvdm.rukoo.core.*
 import nl.bvdm.rukoo.core.Clock
-import nl.bvdm.rukoo.core.JsonFiles
-import nl.bvdm.rukoo.core.SecretCipher
+import nl.bvdm.rukoo.core.net.*
+import nl.bvdm.rukoo.mail.MailEngine
+import nl.bvdm.rukoo.mail.model.*
 import nl.bvdm.rukoo.mail.model.Account
-import nl.bvdm.rukoo.mail.model.FolderRole
-import nl.bvdm.rukoo.mail.model.MessageSummary
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.toRequestBody
 
-/**
- * One inbox category as Settings and the tabs show it. A [preset] nobody renamed takes its texts from the translations.
- * [inbox]: whether Inbox itself shows its mail (Show in Inbox), a field of the synced record; its own tab always does.
- */
-data class Category(
-    val id: String,
-    val preset: String?,
-    val name: String,
-    val description: String,
-    val customName: Boolean,
-    val customDescription: Boolean,
-    val color: String,
-    val order: Int,
-    val inbox: Boolean = true,
-)
-
-/**
- * The categories of a list of mail, worked out once for all of it (desktop's categoryOf and hiddenCategories): each
- * inbox email's category by id, and the categories Inbox itself leaves out. Empty while categories are off.
- */
-data class CategoryLookup(val of: Map<String, String> = emptyMap(), val hiddenCategories: Set<String> = emptySet()) {
-    operator fun get(m: MessageSummary): String? = of[m.id]
-
-    /** Whether Inbox itself leaves [m] out, because Show in Inbox is off for its category. */
-    fun hidden(m: MessageSummary): Boolean = hiddenCategories.isNotEmpty() && of[m.id] in hiddenCategories
-
-    companion object {
-        val NONE = CategoryLookup()
-    }
-}
-
-/** What a new inbox email's notification does: show, stay away (its category is muted), or wait for Jev's answer. */
-enum class MailNotice { SHOW, MUTE, WAIT }
-
-/** [MailNotice] for one email, with its key, which Jev's answer for it comes with ([NoticeListener.answered]). */
-data class NoticeDecision(val what: MailNotice, val key: String? = null)
-
-/**
- * What deciding notifications needs, worked out once for many emails ([NoticeCategories.noticeContext]): the categories
- * muted on this phone that exist (none while categories are off), how to place an email, whether Jev can be asked
- * now, and whether a re-sort follows the running sort.
- */
-class NoticeContext internal constructor(
-    val muted: Set<String>,
-    internal val placing: Categories.Placing? = null,
-    internal val jev: Boolean = false,
-    internal val again: Boolean = false,
-) {
-    companion object {
-        /** Nothing muted: every notification shows at once. */
-        val NONE = NoticeContext(emptySet())
-    }
-}
-
-/**
- * What a waiting notification listens to (mail/sync/MailNotices): Jev's answer for an email came in, by the email's
- * key, or something changed that decides for every waiting email: categories or Jev on or off, a new key, a key
- * refused, TypeSafe busy, a category muted, added or removed. Called on the categories' own threads, never while they
- * hold a lock.
- */
-interface NoticeListener {
-    fun answered(key: String)
-
-    fun reconsider()
-}
-
-/** How notifications go by category (desktop's notice() and noticeContext()); Categories, or a fake in tests. */
-interface NoticeCategories {
-    fun noticeContext(): NoticeContext
-
-    /** What [m]'s notification does now; [jev] false lets the category it has now decide, without waiting. */
-    fun notice(m: MessageSummary, ctx: NoticeContext, jev: Boolean = true): NoticeDecision
-
-    fun addNoticeListener(listener: NoticeListener)
-
-    fun removeNoticeListener(listener: NoticeListener)
-}
-
-data class JevState(val on: Boolean = false, val hasKey: Boolean = false, val error: String? = null, val model: String = Jev.MODEL)
-
-/** A sender whose mail always goes to one category. */
-data class SenderRule(val address: String, val category: String)
-
-/** Everything Settings > Inbox categories and the inbox tabs show (desktop's state()). */
-data class CategoriesState(
-    val enabled: Boolean = false,
-    /** The category for mail Rukoo isn't sure about. */
-    val unsure: String? = null,
-    val categories: List<Category> = emptyList(),
-    val jev: JevState = JevState(),
-    val senders: List<SenderRule> = emptyList(),
-    /** Categories whose new mail sends no notification on this phone, in the categories' order. */
-    val muted: List<String> = emptyList(),
-    val signedIn: Boolean = false,
-    val limit: Int = Categories.MAX_CATEGORIES,
-)
-
-/** One of Jev's decisions, for "what Jev is doing": where the email went, and what Jev chose and how sure it was. */
-data class SortDecision(
-    val id: String,
-    val accountId: String,
-    val subject: String,
-    val from: String,
-    val category: String,
-    val chose: String,
-    val confidence: Double,
-    val sure: Boolean,
-    val at: Long,
-)
-
-/**
- * What the sorting is doing, for the drawer (desktop's activity()): the progress of the last sort, how many emails wait
- * for Jev and why, and Jev's last decisions. [user]: someone asked for this sort, so its end is news.
- */
-data class SortActivity(
-    val running: Boolean = false,
-    val user: Boolean = false,
-    val again: Boolean = false,
-    val total: Int = 0,
-    val done: Int = 0,
-    val asked: Int = 0,
-    val answered: Int = 0,
-    val sorted: Int = 0,
-    val waiting: Int = 0,
-    val startedAt: Long = 0,
-    val finishedAt: Long = 0,
-    val jev: Boolean = false,
-    val error: String? = null,
-    val retryAt: Long = 0,
-    val recent: List<SortDecision> = emptyList(),
-)
-
-/** A change Rukoo refuses: `invalid`, `too_many`, `need_name` or `last`; the UI says it in words. */
-class CategoryException(val code: String) : Exception(code)
-
-/** A change to a text field of a category: leave it, go back to Rukoo's own (a preset's translation), or this text. */
-sealed interface TextEdit {
-    data object Keep : TextEdit
-
-    data object Reset : TextEdit
-
-    data class To(val text: String) : TextEdit
-}
-
-/** The names and descriptions of the five presets in the app's language. */
-interface CategoryTexts {
-    fun presetName(id: String): String
-
-    fun presetDescription(id: String): String
-}
-
-/** What the categories need from the mail engine; tests pass a fake. */
-interface CategoryMail {
-    val accounts: List<Account>
-
-    /** Each account's inbox messages, from the cache. */
-    suspend fun inboxes(): List<Pair<Account, List<MessageSummary>>>
-
-    /** Addresses the person has written to, lower case, from the Sent folders. */
-    fun writtenTo(): Set<String>
-
-    /** Fires when the mail changed, so new mail gets sorted. */
-    val changes: Flow<Unit>
-}
-
-/**
- * categories.json: what stays on this phone: Jev's switch and key (encrypted like mail passwords), the emails a
- * re-sort still has to do ([redo]), so a restart doesn't forget them, and the categories whose notifications are off
- * ([muted]), as desktop keeps them per computer.
- */
-@Serializable
-data class LocalCategories(val jev: LocalJev? = null, val redo: List<String> = emptyList(), val muted: List<String> = emptyList())
-
-@Serializable
-data class LocalJev(val on: Boolean = false, val key: String? = null, val error: String? = null)
-
-/**
- * Inbox categories: the inbox split into views, like Gmail's tabs, for every kind of account. A port of desktop's
- * src/main/categories/index.js. Nothing is labelled, moved or flagged on the mail server. Which category an email is
- * in lives in the Rukoo account, so every device shows the same: the categories themselves, the category each
- * email got, and the corrections a person makes.
- *
- * An email's category is the first of: a correction for that email, a rule for its sender, the category it got
- * when it was first sorted, and else what the rules say now. The first device to sort an email stores the result;
- * the others use it. Sorting uses the rules (CategoryRules), and Jev where this phone has a TypeSafe key.
- */
-class Categories(
-    private val account: AccountService,
-    private val mail: CategoryMail,
-    private val secrets: SecretCipher,
-    private val dir: File,
-    private val jev: JevApi,
-    private val texts: CategoryTexts,
-    scope: CoroutineScope,
-    private val clock: Clock = Clock.System,
-    private val sortAfterMs: Long = SORT_AFTER,
+class Categories(private val account: AccountService, private val mail: CategoryMail, private val secrets: SecretCipher,
+    private val dir: File, private val jev: JevApi, texts: CategoryTexts, scope: CoroutineScope,
+    private val clock: Clock = Clock.System, private val sortAfterMs: Long = SORT_AFTER,
 ) : NoticeCategories {
     // Its own supervisor, off the main thread: a sort reads every inbox email.
     private val scope = CoroutineScope(scope.coroutineContext + SupervisorJob(scope.coroutineContext[Job]) + Dispatchers.Default)
-    private val lock = Any()
-    private val stateLock = Any()
+    private val catalog = CategoryCatalog(account, texts)
+    private val lock = Any(); private val stateLock = Any()
     private var local = LocalCategories()
-    private var timer: Job? = null
-
-    /** The sort after TypeSafe was busy, apart from [soon]'s timer, which every mail update moves. */
-    internal var retryTimer: Job? = null
+    private var timer: Job? = null; internal var retryTimer: Job? = null
     private var sorting: Deferred<Int>? = null
-
-    /** A sort asked for: again replaces what emails had; user means someone asked for it, so its end is news. */
     private data class Ask(val again: Boolean, val user: Boolean)
-
-    /** A sort asked for while one runs: null for none; it sorts again, or is someone's, when any of the asks was. Under [lock]. */
-    private var followUp: Ask? = null
-
-    /** The timer's sort is one someone asked for, however often mail updates move it. Under [lock]. */
-    private var soonUser = false
-    private val sortLock = Mutex()
-
-    @Volatile
-    internal var jevBusyUntil = 0L
-
-    /** Whether categories were on when the records last changed, to tell when another device turns them on. */
+    private var followUp: Ask? = null; private var soonUser = false
+    private val sortLock = Mutex(); @Volatile internal var jevBusyUntil = 0L
     private val enabledSeen = java.util.concurrent.atomic.AtomicBoolean(false)
-
-    /** Goes up with every change to Jev's settings; what a request made under older settings answers is dropped. */
-    @Volatile
-    private var jevGeneration = 0
-
-    /**
-     * Emails "Sort the inbox again" still has to sort, by key, because Jev was busy or stopped before it got to them.
-     * Their older category stays until then. Under [lock].
-     */
-    internal val redo = HashSet<String>()
-
-    /** The emails the running sort has for Jev, by key, until each one's answer is in: their notifications wait. Under [lock]. */
-    private val asking = HashSet<String>()
-
-    /** Waiting notifications (MailNotices), told about Jev's answers and changes that decide for all of them. */
+    @Volatile private var jevGeneration = 0 // Answers to requests made under older Jev settings are dropped.
+    internal val redo = HashSet<String>(); private val asking = HashSet<String>()
     private val noticeListeners = java.util.concurrent.CopyOnWriteArrayList<NoticeListener>()
-
-    private val _state = MutableStateFlow(CategoriesState())
-    val state: StateFlow<CategoriesState> = _state.asStateFlow()
-
-    // What the sorting is doing; changed under progressLock, which is never taken while holding lock.
-    private val progressLock = Any()
+    private val _state = MutableStateFlow(CategoriesState()); val state: StateFlow<CategoriesState> = _state.asStateFlow()
+    private val progressLock = Any() // Never taken while holding lock.
     private var progress = SortActivity()
-    private val _activity = MutableStateFlow(SortActivity())
-    val activity: StateFlow<SortActivity> = _activity.asStateFlow()
-
+    private val _activity = MutableStateFlow(SortActivity()); val activity: StateFlow<SortActivity> = _activity.asStateFlow()
     private val file get() = File(dir, "categories.json")
-
-    /**
-     * Fires when what the categories hold changed, here or on another device: a category, a stored category, a
-     * correction, a sender rule or the settings. Mail's category can be different afterwards.
-     */
     val changes: Flow<Unit> get() = account.records.filter { collections -> collections.any { it in COLLECTIONS } }.map { }
-
     init {
         local = runCatching { JsonFiles.read(file, LocalCategories.serializer(), LocalCategories()) }.getOrElse { LocalCategories() }
-        redo += local.redo
-        _state.value = computeState()
+        redo += local.redo; _state.value = computeState()
         enabledSeen.set(settings().enabled)
         this.scope.launch {
-            account.records.collect { collections ->
-                if (collections.none { it in COLLECTIONS }) return@collect
+            account.records.collect { collections -> if (collections.none { it in COLLECTIONS }) return@collect
                 changed()
-                // Categories turned on, also by another device whose setting came down with a sync: the inbox gets
-                // sorted, as when the switch here is turned on.
+                // Turned on, also by another device whose setting came down with a sync: the inbox gets sorted.
                 val enabled = settings().enabled
                 if (enabled && !enabledSeen.getAndSet(true)) soon(0) else if (!enabled) enabledSeen.set(false)
-                // Categories turned on or off, or one added or removed, here or on another device: notifications
-                // waiting for Jev are decided again. Not for each email's category, which comes with every answer.
                 if ("category" in collections || "setting" in collections) reconsider()
             }
         }
-        this.scope.launch {
-            account.status.collect { refresh() }
-        }
-        this.scope.launch { mail.changes.collect { soon() } }
-        // A sort at startup: a re-sort left from before a restart, or mail still waiting for Jev, goes on without
-        // waiting for new mail.
+        this.scope.launch { account.status.collect { refresh() } }; this.scope.launch { mail.changes.collect { soon() } }
         soon()
     }
-
-    /**
-     * Under [lock]. The account's records go to disk first: a re-sort list without an email whose new category is
-     * still only in memory would forget that email for good if the app stopped right then. When they can't be written,
-     * the emails on the list on disk stay on it.
-     */
-    private fun saveLocal() {
-        val kept = if (account.flush()) redo.toList() else (local.redo + redo).distinct()
-        local = local.copy(redo = kept)
+    private fun saveLocal() { // Under [lock].
+        local = local.copy(redo = if (account.flush()) redo.toList() else (local.redo + redo).distinct())
         runCatching { JsonFiles.write(file, LocalCategories.serializer(), local) }.onFailure { AppLog.w(TAG, "could not save categories.json", it) }
     }
-
-    /** Works the state out again, as after a change of language: the presets' texts follow it. */
-    fun refresh() {
-        // Worked out and published in one step, so a slower thread can't put back an older state over a newer one.
-        synchronized(stateLock) { _state.value = computeState() }
-    }
-
-    private fun changed() = refresh()
-
-    // ---- what the categories are ----
-
+    // Worked out and published in one step, so a slower thread can't put back an older state over a newer one.
+    fun refresh() = synchronized(stateLock) { _state.value = computeState() }
+    private fun changed(): CategoriesState { refresh(); return state.value }
+    private inline fun change(block: () -> Unit): CategoriesState { block(); return changed() }
     data class Settings(val enabled: Boolean, val unsure: String, val seeded: Boolean)
-
-    fun settings(): Settings {
-        val v = account.get("setting", SETTING) as? JsonObject
-        return Settings(
-            enabled = v.flag("enabled"),
-            unsure = (v?.get("unsure") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "to-read",
-            seeded = v.flag("seeded"),
-        )
-    }
-
-    private fun putSettings(enabled: Boolean? = null, unsure: String? = null, seeded: Boolean? = null) {
-        val s = settings()
-        account.put("setting", SETTING, buildJsonObject {
-            put("enabled", enabled ?: s.enabled)
-            put("unsure", unsure ?: s.unsure)
-            put("seeded", seeded ?: s.seeded)
-        })
-    }
-
-    /**
-     * The categories in order, with the names and descriptions people see. A preset nobody renamed takes its name
-     * and description from the translations, so it follows the language.
-     */
-    fun list(): List<Category> {
-        val collator = Collator.getInstance(Locale.ROOT)
-        return account.list("category").map { (k, value) ->
-            val v = value as? JsonObject
-            val preset = k.takeIf { it in CategoryRules.PRESETS }
-            val name = v.text("name")
-            val description = v.text("description")
-            Category(
-                id = k,
-                preset = preset,
-                name = name ?: if (preset != null) texts.presetName(preset) else k,
-                description = description ?: if (preset != null) texts.presetDescription(preset) else "",
-                customName = name != null,
-                customDescription = description != null,
-                color = v.text("color") ?: CategoryRules.PRESET_COLORS[preset] ?: COLORS[0],
-                order = v.number("order")?.toInt() ?: 0,
-                // A record without the field is shown, as records before it were; only false keeps it out.
-                inbox = !(v?.get("inbox") as? JsonPrimitive).isFalse(),
-            )
-        }.sortedWith { a, b -> if (a.order != b.order) a.order.compareTo(b.order) else collator.compare(a.id, b.id) }
-    }
-
-    /** The five presets, the first time categories are turned on. */
-    private fun seed() {
-        if (settings().seeded) return
-        CategoryRules.PRESETS.forEachIndexed { order, id ->
-            if (account.get("category", id) == null) {
-                account.put("category", id, buildJsonObject {
-                    put("name", JsonNull)
-                    put("description", JsonNull)
-                    put("color", CategoryRules.PRESET_COLORS.getValue(id))
-                    put("order", order)
-                })
-            }
-        }
-        putSettings(seeded = true)
-    }
-
+    fun settings() = catalog.settings(); fun list() = catalog.list()
     private fun computeState(): CategoriesState {
-        val s = settings()
-        val list = list()
-        val ids = list.map { it.id }.toSet()
-        val j = synchronized(lock) { local.jev }
-        val collator = Collator.getInstance(Locale.ROOT)
-        return CategoriesState(
-            enabled = s.enabled,
-            unsure = if (s.unsure in ids) s.unsure else list.firstOrNull()?.id,
-            categories = list,
+        val s = settings(); val list = list()
+        val order = list.map { it.id }; val j = synchronized(lock) { local.jev }
+        return CategoriesState(enabled = s.enabled, unsure = order.fallback(s.unsure), categories = list,
             jev = JevState(on = j?.on == true, hasKey = j?.key != null, error = j?.error, model = jev.model),
-            // Senders that always go to one category, for Settings.
-            senders = account.list("sender")
-                .mapNotNull { (k, v) -> (v as? JsonObject).text("category")?.takeIf { it in ids }?.let { SenderRule(k, it) } }
-                .sortedWith { a, b -> collator.compare(a.address, b.address) },
-            muted = mutedIds().let { muted -> list.map { it.id }.filter { it in muted } },
-            signedIn = account.signedIn,
-        )
+            senders = catalog.senders(order), muted = mutedIds().let { muted -> order.filter { it in muted } }, signedIn = account.signedIn)
     }
-
     fun setEnabled(on: Boolean): CategoriesState {
-        // Turned on here: the sort below is the one; the records it writes don't start another. The setting goes first,
-        // so no record the presets write says categories are still off when the records' listener reads it later.
-        enabledSeen.set(on)
-        putSettings(enabled = on)
-        if (on) seed()
+        // The setting goes first, so no record the presets write says categories are still off when the listener reads it.
+        enabledSeen.set(on); catalog.put(settings().copy(enabled = on))
+        if (on) catalog.seed()
         changed()
         if (on) soon(0, user = true)
         return state.value
     }
-
-    fun setUnsure(id: String): CategoriesState {
-        if (list().none { it.id == id }) throw CategoryException("invalid")
-        putSettings(unsure = id)
+    fun setUnsure(id: String): CategoriesState = change { catalog.requireCategory(id); catalog.put(settings().copy(unsure = id)) }
+    fun saveCategory(id: String? = null, name: TextEdit = TextEdit.Keep, description: TextEdit = TextEdit.Keep,
+        color: String? = null, inbox: Boolean? = null, notify: Boolean? = null): CategoriesState {
+        val key = catalog.save(id, name, description, color, inbox)
+        return changedThen(notify != null && mute(key, !notify))
+    }
+    private fun changedThen(reconsider: Boolean): CategoriesState {
         changed()
+        if (reconsider) reconsider()
         return state.value
     }
-
-    /**
-     * A new category ([id] null) or changes to one. [inbox] false keeps its mail out of Inbox itself; true shows it,
-     * and the record leaves the field out, as records before it did; null leaves it as it is. [notify] turns its
-     * notifications on or off on this phone, apart from the synced record (setNotify), also for a new category.
-     */
-    fun saveCategory(
-        id: String? = null,
-        name: TextEdit = TextEdit.Keep,
-        description: TextEdit = TextEdit.Keep,
-        color: String? = null,
-        inbox: Boolean? = null,
-        notify: Boolean? = null,
-    ): CategoriesState {
-        val list = list()
-        val was = id?.let { account.get("category", it) }
-        if (id != null && was == null) throw CategoryException("invalid")
-        if (id == null && list.size >= MAX_CATEGORIES) throw CategoryException("too_many")
-        val key = id ?: "c-${AccountKeysHex.random(5)}"
-        val old = was as? JsonObject
-        fun clean(edit: TextEdit, max: Int, field: String): String? = when (edit) {
-            TextEdit.Keep -> old.text(field)
-            TextEdit.Reset -> null
-            is TextEdit.To -> edit.text.trim().takeIf { it.isNotEmpty() }?.take(max)
-        }
-        val newName = clean(name, 40, "name")
-        val newDescription = clean(description, 400, "description")
-        val newColor = color?.takeIf { COLOR.matches(it) } ?: old.text("color") ?: COLORS[list.size % COLORS.size]
-        val order = if (old != null) old.number("order")?.toInt() ?: 0 else maxOf(-1, list.maxOfOrNull { it.order } ?: -1) + 1
-        if (key !in CategoryRules.PRESETS && newName == null) throw CategoryException("need_name")
-        val value = buildJsonObject {
-            // Fields a newer app may have added stay as they were.
-            old?.forEach { (k, v) -> if (k !in setOf("name", "description", "color", "order", "inbox")) put(k, v) }
-            put("name", newName?.let(::JsonPrimitive) ?: JsonNull)
-            put("description", newDescription?.let(::JsonPrimitive) ?: JsonNull)
-            put("color", newColor)
-            put("order", order)
-            when (inbox) {
-                false -> put("inbox", false)
-                true -> Unit
-                null -> old?.get("inbox")?.let { put("inbox", it) }
-            }
-        }
-        account.put("category", key, value)
-        val muting = notify != null && mute(key, !notify)
-        changed()
-        if (muting) reconsider()
-        return state.value
-    }
-
-    fun removeCategory(id: String): CategoriesState {
-        val list = list()
-        if (list.none { it.id == id }) throw CategoryException("invalid")
-        if (list.size <= 1) throw CategoryException("last")
-        account.remove("category", id)
-        if (settings().unsure == id) putSettings(unsure = list.first { it.id != id }.id)
-        // Its notifications setting goes with it.
-        mute(id, false)
-        changed()
-        return state.value
-    }
-
-    fun reorder(ids: List<String>): CategoriesState {
-        val list = list()
-        if (ids.size != list.size || !list.all { it.id in ids }) throw CategoryException("invalid")
-        ids.forEachIndexed { order, id ->
-            val v = account.get("category", id) as? JsonObject ?: return@forEachIndexed
-            if (v.number("order") != order.toDouble()) account.put("category", id, JsonObject(v + ("order" to JsonPrimitive(order))))
-        }
-        changed()
-        return state.value
-    }
-
-    // ---- which category an email is in ----
-
-    /**
-     * The key an email's records are stored under: the account's address and the email's Message-ID. A Message-ID is
-     * the sender's to choose, also its length: a very long one is kept as its hash, so no email can make a record too
-     * large to sync.
-     */
+    fun removeCategory(id: String): CategoriesState = change { catalog.remove(id); mute(id, false) }
+    fun reorder(ids: List<String>): CategoriesState = change { catalog.reorder(ids) }
     fun key(acc: Account, m: MessageSummary): String {
         val messageId = m.messageId
-        val id = when {
+        return "${lower(acc.email)}\n" + when {
             messageId.isNullOrEmpty() -> "h:" + sha256Hex("${lower(m.from.address)}\n${m.date}\n${m.subject}")
             messageId.length > MESSAGE_ID_MAX -> "m:" + sha256Hex(messageId)
             else -> messageId
         }
-        return "${lower(acc.email)}\n$id"
     }
-
     fun own(acc: Account): List<String> = (listOf(acc.email) + acc.aliases.map { it.address }).filter { it.isNotEmpty() }
-
     data class Placed(val category: String, val strength: Strength)
-
-    /**
-     * The category the rules give an email, among the ones that exist. [order] is the categories' ids in the person's
-     * order, which decides between several rule matches.
-     */
     private fun byRules(acc: Account, m: MessageSummary, order: List<String>, unsure: String): Placed {
-        val known = lower(m.from.address) in mail.writtenTo()
-        val r = CategoryRules.presetFor(m, own(acc), m.vip, known, order)
+        val known = lower(m.from.address) in mail.writtenTo(); val r = CategoryRules.presetFor(m, own(acc), m.vip, known, order)
         return if (r.preset in order) Placed(r.preset, r.strength) else Placed(unsure, Strength.WEAK)
     }
-
-    /** An inbox email's category id, or null when categories are off or it isn't in an inbox. */
     fun of(acc: Account, m: MessageSummary): String? = of(listOf(acc), listOf(m))[m.id]
-
-    /** The category of each of [messages] by id, for the inbox mail among them; nothing when categories are off. */
     fun of(accounts: List<Account>, messages: List<MessageSummary>): Map<String, String> = placing()?.let { of(accounts, messages, it) }.orEmpty()
-
-    /**
-     * [of] for a list on screen, with the categories Inbox leaves out, as one [CategoryLookup]; [CategoryLookup.NONE]
-     * while categories are off.
-     */
-    fun lookup(accounts: List<Account>, messages: List<MessageSummary>): CategoryLookup {
-        val placing = placing() ?: return CategoryLookup.NONE
-        return CategoryLookup(of(accounts, messages, placing), placing.hidden)
-    }
-
-    /**
-     * The categories as placing an email needs them, worked out once for many (desktop's context()), with the ones
-     * whose Show in Inbox is off ([hidden]).
-     */
+    fun lookup(accounts: List<Account>, messages: List<MessageSummary>): CategoryLookup =
+        placing()?.let { CategoryLookup(of(accounts, messages, it), it.hidden) } ?: CategoryLookup.NONE
+    /** The categories as placing an email needs them, worked out once for many (desktop's context()). */
     internal class Placing(val order: List<String>, val ids: Set<String>, val unsure: String, val hidden: Set<String>)
-
-    /** Null while categories are off or there are none. */
     private fun placing(): Placing? {
         val s = settings()
-        if (!s.enabled) return null
-        val list = list()
-        if (list.isEmpty()) return null
+        val list = if (s.enabled) list().ifEmpty { return null } else return null
         val order = list.map { it.id }
-        val ids = order.toSet()
-        return Placing(order, ids, if (s.unsure in ids) s.unsure else list[0].id, list.filterNot { it.inbox }.mapTo(HashSet()) { it.id })
+        return Placing(order, order.toSet(), order.fallback(s.unsure)!!, list.filterNot { it.inbox }.mapTo(HashSet()) { it.id })
     }
-
     private fun of(accounts: List<Account>, messages: List<MessageSummary>, placing: Placing): Map<String, String> {
-        val byId = accounts.associateBy { it.id }
-        val out = HashMap<String, String>(messages.size * 2)
+        val byId = accounts.associateBy { it.id }; val out = HashMap<String, String>(messages.size * 2)
         for (m in messages) {
-            // Only inbox mail has a category, as desktop's publicMessage asks for it in the inbox only.
             if (m.role != FolderRole.INBOX) continue
             val acc = byId[m.accountId] ?: continue
             out[m.id] = placed(acc, m, key(acc, m), placing)
         }
         return out
     }
-
-    /** An inbox email's category: a correction, a sender rule, the stored one, else what the rules say now. */
-    private fun placed(acc: Account, m: MessageSummary, key: String, placing: Placing): String {
-        val stored = listOf("override" to key, "sender" to lower(m.from.address), "classification" to key).firstNotNullOfOrNull { (collection, k) ->
+    private fun placed(acc: Account, m: MessageSummary, key: String, placing: Placing): String =
+        listOf("override" to key, "sender" to lower(m.from.address), "classification" to key).firstNotNullOfOrNull { (collection, k) ->
             (account.get(collection, k) as? JsonObject).text("category")?.takeIf { it in placing.ids }
-        }
-        return stored ?: byRules(acc, m, placing.order, placing.unsure).category
-    }
-
-    /** Puts emails in a category; with [sender], also every later email from their senders. */
+        } ?: byRules(acc, m, placing.order, placing.unsure).category
     fun move(messages: List<MessageSummary>, category: String, sender: Boolean = false) {
-        if (list().none { it.id == category }) throw CategoryException("invalid")
-        val accounts = mail.accounts.associateBy { it.id }
-        val senders = LinkedHashSet<String>()
+        catalog.requireCategory(category)
+        val accounts = mail.accounts.associateBy { it.id }; val senders = LinkedHashSet<String>()
         for (m in messages) {
             val acc = accounts[m.accountId] ?: continue
             account.put("override", key(acc, m), mark(category))
@@ -614,212 +156,94 @@ class Categories(
         for (address in senders) account.put("sender", address, mark(category))
         changed()
     }
-
-    private fun mark(category: String) = buildJsonObject {
-        put("category", category)
-        put("at", clock.now())
-    }
-
-    /** Forgets a sender's rule. */
-    fun forgetSender(address: String) {
-        account.remove("sender", lower(address))
-        changed()
-    }
-
-    // ---- sorting ----
-
-    /**
-     * A sort in [delayMs], or at once. At once means now: the sort starts, or the running one takes it as a follow-up,
-     * before this returns, so it is in line before anything asked for after it (desktop's setTimeout(0) fires after the
-     * code that follows, which a coroutine on another thread can't promise).
-     */
+    private fun mark(category: String) = jsonObjectOf("category" to category, "at" to clock.now())
+    fun forgetSender(address: String) { account.remove("sender", lower(address)); changed() }
     fun soon(delayMs: Long = sortAfterMs, user: Boolean = false) {
         val now = synchronized(lock) {
-            timer?.cancel()
-            timer = null
+            timer?.cancel(); timer = null
             soonUser = soonUser || user
             if (delayMs > 0) {
-                timer = scope.launch {
-                    delay(delayMs)
-                    startSort(false, synchronized(lock) { soonUser.also { soonUser = false } })
-                }
+                timer = scope.launch { delay(delayMs); startSort(false, synchronized(lock) { soonUser.also { soonUser = false } }) }
                 null
-            } else {
-                soonUser.also { soonUser = false }
-            }
+            } else soonUser.also { soonUser = false }
         }
         if (now != null) startSort(false, now)
     }
-
     private class Item(val acc: Account, val m: MessageSummary, val key: String)
-
-    /** Inbox emails nobody has sorted yet, newest first. */
-    private suspend fun unsorted(again: Boolean): List<Item> {
-        val out = ArrayList<Item>()
-        for ((acc, messages) in mail.inboxes()) {
-            for (m in messages) {
-                val key = key(acc, m)
-                if (toSort(key, again)) out += Item(acc, m, key)
-            }
-        }
-        return out.sortedByDescending { it.m.date }
-    }
-
-    /**
-     * Whether a sort takes up an email, by its key: not one a person moved, and not sorted yet, unless it is sorted
-     * again ([again], or still on the re-sort list). [unsorted] and [jevSoon] both go by this.
-     */
-    private fun toSort(key: String, again: Boolean): Boolean {
-        if (account.get("override", key) != null) return false
-        return again || synchronized(lock) { key in redo } || account.get("classification", key) == null
-    }
-
-    /**
-     * Whether this phone sorts with Jev: on, with a key. Mail Jev should sort waits for it, also while TypeSafe refuses
-     * the key or is busy; the rules show a category for it meanwhile ([of]), without storing one.
-     */
+    private suspend fun unsorted(again: Boolean): List<Item> = mail.inboxes().flatMap { (acc, messages) ->
+        messages.mapNotNull { m -> key(acc, m).let { k -> if (toSort(k, again)) Item(acc, m, k) else null } }
+    }.sortedByDescending { it.m.date }
+    private fun toSort(key: String, again: Boolean): Boolean =
+        account.get("override", key) == null && (again || synchronized(lock) { key in redo } || account.get("classification", key) == null)
     private fun jevWanted(): Boolean = synchronized(lock) { local.jev }?.let { it.on && it.key != null } == true
-
-    /** The key to call Jev with now: none after TypeSafe refused it (until a new one) or while TypeSafe is busy. */
     internal fun jevKey(): String? {
         val j = synchronized(lock) { local.jev } ?: return null
         if (!jevWanted() || j.error == "key" || clock.now() < jevBusyUntil) return null
         return j.key?.let(secrets::decrypt)
     }
-
-    /**
-     * Sorts what isn't sorted yet; [again] sorts every inbox email again, apart from the ones people moved themselves.
-     * A sort asked for while one runs follows it, sorting again if any of those asks did, so nothing asked for is lost:
-     * "Sort the inbox again" during an ordinary sort, or the sort a new Jev key starts. The result covers both.
-     */
     suspend fun sort(again: Boolean = false, user: Boolean = false): Int = startSort(again, user)?.await() ?: 0
-
-    /**
-     * Starts a sort, or asks the running one to follow up with another; returns the job that covers it, or null while
-     * categories are off. A follow-up sorts again when any of the asks for it did.
-     */
     private fun startSort(again: Boolean, user: Boolean = false): Deferred<Int>? {
         if (!settings().enabled) return null
-        val job = synchronized(lock) {
+        return synchronized(lock) {
             sorting?.also { followUp = Ask(followUp?.again == true || again, followUp?.user == true || user) } ?: scope.async(start = CoroutineStart.LAZY) {
-                var total = 0
-                var ask: Ask? = Ask(again, user)
+                var total = 0; var ask: Ask? = Ask(again, user)
                 while (ask != null) {
                     if (!settings().enabled) break
                     total += run(ask.again, ask.user)
                     // Taking the follow-up, or finishing, is one step, so an ask that comes now isn't left behind.
-                    ask = synchronized(lock) {
-                        followUp.also {
-                            followUp = null
-                            if (it == null) sorting = null
-                        }
-                    }
+                    ask = synchronized(lock) { followUp.also { followUp = null; if (it == null) sorting = null } }
                 }
                 total
             }.also { made ->
                 sorting = made
                 made.invokeOnCompletion { e ->
-                    synchronized(lock) {
-                        if (sorting === made) {
-                            sorting = null
-                            followUp = null
-                        }
-                    }
+                    synchronized(lock) { if (sorting === made) { sorting = null; followUp = null } }
                     if (e != null && e !is CancellationException) AppLog.w(TAG, "sorting failed", e)
                 }
             }
-        }
-        job.start()
-        return job
+        }.also { it.start() }
     }
-
     suspend fun sortAgain(): Int = sort(again = true, user = true)
-
-    private fun progress(change: (SortActivity) -> SortActivity) {
-        synchronized(progressLock) {
-            progress = change(progress)
-            publishActivity()
-        }
+    private fun progress(change: (SortActivity) -> SortActivity) = synchronized(progressLock) { progress = change(progress); publishActivity() }
+    private fun publishActivity() = synchronized(progressLock) {
+        val j = synchronized(lock) { local.jev }
+        val jev = jevWanted(); val busyUntil = jevBusyUntil
+        _activity.value = progress.copy(jev = jev, error = if (jev) j?.error else null, retryAt = if (jev && busyUntil > clock.now()) busyUntil else 0)
     }
-
-    /** Tells the drawer what the sorting is doing, with why Jev waits and until when. */
-    private fun publishActivity() {
-        synchronized(progressLock) {
-            val j = synchronized(lock) { local.jev }
-            val jev = jevWanted()
-            val busyUntil = jevBusyUntil
-            _activity.value = progress.copy(jev = jev, error = if (jev) j?.error else null, retryAt = if (jev && busyUntil > clock.now()) busyUntil else 0)
-        }
-    }
-
     private suspend fun run(again: Boolean, user: Boolean = false): Int = sortLock.withLock {
-        val list = list()
-        if (list.isEmpty()) return 0
-        val ids = list.map { it.id }.toSet()
-        val s = settings()
-        val unsure = if (s.unsure in ids) s.unsure else list[0].id
-        val wanted = jevWanted()
-        val key = jevKey()
+        val list = list().ifEmpty { return 0 }
+        val order = list.map { it.id }; val unsure = order.fallback(settings().unsure)!!
+        val wanted = jevWanted(); val key = jevKey()
         val generation = jevGeneration
         // Sorting again replaces what an email had; otherwise the first stored category stays (first write wins).
         fun replace(k: String) = again || synchronized(lock) { k in redo }
-        fun store(k: String, value: JsonObject): Boolean {
-            val done = if (replace(k)) account.put("classification", k, value) else account.put("classification", k, value, ifAbsent = true)
-            synchronized(lock) { redo.remove(k) }
-            return done
-        }
-        fun later(k: String) {
-            if (replace(k)) synchronized(lock) { redo.add(k) }
-        }
+        fun store(k: String, value: JsonObject): Boolean =
+            account.put("classification", k, value, ifAbsent = !replace(k)).also { synchronized(lock) { redo.remove(k) } }
+        fun later(k: String) { if (replace(k)) synchronized(lock) { redo.add(k) } }
         val forJev = ArrayDeque<Item>()
-        var sorted = 0
-        var byRules = 0
+        var sorted = 0; var byRules = 0
         var waiting = 0
-        val order = list.map { it.id }
         for (item in unsorted(again)) {
-            // Cached before Rukoo kept the mail-kind headers: the next sync brings them, and until then the rules would
-            // guess with less than they will have. The rules still show a category for it meanwhile.
+            // Cached before Rukoo kept the mail-kind headers: the next sync brings them; the rules show a category meanwhile.
             if (item.m.signals == null) continue
             val rule = byRules(item.acc, item.m, order, unsure)
             if (rule.strength == Strength.STRONG || !wanted) {
-                val value = buildJsonObject {
-                    put("category", rule.category)
-                    put("source", "rules")
-                    put("at", clock.now())
-                }
+                val value = jsonObjectOf("category" to rule.category, "source" to "rules", "at" to clock.now())
                 byRules++
                 if (store(item.key, value)) sorted++
-            } else if (key != null) {
-                forJev += item
-            } else {
-                waiting++
-                later(item.key)
-            }
+            } else if (key != null) forJev += item else { waiting++; later(item.key) }
         }
-        // A sort nobody asked for with nothing to do isn't news; one that waits for Jev only updates how many wait.
-        val counted = sorted
         if (user || byRules + forJev.size > 0) {
-            progress {
-                it.copy(running = true, user = user, again = again, total = byRules + forJev.size, done = byRules, asked = forJev.size, answered = 0, sorted = counted, waiting = waiting, startedAt = clock.now(), finishedAt = 0)
-            }
-        } else if (synchronized(progressLock) { progress.waiting } != waiting) {
-            progress { it.copy(waiting = waiting) }
-        }
-        // A re-sort's emails are on file as still to do before Jev is asked, so one Android stops the app for midway
-        // goes on after a restart. Each leaves the list once its answer is stored.
+            progress { it.copy(running = true, user = user, again = again, total = byRules + forJev.size, done = byRules, asked = forJev.size,
+                answered = 0, sorted = sorted, waiting = waiting, startedAt = clock.now(), finishedAt = 0) }
+        } else if (synchronized(progressLock) { progress.waiting } != waiting) progress { it.copy(waiting = waiting) }
+        // A re-sort's emails are on file before Jev is asked, so a sort Android stops midway goes on after a restart.
         synchronized(lock) {
             val pending = forJev.filter { replace(it.key) }
-            if (pending.isNotEmpty()) {
-                pending.forEach { redo += it.key }
-                saveLocal()
-            }
+            if (pending.isNotEmpty()) { pending.forEach { redo += it.key }; saveLocal() }
         }
-        var stop: Throwable? = null
-        // Turning Jev or categories off, or a new key, stops what is still queued: nothing more goes to TypeSafe.
-        var cancelled = false
-        val queue = Any()
-        val asked = forJev.size
-        // Their notifications wait for these answers (MailNotices), each until its own is in.
+        var stop: Throwable? = null; var cancelled = false
+        val queue = Any(); val asked = forJev.size
         synchronized(lock) { forJev.forEach { asking += it.key } }
         coroutineScope {
             repeat(JEV_AT_ONCE) {
@@ -827,127 +251,70 @@ class Categories(
                     while (true) {
                         val stillWanted = settings().enabled && jevGeneration == generation && jevKey() == key
                         val item = synchronized(queue) {
-                            if (stop != null || cancelled) {
-                                null
-                            } else if (!stillWanted) {
-                                cancelled = true
-                                null
-                            } else {
-                                forJev.removeFirstOrNull()
-                            }
+                            if (stop != null || cancelled) null else if (!stillWanted) { cancelled = true; null } else forJev.removeFirstOrNull()
                         } ?: break
                         try {
-                            val own = own(item.acc).map(::lower)
-                            val toMe = item.m.to.any { lower(it.address) in own }
+                            val toMe = own(item.acc).map(::lower).let { own -> item.m.to.any { lower(it.address) in own } }
                             val res = jev.classify(key!!, item.m, list, toMe)
-                            // Settings changed while the answer was on its way (Jev or categories off, a new key): it
-                            // isn't stored, and the email waits for the sort that follows.
                             if (!settings().enabled || jevGeneration != generation) {
-                                later(item.key)
-                                synchronized(queue) { cancelled = true }
+                                later(item.key); synchronized(queue) { cancelled = true }
                                 break
                             }
-                            val sure = res.confidence >= JEV_CONFIDENT
-                            val category = if (sure) res.category else unsure
-                            val value = buildJsonObject {
-                                put("category", category)
-                                put("source", "jev")
-                                put("confidence", res.confidence)
-                                put("model", res.model)
-                                put("at", clock.now())
-                            }
-                            val total = if (store(item.key, value)) synchronized(queue) { ++sorted } else synchronized(queue) { sorted }
-                            val decision = SortDecision(
-                                id = item.m.id,
-                                accountId = item.acc.id,
-                                subject = item.m.subject,
-                                from = item.m.from.name.ifEmpty { item.m.from.address },
-                                category = category,
-                                chose = res.category,
-                                confidence = res.confidence,
-                                sure = sure,
-                                at = clock.now(),
-                            )
-                            // An email sorted again shows once, with its newest decision.
-                            progress { p -> p.copy(answered = p.answered + 1, done = p.done + 1, sorted = total, recent = (listOf(decision) + p.recent.filter { it.id != decision.id }).take(RECENT)) }
-                        } catch (e: CancellationException) {
-                            throw e
-                        } catch (e: Throwable) {
-                            later(item.key)
-                            synchronized(queue) { if (stop == null) stop = e }
+                            val sure = res.confidence >= JEV_CONFIDENT; val category = if (sure) res.category else unsure
+                            val stored = store(item.key, jsonObjectOf("category" to category, "source" to "jev", "confidence" to res.confidence,
+                                "model" to res.model, "at" to clock.now()))
+                            val total = synchronized(queue) { if (stored) sorted++; sorted }
+                            val decision = SortDecision(id = item.m.id, accountId = item.acc.id, subject = item.m.subject,
+                                from = item.m.from.name.ifEmpty { item.m.from.address }, category = category, chose = res.category,
+                                confidence = res.confidence, sure = sure, at = clock.now())
+                            progress { p -> p.copy(answered = p.answered + 1, done = p.done + 1, sorted = total,
+                                recent = (listOf(decision) + p.recent.filter { it.id != decision.id }).take(RECENT)) }
+                        } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                            later(item.key); synchronized(queue) { if (stop == null) stop = e }
                         } finally {
-                            synchronized(lock) { asking -= item.key }
-                            answered(item.key)
+                            synchronized(lock) { asking -= item.key }; answered(item.key)
                         }
                     }
                 }
             }
         }
         for (item in forJev) later(item.key)
-        // What a stop or a change of settings left in the queue no longer waits for this sort; a failure says so itself
-        // below (jevFailed).
         if (synchronized(lock) { asking.isNotEmpty().also { asking.clear() } }) reconsider()
         val stillWanted = jevWanted()
-        progress { if (it.running) it.copy(running = false, sorted = sorted, waiting = if (stillWanted) waiting + (it.asked - it.answered) else 0, finishedAt = clock.now()) else it }
+        progress { if (it.running) it.copy(running = false, sorted = sorted, waiting = if (stillWanted) waiting + (it.asked - it.answered) else 0,
+            finishedAt = clock.now()) else it }
         if (jevGeneration == generation) {
-            val failure = stop
-            val error = synchronized(lock) { local.jev?.error }
-            if (failure != null) {
-                jevFailed(failure)
-            } else if (asked > 0 && (error == "busy" || error == "network")) {
-                // Jev answered again after being busy or out of reach. A refused key only clears with a new key (setJev).
-                setJevError(null)
-            }
+            val failure = stop; val error = synchronized(lock) { local.jev?.error }
+            // A refused key only clears with a new key (setJev).
+            if (failure != null) jevFailed(failure) else if (asked > 0 && (error == "busy" || error == "network")) setJevError(null)
         }
-        // Mail waits for Jev while TypeSafe is busy: make sure a sort follows the wait.
         val now = clock.now()
         if (wanted && key == null && now < jevBusyUntil && synchronized(lock) { retryTimer == null }) retryAfter(jevBusyUntil - now + 1000)
-        // A re-sort that left work, or finished what was left, is kept for after a restart.
         synchronized(lock) { if (redo.isNotEmpty() || local.redo.isNotEmpty()) saveLocal() }
         if (sorted > 0) changed()
-        publishActivity()
-        sorted
+        publishActivity(); sorted
     }
-
-    /**
-     * A wrong key waits for a new one; TypeSafe being busy or out of reach waits a few minutes. The rules keep showing
-     * a category for every email in the meantime.
-     */
     private fun jevFailed(e: Throwable) {
-        if ((e as? JevError)?.code == "key") {
-            setJevError("key")
-        } else {
+        if ((e as? JevError)?.code == "key") setJevError("key") else {
             jevBusyUntil = clock.now() + JEV_WAIT_MS
             setJevError(if ((e as? JevError)?.code == "busy") "busy" else "network")
             retryAfter(JEV_WAIT_MS + 1000)
         }
     }
-
-    private fun retryAfter(ms: Long) {
-        synchronized(lock) {
-            retryTimer?.cancel()
-            lateinit var job: Job
-            job = scope.launch(start = CoroutineStart.LAZY) {
-                delay(ms)
-                synchronized(lock) { if (retryTimer === job) retryTimer = null }
-                runCatching { sort() }.onFailure { if (it is CancellationException) throw it else AppLog.w(TAG, "sorting failed", it) }
-            }
-            retryTimer = job
-            job.start()
+    private fun retryAfter(ms: Long): Unit = synchronized(lock) {
+        retryTimer?.cancel()
+        lateinit var job: Job
+        job = scope.launch(start = CoroutineStart.LAZY) {
+            delay(ms); synchronized(lock) { if (retryTimer === job) retryTimer = null }
+            runCatching { sort() }.onFailure { if (it is CancellationException) throw it else AppLog.w(TAG, "sorting failed", it) }
         }
+        retryTimer = job; job.start()
     }
-
     private fun setJevError(code: String?) {
-        synchronized(lock) {
-            local = local.copy(jev = (local.jev ?: LocalJev()).copy(error = code))
-            saveLocal()
-        }
-        changed()
-        // A refused key or TypeSafe busy: notifications waiting for Jev don't wait any longer.
-        reconsider()
+        synchronized(lock) { local = local.copy(jev = (local.jev ?: LocalJev()).copy(error = code)); saveLocal() }
+        changed(); reconsider()
         publishActivity()
     }
-
     /** Jev on this phone: on, off, a new key, or ([removeKey]) none. The key stays here, encrypted like mail passwords. */
     fun setJev(on: Boolean? = null, key: String? = null, removeKey: Boolean = false): CategoriesState {
         val j = synchronized(lock) {
@@ -955,64 +322,32 @@ class Categories(
             if (!key.isNullOrBlank()) j = j.copy(key = secrets.encrypt(key.trim()))
             if (removeKey) j = j.copy(key = null)
             if (on != null) j = j.copy(on = on && j.key != null)
-            j = j.copy(error = null)
-            local = local.copy(jev = j)
-            jevBusyUntil = 0
-            jevGeneration++
-            retryTimer?.cancel()
-            retryTimer = null
+            j = j.copy(error = null); local = local.copy(jev = j)
+            jevBusyUntil = 0; jevGeneration++
+            retryTimer?.cancel(); retryTimer = null
             saveLocal()
             j
         }
         changed()
-        // Jev off: nothing waits for it any more; a new key: the next sort counts what does.
         if (!j.on) progress { it.copy(waiting = 0) } else publishActivity()
         reconsider()
         if (j.on) soon(0, user = true)
         return state.value
     }
-
-    /** Whether Jev sorts mail on this phone, which the privacy page names. */
     val jevOn: Boolean get() = state.value.jev.on
-
-    // ---- notifications ----
-
-    /** Categories whose new mail sends no notification. On this phone only, like Settings > Notifications. */
     fun mutedIds(): List<String> = synchronized(lock) { local.muted }
-
-    /** Notifications for a category's new mail on this phone, on or off. */
-    fun setNotify(id: String, on: Boolean): CategoriesState {
-        if (list().none { it.id == id }) throw CategoryException("invalid")
-        val changedNow = mute(id, !on)
-        changed()
-        if (changedNow) reconsider()
-        return state.value
-    }
-
-    /** Puts [id] on or off the muted list, on disk; whether that changed anything. */
+    fun setNotify(id: String, on: Boolean): CategoriesState { catalog.requireCategory(id); return changedThen(mute(id, !on)) }
     private fun mute(id: String, muted: Boolean): Boolean = synchronized(lock) {
         if ((id in local.muted) == muted) return@synchronized false
-        local = local.copy(muted = if (muted) local.muted + id else local.muted - id)
-        saveLocal()
+        local = local.copy(muted = if (muted) local.muted + id else local.muted - id); saveLocal()
         true
     }
-
     override fun noticeContext(): NoticeContext {
-        val placing = placing()
-        val ids = mutedIds()
+        val placing = placing(); val ids = mutedIds()
         val muted = placing?.order?.filterTo(LinkedHashSet()) { it in ids }.orEmpty()
-        return NoticeContext(
-            muted = muted,
-            placing = placing,
-            jev = muted.isNotEmpty() && jevKey() != null,
-            again = synchronized(lock) { followUp?.again == true },
-        )
+        return NoticeContext(muted = muted, placing = placing, jev = muted.isNotEmpty() && jevKey() != null,
+            again = synchronized(lock) { followUp?.again == true })
     }
-
-    /**
-     * 'WAIT' while Jev's answer for the email is still to come; 'MUTE' when its category is muted; else 'SHOW'. Only
-     * while a category is muted does this look at the email at all, so with nothing muted notifications stay at once.
-     */
     override fun notice(m: MessageSummary, ctx: NoticeContext, jev: Boolean): NoticeDecision {
         val placing = ctx.placing
         if (ctx.muted.isEmpty() || placing == null || m.role != FolderRole.INBOX) return NoticeDecision(MailNotice.SHOW)
@@ -1021,85 +356,354 @@ class Categories(
         if (jev && jevSoon(acc, m, key, ctx, placing)) return NoticeDecision(MailNotice.WAIT, key)
         return NoticeDecision(if (placed(acc, m, key, placing) in ctx.muted) MailNotice.MUTE else MailNotice.SHOW, key)
     }
-
-    /**
-     * Whether Jev's answer for an email is still to come: the running sort has it for Jev, or the next sort takes it up
-     * ([toSort], as [unsorted] does) and sends it to Jev because the rules aren't sure. A correction or a sender rule
-     * places the email whatever Jev answers; mail without its headers yet waits for them, not for Jev.
-     */
     private fun jevSoon(acc: Account, m: MessageSummary, key: String, ctx: NoticeContext, placing: Placing): Boolean {
-        if (!ctx.jev) return false
-        if (account.get("override", key) != null) return false
-        val sender = (account.get("sender", lower(m.from.address)) as? JsonObject).text("category")
-        if (sender != null && sender in placing.ids) return false
+        if (!ctx.jev || account.get("override", key) != null) return false
+        if ((account.get("sender", lower(m.from.address)) as? JsonObject).text("category")?.let { it in placing.ids } == true) return false
         if (synchronized(lock) { key in asking }) return true
-        if (m.signals == null || !toSort(key, ctx.again)) return false
-        return byRules(acc, m, placing.order, placing.unsure).strength != Strength.STRONG
+        return m.signals != null && toSort(key, ctx.again) && byRules(acc, m, placing.order, placing.unsure).strength != Strength.STRONG
     }
-
-    override fun addNoticeListener(listener: NoticeListener) {
-        noticeListeners += listener
-    }
-
-    override fun removeNoticeListener(listener: NoticeListener) {
-        noticeListeners -= listener
-    }
-
-    private fun answered(key: String) = noticeListeners.forEach { l -> runCatching { l.answered(key) }.onFailure { AppLog.w(TAG, "notice listener failed", it) } }
-
-    private fun reconsider() = noticeListeners.forEach { l -> runCatching { l.reconsider() }.onFailure { AppLog.w(TAG, "notice listener failed", it) } }
-
-    /** Stops everything this started: timers, a running sort, and listening to the account and the mail. */
-    fun close() {
-        synchronized(lock) {
-            timer?.cancel()
-            retryTimer?.cancel()
-        }
-        scope.cancel()
-    }
-
-    /** The emails a re-sort still has to do, as they are now. */
+    override fun addNoticeListener(listener: NoticeListener) { noticeListeners += listener }
+    override fun removeNoticeListener(listener: NoticeListener) { noticeListeners -= listener }
+    private fun tell(f: (NoticeListener) -> Unit) =
+        noticeListeners.forEach { l -> runCatching { f(l) }.onFailure { AppLog.w(TAG, "notice listener failed", it) } }
+    private fun answered(key: String) = tell { it.answered(key) }
+    private fun reconsider() = tell { it.reconsider() }
+    fun close() { synchronized(lock) { timer?.cancel(); retryTimer?.cancel() }; scope.cancel() }
     internal fun redoKeys(): Set<String> = synchronized(lock) { redo.toSet() }
-
     companion object {
-        const val MAX_CATEGORIES = 12
-        private const val MESSAGE_ID_MAX = 256
-        const val SORT_AFTER = 1500L
-        private const val SETTING = "categories"
-        private const val JEV_AT_ONCE = 3
-
-        /** Jev's last decisions the drawer shows. */
-        private const val RECENT = 12
-
-        // Below this, Jev's choice is a guess, and the email goes to the category for when Rukoo isn't sure.
-        const val JEV_CONFIDENT = 0.5
-        private const val JEV_WAIT_MS = 5 * 60 * 1000L
+        const val MAX_CATEGORIES = 12; const val SORT_AFTER = 1500L
+        private const val MESSAGE_ID_MAX = 256; private const val JEV_WAIT_MS = 5 * 60 * 1000L
+        private const val JEV_AT_ONCE = 3; private const val RECENT = 12
+        const val JEV_CONFIDENT = 0.5 // Below this Jev guesses, and the email goes to the category for when Rukoo isn't sure.
         val COLORS = listOf("#ff5d73", "#4a7dff", "#2fd6c0", "#f5c542", "#c56cf0", "#ff8a3d", "#5ec2ff", "#7a808e")
         private val COLLECTIONS = setOf("category", "classification", "override", "sender", "setting")
-        private val COLOR = Regex("#[0-9a-f]{6}", RegexOption.IGNORE_CASE)
         private const val TAG = "Categories"
-
         fun lower(address: String?): String = address.orEmpty().trim().lowercase()
-
         private fun sha256Hex(text: String): String =
             MessageDigest.getInstance("SHA-256").digest(text.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
-
-        private fun JsonObject?.flag(name: String): Boolean = (this?.get(name) as? JsonPrimitive)?.let { !it.isString && it.content == "true" } == true
-
-        /** The JSON false itself, as JavaScript's `=== false` takes it; not "false", 0 or null. */
-        private fun JsonPrimitive?.isFalse(): Boolean = this != null && !isString && content == "false"
-
-        /** A string field that JavaScript reads as true: present, a string, not empty. */
-        private fun JsonObject?.text(name: String): String? = (this?.get(name) as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }?.content
-
-        /** Number(v.order), or null where JavaScript would get NaN or 0 from nothing. */
-        private fun JsonObject?.number(name: String): Double? = (this?.get(name) as? JsonPrimitive)?.let { p -> if (p.isString) p.content.trim().toDoubleOrNull() else p.doubleOrNull }
-
-        private fun Map<String, JsonElement>.plus(pair: Pair<String, JsonElement>): Map<String, JsonElement> = LinkedHashMap(this).also { it[pair.first] = pair.second }
     }
 }
-
-/** Random hex for new category ids, like desktop's crypto.randomBytes(5).toString('hex'). */
-internal object AccountKeysHex {
-    fun random(bytes: Int): String = nl.bvdm.rukoo.account.AccountKeys.randomBytes(bytes).joinToString("") { "%02x".format(it) }
+internal fun JsonObject?.text(name: String): String? = (this?.get(name) as? JsonPrimitive)?.takeIf { it.isString && it.content.isNotEmpty() }?.content
+internal fun List<String>.fallback(requested: String): String? = requested.takeIf { it in this } ?: firstOrNull()
+internal class CategoryCatalog(private val account: AccountService, private val texts: CategoryTexts) {
+    private fun entry(id: String) = account.get("category", id)
+    private fun JsonObject?.orderNumber(): Double? =
+        (this?.get("order") as? JsonPrimitive)?.let { if (it.isString) it.content.trim().toDoubleOrNull() else it.doubleOrNull }
+    private fun JsonObject?.order(): Int = orderNumber()?.toInt() ?: 0
+    fun settings(): Categories.Settings {
+        val fields = account.get("setting", "categories") as? JsonObject
+        val unsure = (fields?.get("unsure") as? JsonPrimitive)?.takeIf { it.isString }?.content ?: "to-read"
+        return Categories.Settings(fields?.get("enabled") == JsonPrimitive(true), unsure, fields?.get("seeded") == JsonPrimitive(true))
+    }
+    fun put(s: Categories.Settings) { account.put("setting", "categories", jsonObjectOf("enabled" to s.enabled, "unsure" to s.unsure, "seeded" to s.seeded)) }
+    fun list(): List<Category> {
+        val collator = Collator.getInstance(Locale.ROOT)
+        return account.list("category").map { (id, value) ->
+            val fields = value as? JsonObject
+            val preset = id.takeIf { it in CategoryRules.PRESETS }
+            val name = fields.text("name"); val description = fields.text("description")
+            Category(id, preset, name ?: preset?.let(texts::presetName) ?: id, description ?: preset?.let(texts::presetDescription).orEmpty(),
+                name != null, description != null, fields.text("color") ?: CategoryRules.PRESET_COLORS[preset] ?: Categories.COLORS.first(),
+                fields.order(), inbox = fields?.get("inbox") != JsonPrimitive(false))
+        }.sortedWith(compareBy<Category> { it.order }.thenComparator { a, b -> collator.compare(a.id, b.id) })
+    }
+    fun senders(valid: List<String>): List<SenderRule> {
+        val collator = Collator.getInstance(Locale.ROOT)
+        return account.list("sender").mapNotNull { (address, fields) ->
+            (fields as? JsonObject).text("category")?.takeIf { it in valid }?.let { SenderRule(address, it) }
+        }.sortedWith { a, b -> collator.compare(a.address, b.address) }
+    }
+    fun requireCategory(id: String, categories: List<Category> = list()) { if (categories.none { it.id == id }) throw CategoryException("invalid") }
+    fun seed() {
+        if (settings().seeded) return
+        CategoryRules.PRESETS.forEachIndexed { order, id ->
+            if (entry(id) == null) account.put("category", id, jsonObjectOf("name" to null, "description" to null,
+                "color" to CategoryRules.PRESET_COLORS.getValue(id), "order" to order))
+        }
+        put(settings().copy(seeded = true))
+    }
+    fun save(id: String?, name: TextEdit, description: TextEdit, color: String?, inbox: Boolean?): String {
+        val categories = list(); val previous = id?.let(::entry)
+        if (id != null && previous == null) throw CategoryException("invalid")
+        if (id == null && categories.size >= Categories.MAX_CATEGORIES) throw CategoryException("too_many")
+        val key = id ?: "c-" + AccountKeys.randomBytes(5).joinToString("") { "%02x".format(it) }; val fields = previous as? JsonObject
+        fun edit(input: TextEdit, field: String, limit: Int) = when (input) {
+            TextEdit.Keep -> fields.text(field)
+            TextEdit.Reset -> null
+            is TextEdit.To -> input.text.trim().take(limit).ifEmpty { null }
+        }
+        val title = edit(name, "name", 40)
+        if (key !in CategoryRules.PRESETS && title == null) throw CategoryException("need_name")
+        val tint = color?.takeIf(COLOR::matches) ?: fields.text("color") ?: Categories.COLORS[categories.size % Categories.COLORS.size]
+        val order = if (fields != null) fields.order() else maxOf(-1, categories.maxOfOrNull { it.order } ?: -1) + 1
+        account.put("category", key, buildJsonObject {
+            fields?.forEach { (name, value) -> if (name !in EDITABLE) put(name, value) }
+            put("name", title); put("description", edit(description, "description", 400))
+            put("color", tint); put("order", order)
+            if (inbox == false) put("inbox", false) else if (inbox == null) fields?.get("inbox")?.let { put("inbox", it) }
+        })
+        return key
+    }
+    fun remove(id: String) {
+        val categories = list().also { requireCategory(id, it) }
+        if (categories.size <= 1) throw CategoryException("last")
+        account.remove("category", id); val current = settings()
+        if (current.unsure == id) put(current.copy(unsure = categories.first { it.id != id }.id))
+    }
+    fun reorder(ids: List<String>) {
+        val categories = list()
+        if (ids.size != categories.size || !categories.all { it.id in ids }) throw CategoryException("invalid")
+        ids.forEachIndexed { position, id ->
+            val fields = entry(id) as? JsonObject ?: return@forEachIndexed
+            if (fields.orderNumber() != position.toDouble()) account.put("category", id, JsonObject(fields + ("order" to JsonPrimitive(position))))
+        }
+    }
+    private companion object {
+        val COLOR = Regex("#[0-9a-f]{6}", RegexOption.IGNORE_CASE)
+        val EDITABLE = setOf("name", "description", "color", "order", "inbox")
+    }
+}
+data class Category(val id: String, val preset: String?, val name: String, val description: String, val customName: Boolean,
+    val customDescription: Boolean, val color: String, val order: Int, val inbox: Boolean = true)
+data class CategoryLookup(val of: Map<String, String> = emptyMap(), val hiddenCategories: Set<String> = emptySet()) {
+    operator fun get(m: MessageSummary): String? = of[m.id]
+    fun hidden(m: MessageSummary): Boolean = hiddenCategories.isNotEmpty() && of[m.id] in hiddenCategories
+    companion object { val NONE = CategoryLookup() }
+}
+enum class MailNotice { SHOW, MUTE, WAIT }
+data class NoticeDecision(val what: MailNotice, val key: String? = null)
+class NoticeContext internal constructor(val muted: Set<String>, internal val placing: Categories.Placing? = null,
+    internal val jev: Boolean = false, internal val again: Boolean = false) {
+    companion object { val NONE = NoticeContext(emptySet()) }
+}
+/** Called outside category locks when one or all queued notifications can be decided. */
+interface NoticeListener { fun answered(key: String); fun reconsider() }
+interface NoticeCategories {
+    fun noticeContext(): NoticeContext; fun notice(m: MessageSummary, ctx: NoticeContext, jev: Boolean = true): NoticeDecision
+    fun addNoticeListener(listener: NoticeListener); fun removeNoticeListener(listener: NoticeListener)
+}
+data class JevState(val on: Boolean = false, val hasKey: Boolean = false, val error: String? = null, val model: String = Jev.MODEL)
+data class SenderRule(val address: String, val category: String)
+data class CategoriesState(val enabled: Boolean = false, val unsure: String? = null, val categories: List<Category> = emptyList(),
+    val jev: JevState = JevState(), val senders: List<SenderRule> = emptyList(), val muted: List<String> = emptyList(),
+    val signedIn: Boolean = false, val limit: Int = Categories.MAX_CATEGORIES)
+data class SortDecision(val id: String, val accountId: String, val subject: String, val from: String, val category: String,
+    val chose: String, val confidence: Double, val sure: Boolean, val at: Long)
+data class SortActivity(val running: Boolean = false, val user: Boolean = false, val again: Boolean = false, val total: Int = 0, val done: Int = 0,
+    val asked: Int = 0, val answered: Int = 0, val sorted: Int = 0, val waiting: Int = 0, val startedAt: Long = 0, val finishedAt: Long = 0,
+    val jev: Boolean = false, val error: String? = null, val retryAt: Long = 0, val recent: List<SortDecision> = emptyList())
+/** A change Rukoo refuses: `invalid`, `too_many`, `need_name` or `last`; the UI says it in words. */
+class CategoryException(val code: String) : Exception(code)
+sealed interface TextEdit {
+    data object Keep : TextEdit; data object Reset : TextEdit
+    data class To(val text: String) : TextEdit
+}
+interface CategoryTexts { fun presetName(id: String): String; fun presetDescription(id: String): String }
+interface CategoryMail {
+    val accounts: List<Account>; suspend fun inboxes(): List<Pair<Account, List<MessageSummary>>>
+    fun writtenTo(): Set<String>; val changes: Flow<Unit>
+}
+@Serializable data class LocalCategories(val jev: LocalJev? = null, val redo: List<String> = emptyList(), val muted: List<String> = emptyList())
+@Serializable data class LocalJev(val on: Boolean = false, val key: String? = null, val error: String? = null)
+enum class Strength { STRONG, WEAK }
+data class RuleResult(val preset: String, val strength: Strength)
+object CategoryRules {
+    val PRESETS = listOf("needs-you", "to-read", "money", "updates", "promotions")
+    val PRESET_COLORS = mapOf("needs-you" to "#ff5d73", "to-read" to "#4a7dff", "money" to "#2fd6c0", "updates" to "#f5c542", "promotions" to "#c56cf0")
+    private val MACHINE = Regex("(no-?reply|do-?not-?reply|donotreply|notifications?|notify|alerts?|mailer(-daemon)?|bounces?|updates?|" +
+        "automated|system|postmaster|security|accounts?)([+._-].*)?", RegexOption.IGNORE_CASE)
+    private val MARKETING =
+        Regex("(news(letter)?s?|nieuwsbrief|marketing|promo(tions?)?|offers?|deals|aanbiedingen|acties)([+._-].*)?", RegexOption.IGNORE_CASE)
+    private const val W = "A-Za-z0-9_" // JavaScript's \b is a boundary of [A-Za-z0-9_].
+    private val MONEY = Regex(
+        "(?<![$W])(invoices?|factu(u|)r(en)?|receipts?|kassabon|betaal(verzoek|bewijs)?|betaling(en)?|payments?|paid|betaald|order confirmation|" +
+            "orderbevestiging|bestelbevestiging|bill(ing)?|aanmaning|incasso|refunds?|terugbetaling|(bank)?afschrift|statement|belastingdienst|" +
+            "aangifte|btw|vat|tikkie|declaratie|creditnota|credit note|subscription renew(al|ed)|abonnement verlengd)(?![$W])", RegexOption.IGNORE_CASE)
+    private val SPACES = Regex("[\\t\\n\\u000B\\f\\r \\u00A0\\u1680\\u2000-\\u200A\\u2028\\u2029\\u202F\\u205F\\u3000\\uFEFF]+") // JavaScript's \s.
+    private val WORD = Regex("[a-z][a-z'-]+"); private val MARKS = Regex("[\\u0300-\\u036f]")
+    fun localPart(address: String?): String = address.orEmpty().split('@')[0]
+    fun domainOf(address: String?): String = address.orEmpty().split('@').getOrNull(1).orEmpty()
+    fun isMachine(from: Address?): Boolean = MACHINE.matches(localPart(from?.address))
+    fun looksLikePerson(from: Address?): Boolean {
+        val words = MARKS.replace(Normalizer.normalize(from?.name.orEmpty().lowercase(), Normalizer.Form.NFKD), "").split(SPACES).filter { WORD.matches(it) }
+        if (words.size < 2) return false
+        val local = localPart(from?.address).lowercase()
+        return listOf(words.first(), words.last()).any { it.length >= 3 && local.contains(it) }
+    }
+    fun toMe(m: MessageSummary, own: List<String>): Boolean = own.map { it.lowercase() }.let { mine -> m.to.any { it.address.lowercase() in mine } }
+    fun presetsFor(m: MessageSummary, own: List<String> = emptyList(), vip: Boolean = false, known: Boolean = false): List<RuleResult> {
+        val s = m.signals ?: MailSignals()
+        val tab = m.gmailTab; val from = m.from
+        fun personal(strength: Strength) = RuleResult(if (toMe(m, own)) "needs-you" else "to-read", strength)
+        val out = ArrayList<RuleResult>()
+        if (vip) out += RuleResult("needs-you", Strength.STRONG)
+        if (s.campaign || tab == "promotions" || MARKETING.matches(localPart(from.address))) out += RuleResult("promotions", Strength.STRONG)
+        if (MONEY.containsMatchIn(m.subject)) out += RuleResult("money", Strength.WEAK)
+        if (isMachine(from) || s.auto) out += RuleResult("updates", Strength.STRONG)
+        else if (tab == "social" || tab == "updates" || tab == "forums") out += RuleResult("updates", Strength.WEAK)
+        // An unsubscribe link: a newsletter, unless it comes from someone you write to (a mailing list).
+        if (s.list) out += (if (known) personal(Strength.WEAK) else RuleResult("promotions", Strength.WEAK))
+        else if (s.bulk) out += RuleResult("updates", Strength.WEAK)
+        if (out.isNotEmpty()) return out
+        val colleague = own.any { domainOf(it).lowercase() == domainOf(from.address).lowercase() }
+        if (known || colleague || looksLikePerson(from) || Sites.siteOf(from.address) == null) return listOf(personal(Strength.WEAK))
+        return listOf(RuleResult("updates", Strength.WEAK))
+    }
+    fun presetFor(m: MessageSummary, own: List<String> = emptyList(), vip: Boolean = false, known: Boolean = false, order: List<String> = PRESETS): RuleResult {
+        fun rank(preset: String): Int = order.indexOf(preset).let { if (it < 0) order.size + PRESETS.indexOf(preset) else it }
+        return presetsFor(m, own, vip, known).sortedBy { rank(it.preset) }.first()
+    }
+}
+/** Desktop's logos.js siteOf: "nieuwsbrieven.anwb.nl" is "anwb.nl", "mail.bbc.co.uk" is "bbc.co.uk". */
+object Sites {
+    private val PERSONAL = setOf("gmail.com", "googlemail.com", "outlook.com", "hotmail.com", "hotmail.nl", "live.com", "live.nl", "msn.com",
+        "yahoo.com", "yahoo.nl", "ymail.com", "icloud.com", "me.com", "mac.com", "aol.com", "mail.com", "gmx.com", "gmx.net", "gmx.de", "web.de",
+        "proton.me", "protonmail.com", "pm.me", "tutanota.com", "fastmail.com", "hey.com", "duck.com", "ziggo.nl", "kpnmail.nl", "kpnplanet.nl",
+        "planet.nl", "home.nl", "hetnet.nl", "xs4all.nl", "telfort.nl", "casema.nl", "chello.nl", "upcmail.nl", "quicknet.nl", "tele2.nl",
+        "online.nl", "zonnet.nl", "freedom.nl", "caiway.nl", "solcon.nl", "onsbrabantnet.nl", "telenet.be", "skynet.be")
+    private val SECOND_LEVEL = setOf("co", "com", "org", "net", "ac", "gov", "edu", "ltd", "plc")
+    private val DOMAIN = Regex("[a-z0-9.-]+\\.[a-z]{2,}", RegexOption.IGNORE_CASE)
+    fun siteOf(address: String?): String? {
+        val domain = address.orEmpty().split('@').getOrNull(1)
+        if (domain.isNullOrEmpty() || !DOMAIN.matches(domain)) return null
+        val labels = domain.lowercase().split('.')
+        val site = labels.takeLast(if (labels.size > 2 && labels.last().length == 2 && labels[labels.size - 2] in SECOND_LEVEL) 3 else 2).joinToString(".")
+        return if (site in PERSONAL || domain.lowercase() in PERSONAL) null else site
+    }
+}
+@Serializable data class MailSignals(val list: Boolean = false, val bulk: Boolean = false, val auto: Boolean = false, val campaign: Boolean = false) {
+    companion object {
+        val HEADERS = listOf("list-id", "list-unsubscribe", "precedence", "auto-submitted", "feedback-id", "x-campaign", "x-mailer")
+        private val BULK_MAILERS = Regex(
+            "mailchimp|sendgrid|mailgun|hubspot|marketo|salesforce|klaviyo|brevo|sendinblue|mailjet|customer\\.io|campaign|newsletter|" +
+                "mailerlite|constant ?contact|acoustic|exacttarget|emarsys|selligent|spotler|laposta", RegexOption.IGNORE_CASE)
+        private val PRECEDENCE = Regex("bulk|list|junk", RegexOption.IGNORE_CASE); private val NO = Regex("no", RegexOption.IGNORE_CASE)
+        private val FOLD = Regex("\\r?\\n[ \\t]+"); private val LINE = Regex("\\r?\\n")
+        fun headerMap(raw: String?): Map<String, String> = if (raw.isNullOrEmpty()) emptyMap() else LinkedHashMap<String, String>().apply {
+            for (line in FOLD.replace(raw, " ").split(LINE)) {
+                val i = line.indexOf(':')
+                if (i > 0) put(line.substring(0, i).trim().lowercase(), line.substring(i + 1).trim())
+            }
+        }
+        fun parse(raw: String?): MailSignals = of(headerMap(raw))
+        fun fromHeaders(headers: Map<String, String>?): MailSignals = of(headers.orEmpty().mapKeys { it.key.lowercase() })
+        private fun of(h: Map<String, String>): MailSignals {
+            fun has(name: String) = !h[name].isNullOrEmpty() // JavaScript reads an empty header value as false.
+            return MailSignals(list = has("list-id") || has("list-unsubscribe"), bulk = PRECEDENCE.matches(h["precedence"].orEmpty()) || has("feedback-id"),
+                auto = has("auto-submitted") && !NO.matches(h.getValue("auto-submitted")),
+                campaign = has("x-campaign") || BULK_MAILERS.containsMatchIn(h["x-mailer"].orEmpty()))
+        }
+    }
+}
+data class JevAnswer(val category: String, val confidence: Double, val model: String)
+/** A failed Jev call: `key` (TypeSafe refused the key), `busy`, `server`, `network` or `answer` (a choice it didn't offer). */
+class JevError(val code: String, val status: Int = 0) : Exception(code)
+interface JevApi { val model: String; suspend fun classify(key: String, m: MessageSummary, categories: List<Category>, toMe: Boolean): JevAnswer }
+/** Jev, TypeSafe's decision model: one choice question per email, the person's categories as its options (https://docs.typesafe.ai). */
+class Jev(base: OkHttpClient, private val endpoint: String = ENDPOINT) : JevApi {
+    // Every byte of an answer counts, framing too, while connections stay open: a TLS handshake per email would slow a sort (#252).
+    private val client = ConnectionMeter(MAX_ANSWER + FRAMING_ALLOWANCE).client(base)
+        .callTimeout(TIMEOUT_S, TimeUnit.SECONDS).readTimeout(TIMEOUT_S, TimeUnit.SECONDS).followRedirects(false).build()
+    override val model: String = MODEL
+    override suspend fun classify(key: String, m: MessageSummary, categories: List<Category>, toMe: Boolean): JevAnswer =
+        withContext(Dispatchers.IO) { ask(key, m, categories, toMe) }
+    private suspend fun ask(key: String, m: MessageSummary, categories: List<Category>, toMe: Boolean): JevAnswer {
+        val names = optionNames(categories)
+        // identity: the limit is on what was downloaded, and a gzip header can carry megabytes of padding before a few bytes of JSON.
+        val request = Request.Builder().url(endpoint).header("Authorization", "Bearer $key").header("Accept-Encoding", "identity")
+            .post(RukooJson.encodeToString(JsonObject.serializer(), body(m, categories, names, toMe)).toRequestBody(JSON)).build()
+        val response = try {
+            client.newCall(request).awaitResponse()
+        } catch (e: TooMuchRead) { throw JevError("server") } catch (e: IOException) { throw JevError("network") }
+        val json = response.use { res -> if (res.compressed()) throw JevError("server", res.code)
+            val text = try {
+                res.body?.source()?.let { source ->
+                    source.request(MAX_ANSWER + 1)
+                    if (source.buffer.size > MAX_ANSWER) throw JevError("server", res.code)
+                    source.buffer.readUtf8()
+                } ?: ""
+            } catch (e: TooMuchRead) { throw JevError("server", res.code) } catch (e: IOException) { throw JevError("network") }
+            val parsed = runCatching { RukooJson.parseToJsonElement(text) as? JsonObject }.getOrNull()
+            if (res.code !in 200..299 || parsed == null) throw JevError(when (res.code) { 401, 403 -> "key"; 429, 529 -> "busy"; else -> "server" }, res.code)
+            parsed
+        }
+        return answer(json, names)
+    }
+    companion object {
+        const val ENDPOINT = "https://api.typesafe.ai/v1/systemone"
+        const val MODEL = "jev-1.13.0" // Fixed, so the sorting doesn't change when TypeSafe moves jev-latest.
+        const val TEXT_CHARS = 1000; private const val TIMEOUT_S = 20L
+        const val MAX_ANSWER = 1024L * 1024
+        private val MODEL_NAME = Regex("[a-z0-9.-]{1,40}")
+        private val JSON = "application/json".toMediaType()
+        private val MARKS = Regex("[\\u0300-\\u036f]"); private val NOT_WORD = Regex("[^a-z0-9]+")
+        private val EDGES = Regex("^_+|_+$")
+        fun optionNames(categories: List<Category>): LinkedHashMap<String, String> {
+            val names = LinkedHashMap<String, String>(); val taken = HashSet<String>()
+            for (c in categories) {
+                val base = EDGES.replace(NOT_WORD.replace(MARKS.replace(Normalizer.normalize(c.name.ifEmpty { c.id }, Normalizer.Form.NFKD), "")
+                    .lowercase(), "_"), "").take(40).ifEmpty { "category" }
+                var name = base; var i = 2
+                while (name in taken) name = "${base}_${i++}"
+                taken += name; names[c.id] = name
+            }
+            return names
+        }
+        /** What Jev reads about one email. Nothing else of the mail leaves the phone. */
+        fun emailState(m: MessageSummary, toMe: Boolean): JsonObject = (m.signals ?: MailSignals()).let { s ->
+            buildJsonObject {
+                putJsonObject("from") { put("name", m.from.name); put("address", m.from.address) }
+                put("addressed_to_me", toMe); put("subject", m.subject)
+                put("text", m.preview.take(TEXT_CHARS)); put("has_attachments", m.hasAttachments)
+                put("mailing_list", s.list); put("sent_in_bulk", s.bulk)
+                put("sent_automatically", s.auto); put("marketing_software", s.campaign)
+                if (!m.gmailTab.isNullOrEmpty()) put("gmail_tab", m.gmailTab)
+            }
+        }
+        fun body(m: MessageSummary, categories: List<Category>, names: Map<String, String>, toMe: Boolean): JsonObject = buildJsonObject {
+            put("model", MODEL); put("state", emailState(m, toMe))
+            putJsonObject("questions") { putJsonObject("category") {
+                put("type", "choice")
+                put("instructions", "Which of these inbox categories does this email belong in? Read each category's description. " +
+                    "When more than one fits, choose the one listed first.")
+                putJsonObject("criteria") { for (c in categories) put(names.getValue(c.id), c.description.ifEmpty { c.name }) }
+            } }
+        }
+        fun answer(res: JsonObject, names: Map<String, String>): JevAnswer {
+            val answer = (res["answers"] as? JsonObject)?.get("category") as? JsonObject
+            val choice = (answer?.get("choice") as? JsonPrimitive)?.content
+            val chosen = names.entries.firstOrNull { it.value == choice } ?: throw JevError("answer")
+            val confidence = (answer?.get("confidence") as? JsonPrimitive)?.doubleOrNull ?: 0.0
+            val model = (res["model"] as? JsonPrimitive)?.takeIf { it.isString }?.content?.takeIf { MODEL_NAME.matches(it) } ?: MODEL
+            return JevAnswer(chosen.key, confidence, model)
+        }
+    }
+}
+class EngineCategoryMail(private val engine: MailEngine, scope: CoroutineScope) : CategoryMail {
+    @Volatile private var written: Set<String> = emptySet()
+    init { // Addresses in the Sent folders, worked out again whenever they change (desktop does it at most every 30 s).
+        scope.launch {
+            engine.messages(MailView(ViewKind.SENT)).collect { list ->
+                written = list.asSequence().flatMap { it.to + it.cc }.map { Categories.lower(it.address) }.filter { it.isNotEmpty() }.toHashSet()
+            }
+        }
+    }
+    override val accounts: List<Account> get() = engine.accounts.value
+    override suspend fun inboxes(): List<Pair<Account, List<MessageSummary>>> = engine.accounts.value.map { acc ->
+        acc to engine.folders.value[acc.id].orEmpty().filter { it.role == FolderRole.INBOX }.flatMap { engine.listMessages(MailView.folder(acc.id, it.path)) }
+    }
+    override fun writtenTo(): Set<String> = written
+    // Desktop sorts after each 'updated'; the first one counts too: a cache loaded before the categories started never changes.
+    override val changes: Flow<Unit> = engine.messages(MailView.AllInboxes).map { }
+}
+class ResourceCategoryTexts(private val context: Context) : CategoryTexts {
+    private fun text(id: String, name: Boolean): String = context.resources.getString(when (id) {
+        "needs-you" -> if (name) R.string.categories_presets_needs_you_name else R.string.categories_presets_needs_you_description
+        "to-read" -> if (name) R.string.categories_presets_to_read_name else R.string.categories_presets_to_read_description
+        "money" -> if (name) R.string.categories_presets_money_name else R.string.categories_presets_money_description
+        "updates" -> if (name) R.string.categories_presets_updates_name else R.string.categories_presets_updates_description
+        else -> if (name) R.string.categories_presets_promotions_name else R.string.categories_presets_promotions_description
+    })
+    override fun presetName(id: String): String = text(id, true)
+    override fun presetDescription(id: String): String = text(id, false)
 }

@@ -1,187 +1,79 @@
-// Mock of the app's side of the pill, for pill.html?mock=<state>. Not used inside the app.
-//
-// pill.html?mock=<state>&theme=light|dark&lang=en|nl&edge=bottom|top&backdrop=1&hit=1&dev=1
-//   <state>: one of STATES below, or a timeline: dictation, meeting, cycle (every state in turn).
-//   backdrop=1 draws a document behind the pill; hit=1 outlines where the app would put the stop and monitor windows.
-//   In a meeting state with the monitor button, a click on it moves to the next demo monitor.
-
+// Mock of the app's side of the pill, for pill.html?mock=<state in STATES>|dictation|meeting|cycle&theme=light|dark&lang=en|nl&edge=bottom|top&dev=1; never used inside the app.
+// backdrop=1 draws a document behind the pill; hit=1 outlines where the app would put the stop and monitor windows.
 const MINUTE = 60_000;
-
-const meeting = (patch = {}) => ({
-  state: 'recording',
-  atMs: 12 * MINUTE + 4000,
-  screen: 'off',
-  compact: false,
-  confirmStop: false,
-  stopEnabled: true,
-  rukooConnected: true,
-  ...patch
-});
-
+const meeting = (patch) => ({ state: 'recording', atMs: 12 * MINUTE + 4000, screen: 'off', compact: false, confirmStop: false, stopEnabled: true, rukooConnected: true, ...patch });
+const meet = (notice, patch, extra) => ({ phase: 'meeting', notice, meeting: meeting(patch), ...extra });
+const error = (notice, activity) => ({ phase: 'error', notice, activity });
+const switchable = (screen) => ({ screen, screenSwitch: true });
 export const STATES = {
-  arming: { phase: 'arming' },
-  listening: { phase: 'listening' },
-  'listening-sound': { phase: 'listening', level: true },
-  'listening-edit': { phase: 'listening', activity: 'rewrite', level: true },
-  'no-audio': { phase: 'listening', notice: 'pill.noAudio' },
-  warning: { phase: 'warning', notice: 'pill.selectTextBox', level: true },
-  transcribing: { phase: 'transcribing' },
-  'loading-model': { phase: 'transcribing', notice: 'pill.loadingModel' },
-  rewriting: { phase: 'rewriting', activity: 'rewrite' },
-  inserted: { phase: 'inserted', words: 12 },
-  'inserted-one': { phase: 'inserted', words: 1 },
-  rewrote: { phase: 'rewrote', activity: 'rewrite' },
-  'nothing-heard': { phase: 'nothingHeard' },
-  'error-offline': { phase: 'error', notice: 'pill.error.offline' },
-  'error-no-key': { phase: 'error', notice: 'pill.error.noKey' },
-  'error-auth': { phase: 'error', notice: 'pill.error.auth' },
-  'error-timeout': { phase: 'error', notice: 'pill.error.timeout' },
-  'error-mic': { phase: 'error', notice: 'pill.error.mic' },
-  'error-model': { phase: 'error', notice: 'pill.error.model' },
-  'error-model-missing': { phase: 'error', notice: 'pill.error.modelMissing' },
-  'error-blocked': { phase: 'error', notice: 'pill.error.blocked' },
-  'error-accessibility': { phase: 'error', notice: 'pill.error.accessibility' },
-  'error-select-text': { phase: 'error', activity: 'rewrite', notice: 'pill.error.selectText' },
-  'error-selection-too-long': { phase: 'error', activity: 'rewrite', notice: 'pill.error.selectionTooLong' },
-  'error-generic': { phase: 'error', notice: 'pill.error.generic' },
-  'meeting-recording': { phase: 'meeting', meeting: meeting() },
-  'meeting-compact': { phase: 'meeting', meeting: meeting({ compact: true }) },
-  'meeting-long': { phase: 'meeting', meeting: meeting({ atMs: 62 * MINUTE + 31_000 }) },
-  'meeting-paused': { phase: 'meeting', meeting: meeting({ state: 'paused', atMs: 47 * MINUTE + 12_000 }) },
-  'meeting-confirm': { phase: 'meeting', meeting: meeting({ confirmStop: true, compact: true }) },
-  'meeting-hover': { phase: 'meeting', meeting: meeting({ compact: true }), pointer: { hover: true, pressed: false } },
-  'meeting-saving': { phase: 'meeting', meeting: meeting({ state: 'processing', stopEnabled: false }) },
-  'meeting-failed': { phase: 'meeting', notice: 'pill.meetingFailed', meeting: meeting({ state: 'failed', stopEnabled: false }) },
-  'meeting-mic-lost': { phase: 'meeting', notice: 'pill.micLost', meeting: meeting() },
-  'meeting-mic-back': { phase: 'meeting', notice: 'pill.micBack', meeting: meeting() },
-  'meeting-video-dropped': { phase: 'meeting', notice: 'pill.videoDropped.disk', meeting: meeting({ screen: 'video', screenSwitch: true }) },
-  'meeting-video-dropped-encoder': { phase: 'meeting', notice: 'pill.videoDropped.encoder', meeting: meeting({ screen: 'video', screenSwitch: true }) },
-  'meeting-video-dropped-device': { phase: 'meeting', notice: 'pill.videoDropped.device', meeting: meeting({ screen: 'frames', screenSwitch: true }) },
-  'meeting-frames-dropped': { phase: 'meeting', notice: 'pill.framesDropped.disk', meeting: meeting({ screen: 'frames' }) },
-  'meeting-screen-failed': { phase: 'meeting', notice: 'pill.screenFailed', meeting: meeting({ screen: 'frames' }) },
-  'meeting-screen-permission': { phase: 'meeting', notice: 'pill.screenPermission', meeting: meeting({ screen: 'off' }) },
-  'meeting-screen-stopped': { phase: 'meeting', notice: 'pill.screenStopped', meeting: meeting({ screen: 'off' }) },
-  'meeting-call-silent': { phase: 'meeting', notice: 'pill.callSilent', meeting: meeting() },
-  'meeting-screen-moved': { phase: 'meeting', notice: 'pill.screenMoved', args: { name: 'DELL U2720Q' }, meeting: meeting({ screen: 'frames', screenSwitch: true }) },
-  'meeting-screen-button': { phase: 'meeting', meeting: meeting({ screen: 'frames', screenSwitch: true }) },
-  'meeting-screen-off': { phase: 'meeting', meeting: meeting({ screen: 'off', screenSwitch: true }) },
-  'meeting-screen-change-failed': { phase: 'meeting', notice: 'pill.screenChangeFailed', meeting: meeting({ screen: 'off', screenSwitch: true }) },
-  'meeting-screen-hover': { phase: 'meeting', meeting: meeting({ screen: 'video', screenSwitch: true, compact: true }), pointer: { hover: true, pressed: false, target: 'screen' } },
+  arming: { phase: 'arming' }, listening: { phase: 'listening' }, 'listening-sound': { phase: 'listening', level: true },
+  'listening-edit': { phase: 'listening', activity: 'rewrite', level: true }, 'no-audio': { phase: 'listening', notice: 'pill.noAudio' },
+  warning: { phase: 'warning', notice: 'pill.selectTextBox', level: true }, transcribing: { phase: 'transcribing' },
+  'loading-model': { phase: 'transcribing', notice: 'pill.loadingModel' }, rewriting: { phase: 'rewriting', activity: 'rewrite' },
+  inserted: { phase: 'inserted', words: 12 }, 'inserted-one': { phase: 'inserted', words: 1 }, rewrote: { phase: 'rewrote', activity: 'rewrite' },
+  'nothing-heard': { phase: 'nothingHeard' }, 'error-offline': error('pill.error.offline'), 'error-no-key': error('pill.error.noKey'),
+  'error-auth': error('pill.error.auth'), 'error-timeout': error('pill.error.timeout'), 'error-mic': error('pill.error.mic'), 'error-model': error('pill.error.model'),
+  'error-model-missing': error('pill.error.modelMissing'), 'error-blocked': error('pill.error.blocked'), 'error-accessibility': error('pill.error.accessibility'),
+  'error-select-text': error('pill.error.selectText', 'rewrite'), 'error-selection-too-long': error('pill.error.selectionTooLong', 'rewrite'),
+  'error-generic': error('pill.error.generic'), 'meeting-recording': meet(), 'meeting-compact': meet(null, { compact: true }),
+  'meeting-long': meet(null, { atMs: 62 * MINUTE + 31_000 }), 'meeting-paused': meet(null, { state: 'paused', atMs: 47 * MINUTE + 12_000 }),
+  'meeting-confirm': meet(null, { confirmStop: true, compact: true }), 'meeting-hover': meet(null, { compact: true }, { pointer: { hover: true, pressed: false } }),
+  'meeting-saving': meet(null, { state: 'processing', stopEnabled: false }), 'meeting-failed': meet('pill.meetingFailed', { state: 'failed', stopEnabled: false }),
+  'meeting-mic-lost': meet('pill.micLost'), 'meeting-mic-back': meet('pill.micBack'), 'meeting-video-dropped': meet('pill.videoDropped.disk', switchable('video')),
+  'meeting-video-dropped-encoder': meet('pill.videoDropped.encoder', switchable('video')), 'meeting-video-dropped-device': meet('pill.videoDropped.device', switchable('frames')),
+  'meeting-frames-dropped': meet('pill.framesDropped.disk', { screen: 'frames' }), 'meeting-screen-failed': meet('pill.screenFailed', { screen: 'frames' }),
+  'meeting-screen-permission': meet('pill.screenPermission', { screen: 'off' }), 'meeting-screen-stopped': meet('pill.screenStopped', { screen: 'off' }),
+  'meeting-call-silent': meet('pill.callSilent'), 'meeting-screen-moved': meet('pill.screenMoved', switchable('frames'), { args: { name: 'DELL U2720Q' } }),
+  'meeting-screen-button': meet(null, switchable('frames')), 'meeting-screen-off': meet(null, switchable('off')),
+  'meeting-screen-change-failed': meet('pill.screenChangeFailed', switchable('off')),
+  'meeting-screen-hover': meet(null, { ...switchable('video'), compact: true }, { pointer: { hover: true, pressed: false, target: 'screen' } }),
   'meeting-dictating': { phase: 'listening', level: true, meeting: meeting({ stopEnabled: false, compact: true }) },
   hidden: { phase: 'hidden', visible: false }
 };
-
-// A dictation as the app plays it: key down, first buffer, speech, key up, inserted, hidden.
-const DICTATION = [
-  [0, 'arming'],
-  [60, 'listening'],
-  [700, 'listening-sound'],
-  [3200, 'transcribing'],
-  [4300, 'inserted'],
-  [5000, 'hidden'],
-  [6200, null]
-];
-
-// A meeting: the label shows for 4 s, then the pill compacts; a stop click asks first, the second one saves.
-const MEETING = [
-  [0, 'meeting-recording'],
-  [4000, 'meeting-compact'],
-  [6000, 'meeting-confirm'],
-  [7600, 'meeting-saving'],
-  [9800, 'hidden'],
-  [11000, null]
-];
-
+// A null entry starts the timeline again.
+const DICTATION = [[0, 'arming'], [60, 'listening'], [700, 'listening-sound'], [3200, 'transcribing'], [4300, 'inserted'], [5000, 'hidden'], [6200, null]];
+const MEETING = [[0, 'meeting-recording'], [4000, 'meeting-compact'], [6000, 'meeting-confirm'], [7600, 'meeting-saving'], [9800, 'hidden'], [11000, null]];
 export function createMock(params) {
   const handlers = new Map();
   const emit = (name, payload) => (handlers.get(name) || []).forEach((handler) => handler(payload));
   const mode = params.get('mock') && params.get('mock') !== '1' ? params.get('mock') : 'listening';
-  const base = {
-    theme: params.get('theme') === 'light' ? 'light' : 'dark',
-    locale: params.get('lang') === 'nl' ? 'nl' : 'en',
-    edge: params.get('edge') === 'top' ? 'top' : 'bottom',
-    dev: params.get('dev') === '1'
-  };
+  const base = { theme: params.get('theme') === 'light' ? 'light' : 'dark', locale: params.get('lang') === 'nl' ? 'nl' : 'en',
+    edge: params.get('edge') === 'top' ? 'top' : 'bottom', dev: params.get('dev') === '1' };
   if (params.get('backdrop') === '1') document.documentElement.classList.add('backdrop');
-
-  let seq = 0;
-  let current = null;
-  let levelOn = false;
-  let confirmTimer = 0;
-
+  let seq = 0, current = null, levelOn = false, confirmTimer = 0;
   function snapshotFor(name) {
     const state = STATES[name] || STATES.listening;
     levelOn = !!state.level;
-    return {
-      seq: ++seq,
-      visible: state.visible !== false,
-      phase: state.phase,
-      activity: state.activity || 'dictate',
-      notice: state.notice ? { key: state.notice, args: { ...(state.args || {}) } } : null,
-      words: state.words ?? null,
-      meeting: state.meeting ? { ...state.meeting } : null,
-      ...base
-    };
+    return { seq: ++seq, visible: state.visible !== false, phase: state.phase, activity: state.activity || 'dictate',
+      notice: state.notice ? { key: state.notice, args: { ...(state.args || {}) } } : null, words: state.words ?? null,
+      meeting: state.meeting ? { ...state.meeting } : null, ...base };
   }
-
-  function show(name) {
-    current = snapshotFor(name);
-    emit('pill://snapshot', current);
-    const pointer = STATES[name]?.pointer;
-    if (pointer) setTimeout(() => emit('pill://pointer', pointer), 50);
-  }
-
-  function play(timeline) {
-    const run = () => {
-      for (const [at, name] of timeline) setTimeout(() => (name ? show(name) : run()), at);
-    };
-    run();
-  }
-
-  // A speech-like level: syllables at about 5 Hz under a slower phrase envelope, with short pauses.
+  const pointerAfter = (name, ms) => { const pointer = STATES[name]?.pointer; if (pointer) setTimeout(() => emit('pill://pointer', pointer), ms); };
+  const show = (name) => { current = snapshotFor(name); emit('pill://snapshot', current); pointerAfter(name, 50); };
+  const play = (timeline) => { const run = () => timeline.forEach(([at, name]) => setTimeout(() => (name ? show(name) : run()), at)); run(); };
   const started = performance.now();
   setInterval(() => {
     if (!levelOn) return;
     const s = (performance.now() - started) / 1000;
     const phrase = Math.max(0, Math.sin(s * 0.9) * 0.6 + 0.5);
-    const syllable = 0.55 + 0.45 * Math.sin(s * 31) * Math.sin(s * 11.7);
-    emit('pill://level', { level: Math.max(0, Math.min(1, phrase * syllable)) });
+    emit('pill://level', { level: Math.max(0, Math.min(1, phrase * (0.55 + 0.45 * Math.sin(s * 31) * Math.sin(s * 11.7)))) });
   }, 20);
-
-  // The stop and monitor buttons take clicks only in mock mode; in the app native windows over them do.
   const targetOf = (e) => (e.target.closest?.('.stop') ? 'stop' : e.target.closest?.('.screen-btn') ? 'screen' : null);
-  document.addEventListener('pointerover', (e) => targetOf(e) && emit('pill://pointer', { hover: true, pressed: false, target: targetOf(e) }));
-  document.addEventListener('pointerout', (e) => targetOf(e) && emit('pill://pointer', { hover: false, pressed: false, target: targetOf(e) }));
-  document.addEventListener('pointerdown', (e) => targetOf(e) && emit('pill://pointer', { hover: true, pressed: true, target: targetOf(e) }));
-
-  // Native menu choices are tested in Rust. The mock records opening the menu without changing capture.
+  for (const [type, hover, pressed] of [['pointerover', true, false], ['pointerout', false, false], ['pointerdown', true, true]])
+    document.addEventListener(type, (e) => targetOf(e) && emit('pill://pointer', { hover, pressed, target: targetOf(e) }));
   const screenMenu = { opened: 0 };
+  const update = (patch) => { current = { ...current, seq: ++seq, meeting: { ...current.meeting, ...patch } }; emit('pill://snapshot', current); };
   document.addEventListener('pointerup', (e) => {
-    if (targetOf(e) !== 'screen' || !current?.meeting) return;
-    emit('pill://pointer', { hover: true, pressed: false, target: 'screen' });
-    screenMenu.opened += 1;
-  });
-
-  document.addEventListener('pointerup', (e) => {
-    if (targetOf(e) !== 'stop' || !current?.meeting) return;
-    emit('pill://pointer', { hover: true, pressed: false, target: 'stop' });
+    const target = targetOf(e);
+    if (!target || !current?.meeting) return;
+    emit('pill://pointer', { hover: true, pressed: false, target });
+    if (target === 'screen') { screenMenu.opened += 1; return; }
     clearTimeout(confirmTimer);
-    if (!current.meeting.confirmStop) {
-      current = { ...current, seq: ++seq, meeting: { ...current.meeting, confirmStop: true, compact: true } };
-      emit('pill://snapshot', current);
-      confirmTimer = setTimeout(() => {
-        current = { ...current, seq: ++seq, meeting: { ...current.meeting, confirmStop: false } };
-        emit('pill://snapshot', current);
-      }, 3000);
-    } else {
-      show('meeting-saving');
-      setTimeout(() => show('hidden'), 2200);
-    }
+    if (current.meeting.confirmStop) { show('meeting-saving'); setTimeout(() => show('hidden'), 2200); return; }
+    update({ confirmStop: true, compact: true });
+    confirmTimer = setTimeout(() => update({ confirmStop: false }), 3000);
   });
-
-  // For dev/check.js: send any payload as if the app had sent it.
   window.__pillMock = { emit, screenMenu };
-
   const hits = {};
   function drawHit(layout) {
     if (params.get('hit') !== '1') return;
@@ -192,29 +84,15 @@ export function createMock(params) {
       if (b) Object.assign(hits[name].style, { left: `${b.x}px`, top: `${b.y}px`, width: `${b.width}px`, height: `${b.height}px` });
     }
   }
-
   const commands = {
     pill_snapshot: () => current,
     pill_ack: () => null,
-    pill_layout: ({ layout }) => {
-      window.__pillLayout = layout;
-      drawHit(layout);
-      return null;
-    }
+    pill_layout: ({ layout }) => { window.__pillLayout = layout; drawHit(layout); return null; }
   };
-
-  // The first snapshot is ready before pill.js asks for it.
-  if (mode === 'dictation') play(DICTATION);
-  else if (mode === 'meeting') play(MEETING);
-  else if (mode === 'cycle') {
-    const names = Object.keys(STATES);
-    play(names.map((name, i) => [i * 1800, name]).concat([[names.length * 1800, null]]));
-  } else {
-    current = snapshotFor(mode);
-    const pointer = STATES[mode]?.pointer;
-    if (pointer) setTimeout(() => emit('pill://pointer', pointer), 400);
-  }
-
+  const names = Object.keys(STATES);
+  const timelines = { dictation: DICTATION, meeting: MEETING, cycle: [...names.map((name, i) => [i * 1800, name]), [names.length * 1800, null]] };
+  if (Object.hasOwn(timelines, mode)) play(timelines[mode]);
+  else { current = snapshotFor(mode); pointerAfter(mode, 400); }
   return {
     invoke: async (command, args) => {
       if (!(command in commands)) throw new Error(`mock: unknown command ${command}`);

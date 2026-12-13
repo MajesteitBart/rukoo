@@ -1,11 +1,8 @@
-//! The pinned local models, where they are, and whether their files can be trusted.
-//!
-//! A model is looked for in the folder the user chose, then in Ownkey's shared folder, then in
-//! Voice's own `models/`. Files are checked against the pinned SHA-256 once; after that a stamp
-//! of their sizes and modification times in Voice's data folder lets later loads skip hashing
-//! 672 MB. Voice never writes, moves or deletes anything in Ownkey's folder.
+//! The pinned local models, where they are, and whether their files can be trusted. A model is
+//! looked for in the chosen folder, then Ownkey's shared folder, then Voice's own `models/`. Files
+//! are hashed against the pins once; then a stamp of their sizes and modification times in Voice's
+//! data folder skips hashing 672 MB. Voice never writes, moves or deletes anything in Ownkey's folder.
 
-use std::fmt;
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::{Path, PathBuf};
@@ -19,7 +16,7 @@ use crate::config::Config;
 use crate::fsutil;
 use crate::paths;
 
-const BLOCK: usize = 1 << 20;
+pub(super) const BLOCK: usize = 1 << 20;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ModelFile {
@@ -55,12 +52,7 @@ pub struct ModelSpec {
 }
 
 fn file(name: &str, size: u64, sha256: &str) -> ModelFile {
-    ModelFile {
-        name: name.into(),
-        size,
-        sha256: sha256.into(),
-        url: None,
-    }
+    ModelFile { name: name.into(), size, sha256: sha256.into(), url: None }
 }
 
 impl ModelSpec {
@@ -96,9 +88,8 @@ impl ModelSpec {
         }
     }
 
-    /// NVIDIA Nemotron 3 Diarization (`local_diarization.py:21-31`), the speaker label model.
-    /// Voice uses Ownkey's copy when there is one, and otherwise downloads the single GGUF file
-    /// itself (no archive). `voice/scripts/speaker-assets.ps1` pins the same URL and hash.
+    /// NVIDIA Nemotron 3 Diarization (`local_diarization.py:21-31`), the speaker label model: Ownkey's
+    /// copy when there is one, else the single GGUF file. `voice/scripts/speaker-assets.ps1` pins the same.
     pub fn nemotron() -> ModelSpec {
         const REVISION: &str = "f667ed73aee57d40cc39428eb768b4fd87a0a29e";
         let mut gguf = file(
@@ -130,13 +121,8 @@ impl ModelSpec {
     }
 
     fn missing(&self, name: &str) -> ModelError {
-        ModelError::new(
-            ModelErrorKind::Missing,
-            format!(
-                "Model missing: {name}. Download it in Settings > {}.",
-                self.settings_page
-            ),
-        )
+        let message = format!("Model missing: {name}. Download it in Settings > {}.", self.settings_page);
+        ModelError::new(ModelErrorKind::Missing, message)
     }
 
     fn damaged(&self, name: &str) -> ModelError {
@@ -169,10 +155,7 @@ pub struct ModelError {
 
 impl ModelError {
     pub fn new(kind: ModelErrorKind, message: impl Into<String>) -> ModelError {
-        ModelError {
-            kind,
-            message: message.into(),
-        }
+        ModelError { kind, message: message.into() }
     }
 
     pub(crate) fn cancelled() -> ModelError {
@@ -183,14 +166,6 @@ impl ModelError {
         ModelError::new(ModelErrorKind::Io, error.to_string())
     }
 }
-
-impl fmt::Display for ModelError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
-    }
-}
-
-impl std::error::Error for ModelError {}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -215,29 +190,18 @@ impl Located {
     }
 }
 
-/// How `verify` trusted the files.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Verification {
-    /// Every file was hashed; the stamp was written.
-    Hashed,
-    /// Sizes and modification times matched the stamp from an earlier hash.
-    Stamp,
-}
-
-fn is_link(path: &Path) -> bool {
+pub(crate) fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
 }
 
 /// Cheap check before every use: the folder isn't a link and every pinned file is a regular
 /// file (not a link) with the pinned size.
 pub fn files_present(spec: &ModelSpec, dir: &Path) -> bool {
-    if is_link(dir) {
-        return false;
-    }
-    spec.files.iter().all(|file| {
-        fs::symlink_metadata(dir.join(&file.name))
-            .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == file.size)
-    })
+    !is_link(dir)
+        && spec.files.iter().all(|file| {
+            fs::symlink_metadata(dir.join(&file.name))
+                .is_ok_and(|meta| meta.file_type().is_file() && meta.len() == file.size)
+        })
 }
 
 /// Hashes every pinned file. `cancel` stops it between blocks.
@@ -265,11 +229,10 @@ pub(crate) fn sha256_file(path: &Path, cancel: &AtomicBool) -> Result<String, Mo
         }
         let read = input.read(&mut buffer).map_err(ModelError::io)?;
         if read == 0 {
-            break;
+            return Ok(hex(&hasher.finalize()));
         }
         hasher.update(&buffer[..read]);
     }
-    Ok(hex(&hasher.finalize()))
 }
 
 pub(crate) fn hex(bytes: &[u8]) -> String {
@@ -308,33 +271,18 @@ pub struct ModelRegistry {
 impl ModelRegistry {
     /// Voice's data folder, with Ownkey's model folder on this computer.
     pub fn new(data_dir: impl Into<PathBuf>) -> ModelRegistry {
-        ModelRegistry {
-            data_dir: data_dir.into(),
-            ownkey_models: paths::ownkey_models(),
-            custom_dir: None,
-        }
+        ModelRegistry { data_dir: data_dir.into(), ownkey_models: paths::ownkey_models(), custom_dir: None }
     }
 
     /// The registry for the current settings: the "Model folder" choice applies.
     pub fn for_config(data_dir: impl Into<PathBuf>, cfg: &Config) -> ModelRegistry {
-        let custom = Some(cfg.local_model_directory.trim())
-            .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from);
-        ModelRegistry::new(data_dir).with_custom_dir(custom)
+        let custom_dir = Some(cfg.local_model_directory.trim()).filter(|dir| !dir.is_empty()).map(PathBuf::from);
+        ModelRegistry { custom_dir, ..ModelRegistry::new(data_dir) }
     }
 
     pub fn with_ownkey_models(mut self, dir: Option<PathBuf>) -> ModelRegistry {
         self.ownkey_models = dir;
         self
-    }
-
-    pub fn with_custom_dir(mut self, dir: Option<PathBuf>) -> ModelRegistry {
-        self.custom_dir = dir;
-        self
-    }
-
-    pub fn data_dir(&self) -> &Path {
-        &self.data_dir
     }
 
     /// Voice's own model folder, `<data>/models`.
@@ -350,96 +298,50 @@ impl ModelRegistry {
         self.own_root().join("verified.json")
     }
 
-    /// Every place the model may be, in the order they are tried.
-    pub fn candidates(&self, spec: &ModelSpec) -> Vec<Located> {
-        let mut candidates = Vec::new();
-        if spec.custom_folder {
-            if let Some(dir) = &self.custom_dir {
-                candidates.push(Located {
-                    dir: dir.clone(),
-                    location: Location::Custom,
-                });
-            }
-        }
-        if let Some(root) = &self.ownkey_models {
-            candidates.push(Located {
-                dir: spec.install_dir(root),
-                location: Location::Ownkey,
-            });
-        }
-        candidates.push(Located {
-            dir: self.own_dir(spec),
-            location: Location::Voice,
-        });
-        candidates
-    }
-
-    /// The first place that has every pinned file with the right size.
+    /// The first place, in lookup order, that has every pinned file with the right size.
     pub fn locate(&self, spec: &ModelSpec) -> Option<Located> {
-        self.candidates(spec)
-            .into_iter()
-            .find(|candidate| files_present(spec, &candidate.dir))
+        let custom = self.custom_dir.clone().filter(|_| spec.custom_folder);
+        let custom = custom.map(|dir| Located { dir, location: Location::Custom });
+        let ownkey =
+            self.ownkey_models.as_ref().map(|root| Located { dir: spec.install_dir(root), location: Location::Ownkey });
+        let own = Located { dir: self.own_dir(spec), location: Location::Voice };
+        custom.into_iter().chain(ownkey).chain([own]).find(|candidate| files_present(spec, &candidate.dir))
     }
 
     /// Checks the files against the pinned hashes, or trusts the stamp from an earlier check
     /// when no file changed size or modification time since.
-    pub fn verify(
-        &self,
-        spec: &ModelSpec,
-        located: &Located,
-        cancel: &AtomicBool,
-    ) -> Result<Verification, ModelError> {
+    pub fn verify(&self, spec: &ModelSpec, located: &Located, cancel: &AtomicBool) -> Result<(), ModelError> {
         let fingerprint = fingerprint(spec, &located.dir)?;
         let key = located.dir.display().to_string();
-        let mut stamps = self.read_stamps();
-        let stamped = stamps.entries.iter().any(|e| {
-            e.model == spec.id
-                && e.revision == spec.revision
-                && e.dir == key
-                && e.files == fingerprint
-        });
-        if stamped {
-            return Ok(Verification::Stamp);
-        }
-        validate(spec, &located.dir, cancel)?;
-        stamps
+        let stamps = self.read_stamps();
+        let stamped = stamps
             .entries
-            .retain(|e| !(e.model == spec.id && e.dir == key));
-        stamps.entries.push(StampEntry {
-            model: spec.id.clone(),
-            revision: spec.revision.clone(),
-            dir: key,
-            files: fingerprint,
-        });
+            .iter()
+            .any(|e| e.model == spec.id && e.revision == spec.revision && e.dir == key && e.files == fingerprint);
+        if !stamped {
+            validate(spec, &located.dir, cancel)?;
+            self.record_stamp(stamps, spec, key, fingerprint);
+        }
+        Ok(())
+    }
+
+    fn record_stamp(&self, mut stamps: Stamps, spec: &ModelSpec, key: String, fingerprint: Vec<StampFile>) {
+        stamps.entries.retain(|e| !(e.model == spec.id && e.dir == key));
+        let (model, revision) = (spec.id.clone(), spec.revision.clone());
+        stamps.entries.push(StampEntry { model, revision, dir: key, files: fingerprint });
         stamps.version = 1;
-        // A stamp that can't be written only costs a hash next time.
+        // A failed cache write only costs a hash the next time this model loads.
         let _ = self.write_stamps(&stamps);
-        Ok(Verification::Hashed)
     }
 
     fn read_stamps(&self) -> Stamps {
-        fs::read(self.stamp_file())
-            .ok()
-            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
-            .unwrap_or_default()
+        fs::read(self.stamp_file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
     }
 
     fn write_stamps(&self, stamps: &Stamps) -> io::Result<()> {
         fs::create_dir_all(self.own_root())?;
         let bytes = serde_json::to_vec_pretty(stamps).map_err(io::Error::other)?;
         fsutil::write_atomic(&self.stamp_file(), &bytes)
-    }
-
-    fn forget_stamp(&self, spec: &ModelSpec, dir: &Path) {
-        let key = dir.display().to_string();
-        let mut stamps = self.read_stamps();
-        let before = stamps.entries.len();
-        stamps
-            .entries
-            .retain(|e| !(e.model == spec.id && e.dir == key));
-        if stamps.entries.len() != before {
-            let _ = self.write_stamps(&stamps);
-        }
     }
 
     /// Downloads and installs the model into Voice's own `models/`, verified against the pins.
@@ -452,25 +354,12 @@ impl ModelRegistry {
     ) -> Result<Located, ModelError> {
         let located = super::download::download(self, spec, progress, cancel)?;
         let fingerprint = fingerprint(spec, &located.dir)?;
-        let mut stamps = self.read_stamps();
-        let key = located.dir.display().to_string();
-        stamps
-            .entries
-            .retain(|e| !(e.model == spec.id && e.dir == key));
-        stamps.entries.push(StampEntry {
-            model: spec.id.clone(),
-            revision: spec.revision.clone(),
-            dir: key,
-            files: fingerprint,
-        });
-        stamps.version = 1;
-        let _ = self.write_stamps(&stamps);
+        self.record_stamp(self.read_stamps(), spec, located.dir.display().to_string(), fingerprint);
         Ok(located)
     }
 
-    /// Removes Voice's own copy: only the pinned files, then the folder if nothing else is in
-    /// it. Copies in Ownkey's folder or a chosen folder are never touched. The caller makes sure
-    /// the model isn't loaded. Returns whether anything was removed.
+    /// Removes the pinned files of Voice's own copy, then the folder if empty, and says whether any
+    /// went. Other folders are never touched; the caller makes sure the model isn't loaded.
     pub fn remove(&self, spec: &ModelSpec) -> Result<bool, ModelError> {
         let dir = self.own_dir(spec);
         if is_link(&dir) {
@@ -494,16 +383,15 @@ impl ModelRegistry {
         if fs::remove_dir(&dir).is_ok() {
             let _ = fs::remove_dir(dir.parent().unwrap_or(&dir));
         }
-        self.forget_stamp(spec, &dir);
+        let key = dir.display().to_string();
+        let mut stamps = self.read_stamps();
+        let before = stamps.entries.len();
+        stamps.entries.retain(|e| !(e.model == spec.id && e.dir == key));
+        if stamps.entries.len() != before {
+            let _ = self.write_stamps(&stamps);
+        }
         Ok(removed)
     }
-}
-
-fn modified_ns(meta: &fs::Metadata) -> u64 {
-    meta.modified()
-        .ok()
-        .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |elapsed| elapsed.as_nanos() as u64)
 }
 
 fn fingerprint(spec: &ModelSpec, dir: &Path) -> Result<Vec<StampFile>, ModelError> {
@@ -513,19 +401,19 @@ fn fingerprint(spec: &ModelSpec, dir: &Path) -> Result<Vec<StampFile>, ModelErro
     spec.files
         .iter()
         .map(|file| {
-            let meta =
-                fs::symlink_metadata(dir.join(&file.name)).map_err(|_| spec.missing(&file.name))?;
+            let meta = fs::symlink_metadata(dir.join(&file.name)).map_err(|_| spec.missing(&file.name))?;
             if !meta.file_type().is_file() {
                 return Err(spec.missing(&file.name));
             }
             if meta.len() != file.size {
                 return Err(spec.damaged(&file.name));
             }
-            Ok(StampFile {
-                name: file.name.clone(),
-                size: meta.len(),
-                modified_ns: modified_ns(&meta),
-            })
+            let modified_ns = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(UNIX_EPOCH).ok())
+                .map_or(0, |elapsed| elapsed.as_nanos() as u64);
+            Ok(StampFile { name: file.name.clone(), size: meta.len(), modified_ns })
         })
         .collect()
 }

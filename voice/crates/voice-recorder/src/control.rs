@@ -1,19 +1,19 @@
 //! The control port: newline-delimited JSON on 127.0.0.1, every request carrying the token.
-//!
 //! Connection threads only parse and authenticate; the recorder thread runs every command, so
 //! the timeline keeps a single writer.
 
+mod wire;
+pub use wire::bind;
+use wire::{error, send, Connection, LineLimit};
+
 use std::io::{self, BufRead, BufReader, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpListener, TcpStream};
-use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender};
-use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use serde_json::{json, Value};
+use serde_json::Value;
 
 use crate::record::Event;
-use crate::token::same_token;
 
 /// Longest request line; anything longer closes the connection.
 const MAX_REQUEST: usize = 64 * 1024;
@@ -34,21 +34,12 @@ const TAP_WRITE_TIMEOUT: Duration = Duration::from_secs(5);
 /// A command the recorder thread runs.
 pub enum Command {
     Status,
-    Stop {
-        reason: String,
-    },
+    Stop { reason: String },
     Pause,
     Resume,
-    Mark {
-        label: Option<String>,
-    },
-    Dictation {
-        state: String,
-    },
-    Tap {
-        track: String,
-        pcm: SyncSender<Vec<u8>>,
-    },
+    Mark { label: Option<String> },
+    Dictation { state: String },
+    Tap { track: String, pcm: SyncSender<Vec<u8>> },
 }
 
 /// The recorder's answer. `written` is signalled once the reply is on the socket, so the
@@ -60,10 +51,7 @@ pub struct Reply {
 
 impl Reply {
     pub fn ok(value: Value) -> Self {
-        Self {
-            value,
-            written: None,
-        }
+        Self { value, written: None }
     }
 
     pub fn error(code: &str) -> Self {
@@ -71,103 +59,36 @@ impl Reply {
     }
 }
 
-fn error(code: &str) -> Value {
-    json!({ "ok": false, "error": code })
-}
-
-/// Listens on `127.0.0.1:0`.
-pub fn bind() -> io::Result<TcpListener> {
-    TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, 0)))
-}
-
-pub(crate) fn spawn(
-    listener: TcpListener,
-    token: String,
-    events: SyncSender<Event>,
-) -> io::Result<()> {
-    let token: Arc<str> = token.into();
-    std::thread::Builder::new()
-        .name("control".into())
-        .spawn(move || {
-            let active = Arc::new(AtomicUsize::new(0));
-            for stream in listener.incoming() {
-                let Ok(stream) = stream else { continue };
-                if active.load(Ordering::Relaxed) >= MAX_CONNECTIONS {
-                    continue;
-                }
-                active.fetch_add(1, Ordering::Relaxed);
-                let (token, events, done) = (token.clone(), events.clone(), active.clone());
-                let spawned = std::thread::Builder::new()
-                    .name("control-connection".into())
-                    .spawn(move || {
-                        let _ = serve(stream, &token, &events);
-                        done.fetch_sub(1, Ordering::Relaxed);
-                    });
-                if spawned.is_err() {
-                    active.fetch_sub(1, Ordering::Relaxed);
-                }
-            }
-        })?;
+pub(crate) fn spawn(listener: TcpListener, token: String, events: SyncSender<Event>) -> io::Result<()> {
+    wire::listen(listener, "control", MAX_CONNECTIONS, move |stream| {
+        let _ = serve(stream, &token, &events);
+    })?;
     Ok(())
 }
 
 fn serve(stream: TcpStream, token: &str, events: &SyncSender<Event>) -> io::Result<()> {
-    stream.set_nodelay(true)?;
-    let mut reader = BufReader::new(stream.try_clone()?);
-    let mut writer = stream;
-    // Until a request carries the token; after that a client may keep the connection idle.
-    let mut deadline = Some(Instant::now() + AUTH_TIMEOUT);
-    while let Some(line) = read_line(&mut reader, deadline)? {
-        if line.trim().is_empty() {
-            continue;
-        }
-        let Some(request) = serde_json::from_str::<Value>(&line)
-            .ok()
-            .filter(Value::is_object)
-        else {
-            send(&mut writer, &error("bad_request"))?;
-            return Ok(());
-        };
-        let authentic = request["token"]
-            .as_str()
-            .is_some_and(|t| same_token(t, token));
-        if !authentic {
-            send(&mut writer, &error("bad_token"))?;
-            return Ok(());
-        }
-        if deadline.take().is_some() {
-            reader.get_ref().set_read_timeout(None)?;
-        }
+    let limit = LineLimit { payload: MAX_REQUEST, with_newline: MAX_REQUEST };
+    let mut connection = Connection::new(stream, AUTH_TIMEOUT, limit)?;
+    while let Some(request) = connection.next(token)? {
         let (command, tap) = match parse(&request) {
             Ok(parsed) => parsed,
             Err(code) => {
-                send(&mut writer, &error(code))?;
+                send(&mut connection.writer, &error(code))?;
                 continue;
             }
         };
         let (reply_tx, reply_rx) = mpsc::channel();
-        if events
-            .send(Event::Command {
-                command,
-                reply: reply_tx,
-                at: Instant::now(),
-            })
-            .is_err()
-        {
+        if events.send(Event::Command { command, reply: reply_tx, at: Instant::now() }).is_err() {
             return Ok(());
         }
-        let Ok(reply) = reply_rx.recv() else {
-            return Ok(());
-        };
-        let sent = send(&mut writer, &reply.value);
+        let Ok(reply) = reply_rx.recv() else { return Ok(()) };
+        let sent = send(&mut connection.writer, &reply.value);
         if let Some(written) = reply.written {
             let _ = written.send(());
         }
         sent?;
-        if let Some(pcm) = tap {
-            if reply.value["ok"] == true {
-                return stream_pcm(writer, pcm);
-            }
+        if let Some(pcm) = tap.filter(|_| reply.value["ok"] == true) {
+            return stream_pcm(connection.writer, pcm);
         }
     }
     Ok(())
@@ -189,14 +110,13 @@ fn parse(request: &Value) -> Result<Parsed, &'static str> {
         }
         "pause" => Command::Pause,
         "resume" => Command::Resume,
-        "mark" => {
-            let label = match &request["label"] {
+        "mark" => Command::Mark {
+            label: match &request["label"] {
                 Value::Null => None,
                 Value::String(s) if s.chars().count() <= MAX_LABEL => Some(s.clone()),
                 _ => return Err("bad_request"),
-            };
-            Command::Mark { label }
-        }
+            },
+        },
         "dictation" => {
             let state = text("state").ok_or("bad_request")?;
             if state != "start" && state != "end" {
@@ -241,8 +161,7 @@ fn stream_pcm(mut writer: TcpStream, pcm: Receiver<Vec<u8>>) -> io::Result<()> {
 /// read and dropped, so an end of stream behind it is still found.
 fn peer_closed(stream: &TcpStream) -> io::Result<bool> {
     stream.set_nonblocking(true)?;
-    let mut buf = [0u8; 512];
-    let mut reader = stream;
+    let (mut buf, mut reader) = ([0u8; 512], stream);
     let closed = loop {
         match reader.read(&mut buf) {
             Ok(0) => break true,
@@ -256,57 +175,6 @@ fn peer_closed(stream: &TcpStream) -> io::Result<bool> {
     Ok(closed)
 }
 
-/// Reads one request line. With a `deadline` the whole line must arrive before it passes, so a
-/// client can't keep the connection by sending a byte now and then.
-fn read_line(
-    reader: &mut BufReader<TcpStream>,
-    deadline: Option<Instant>,
-) -> io::Result<Option<String>> {
-    let mut buf = Vec::new();
-    loop {
-        if let Some(deadline) = deadline {
-            let left = deadline.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Err(io::ErrorKind::TimedOut.into());
-            }
-            reader.get_ref().set_read_timeout(Some(left))?;
-        }
-        let available = match reader.fill_buf() {
-            Ok(available) => available,
-            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
-            Err(e) => return Err(e),
-        };
-        if available.is_empty() {
-            break;
-        }
-        let (taken, done) = match available.iter().position(|&b| b == b'\n') {
-            Some(end) => (end + 1, true),
-            None => (available.len(), false),
-        };
-        buf.extend_from_slice(&available[..taken]);
-        reader.consume(taken);
-        if buf.len() > MAX_REQUEST || done {
-            break;
-        }
-    }
-    if buf.is_empty() {
-        return Ok(None);
-    }
-    if buf.len() > MAX_REQUEST {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "request too long",
-        ));
-    }
-    Ok(Some(String::from_utf8_lossy(&buf).into_owned()))
-}
-
-fn send(writer: &mut TcpStream, value: &Value) -> io::Result<()> {
-    let mut bytes = serde_json::to_vec(value)?;
-    bytes.push(b'\n');
-    writer.write_all(&bytes)
-}
-
 /// A client for the control port, used by the live-recorder check and by tests.
 pub struct Client {
     reader: BufReader<TcpStream>,
@@ -315,14 +183,10 @@ pub struct Client {
 
 impl Client {
     pub fn connect(port: u16, timeout: Duration) -> io::Result<Self> {
-        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-        let stream = TcpStream::connect_timeout(&addr, timeout)?;
+        let stream = TcpStream::connect_timeout(&SocketAddr::from((Ipv4Addr::LOCALHOST, port)), timeout)?;
         stream.set_read_timeout(Some(timeout.max(Duration::from_secs(2))))?;
         stream.set_nodelay(true)?;
-        Ok(Self {
-            reader: BufReader::new(stream.try_clone()?),
-            writer: stream,
-        })
+        Ok(Self { reader: BufReader::new(stream.try_clone()?), writer: stream })
     }
 
     /// Sends one request and reads its reply line.
@@ -340,79 +204,10 @@ impl Client {
         self.reader
     }
 
-    /// Sets how long a reply may take. Replies are read through a clone of the socket, and on
-    /// Windows a clone has a read timeout of its own, so both handles get it.
+    /// Sets how long a reply may take. On Windows the clone replies are read through has a read
+    /// timeout of its own, so both handles get it.
     pub fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
         self.reader.get_ref().set_read_timeout(timeout)?;
         self.writer.set_read_timeout(timeout)
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn parse_ok(request: Value) -> Command {
-        parse(&request).ok().unwrap().0
-    }
-
-    #[test]
-    fn parses_commands_and_their_arguments() {
-        assert!(matches!(
-            parse_ok(json!({"cmd": "status"})),
-            Command::Status
-        ));
-        assert!(
-            matches!(parse_ok(json!({"cmd": "stop"})), Command::Stop { reason } if reason == "user")
-        );
-        assert!(
-            matches!(parse_ok(json!({"cmd": "stop", "reason": "rukoo"})), Command::Stop { reason } if reason == "rukoo")
-        );
-        assert!(matches!(
-            parse_ok(json!({"cmd": "mark", "label": "Decision"})),
-            Command::Mark { label: Some(l) } if l == "Decision"
-        ));
-        assert!(matches!(
-            parse_ok(json!({"cmd": "mark"})),
-            Command::Mark { label: None }
-        ));
-        assert!(matches!(
-            parse_ok(json!({"cmd": "dictation", "state": "end"})),
-            Command::Dictation { state } if state == "end"
-        ));
-        let (command, rx) = parse(&json!({"cmd": "tap", "track": "mic"})).ok().unwrap();
-        assert!(matches!(command, Command::Tap { track, .. } if track == "mic"));
-        assert!(rx.is_some());
-    }
-
-    #[test]
-    fn the_read_timeout_reaches_the_handle_replies_are_read_from() {
-        let listener = bind().unwrap();
-        let port = listener.local_addr().unwrap().port();
-        let client = Client::connect(port, Duration::from_secs(2)).unwrap();
-        // A stop waits for the disk: the 2 s of `connect` must not stay on the reading handle.
-        let long = Some(Duration::from_secs(15));
-        client.set_read_timeout(long).unwrap();
-        assert_eq!(client.reader.get_ref().read_timeout().unwrap(), long);
-        assert_eq!(client.writer.read_timeout().unwrap(), long);
-    }
-
-    #[test]
-    fn refuses_bad_arguments() {
-        for (request, code) in [
-            (json!({}), "bad_request"),
-            (json!({"cmd": "stop", "reason": "limit"}), "bad_request"),
-            (json!({"cmd": "dictation"}), "bad_request"),
-            (json!({"cmd": "dictation", "state": "maybe"}), "bad_request"),
-            (json!({"cmd": "mark", "label": 5}), "bad_request"),
-            (
-                json!({"cmd": "mark", "label": "x".repeat(1001)}),
-                "bad_request",
-            ),
-            (json!({"cmd": "tap"}), "bad_request"),
-            (json!({"cmd": "explode"}), "unknown_command"),
-        ] {
-            assert_eq!(parse(&request).err(), Some(code), "{request}");
-        }
     }
 }

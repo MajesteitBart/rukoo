@@ -26,9 +26,8 @@ pub struct ScreenFile {
     pub closed: bool,
 }
 
-/// What the screen recording left in a meeting folder, for sync. `stopped`: the timeline has
-/// `stop`. An error (a screen journal that can't be read) keeps the meeting from counting as
-/// synced until a later scan reads it.
+/// What the screen recording left in a meeting folder; `stopped`: the timeline has `stop`. An error (an unreadable
+/// screen journal) keeps the meeting from counting as synced until a later scan reads it.
 pub trait ScreenFiles: Send + Sync {
     fn list(&self, meeting_dir: &Path, stopped: bool) -> io::Result<Vec<ScreenFile>>;
 }
@@ -42,17 +41,14 @@ impl ScreenFiles for NoScreen {
     }
 }
 
-/// A file a scan found that may upload now.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Found {
     pub path: String,
     pub kind: &'static str,
     pub lane: u8,
-    /// Bytes on disk. For `transcript.db`, the database and its write-ahead log together: the
-    /// upload is a snapshot of them.
+    /// Bytes on disk; for `transcript.db` with its write-ahead log, which the upload snapshots together.
     pub size: u64,
-    /// Modification time in wall ms. For `transcript.db`, the later of the database's and its
-    /// write-ahead log's.
+    /// Modification time in wall ms; for `transcript.db` the later of the database's and its write-ahead log's.
     pub mtime: u64,
     pub track: Option<String>,
     pub seq: Option<u64>,
@@ -60,7 +56,6 @@ pub struct Found {
     pub samples: Option<u64>,
 }
 
-/// What a scan of one meeting found.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Scan {
     /// The timeline has no `stop` yet.
@@ -74,14 +69,13 @@ pub struct Scan {
 ///
 /// - `meeting.json` at once: lane 0 during the meeting, else 1.
 /// - Audio segments with a `segment_end` line: lane 0.
-/// - Frames the screen journal names: lane 0. Closed video, only once the timeline has `stop`:
-///   lane 1. The journal once its own `stop` closed it: lane 1.
-/// - `timeline.jsonl` once it has `stop`: lane 1.
-/// - `transcript.db` once its outcome is `done` or `failed`: lane 1.
+/// - Frames the screen journal names: lane 0. Closed video, only once the timeline has `stop`: lane 1. The journal
+///   once its own `stop` closed it: lane 1.
+/// - `timeline.jsonl` once it has `stop`, `transcript.db` once its outcome is `done` or `failed`: lane 1.
 ///
-/// With `backfill` (the meeting existed when sync turned on) every file of a meeting that isn't
-/// live goes to lane 2. Files that aren't on disk, `*.tmp` files, clips and `screen.json` never
-/// show up; one that is there but can't be looked at sets `unreadable`.
+/// With `backfill` (the meeting existed when sync turned on) every file of a meeting that isn't live goes to lane 2.
+/// Files not on disk, `*.tmp` files, clips and `screen.json` never show up; one there that can't be looked at sets
+/// `unreadable`.
 pub fn scan(dir: &voice_meetings::MeetingDir, screen: &dyn ScreenFiles, backfill: bool) -> Scan {
     let root = dir.path();
     let history = History::from_lines(&dir.timeline());
@@ -96,58 +90,23 @@ pub fn scan(dir: &voice_meetings::MeetingDir, screen: &dyn ScreenFiles, backfill
             (Vec::new(), true)
         }
     };
-    let mut push =
-        |path: &str, kind: &'static str, lane: u8, audio: Option<(&str, u64, u64, u64)>| {
-            if !is_meeting_path(path) {
-                return;
-            }
-            let (size, mtime) = match look(&root.join(path)) {
-                Look::File(size, mtime) => (size, mtime),
-                Look::Absent => return,
-                Look::Unreadable => {
-                    unreadable = true;
-                    return;
-                }
-            };
-            let (track, seq, t, samples) = match audio {
-                Some((track, seq, t, samples)) => {
-                    (Some(track.to_owned()), Some(seq), Some(t), Some(samples))
-                }
-                None => (None, None, None, None),
-            };
-            found.push(Found {
-                path: path.to_owned(),
-                kind,
-                lane,
-                size,
-                mtime,
-                track,
-                seq,
-                t,
-                samples,
-            });
-        };
-
-    push(
-        voice_meetings::MEETING_FILE,
-        "meeting",
-        lane(if live { 0 } else { 1 }),
-        None,
-    );
+    let mut push = |path: &str, kind: &'static str, lane: u8, audio: Option<(&str, u64, u64, u64)>| {
+        if !is_meeting_path(path) {
+            return;
+        }
+        match look(&root.join(path)) {
+            Look::File(size, mtime) => found.push(entry(path, kind, lane, (size, mtime), audio)),
+            Look::Absent => {}
+            Look::Unreadable => unreadable = true,
+        }
+    };
+    push(voice_meetings::MEETING_FILE, "meeting", lane(if live { 0 } else { 1 }), None);
     for segment in &history.segments {
         if let Some(samples) = segment.ended {
-            push(
-                &segment.file,
-                "audio",
-                lane(0),
-                Some((&segment.track, segment.seq, segment.t, samples)),
-            );
+            push(&segment.file, "audio", lane(0), Some((&segment.track, segment.seq, segment.t, samples)));
         }
     }
-    for file in screen_files {
-        if !file.closed {
-            continue;
-        }
+    for file in screen_files.iter().filter(|file| file.closed) {
         match file.kind {
             ScreenFileKind::Frame => push(&file.path, "frame", lane(0), None),
             // Before the stop a repair can still truncate an open video file.
@@ -161,40 +120,24 @@ pub fn scan(dir: &voice_meetings::MeetingDir, screen: &dyn ScreenFiles, backfill
     }
     if let Some(outcome) = transcript::stored_outcome(root) {
         if matches!(outcome.state, MeetingState::Done | MeetingState::Failed) {
-            if let Some((size, mtime)) = transcript_stamp(root) {
-                found.push(Found {
-                    path: transcript::FILE_NAME.to_owned(),
-                    kind: "transcript",
-                    lane: lane(1),
-                    size,
-                    mtime,
-                    track: None,
-                    seq: None,
-                    t: None,
-                    samples: None,
-                });
+            if let Some(stamp) = transcript_stamp(root) {
+                found.push(entry(transcript::FILE_NAME, "transcript", lane(1), stamp, None));
             }
         }
     }
     // What Rukoo owns of the meeting: in no manifest, in this data folder's own object.
     if let Look::File(size, mtime) = look(&root.join(crate::pull::DATA_FILE)) {
-        found.push(Found {
-            path: crate::pull::DATA_FILE.to_owned(),
-            kind: "data",
-            lane: 1,
-            size,
-            mtime,
-            track: None,
-            seq: None,
-            t: None,
-            samples: None,
-        });
+        found.push(entry(crate::pull::DATA_FILE, "data", 1, (size, mtime), None));
     }
-    Scan {
-        live,
-        found,
-        unreadable: unreadable || screen_unreadable,
-    }
+    Scan { live, found, unreadable: unreadable || screen_unreadable }
+}
+
+fn entry(path: &str, kind: &'static str, lane: u8, stamp: (u64, u64), audio: Option<(&str, u64, u64, u64)>) -> Found {
+    let (track, seq, t, samples) = match audio {
+        Some((track, seq, t, samples)) => (Some(track.to_owned()), Some(seq), Some(t), Some(samples)),
+        None => (None, None, None, None),
+    };
+    Found { path: path.to_owned(), kind, lane, size: stamp.0, mtime: stamp.1, track, seq, t, samples }
 }
 
 enum Look {
@@ -214,32 +157,25 @@ fn look(path: &Path) -> Look {
     }
 }
 
-/// Size and modification time (wall ms) of a file, `None` when it isn't one.
-pub(crate) fn stat(path: &Path) -> Option<(u64, u64)> {
+fn stat(path: &Path) -> Option<(u64, u64)> {
     match look(path) {
         Look::File(size, mtime) => Some((size, mtime)),
         Look::Absent | Look::Unreadable => None,
     }
 }
 
-/// When a file last changed, wall ms, or `None` when it isn't one.
 pub(crate) fn modified_ms(path: &Path) -> Option<u64> {
     stat(path).map(|(_, mtime)| mtime)
 }
 
-pub(crate) fn mtime_ms(meta: &fs::Metadata) -> u64 {
-    meta.modified()
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
+fn mtime_ms(meta: &fs::Metadata) -> u64 {
+    let since = meta.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok());
+    since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 /// `transcript.db` with its write-ahead log: their sizes added, the later modification time.
-pub(crate) fn transcript_stamp(meeting_dir: &Path) -> Option<(u64, u64)> {
+fn transcript_stamp(meeting_dir: &Path) -> Option<(u64, u64)> {
     let (size, mtime) = stat(&meeting_dir.join(transcript::FILE_NAME))?;
     let wal = meeting_dir.join(format!("{}-wal", transcript::FILE_NAME));
-    Some(match stat(&wal) {
-        Some((wal_size, wal_mtime)) => (size + wal_size, mtime.max(wal_mtime)),
-        None => (size, mtime),
-    })
+    Some(stat(&wal).map_or((size, mtime), |(wal_size, wal_mtime)| (size + wal_size, mtime.max(wal_mtime))))
 }

@@ -1,11 +1,5 @@
 'use strict';
-
-// src/i18n/index.js for the browser build. The page loads src/i18n/en.js, nl.js and index.js as classic scripts before
-// web/bridge.js, which set globalThis.RukooI18n. Bundling index.js would load both catalogs a second time and give the
-// engine a language of its own; this hands it the page's, so a language change reaches alert text at once.
+// src/i18n/index.js for the browser build: the page's own RukooI18n, so the engine shares the page's language and loads no catalog twice.
 const api = globalThis.RukooI18n;
-if (!api || typeof api.t !== 'function') {
-  throw new Error('RukooI18n is missing: load i18n/en.js, nl.js and index.js before web/bridge.js');
-}
-
+if (!api || typeof api.t !== 'function') throw new Error('RukooI18n is missing: load i18n/en.js, nl.js and index.js before web/bridge.js');
 module.exports = api;

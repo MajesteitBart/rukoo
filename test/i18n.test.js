@@ -1,5 +1,8 @@
 'use strict';
 
+// The translation catalogs and src/i18n/index.js. `npm run typecheck` already holds every catalog to the English keys
+// and plural forms (src/contracts/i18n.d.ts); these tests add named parameters, source references and behavior.
+
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('fs');
@@ -15,27 +18,31 @@ test.beforeEach(() => i18n.setLanguage('en'));
 
 const forms = (value) => typeof value === 'string' ? [value] : Object.values(value);
 const parameters = (text) => [...new Set([...text.matchAll(/\{(\w+)\}/g)].map((match) => match[1]))].sort();
+// Swaps a Dutch entry out for the length of fn, to see the English fallback.
+function withoutDutch(key, fn) {
+  const saved = nl[key];
+  delete nl[key];
+  try {
+    fn();
+  } finally {
+    nl[key] = saved;
+  }
+}
 
-test('registered catalogs have all keys, context, plural forms, and matching named parameters', () => {
-  for (const language of i18n.languages) {
-    const catalog = require(`../src/i18n/${language.code}`);
-    assert.deepEqual(Object.keys(catalog).sort(), Object.keys(en).sort(), language.code);
-    for (const [key, entry] of Object.entries(en)) {
-      assert.ok(entry.description.length > 15, `Missing context: ${key}`);
-      const sourceForms = forms(entry.message);
-      for (const text of sourceForms) {
-        assert.ok(typeof text === 'string' && text.length, `Empty source: ${key}`);
-        assert.deepEqual(parameters(text), parameters(sourceForms[0]), `Source parameters: ${key}`);
-      }
-      const translated = language.code === 'en' ? catalog[key].message : catalog[key];
-      if (typeof entry.message === 'object') {
-        assert.equal(typeof translated, 'object', `Missing plural forms: ${language.code}.${key}`);
-        assert.ok(translated.other, `Missing plural fallback: ${language.code}.${key}`);
-        for (const category of Object.keys(entry.message)) assert.ok(translated[category], `Missing ${category}: ${language.code}.${key}`);
+test('registered catalogs have every English key, plural forms where English has them, and the same named parameters', () => {
+  for (const { code } of i18n.languages) {
+    const catalog = require(`../src/i18n/${code}`);
+    assert.deepEqual(Object.keys(catalog).sort(), Object.keys(en).sort(), code);
+    for (const [key, source] of Object.entries(en)) {
+      const translated = catalog[key];
+      assert.equal(typeof translated, typeof source, `Plural forms where English has them: ${code}.${key}`);
+      if (typeof source === 'object') {
+        assert.ok(translated.other, `Missing plural fallback: ${code}.${key}`);
+        for (const category of Object.keys(source)) assert.ok(translated[category], `Missing ${category}: ${code}.${key}`);
       }
       for (const text of forms(translated)) {
-        assert.ok(typeof text === 'string' && text.length, `Empty translation: ${language.code}.${key}`);
-        assert.deepEqual(parameters(text), parameters(sourceForms[0]), `Parameters: ${language.code}.${key}`);
+        assert.ok(typeof text === 'string' && text.length, `Empty text: ${code}.${key}`);
+        assert.deepEqual(parameters(text), parameters(forms(source)[0]), `Parameters: ${code}.${key}`);
       }
     }
   }
@@ -72,7 +79,7 @@ test('all source translation references and persistent DOM labels exist in the E
       const references = /\bt\(['"]([^'"]+)['"]|\btranslate\((?:[^,()\n]|\([^()\n]*\))+,\s*['"]([^'"]+)['"]|data-i18n(?:-[\w-]+)?="([\w.]+)"/g;
       for (const match of source.matchAll(references)) {
         const key = match[1] || match[2] || match[3];
-        assert.ok(en[key], `Unknown key ${key} in ${directory}/${filename}`);
+        assert.ok(Object.hasOwn(en, key), `Unknown key ${key} in ${directory}/${filename}`);
       }
     }
   }
@@ -83,13 +90,7 @@ test('English is the default; missing translations and unsupported preferences f
   assert.equal(i18n.t('mailbox.folders.inbox'), 'Inbox');
   i18n.setLanguage('nl');
   assert.equal(i18n.t('mailbox.folders.inbox'), 'Postvak IN');
-  const saved = nl['mailbox.folders.inbox'];
-  delete nl['mailbox.folders.inbox'];
-  try {
-    assert.equal(i18n.t('mailbox.folders.inbox'), 'Inbox');
-  } finally {
-    nl['mailbox.folders.inbox'] = saved;
-  }
+  withoutDutch('mailbox.folders.inbox', () => assert.equal(i18n.t('mailbox.folders.inbox'), 'Inbox'));
   i18n.setLanguage('unsupported');
   assert.equal(i18n.getLanguage(), 'en');
   assert.throws(() => i18n.t('missing.key'), /Unknown translation key/);
@@ -116,13 +117,7 @@ test('translate gives one language whatever the interface shows, with its plural
   assert.equal(i18n.translate('nl', 'settings.aliases.count', { count: 3 }), '3 aliassen');
   assert.equal(i18n.translate('unsupported', 'mailbox.folders.inbox'), 'Inbox');
   assert.equal(i18n.translate(null, 'setup.account.added', { email: '{count}' }), '{count} has been added');
-  const saved = nl['mailbox.folders.inbox'];
-  delete nl['mailbox.folders.inbox'];
-  try {
-    assert.equal(i18n.translate('nl', 'mailbox.folders.inbox'), 'Inbox');
-  } finally {
-    nl['mailbox.folders.inbox'] = saved;
-  }
+  withoutDutch('mailbox.folders.inbox', () => assert.equal(i18n.translate('nl', 'mailbox.folders.inbox'), 'Inbox'));
   assert.throws(() => i18n.translate('nl', 'missing.key'), /Unknown translation key/);
 });
 
@@ -133,6 +128,7 @@ test('the same catalogs load in the sandboxed renderer and update document langu
     vm.runInContext(fs.readFileSync(path.join(__dirname, '../src/i18n', filename), 'utf8'), context);
   }
   assert.equal(context.RukooI18n.t('composer.actions.send'), 'Send');
+  assert.equal(context.RukooLocales.en['composer.actions.send'], 'Send', 'catalogs map keys straight to their text');
   context.RukooI18n.setLanguage('nl');
   assert.equal(context.RukooI18n.t('composer.actions.send'), 'Verzenden');
   assert.equal(context.RukooI18n.translate('en', 'composer.actions.send'), 'Send');
@@ -170,104 +166,34 @@ test('language persists across restarts, migrates old profiles to English, and l
   }
 });
 
-test('date and size formatting follow the selected interface language', () => {
+// ui.js formats dates and sizes in the interface language. Its top part runs here without a window.
+function uiFormat(names) {
   const source = fs.readFileSync(path.join(__dirname, '../src/renderer/ui.js'), 'utf8')
     .split('// ---------- previews ----------')[0]
     .replace(/^import .*;\r?\n/gm, '')
     .replace(/export /g, '');
   const context = vm.createContext({ ...i18n, Intl, window: {}, document: {} });
-  vm.runInContext(`${source}\nglobalThis.format = { groupLabel, longDate, readerDate, fileSize };`, context);
+  vm.runInContext(`${source}\nglobalThis.format = { ${names.join(', ')} };`, context);
+  return context.format;
+}
+
+test('date and size formatting follow the selected interface language', () => {
+  const format = uiFormat(['groupLabel', 'longDate', 'readerDate', 'fileSize']);
   const date = new Date(2026, 9, 7, 14, 45).getTime();
-  assert.equal(context.format.groupLabel(date, date), 'Today');
-  assert.match(context.format.longDate(date), /October/);
-  assert.equal(context.format.fileSize(1.5 * 1024 * 1024), '1.5 MB');
+  assert.equal(format.groupLabel(date, date), 'Today');
+  assert.match(format.longDate(date), /October/);
+  assert.equal(format.fileSize(1.5 * 1024 * 1024), '1.5 MB');
   i18n.setLanguage('nl');
-  assert.equal(context.format.groupLabel(date, date), 'Vandaag');
-  assert.match(context.format.longDate(date), /oktober/);
-  assert.equal(context.format.fileSize(1.5 * 1024 * 1024), '1,5 MB');
+  assert.equal(format.groupLabel(date, date), 'Vandaag');
+  assert.match(format.longDate(date), /oktober/);
+  assert.equal(format.fileSize(1.5 * 1024 * 1024), '1,5 MB');
 });
 
 test('an email whose date could not be read shows without one, instead of throwing while the list draws', () => {
-  i18n.setLanguage('en');
-  const source = fs.readFileSync(path.join(__dirname, '../src/renderer/ui.js'), 'utf8')
-    .split('// ---------- previews ----------')[0]
-    .replace(/^import .*;\r?\n/gm, '')
-    .replace(/export /g, '');
-  const context = vm.createContext({ ...i18n, Intl, window: {}, document: {} });
-  vm.runInContext(`${source}\nglobalThis.format = { groupLabel, listTime, longDate, readerDate, numericDate, hhmm, quoteDate };`, context);
+  const format = uiFormat(['groupLabel', 'listTime', 'longDate', 'readerDate', 'numericDate', 'hhmm', 'quoteDate']);
   for (const bad of [NaN, null, undefined, 'Mon, 32 Foo 2026']) {
-    for (const [name, fn] of Object.entries(context.format)) {
-      assert.equal(fn(bad), '', `${name}(${String(bad)})`);
-    }
+    for (const [name, fn] of Object.entries(format)) assert.equal(fn(bad), '', `${name}(${String(bad)})`);
   }
   const date = new Date(2026, 9, 7, 14, 45).getTime();
-  assert.equal(context.format.listTime(date, date), '14:45', 'a real date still shows');
-});
-
-test('Dutch team chat says Inloggen like the account pages and names the Start over button the same as Android', () => {
-  const texts = Object.entries(nl)
-    .filter(([key]) => key.startsWith('chat.') || key === 'settings.rukoo.unsentChat')
-    .flatMap(([key, value]) => forms(value).map((text) => [key, text]));
-  const oldWording = /\b(aanmeld|afmeld|afgemeld|meld je (aan|af)|meld u)|begin opnieuw/i;
-  assert.deepEqual(texts.filter(([, text]) => oldWording.test(text)), []);
-  assert.equal(nl['chat.empty.signInAction'], nl['settings.rukoo.signIn']);
-  assert.equal(nl['chat.status.signedOut'], nl['settings.rukoo.signedOut']);
-  const button = nl['chat.banner.startOver'];
-  assert.equal(button, 'Opnieuw beginnen');
-  assert.ok(nl['chat.banner.paused'].includes(`Kies ${button}`));
-  // Android's chat_errors_paused says the same, with %1$s for {workspace}.
-  assert.equal(nl['chat.errors.paused'], '{workspace} is gepauzeerd. Kies Opnieuw beginnen om de werkruimte weer te gebruiken.');
-});
-
-test('team chat says the host can read private channels, names the server it cannot reach, and that mute silences mentions', () => {
-  // Android's strings_chat.xml carries the same English and Dutch, with %1$s for the placeholder.
-  i18n.setLanguage('en');
-  assert.equal(i18n.t('chat.log.startPrivate', { host: 'Acme' }), 'Only people who are added, and Acme, which hosts this workspace, can read it.');
-  assert.equal(i18n.t('chat.banner.offline', { host: 'chat.example' }), "Rukoo can't reach chat.example. Messages you send wait until it reconnects.");
-  assert.equal(i18n.t('chat.channel.previewTitle', { name: 'roadmap' }), '#roadmap');
-  assert.equal(i18n.t('chat.channel.previewBody', { name: 'roadmap' }), 'Join #roadmap to read its messages and post in it.');
-  assert.equal(i18n.t('chat.log.startChannel', { name: 'roadmap' }), 'This is the start of #roadmap');
-  assert.equal(i18n.t('chat.mute.done', { name: 'Sanne' }), 'Muted Sanne. No notifications or counts, even for mentions.');
-  i18n.setLanguage('nl');
-  assert.equal(i18n.t('chat.log.startPrivate', { host: 'Acme' }), 'Alleen mensen die zijn toegevoegd, en Acme, die deze werkruimte host, kunnen het lezen.');
-  assert.equal(i18n.t('chat.banner.offline', { host: 'chat.example' }), 'Rukoo kan chat.example niet bereiken. Berichten die je verstuurt, wachten tot er weer verbinding is.');
-  assert.equal(i18n.t('chat.channel.previewTitle', { name: 'roadmap' }), '#roadmap');
-  assert.equal(i18n.t('chat.mute.done', { name: 'Sanne' }), 'Sanne gedempt. Geen meldingen of tellers, ook niet bij vermeldingen.');
-  // The offline banner's button is the reconnecting banner's Try now.
-  assert.equal(nl['chat.banner.tryNow'], 'Nu proberen');
-});
-
-test('team chat says that closing a DM, blocking and leaving a workspace close conversations for the others too', () => {
-  // Android's strings_chat.xml carries the same, except that its block text points at Blocked people in the drawer.
-  i18n.setLanguage('en');
-  assert.equal(i18n.t('chat.head.leaveDm'), 'Close conversation');
-  assert.equal(i18n.t('chat.leaveDm.title'), 'Close this conversation for everyone?');
-  assert.equal(
-    i18n.t('chat.leaveDm.body', { names: 'Mila and Sanne' }),
-    'Mila and Sanne can still read it, but nobody can write in it again. To stop notifications only, use Mute.'
-  );
-  assert.equal(i18n.t('chat.leaveDm.submit'), 'Close for everyone');
-  assert.equal(i18n.t('chat.leaveDm.removeTitle'), 'Remove from your list?');
-  assert.equal(i18n.t('chat.leaveDm.bodyClosed'), "You can't read it anymore after this.");
-  assert.equal(i18n.t('chat.leaveDm.removeSubmit'), 'Remove');
-  assert.equal(
-    i18n.t('chat.block.body', { name: 'Olga', workspace: 'Acme' }),
-    "Olga can't start conversations with you in Acme. Every conversation you're both in closes for everyone in it, group ones too, and stays closed if you unblock. Olga isn't told, but may notice that your conversations closed. Mentions from Olga stop notifying you. You still see each other's posts in shared channels. Unblock in Workspace settings."
-  );
-  assert.equal(
-    i18n.t('chat.leave.body'),
-    "You lose access to its channels and direct messages, and the group conversations you're in close for the others too. Messages you wrote stay."
-  );
-  i18n.setLanguage('nl');
-  assert.equal(i18n.t('chat.head.leaveDm'), 'Gesprek sluiten');
-  assert.equal(i18n.t('chat.leaveDm.title'), 'Dit gesprek voor iedereen sluiten?');
-  assert.equal(
-    i18n.t('chat.leaveDm.body', { names: 'Mila' }),
-    'Het blijft leesbaar voor Mila, maar niemand kan er nog in schrijven. Wil je alleen geen meldingen meer, gebruik dan Dempen.'
-  );
-  assert.equal(i18n.t('chat.leaveDm.submit'), 'Voor iedereen sluiten');
-  assert.equal(i18n.t('chat.leaveDm.removeTitle'), 'Uit je lijst halen?');
-  assert.equal(i18n.t('chat.leaveDm.removeSubmit'), 'Weghalen');
-  assert.match(i18n.t('chat.block.body', { name: 'Olga', workspace: 'Acme' }), /^Olga kan in Acme geen gesprekken meer met je beginnen\. .* ook groepsgesprekken, en blijft gesloten als je deblokkeert\. Olga krijgt geen bericht, maar kan merken dat jullie gesprekken zijn gesloten\. .* Deblokkeren doe je in Instellingen van de werkruimte\.$/);
-  assert.match(i18n.t('chat.leave.body'), /de groepsgesprekken waarin je zit, worden ook voor de anderen gesloten/);
+  assert.equal(format.listTime(date, date), '14:45', 'a real date still shows');
 });

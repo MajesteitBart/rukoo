@@ -1,15 +1,12 @@
 // GET /booker.js (/meet/assets/booker.js without BOOKING_ORIGIN): the booking pages' only script, served from this
-// server (script-src 'self'). The pages work without it. With it:
-//   - a page that showed the host's zone, or the locale's clock, opens again in the browser's zone and with the clock
-//     this browser picked before. It runs in <head>, so the times never show in the wrong zone first.
-//   - days, months and the meeting's lengths load without a full reload; the new times are announced through the
-//     page's live region.
-// Any failure leaves the page as the server wrote it, and a failed load falls back to opening the link.
+// server (script-src 'self'). The pages work without it. With it, a page that showed the host's zone or the locale's
+// clock opens again in the browser's zone and with the clock this browser picked before; it runs in <head>, so times
+// never show in the wrong zone first. Days, months and lengths load without a full reload, announced through the
+// page's live region. Any failure leaves the page as the server wrote it, and a failed load opens the link instead.
 //
-// The booking form's tz is always the zone the page was written in. It never takes the browser's zone directly: a
-// zone the server can't read (Etc/Unknown, or one newer than its time zone data) would then be posted with every try.
-//
-// It is kept as text, in plain ES5 without template literals, so it needs no build step and runs as written.
+// The booking form's tz is always the zone the page was written in, never the browser's: a zone the server can't read
+// (Etc/Unknown, or one newer than its time zone data) would then be posted with every try. Plain ES5 text, without
+// template literals, so it needs no build step and runs as written.
 
 export const BOOKER_JS = String.raw`(function () {
   'use strict';
@@ -79,8 +76,7 @@ export const BOOKER_JS = String.raw`(function () {
     return theirs;
   }
 
-  // A day, month or length without a full reload: the same address from the server, its booker put in place of this
-  // one.
+  // A day, month or length without a full reload: the server's page at that address, its booker in place of this one.
   function swap(href, key) {
     var box = document.getElementById('booker');
     if (!box) {

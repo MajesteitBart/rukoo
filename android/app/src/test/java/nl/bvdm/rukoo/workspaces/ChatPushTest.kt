@@ -280,6 +280,48 @@ class ChatPushTest {
         val push = ChatPush(account, settings, distributors, http, File(dir, ChatPush.FILE_NAME), work, { catchUps += 1 }, Clock { now }, { retries += it })
     }
 
+    @Test
+    fun `a wake runs an older workspace first and only acknowledges a finished feed`() = runTest {
+        val recent = ChatKit.Ids.WS
+        val older = ChatKit.Ids.id("w", 2)
+        val http = ChatKit.ScriptedHttp()
+        val account = FakeAccount(info(push = true)).apply { signIn("mine") }
+        val clock = Clock { NOW + testScheduler.currentTime }
+        val refs = listOf(recent, older).map { WorkspaceRef(it, "Team", "member") }
+        http.on("GET", "/v1/workspaces") { ChatKit.ok(WorkspaceList.serializer(), WorkspaceList(refs)) }
+        val db = ChatKit.Db()
+        val store = db.store(clock::now)
+        store.tx {
+            for (ref in refs) {
+                insertWs(WsRow(ref.id, ref.name, ref.role, me = ChatKit.Ids.ME, generation = ChatKit.Ids.GEN,
+                    keyId = ChatKit.Ids.KEY, cursor = "cursor0", passing = false, fresh = false, membersStale = false,
+                    channelsStale = false, blocksStale = false, activeAt = if (ref.id == recent) 200L else 100L))
+                http.on("GET", "/v1/workspaces/${ref.id}/changes") { ChatKit.ok(FeedPage.serializer(), ChatKit.feed()) }
+            }
+        }
+        store.close()
+        val chat = WorkspaceService(account, http, db.file, db.driver, null, backgroundScope, MutableStateFlow(AppSettings()),
+            nl.bvdm.rukoo.ui.ScreenState(), ChatAlertRulesTest.RecordingSink(), { ChatAlertRulesTest.Words }, clock,
+            ChatTiming(workerWorkspaces = 1), StandardTestDispatcher(testScheduler)).start()
+        try {
+            assertEquals(1, chat.backgroundCatchUp(60_000))
+            fun feeds() = http.calls.filter { it.route.endsWith("/changes") }.map { it.route }
+            assertEquals(listOf("/v1/workspaces/$recent/changes"), feeds())
+            val caught = mutableListOf<String>()
+            assertEquals(2, chat.backgroundCatchUp(60_000, setOf(older)) { caught += it })
+            assertEquals(listOf("/v1/workspaces/$older/changes", "/v1/workspaces/$recent/changes"), feeds().takeLast(2))
+            assertEquals(listOf(older), caught)
+            caught.clear()
+            http.once("GET", "/v1/workspaces/$older/changes") { throw WorkspaceError("network") }
+            chat.backgroundCatchUp(60_000, setOf(older, ChatKit.Ids.id("w", 3))) { caught += it }
+            assertTrue(caught.isEmpty())
+            http.verify()
+        } finally {
+            chat.close()
+            db.close()
+        }
+    }
+
     private fun TestScope.harness(installed: List<String> = listOf(NTFY)) = Harness(this, dir, installed).also { harnesses += it }
 
     @Test

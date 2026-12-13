@@ -32,12 +32,7 @@ pub struct StreamSession {
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamEvent {
-    Segment {
-        text: String,
-        speaker: Option<String>,
-        start: Option<f64>,
-        end: Option<f64>,
-    },
+    Segment { text: String, speaker: Option<String>, start: Option<f64>, end: Option<f64> },
     Done,
 }
 

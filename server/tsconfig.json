@@ -1,0 +1,19 @@
+{
+  // npm run typecheck: wrangler types writes worker-configuration.d.ts (gitignored) from wrangler.jsonc, then tsc
+  // checks every source file that starts with // @ts-check, in strict mode. The others are only read for their types.
+  "compilerOptions": {
+    "target": "es2024",
+    "lib": ["es2024"],
+    "module": "es2022",
+    "moduleResolution": "bundler",
+    "types": [],
+    "allowJs": true,
+    "checkJs": false,
+    "strict": true,
+    "noEmit": true,
+    "skipLibCheck": true,
+    "resolveJsonModule": true,
+    "isolatedModules": true
+  },
+  "include": ["worker-configuration.d.ts", "src/env.d.ts", "src/**/*.js"]
+}

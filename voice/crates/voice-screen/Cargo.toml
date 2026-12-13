@@ -107,3 +107,7 @@ harness = false
 [[test]]
 name = "clock"
 harness = false
+
+[[test]]
+name = "orchestration"
+harness = false

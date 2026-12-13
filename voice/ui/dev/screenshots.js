@@ -1,455 +1,182 @@
-// Screenshots of every pill state and every Settings page, in light and dark, English and Dutch, from the mocks.
-// Development only; the images are verification evidence for the GitHub issue and never go into Git.
+// Screenshots of every pill state and every Settings page, in light and dark, English and Dutch, from the mocks; verification evidence
+// for the GitHub issue that never goes into Git. Settings pages are captured at their full height, at 760 or 480 CSS pixels wide.
 //   node voice/ui/dev/screenshots.js <outDir> [--scale 1.5] [--only pill|settings]
-// Runs the repository's Electron through Playwright with a bare app (electron-main.js) whose window sits off-screen
-// and never takes focus. Settings pages are captured at their full height, at 760 or 480 CSS pixels wide.
 'use strict';
-
-const { _electron: electron } = require('@playwright/test');
 const fs = require('fs');
 const path = require('path');
-const { start } = require('./serve.js');
-
+const { launch } = require('./serve.js');
 const args = process.argv.slice(2);
 const option = (name) => (args.includes(name) ? args[args.indexOf(name) + 1] : null);
 const out = path.resolve(args.find((arg, i) => !arg.startsWith('--') && !['--scale', '--only'].includes(args[i - 1])) || 'tmp/voice-ui-shots');
 const scale = Number(option('--scale')) || 1.5;
 const only = option('--only');
-
 const THEMES = ['light', 'dark'];
 const LANGS = ['en', 'nl'];
 const PILL_STATES = [
-  'arming',
-  'listening',
-  'listening-sound',
-  'listening-edit',
-  'no-audio',
-  'warning',
-  'transcribing',
-  'loading-model',
-  'rewriting',
-  'inserted',
-  'inserted-one',
-  'rewrote',
-  'nothing-heard',
-  'error-offline',
-  'error-no-key',
-  'error-auth',
-  'error-timeout',
-  'error-mic',
-  'error-model',
-  'error-model-missing',
-  'error-blocked',
-  'error-accessibility',
-  'error-select-text',
-  'error-selection-too-long',
-  'error-generic',
-  'meeting-recording',
-  'meeting-compact',
-  'meeting-long',
-  'meeting-paused',
-  'meeting-confirm',
-  'meeting-hover',
-  'meeting-saving',
-  'meeting-failed',
-  'meeting-mic-lost',
-  'meeting-mic-back',
-  'meeting-video-dropped',
-  'meeting-video-dropped-encoder',
-  'meeting-video-dropped-device',
-  'meeting-frames-dropped',
-  'meeting-screen-failed',
-  'meeting-screen-permission',
-  'meeting-screen-stopped',
-  'meeting-call-silent',
-  'meeting-screen-moved',
-  'meeting-screen-button',
-  'meeting-screen-off',
-  'meeting-screen-change-failed',
-  'meeting-screen-hover',
-  'meeting-dictating'
-];
+  'arming', 'listening', 'listening-sound', 'listening-edit', 'no-audio', 'warning', 'transcribing', 'loading-model', 'rewriting', 'inserted', 'inserted-one', 'rewrote',
+  'nothing-heard', 'error-offline', 'error-no-key', 'error-auth', 'error-timeout', 'error-mic', 'error-model', 'error-model-missing', 'error-blocked', 'error-accessibility',
+  'error-select-text', 'error-selection-too-long', 'error-generic', 'meeting-recording', 'meeting-compact', 'meeting-long', 'meeting-paused', 'meeting-confirm', 'meeting-hover',
+  'meeting-saving', 'meeting-failed', 'meeting-mic-lost', 'meeting-mic-back', 'meeting-video-dropped', 'meeting-video-dropped-encoder', 'meeting-video-dropped-device',
+  'meeting-frames-dropped', 'meeting-screen-failed', 'meeting-screen-permission', 'meeting-screen-stopped', 'meeting-call-silent', 'meeting-screen-moved',
+  'meeting-screen-button', 'meeting-screen-off', 'meeting-screen-change-failed', 'meeting-screen-hover', 'meeting-dictating'];
 const SETTINGS_PAGES = ['main', 'transcription', 'dictionary', 'fillers', 'rewriting', 'meetingTranscription', 'speakers', 'storage', 'rukoo', 'import'];
-// Other states worth seeing: [file name, query].
+const MT = 'page=meetingTranscription&meetingModel=';
 const SCENARIOS = [
-  ['main-fresh', 'page=main&scenario=fresh'],
-  ['main-busy', 'page=main&scenario=busy'],
-  ['main-failed', 'page=main&scenario=failed'],
-  ['main-dev', 'page=main&scenario=dev'],
-  ['main-cloud', 'page=meetings&scenario=cloud'],
-  ['transcription-missing', 'page=transcription&scenario=fresh'],
-  ['transcription-downloading', 'page=transcription&scenario=busy'],
-  ['transcription-failed', 'page=transcription&scenario=failed'],
-  ['transcription-cloud', 'page=transcription&scenario=cloud'],
-  ['meeting-transcription-consent', 'page=meetingTranscription&scenario=cloud'],
-  ['dictionary-empty', 'page=dictionary&scenario=fresh'],
-  ['rukoo-not-running', 'page=rukoo&scenario=fresh'],
-  ['rukoo-outdated', 'page=rukoo&scenario=busy'],
-  ['import-never', 'page=import&scenario=fresh'],
-  ['import-dev', 'page=import&scenario=dev'],
-  ['import-cloud', 'page=import&scenario=cloud'],
-  ['main-screen', 'page=meetings&features=screen'],
-  ['main-screen-limits', 'page=meetings&noEncoder=1&noOcr=1'],
-  ['main-screen-unavailable', 'page=meetings&screenUnavailable=1'],
-  ['storage-screen', 'page=storage&features=screen'],
-  ['main-speakers-cpu', 'page=meetings&speakers=cpu'],
-  ['permissions', 'page=permissions&platform=macos'],
+  ...['fresh', 'busy', 'failed', 'dev'].map((scenario) => [`main-${scenario}`, `page=main&scenario=${scenario}`]), ['main-cloud', 'page=meetings&scenario=cloud'],
+  ['transcription-missing', 'page=transcription&scenario=fresh'], ['transcription-downloading', 'page=transcription&scenario=busy'],
+  ['transcription-failed', 'page=transcription&scenario=failed'], ['transcription-cloud', 'page=transcription&scenario=cloud'],
+  ['meeting-transcription-consent', 'page=meetingTranscription&scenario=cloud'], ['dictionary-empty', 'page=dictionary&scenario=fresh'],
+  ['rukoo-not-running', 'page=rukoo&scenario=fresh'], ['rukoo-outdated', 'page=rukoo&scenario=busy'], ['import-never', 'page=import&scenario=fresh'],
+  ['import-dev', 'page=import&scenario=dev'], ['import-cloud', 'page=import&scenario=cloud'], ['main-screen', 'page=meetings&features=screen'],
+  ['main-screen-limits', 'page=meetings&noEncoder=1&noOcr=1'], ['main-screen-unavailable', 'page=meetings&screenUnavailable=1'],
+  ['storage-screen', 'page=storage&features=screen'], ['main-speakers-cpu', 'page=meetings&speakers=cpu'], ['permissions', 'page=permissions&platform=macos'],
   ['permissions-denied', 'page=permissions&platform=macos&permissions=denied'],
-  ['speakers-ready', 'page=speakers&speakers=ready'],
-  ['speakers-off', 'page=speakers&speakers=off'],
-  ['speakers-cpu', 'page=speakers&speakers=cpu'],
-  ['speakers-model', 'page=speakers&speakers=model'],
-  ['speakers-modelDamaged', 'page=speakers&speakers=modelDamaged'],
-  ['speakers-runtime', 'page=speakers&speakers=runtime'],
-  ['speakers-notPublished', 'page=speakers&speakers=notPublished'],
-  ['speakers-runtimeFailed', 'page=speakers&speakers=runtimeFailed'],
-  ['speakers-platform', 'page=speakers&speakers=platform'],
-  ['speakers-key', 'page=speakers&speakers=key'],
-  ['speakers-consent', 'page=speakers&speakers=consent'],
-  ['speakers-mistral', 'page=speakers&speakers=mistral'],
-  ['speakers-stopped', 'page=speakers&speakers=stopped'],
-  ['meetingTranscription-stream', 'page=meetingTranscription&speakers=consent'],
-  // Speaker diarization under Meeting transcription (mock/settings.js, &meetingModel= and &diarization=): a model
-  // without diarization of its own with Nemotron, with pyannoteAI (key saved, agreed), without a key, with an
-  // agreement for uploads only; Mistral's realtime model, which labels speakers itself, with either post-meeting
-  // provider; the Speaker labels page; and the Meetings row.
-  ['meetingTranscription-diarization-nemotron', 'page=meetingTranscription&meetingModel=batch&diarization=nemotron'],
-  ['meetingTranscription-diarization-pyannote', 'page=meetingTranscription&meetingModel=batch&diarization=pyannote'],
-  ['meetingTranscription-diarization-pyannote-nokey', 'page=meetingTranscription&meetingModel=orukeet&diarization=pyannote-nokey'],
-  ['meetingTranscription-diarization-pyannote-batch', 'page=meetingTranscription&meetingModel=orukeet&diarization=pyannote-batch'],
-  ['meetingTranscription-diarization-orukeet-pyannote', 'page=meetingTranscription&meetingModel=orukeet&diarization=pyannote'],
-  ['meetingTranscription-diarization-builtin', 'page=meetingTranscription&meetingModel=realtime&diarization=nemotron'],
-  ['meetingTranscription-diarization-builtin-pyannote', 'page=meetingTranscription&meetingModel=realtime&diarization=pyannote'],
+  ...['ready', 'off', 'cpu', 'model', 'modelDamaged', 'runtime', 'notPublished', 'runtimeFailed', 'platform', 'key', 'consent', 'mistral', 'stopped'].map((speakers) => [
+    `speakers-${speakers}`, `page=speakers&speakers=${speakers}`]),
+  ['meetingTranscription-stream', 'page=meetingTranscription&speakers=consent'], ['meetingTranscription-diarization-nemotron', `${MT}batch&diarization=nemotron`],
+  ['meetingTranscription-diarization-pyannote', `${MT}batch&diarization=pyannote`],
+  ['meetingTranscription-diarization-pyannote-nokey', `${MT}orukeet&diarization=pyannote-nokey`],
+  ['meetingTranscription-diarization-pyannote-batch', `${MT}orukeet&diarization=pyannote-batch`],
+  ['meetingTranscription-diarization-orukeet-pyannote', `${MT}orukeet&diarization=pyannote`], ['meetingTranscription-diarization-builtin', `${MT}realtime&diarization=nemotron`],
+  ['meetingTranscription-diarization-builtin-pyannote', `${MT}realtime&diarization=pyannote`],
   ['speakers-diarization-nemotron', 'page=speakers&meetingModel=orukeet&diarization=nemotron'],
   ['speakers-diarization-pyannote', 'page=speakers&meetingModel=orukeet&diarization=pyannote'],
   ['speakers-diarization-builtin', 'page=speakers&meetingModel=realtime&diarization=nemotron'],
-  ['main-speakers-pyannote', 'page=meetings&meetingModel=batch&diarization=pyannote'],
-  ['later-main', 'page=meetings&later=1'],
-  ['later-speakers', 'page=speakers&later=1'],
-  // Settings > Storage with bucket sync in each of its states (mock/settings.js, &sync=).
-  ...['fresh', 'tested', 'on', 'live', 'retrying', 'failing', 'paused', 'unavailable', 'key', 'restore', 'restore-failed', 'pulled', 'pulling', 'pull-failed', 'cached'].map((sync) => [`storage-sync-${sync}`, `page=storage&sync=${sync}`])
+  ['main-speakers-pyannote', 'page=meetings&meetingModel=batch&diarization=pyannote'], ['later-main', 'page=meetings&later=1'], ['later-speakers', 'page=speakers&later=1'],
+  ...['fresh', 'tested', 'on', 'live', 'retrying', 'failing', 'paused', 'unavailable', 'key', 'restore', 'restore-failed', 'pulled', 'pulling', 'pull-failed', 'cached'].map(
+    (sync) => [`storage-sync-${sync}`, `page=storage&sync=${sync}`])
 ];
-
+const NARROW = [
+  ['main', 'page=main&scenario=busy'], ['main-screen-limits', 'page=meetings&noEncoder=1&noOcr=1'], ['permissions', 'page=permissions&platform=macos'],
+  ['permissions-denied', 'page=permissions&platform=macos&permissions=denied'], ['transcription', 'page=transcription&scenario=busy'],
+  ['meeting-transcription', 'page=meetingTranscription&scenario=cloud'], ['meeting-transcription-stream', 'page=meetingTranscription&speakers=consent'],
+  ['meeting-transcription-diarization-nemotron', `${MT}batch&diarization=nemotron`], ['meeting-transcription-diarization-pyannote', `${MT}batch&diarization=pyannote-batch`],
+  ['meeting-transcription-diarization-builtin', `${MT}realtime&diarization=pyannote`], ['meeting-transcription-diarization-orukeet-pyannote', `${MT}orukeet&diarization=pyannote`],
+  ['speakers-diarization-pyannote', 'page=speakers&meetingModel=orukeet&diarization=pyannote-nokey'], ['speakers-cpu', 'page=speakers&speakers=cpu'],
+  ['speakers-mistral', 'page=speakers&speakers=mistral'], ['dictionary', 'page=dictionary'], ['rukoo', 'page=rukoo'], ['import', 'page=import&scenario=cloud'],
+  ['storage-sync-failing', 'page=storage&sync=failing'], ['storage-sync-key', 'page=storage&sync=key'], ['storage-sync-restore', 'page=storage&sync=restore']
+];
+const CARD = '.page-inner .card';
+const HOTKEY = '[data-a="choose:dictation.hotkey"]';
+const DIARIZATION = '[data-section="diarization-provider"]';
+const LIVE = `${DIARIZATION} [data-a="toggle:meetings.liveSpeakers"]`;
+const PROVIDER = '[data-field="diarization.provider"]';
+const API_KEY = '[data-field="diarization.apiKey"]';
+const TEST_KEY = '[data-a="diarization-test"]';
+const REMOVE_KEY = '[data-a="remove-key:diarization"]';
+const BACK = '[data-a="back"]';
+const SPEAKERS_PYANNOTE = 'page=speakers&meetingModel=batch&diarization=pyannote';
 async function main() {
-  const server = await start(0);
-  const base = `http://127.0.0.1:${server.address().port}/`;
-  const env = { ...process.env };
-  delete env.ELECTRON_RUN_AS_NODE;
-  const app = await electron.launch({ args: [path.join(__dirname, 'electron-main.js'), `--force-device-scale-factor=${scale}`], env });
-  const problems = [];
-  const saved = [];
+  const { page, size, base, close } = await launch([`--force-device-scale-factor=${scale}`]);
+  const problems = [], saved = [];
   try {
-    const page = await app.firstWindow();
     page.on('pageerror', (e) => problems.push(`${page.url()}: ${e.message}`));
     page.on('console', (m) => m.type() === 'error' && problems.push(`${page.url()}: ${m.text()}`));
-    const size = (w, h) => app.evaluate(({ BrowserWindow }, [w, h]) => BrowserWindow.getAllWindows()[0].setContentSize(w, h), [w, h]);
-    // `fullPage` for a page taller than the window: macOS may refuse to make the window as tall as
-    // the content, and a clipped gallery hid the states at its end.
-    const shot = async (file, options = {}) => {
-      fs.mkdirSync(path.dirname(file), { recursive: true });
-      await page.screenshot({ path: file, ...options });
-      saved.push(file);
+    const shot = async (file, options = {}) => { fs.mkdirSync(path.dirname(file), { recursive: true }); await page.screenshot({ path: file, ...options }); saved.push(file); };
+    const pause = (ms) => page.waitForTimeout(ms), wait = (selector, options) => page.waitForSelector(selector, options), click = (selector) => page.click(selector);
+    const fill = (selector, value) => page.fill(selector, value), select = (selector, value) => page.selectOption(selector, value), esc = () => page.keyboard.press('Escape');
+    const waitClick = async (selector) => { await wait(selector); await click(selector); };
+    const liveOff = () => page.waitForFunction(() => window.__settingsMockState().config.meetings.liveSpeakers === false);
+    const fitHeight = async (width = 760) => {
+      const height = await page.evaluate((sel) => Math.ceil(document.querySelector(sel).scrollHeight), '.page-inner');
+      await size(width, Math.min(4000, height + 52 + 4 + 48)); await pause(250);
     };
-
+    const gallery = async (query, name, reducedMotion) => {
+      await size(1240, 1000); if (reducedMotion) await page.emulateMedia({ reducedMotion });
+      await page.goto(`${base}dev/gallery.html?${query}`); await pause(1800); await shot(path.join(out, 'pill', name), { fullPage: true });
+    };
+    const settings = async (file, query, width = 760) => {
+      await size(width, 680); await page.goto(`${base}settings.html?mock=1&${query}`); await wait(CARD); await pause(500); await fitHeight(width); await shot(file);
+    };
+    const scope = (theme, lang, prefix = '') => {
+      const capture = (name) => shot(path.join(out, 'settings', `${prefix}${theme}-${lang}`, `${name}.png`));
+      const at = async (query, width) => { if (width) await size(width, 680); await page.goto(`${base}settings.html?mock=1&${query}&theme=${theme}&lang=${lang}`); };
+      const fitted = async (name) => { await fitHeight(); await capture(name); };
+      const dialog = async (selector, name, opened) => { await click(selector); if (opened) await wait(opened); await pause(300); await capture(name); await esc(); };
+      return { at, capture, fitted, dialog };
+    };
     if (only !== 'settings') {
       for (const theme of THEMES)
         for (const lang of LANGS) {
+          const query = `theme=${theme}&lang=${lang}&backdrop=1`;
           await size(384, 100);
           for (const state of PILL_STATES) {
-            await page.goto(`${base}pill.html?mock=${state}&theme=${theme}&lang=${lang}&backdrop=1`);
-            await page.waitForSelector('.pill');
-            await page.waitForTimeout(650);
+            await page.goto(`${base}pill.html?mock=${state}&${query}`); await wait('.pill'); await pause(650);
             await shot(path.join(out, 'pill', `${theme}-${lang}`, `${state}.png`));
           }
-          // Where the app puts the native stop and monitor windows, from the page's own pill_layout report.
           for (const state of ['meeting-recording', 'meeting-confirm', 'meeting-screen-button']) {
-            await page.goto(`${base}pill.html?mock=${state}&theme=${theme}&lang=${lang}&backdrop=1&hit=1`);
-            await page.waitForTimeout(700);
-            await shot(path.join(out, 'pill', `${theme}-${lang}`, `${state}-hit.png`));
+            await page.goto(`${base}pill.html?mock=${state}&${query}&hit=1`); await pause(700); await shot(path.join(out, 'pill', `${theme}-${lang}`, `${state}-hit.png`));
           }
-          await size(1240, 1000);
-          await page.goto(`${base}dev/gallery.html?theme=${theme}&lang=${lang}`);
-          await page.waitForTimeout(1800);
-          await shot(path.join(out, 'pill', `gallery-${theme}-${lang}.png`), { fullPage: true });
+          await gallery(`theme=${theme}&lang=${lang}`, `gallery-${theme}-${lang}.png`);
         }
-      await size(1240, 1000);
-      await page.emulateMedia({ reducedMotion: 'reduce' });
-      await page.goto(`${base}dev/gallery.html?theme=dark&lang=en`);
-      await page.waitForTimeout(1800);
-      await shot(path.join(out, 'pill', 'gallery-dark-en-reduced-motion.png'), { fullPage: true });
+      await gallery('theme=dark&lang=en', 'gallery-dark-en-reduced-motion.png', 'reduce');
       await page.emulateMedia({ reducedMotion: null });
     }
-
     if (only !== 'pill') {
-      const settings = async (file, query, width = 760) => {
-        await size(width, 680);
-        await page.goto(`${base}settings.html?mock=1&${query}`);
-        await page.waitForSelector('.page-inner .card');
-        await page.waitForTimeout(500);
-        await fitHeight(page, size, width, '.page-inner', 52 + 4 + 48);
-        await shot(file);
-      };
       for (const theme of THEMES)
         for (const lang of LANGS) {
-          for (const name of SETTINGS_PAGES) await settings(path.join(out, 'settings', `${theme}-${lang}`, `${name}.png`), `page=${name}&theme=${theme}&lang=${lang}`);
-          for (const [name, query] of SCENARIOS) await settings(path.join(out, 'settings', `${theme}-${lang}`, `${name}.png`), `${query}&theme=${theme}&lang=${lang}`);
-          // The macOS key picker: Mac names, and only keys a Mac keyboard has.
-          await size(760, 680);
-          await page.goto(`${base}settings.html?mock=1&page=main&platform=macos&theme=${theme}&lang=${lang}`);
-          await page.waitForSelector('[data-a="choose:dictation.hotkey"]');
-          await page.click('[data-a="choose:dictation.hotkey"]');
-          await page.waitForTimeout(300);
-          await shot(path.join(out, 'settings', `${theme}-${lang}`, 'dictation-key-macos.png'));
-          await page.keyboard.press('Escape');
-          await page.click('[data-a="choose:meetings.stopKey"]');
-          await page.waitForTimeout(300);
-          await shot(path.join(out, 'settings', `${theme}-${lang}`, 'stop-key-macos.png'));
-          await page.keyboard.press('Escape');
+          for (const [name, query] of [...SETTINGS_PAGES.map((name) => [name, `page=${name}`]), ...SCENARIOS])
+            await settings(path.join(out, 'settings', `${theme}-${lang}`, `${name}.png`), `${query}&theme=${theme}&lang=${lang}`);
+          const { at, dialog } = scope(theme, lang);
+          await at('page=main&platform=macos', 760); await wait(HOTKEY); await dialog(HOTKEY, 'dictation-key-macos');
+          await dialog('[data-a="choose:meetings.stopKey"]', 'stop-key-macos');
         }
-      // A narrow window, at Settings' minimum width.
-      for (const [theme, lang] of [
-        ['dark', 'nl'],
-        ['light', 'en'],
-        ['light', 'nl']
-      ]) {
-        for (const [name, query] of [
-          ['main', 'page=main&scenario=busy'],
-          ['main-screen-limits', 'page=meetings&noEncoder=1&noOcr=1'],
-          ['permissions', 'page=permissions&platform=macos'],
-          ['permissions-denied', 'page=permissions&platform=macos&permissions=denied'],
-          ['transcription', 'page=transcription&scenario=busy'],
-          ['meeting-transcription', 'page=meetingTranscription&scenario=cloud'],
-          ['meeting-transcription-stream', 'page=meetingTranscription&speakers=consent'],
-          ['meeting-transcription-diarization-nemotron', 'page=meetingTranscription&meetingModel=batch&diarization=nemotron'],
-          ['meeting-transcription-diarization-pyannote', 'page=meetingTranscription&meetingModel=batch&diarization=pyannote-batch'],
-          ['meeting-transcription-diarization-builtin', 'page=meetingTranscription&meetingModel=realtime&diarization=pyannote'],
-          ['meeting-transcription-diarization-orukeet-pyannote', 'page=meetingTranscription&meetingModel=orukeet&diarization=pyannote'],
-          ['speakers-diarization-pyannote', 'page=speakers&meetingModel=orukeet&diarization=pyannote-nokey'],
-          ['speakers-cpu', 'page=speakers&speakers=cpu'],
-          ['speakers-mistral', 'page=speakers&speakers=mistral'],
-          ['dictionary', 'page=dictionary'],
-          ['rukoo', 'page=rukoo'],
-          ['import', 'page=import&scenario=cloud'],
-          ['storage-sync-failing', 'page=storage&sync=failing'],
-          ['storage-sync-key', 'page=storage&sync=key'],
-          ['storage-sync-restore', 'page=storage&sync=restore']
-        ])
-          await settings(path.join(out, 'settings', `narrow-${theme}-${lang}`, `${name}.png`), `${query}&theme=${theme}&lang=${lang}`, 480);
+      for (const [theme, lang] of [['dark', 'nl'], ['light', 'en'], ['light', 'nl']])
+        for (const [name, query] of NARROW) await settings(path.join(out, 'settings', `narrow-${theme}-${lang}`, `${name}.png`), `${query}&theme=${theme}&lang=${lang}`, 480);
+      for (const [theme, lang] of [['dark', 'en'], ['light', 'nl']]) {
+        const { at, capture, fitted, dialog } = scope(theme, lang, 'dialogs-');
+        await at('page=main&scenario=busy', 760); await wait(CARD); await dialog(HOTKEY, 'dictation-key');
+        await dialog('[data-a="licenses"]', 'licenses');
+        await at('page=speakers&speakers=runtimeFailed'); await wait('[data-a^="speakers-details"]'); await dialog('[data-a^="speakers-details"]', 'speakers-error-details');
+        await at('page=import'); await wait(CARD); await dialog('[data-a="import"]', 'import-again');
+        await at('page=rewriting'); await waitClick('[data-a="refresh:rewriting"]'); await pause(1000); await fill('[data-field="rewriting.model"]', 'fail');
+        await click('[data-a="save:rewriting"]'); await pause(900); await fitted('rewriting-save-failed');
+        await size(760, 680); await dialog('[data-a="details:rewriting"]', 'rewriting-error-details');
+        await at('page=dictionary'); await waitClick('[data-a="dict-mode"]'); await fill('[data-field="dict.from"]', 'rukoo'); await click('[data-a="dict-add"]'); await pause(200);
+        await capture('dictionary-error');
+        await at(`${MT}orukeet&diarization=pyannote-nokey`, 760); await wait(API_KEY); await fill(API_KEY, 'pk-example'); await click(TEST_KEY);
+        await wait(`${DIARIZATION} .form-status.bad`); await fitted('diarization-test-failed');
+        await fill(API_KEY, 'pk-ok'); await click(TEST_KEY); await wait(`${DIARIZATION} .form-status.ok`); await capture('diarization-test-ok');
+        await at(`${MT}orukeet&diarization=pyannote`, 760); await wait(PROVIDER); await select(PROVIDER, 'nemotron'); await pause(200);
+        await fitted('diarization-nemotron-unsaved');
+        await at(`${MT}orukeet&diarization=pyannote`, 760); await waitClick(LIVE); await liveOff(); await select(PROVIDER, 'nemotron'); await click(LIVE);
+        await wait(`${LIVE}[aria-checked="true"]`); await fitted('diarization-live-staged');
+        await size(760, 680); await dialog(BACK, 'diarization-leave', '.dialog');
+        await at(SPEAKERS_PYANNOTE); await wait(REMOVE_KEY); await dialog(REMOVE_KEY, 'diarization-remove-key', '.dialog');
+        await at(`${MT}batch&diarization=pyannote`); await wait('[data-form="meetings"] .builtin-line'); await pause(300); await capture('meeting-transcription-batch-viewport');
+        await select('[data-field="meetings.provider"]', 'orukeet'); await select('[data-field="diarization.model"]', 'precision-2'); await click('[data-a="save:diarization"]');
+        await wait(`${DIARIZATION} .form-status.ok`); await fitted('diarization-transcription-draft');
+        await at(`${MT}batch&diarization=pyannote`, 760); await waitClick(LIVE); await liveOff();
+        await fill('[data-field="meetings.model"]', 'voxtral-mini-transcribe-realtime-latest'); await wait('[data-form="meetings"] .builtin-line[data-built-in="true"]');
+        await fitted('diarization-realtime-draft');
+        await at(SPEAKERS_PYANNOTE, 480); await wait(REMOVE_KEY); await dialog(REMOVE_KEY, 'diarization-remove-key-narrow', '.dialog');
+        await select(PROVIDER, 'nemotron'); await dialog(BACK, 'diarization-leave-narrow', '.dialog');
       }
-      // Dialogs, opened the way a user opens them.
-      for (const [theme, lang] of [
-        ['dark', 'en'],
-        ['light', 'nl']
-      ]) {
-        const dir = path.join(out, 'settings', `dialogs-${theme}-${lang}`);
-        await size(760, 680);
-        await page.goto(`${base}settings.html?mock=1&page=main&scenario=busy&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('.page-inner .card');
-        await page.click('[data-a="choose:dictation.hotkey"]');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'dictation-key.png'));
-        await page.keyboard.press('Escape');
-        await page.click('[data-a="licenses"]');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'licenses.png'));
-        await page.keyboard.press('Escape');
-        // Why the speaker label runtime didn't start.
-        await page.goto(`${base}settings.html?mock=1&page=speakers&speakers=runtimeFailed&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('[data-a^="speakers-details"]');
-        await page.click('[data-a^="speakers-details"]');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'speakers-error-details.png'));
-        await page.keyboard.press('Escape');
-        await page.goto(`${base}settings.html?mock=1&page=import&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('.page-inner .card');
-        await page.click('[data-a="import"]');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'import-again.png'));
-        await page.keyboard.press('Escape');
-        // A provider form after Refresh, and after a failed save.
-        await page.goto(`${base}settings.html?mock=1&page=rewriting&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('[data-a="refresh:rewriting"]');
-        await page.click('[data-a="refresh:rewriting"]');
-        await page.waitForTimeout(1000);
-        await page.fill('[data-field="rewriting.model"]', 'fail');
-        await page.click('[data-a="save:rewriting"]');
-        await page.waitForTimeout(900);
-        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
-        await shot(path.join(dir, 'rewriting-save-failed.png'));
-        await size(760, 680);
-        await page.click('[data-a="details:rewriting"]');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'rewriting-error-details.png'));
-        await page.keyboard.press('Escape');
-        // A dictionary entry that's refused.
-        await page.goto(`${base}settings.html?mock=1&page=dictionary&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('[data-a="dict-mode"]');
-        await page.click('[data-a="dict-mode"]');
-        await page.fill('[data-field="dict.from"]', 'rukoo');
-        await page.click('[data-a="dict-add"]');
-        await page.waitForTimeout(200);
-        await shot(path.join(dir, 'dictionary-error.png'));
-        // pyannoteAI's Test connection, refused and then passed, and Nemotron chosen in its place before Save.
-        const diarization = '[data-section="diarization-provider"]';
-        await size(760, 680);
-        await page.goto(`${base}settings.html?mock=1&page=meetingTranscription&meetingModel=orukeet&diarization=pyannote-nokey&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('[data-field="diarization.apiKey"]');
-        await page.fill('[data-field="diarization.apiKey"]', 'pk-example');
-        await page.click('[data-a="diarization-test"]');
-        await page.waitForSelector(`${diarization} .form-status.bad`);
-        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
-        await shot(path.join(dir, 'diarization-test-failed.png'));
-        await page.fill('[data-field="diarization.apiKey"]', 'pk-ok');
-        await page.click('[data-a="diarization-test"]');
-        await page.waitForSelector(`${diarization} .form-status.ok`);
-        await shot(path.join(dir, 'diarization-test-ok.png'));
-        await size(760, 680);
-        await page.goto(`${base}settings.html?mock=1&page=meetingTranscription&meetingModel=orukeet&diarization=pyannote&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('[data-field="diarization.provider"]');
-        await page.selectOption('[data-field="diarization.provider"]', 'nemotron');
-        await page.waitForTimeout(200);
-        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
-        await shot(path.join(dir, 'diarization-nemotron-unsaved.png'));
-        await size(760, 680);
-        // Draft-switch state: pyannoteAI saved with live labels off, Nemotron chosen, the switch staged on and waiting
-        // for Save; then Back asking before it discards that.
-        await page.goto(`${base}settings.html?mock=1&page=meetingTranscription&meetingModel=orukeet&diarization=pyannote&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector(`${diarization} [data-a="toggle:meetings.liveSpeakers"]`);
-        await page.click(`${diarization} [data-a="toggle:meetings.liveSpeakers"]`);
-        await page.waitForFunction(() => window.__settingsMockState().config.meetings.liveSpeakers === false);
-        await page.selectOption('[data-field="diarization.provider"]', 'nemotron');
-        await page.click(`${diarization} [data-a="toggle:meetings.liveSpeakers"]`);
-        await page.waitForSelector(`${diarization} [data-a="toggle:meetings.liveSpeakers"][aria-checked="true"]`);
-        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
-        await shot(path.join(dir, 'diarization-live-staged.png'));
-        await size(760, 680);
-        await page.click('[data-a="back"]');
-        await page.waitForSelector('.dialog');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'diarization-leave.png'));
-        await page.keyboard.press('Escape');
-        // Remove saved key asks first.
-        await page.goto(`${base}settings.html?mock=1&page=speakers&meetingModel=batch&diarization=pyannote&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('[data-a="remove-key:diarization"]');
-        await page.click('[data-a="remove-key:diarization"]');
-        await page.waitForSelector('.dialog');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'diarization-remove-key.png'));
-        await page.keyboard.press('Escape');
-        // The Mistral batch view at 760 x 680: the built-in line under the Model field, without scrolling.
-        await page.goto(`${base}settings.html?mock=1&page=meetingTranscription&meetingModel=batch&diarization=pyannote&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('[data-form="meetings"] .builtin-line');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'meeting-transcription-batch-viewport.png'));
-        // An unsaved Meeting transcription form: Orukeet chosen and not saved, then another speaker model saved with the
-        // speaker form's own Save. The route keeps naming the saved Mistral, and the note says what applies the change.
-        await page.selectOption('[data-field="meetings.provider"]', 'orukeet');
-        await page.selectOption('[data-field="diarization.model"]', 'precision-2');
-        await page.click('[data-a="save:diarization"]');
-        await page.waitForSelector(`${diarization} .form-status.ok`);
-        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
-        await shot(path.join(dir, 'diarization-transcription-draft.png'));
-        // A Mistral Realtime model typed and not saved, with pyannoteAI's live labels off: Built-in under the Model field,
-        // while the switch below still describes the saved pyannoteAI it would turn on.
-        await size(760, 680);
-        await page.goto(`${base}settings.html?mock=1&page=meetingTranscription&meetingModel=batch&diarization=pyannote&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector(`${diarization} [data-a="toggle:meetings.liveSpeakers"]`);
-        await page.click(`${diarization} [data-a="toggle:meetings.liveSpeakers"]`);
-        await page.waitForFunction(() => window.__settingsMockState().config.meetings.liveSpeakers === false);
-        await page.fill('[data-field="meetings.model"]', 'voxtral-mini-transcribe-realtime-latest');
-        await page.waitForSelector('[data-form="meetings"] .builtin-line[data-built-in="true"]');
-        await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
-        await shot(path.join(dir, 'diarization-realtime-draft.png'));
-        // The two confirmations in a narrow window: 16px consequence copy and 44px buttons.
-        await size(480, 680);
-        await page.goto(`${base}settings.html?mock=1&page=speakers&meetingModel=batch&diarization=pyannote&theme=${theme}&lang=${lang}`);
-        await page.waitForSelector('[data-a="remove-key:diarization"]');
-        await page.click('[data-a="remove-key:diarization"]');
-        await page.waitForSelector('.dialog');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'diarization-remove-key-narrow.png'));
-        await page.keyboard.press('Escape');
-        await page.selectOption('[data-field="diarization.provider"]', 'nemotron');
-        await page.click('[data-a="back"]');
-        await page.waitForSelector('.dialog');
-        await page.waitForTimeout(300);
-        await shot(path.join(dir, 'diarization-leave-narrow.png'));
-        await page.keyboard.press('Escape');
-      }
-      // Bucket sync's dialogs and Test connection, in both themes and languages: the recovery code (zeros in the
-      // mock), copied; a refused key; a failed test with its Error details; a test that found another key.
       for (const theme of THEMES)
         for (const lang of LANGS) {
-          const dir = path.join(out, 'settings', `sync-${theme}-${lang}`);
-          const storage = async (sync) => {
-            await size(760, 680);
-            await page.goto(`${base}settings.html?mock=1&page=storage&sync=${sync}&theme=${theme}&lang=${lang}`);
-            await page.waitForSelector('[data-section="sync"]');
+          const { at, capture, fitted, dialog } = scope(theme, lang, 'sync-');
+          const storage = async (sync) => { await at(`page=storage&sync=${sync}`, 760); await wait('[data-section="sync"]'); };
+          const test = async (bucket, result) => {
+            await fill('[data-field="storage.sync.bucket"]', bucket); await page.locator('[data-field="storage.sync.bucket"]').blur();
+            await click('[data-a="sync-test"]'); await wait(`.form-status.${result}`);
           };
-          await storage('on');
-          await page.click('[data-a="sync-key-show"]');
-          await page.waitForSelector('.recovery-key');
-          await page.waitForTimeout(300);
-          await shot(path.join(dir, 'key-show.png'));
-          await page.click('[data-copy]');
-          await page.waitForTimeout(200);
-          await shot(path.join(dir, 'key-copied.png'));
-          await page.keyboard.press('Escape');
-          await page.click('[data-a="sync-key-use"]');
-          await page.waitForSelector('.recovery-input');
-          await page.waitForTimeout(300);
-          await shot(path.join(dir, 'key-use.png'));
-          await page.fill('.recovery-input', 'RKV1-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000');
-          await page.click('.dialog .buttons .btn.primary');
-          await page.waitForSelector('.dialog-error:not([hidden])');
-          await shot(path.join(dir, 'key-use-in-use.png'));
-          await page.keyboard.press('Escape');
-          // A meeting starts recording the screen while the key shows.
-          await page.click('[data-a="sync-key-show"]');
-          await page.waitForSelector('.recovery-key');
-          await page.evaluate(() => window.__settingsMockEdit((s) => (s.sync.screenRecording = true)));
-          await page.waitForSelector('.recovery-key', { state: 'detached' });
-          await page.waitForTimeout(300);
-          await shot(path.join(dir, 'key-closed-by-screen-recording.png'));
-          await storage('tested');
-          await page.fill('[data-field="storage.sync.bucket"]', 'fail');
-          await page.locator('[data-field="storage.sync.bucket"]').blur();
-          await page.click('[data-a="sync-test"]');
-          await page.waitForSelector('.form-status.bad');
-          await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
-          await shot(path.join(dir, 'test-failed.png'));
-          await size(760, 680);
-          await page.click('[data-a="sync-details:test"]');
-          await page.waitForTimeout(300);
-          await shot(path.join(dir, 'test-failed-details.png'));
-          await page.keyboard.press('Escape');
-          await page.fill('[data-field="storage.sync.bucket"]', 'shared');
-          await page.locator('[data-field="storage.sync.bucket"]').blur();
-          await page.click('[data-a="sync-test"]');
-          await page.waitForSelector('.form-status.ok');
-          await fitHeight(page, size, 760, '.page-inner', 52 + 4 + 48);
-          await shot(path.join(dir, 'test-other-keys.png'));
+          await storage('on'); await click('[data-a="sync-key-show"]'); await wait('.recovery-key'); await pause(300); await capture('key-show');
+          await click('[data-copy]'); await pause(200); await capture('key-copied'); await esc();
+          await click('[data-a="sync-key-use"]'); await wait('.recovery-input'); await pause(300); await capture('key-use');
+          await fill('.recovery-input', 'RKV1-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000-00000'); await click('.dialog .buttons .btn.primary');
+          await wait('.dialog-error:not([hidden])'); await capture('key-use-in-use'); await esc();
+          await click('[data-a="sync-key-show"]'); await wait('.recovery-key'); await page.evaluate(() => window.__settingsMockEdit((s) => (s.sync.screenRecording = true)));
+          await wait('.recovery-key', { state: 'detached' }); await pause(300); await capture('key-closed-by-screen-recording');
+          await storage('tested'); await test('fail', 'bad'); await fitted('test-failed');
+          await size(760, 680); await dialog('[data-a="sync-details:test"]', 'test-failed-details');
+          await test('shared', 'ok'); await fitted('test-other-keys');
         }
     }
-  } finally {
-    await app.close();
-    server.close();
-  }
+  } finally { await close(); }
   console.log(`${saved.length} screenshots in ${out}`);
   if (problems.length) {
     console.log(`Page errors:\n${[...new Set(problems)].join('\n')}`);
     process.exitCode = 1;
   }
 }
-
-// Grows the window to the content's full height, so one image shows the whole page.
-async function fitHeight(page, size, width, selector, extra = 40) {
-  const height = await page.evaluate((sel) => Math.ceil(document.querySelector(sel).scrollHeight), selector);
-  await size(width, Math.min(4000, height + extra));
-  await page.waitForTimeout(250);
-}
-
-main().catch((error) => {
-  console.error(error);
-  process.exit(1);
-});
+main().catch((error) => { console.error(error); process.exit(1); });

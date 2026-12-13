@@ -1,26 +1,13 @@
 import { setLanguage, t } from './i18n.js';
 import { watchErrors } from './diag.js';
 
-// Errors nothing caught go to the log in the profile, from the start.
 watchErrors();
-
-// Native window controls must have space before the first interface is drawn.
-document.documentElement.dataset.platform = window.mail.platform;
-
-// Linux can put the window buttons on the left, as with GNOME's button-layout "close,minimize,maximize:". The window
-// controls overlay's titlebar-area rectangle then starts after them, and styles.css lays the title bar out around them.
-// Buttons on the right need no mark: the bar's right padding follows the same rectangle.
+const doc = document.documentElement;
+doc.dataset.platform = window.mail.platform; // Native window controls must have space before the first interface is drawn.
 const overlay = navigator.windowControlsOverlay;
-function placeWindowControls() {
-  if (overlay?.getTitlebarAreaRect().x > 0) document.documentElement.dataset.controls = 'left';
-  else delete document.documentElement.dataset.controls;
-}
+function placeWindowControls() { if (overlay?.getTitlebarAreaRect().x > 0) doc.dataset.controls = 'left'; else delete doc.dataset.controls; }
 overlay?.addEventListener('geometrychange', placeWindowControls);
 placeWindowControls();
-
-// A dialog's scrim dims the title bar too (styles.css), and main dims the native window buttons beside it, once per
-// dialog, as a confirmation over a dialog adds a second scrim. The image viewer leaves the bar uncovered and doesn't
-// dim it. The first count also clears what a page reloaded with a dialog open left behind.
 if (overlay) {
   let scrims = null;
   const dimWhileDialog = () => {
@@ -32,22 +19,11 @@ if (overlay) {
   new MutationObserver(dimWhileDialog).observe(document.body, { childList: true });
   dimWhileDialog();
 }
-
-// Set the persisted language before importing modules that construct interface labels.
 try {
   const { settings } = await window.mail.call('state');
   setLanguage(settings.language);
-  if (window.mail.platform === 'darwin') {
-    document.documentElement.style.setProperty('--mac-titlebar-inset', `${86 / ((settings.zoomLevel || 100) / 100)}px`);
-  }
+  if (window.mail.platform === 'darwin') doc.style.setProperty('--mac-titlebar-inset', `${86 / ((settings.zoomLevel || 100) / 100)}px`);
   const composing = document.body.classList.contains('compose-window');
-  if (composing) {
-    document.title = t('composer.titles.new');
-    document.getElementById('compose-title').textContent = document.title;
-  }
+  if (composing) { document.title = t('composer.titles.new'); document.getElementById('compose-title').textContent = document.title; }
   await import(composing ? './compose.js' : './app.js');
-} catch (error) {
-  const toast = document.getElementById('toast');
-  toast.textContent = error.message;
-  toast.classList.add('show');
-}
+} catch (error) { const toast = document.getElementById('toast'); toast.textContent = error.message; toast.classList.add('show'); }

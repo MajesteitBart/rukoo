@@ -5,14 +5,14 @@ on:
     paths:
       - 'voice/**'
       - 'src/main/voice/**'
-      - 'test/voice-*'
+      - 'test/voice*'
       - '.github/workflows/voice.yml'
   push:
     branches: [main]
     paths:
       - 'voice/**'
       - 'src/main/voice/**'
-      - 'test/voice-*'
+      - 'test/voice*'
       - '.github/workflows/voice.yml'
 
 permissions:

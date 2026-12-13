@@ -8,8 +8,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { vapidPublicKey } from '../src/webpush.js';
 import { env } from 'cloudflare:workers';
 import { FakePush, installFakePush, readVapid } from './fixtures/fake-push.js';
-import { accountStub, call, login, signup } from './helpers.js';
-import { ON, api, invite, newMember, newWorkspace, openSocket, post, startDm, until, workspaceStub } from './workspace-helpers.js';
+import { accountStub, call, login, signup, api, invite, newMember, newWorkspace, openSocket, post, startDm, until, workspaceStub } from './helpers.js';
+
+const ON = { WORKSPACE_MODE: 'on' };
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -102,6 +103,7 @@ describe('GET /v1/info', () => {
 describe('PUT /v1/push-endpoint', () => {
   it('keeps the endpoint with the session that sent it', async () => {
     const person = await signup();
+    expect((await sessions(person))[0].wakeEndpoint).toBeNull();
     const device = await push.device();
     expect((await register(person.token, device)).status).toBe(204);
     const [row] = await sessions(person);
@@ -113,6 +115,8 @@ describe('PUT /v1/push-endpoint', () => {
     await runInDurableObject(await accountStub(person.email), (instance, state) => {
       for (const column of ['wakeEndpoint', 'wakeKey', 'wakeAuth', 'wakeAt', 'wakeFailedSince']) state.storage.sql.exec(`ALTER TABLE sessions DROP COLUMN ${column}`);
       instance.migrate();
+      expect(state.storage.sql.exec('SELECT wakeEndpoint, wakeKey, wakeAuth, wakeAt, wakeFailedSince FROM sessions').one())
+        .toEqual({ wakeEndpoint: null, wakeKey: null, wakeAuth: null, wakeAt: null, wakeFailedSince: null });
       instance.migrate();
     });
     const device = await push.device();

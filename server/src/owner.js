@@ -27,12 +27,8 @@ const MESSAGES = {
 
 const STATUS = { not_found: 404, invalid: 400, server: 500 };
 
-function refuse(result) {
-  const { error, field, booking, alternatives } = result;
-  const extra = {};
-  if (field) extra.field = field;
-  if (booking) extra.booking = booking;
-  if (alternatives) extra.alternatives = alternatives;
+function refuse({ error, field, booking, alternatives }) {
+  const extra = Object.fromEntries(Object.entries({ field, booking, alternatives }).filter(([, value]) => value));
   return new HttpError(STATUS[error] ?? 409, error, MESSAGES[error] ?? 'The request was refused.', {}, extra);
 }
 
@@ -48,40 +44,29 @@ async function signedIn(request, env) {
   return { account, token, auth };
 }
 
-// What GET /v1/booking returns, from the page's view and the account's sessions. base is what every page address on
-// this server starts with, so a device can show it before the account has a handle.
+// What GET /v1/booking says before the account has a page.
+const NO_PAGE = { enabled: false, deviceId: null, publishedAt: null, keyId: null, seq: 0, pending: 0, upcoming: 0, today: null };
+
+// What GET /v1/booking returns, from the page's view (null: none yet) and the account's sessions. base is what every
+// page address on this server starts with, so a device can show it before the account has a handle.
 function ownerJson(env, url, auth, view, used) {
-  const handleChanges = { used, max: HANDLE_CHANGES };
   const base = bookingBase(env, url);
-  if (!view) {
-    return {
-      handle: auth.handle,
-      url: auth.handle ? `${base}/${auth.handle}` : null,
-      base,
-      enabled: false,
-      device: null,
-      publishedAt: null,
-      keyId: null,
-      seq: 0,
-      pending: 0,
-      upcoming: 0,
-      today: null,
-      handleChanges
-    };
-  }
+  const v = view ?? { ...NO_PAGE, handle: auth.handle };
+  const id = v.deviceId;
+  const device = id ? { id, name: auth.devices[id] ?? null, current: id === auth.deviceId } : null;
   return {
-    handle: view.handle,
-    url: `${base}/${view.handle}`,
+    handle: v.handle,
+    url: v.handle ? `${base}/${v.handle}` : null,
     base,
-    enabled: view.enabled,
-    device: view.deviceId ? { id: view.deviceId, name: auth.devices[view.deviceId] ?? null, current: view.deviceId === auth.deviceId } : null,
-    publishedAt: view.publishedAt,
-    keyId: view.keyId,
-    seq: view.seq,
-    pending: view.pending,
-    upcoming: view.upcoming,
-    today: view.today,
-    handleChanges
+    enabled: v.enabled,
+    device,
+    publishedAt: v.publishedAt,
+    keyId: v.keyId,
+    seq: v.seq,
+    pending: v.pending,
+    upcoming: v.upcoming,
+    today: v.today,
+    handleChanges: { used, max: HANDLE_CHANGES }
   };
 }
 
@@ -115,7 +100,6 @@ export async function putBooking(request, env, url) {
   const data = input.bookingPut(body, Date.now(), blockedHandles(env), auth.handle || null);
   await checkKey(data.profile);
   if (data.reclaim) data.reclaim = toBase64url(await sha256(data.reclaim));
-  const times = bookingTimes(env);
   const owner = auth.name;
   const current = auth.handle;
   const renaming = Boolean(current) && current !== data.handle;
@@ -133,7 +117,7 @@ export async function putBooking(request, env, url) {
   }
 
   const target = bookingObject(env, data.handle);
-  const published = await target.publish(owner, auth.deviceId, data.takeover, data, times);
+  const published = await target.publish(owner, auth.deviceId, data.takeover, data, bookingTimes(env));
   if (!published.ok) {
     if (before) await old.restore(owner, before);
     if (published.error === 'other_owner') {
@@ -160,9 +144,8 @@ export async function putBooking(request, env, url) {
 // Turns the page off and deletes what is on it; the handle stays this account's. Works from any session, and a page
 // that isn't this account's (any more) has nothing of it to delete. Turned off from another session than the booking
 // device's, the page refuses that device's publishes without takeover until it has read GET /v1/booking.
-// A session whose password checks are locked gets 429 locked instead, before anything goes. Rukoo for desktop from
-// 2.1.0 checks the password with a sign-in of its own, deletes the page and then deletes the account on this session;
-// the lock would refuse that last step after the bookings were already gone.
+// A session whose password checks are locked gets 429 locked first: Rukoo for desktop from 2.1.0 deletes the page and
+// then the account on this session, and the lock would refuse that last step after the bookings were already gone.
 export async function deleteBooking(request, env) {
   const { auth } = await signedIn(request, env);
   if (auth.passwordLock) return send(auth.passwordLock);
@@ -196,8 +179,7 @@ export async function checkHandle(request, env, raw) {
   if (problem) return answer(false, problem);
   if (handle === auth.handle) return answer(false, 'yours');
   const claim = await bookingObject(env, handle).claim(auth.name);
-  if (claim === 'taken' || claim === 'reserved') return answer(false, claim);
-  return answer(true, null);
+  return claim === 'taken' || claim === 'reserved' ? answer(false, claim) : answer(true, null);
 }
 
 export async function listBookings(request, env, url) {
@@ -212,8 +194,7 @@ export async function listBookings(request, env, url) {
 export async function bookingAction(request, env, rawId) {
   const { auth } = await signedIn(request, env);
   const id = input.bookingId(rawId);
-  const body = await input.readJson(request);
-  const action = input.ownerAction(body);
+  const action = input.ownerAction(await input.readJson(request));
   if (!auth.handle) throw refuse({ error: 'not_found' });
   const result = await bookingObject(env, auth.handle).act(auth.name, auth.deviceId, id, action, bookingTimes(env));
   if (!result.ok) throw refuse(result);

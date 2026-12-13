@@ -1,14 +1,9 @@
-// Builds site/changelog/index.html from content/changelog/*.mdx, newest first.
-// The file layout and frontmatter follow the PersonalBlog (bvdm.ai) blog:
-// one .mdx file per entry, slug from the file name, frontmatter read with
-// gray-matter and the YAML core schema so dates stay strings until checked.
-// The site itself stays static with no build step on the host: run this
-// after editing an entry and commit the generated page with the entry.
-// Screenshots: run tools/changelog-images.mjs first. In MDX, write images
-// as in the blog, ![alt](/img/changelog/<name>.png), with the caption as
-// the next paragraph in italics. The builder turns the pair into a figure
-// with responsive AVIF and WebP sources. MDX here is plain markdown: raw
-// HTML and components are rejected, so entries stay portable.
+// Builds site/changelog/index.html from content/changelog/*.mdx, newest first, as the PersonalBlog (bvdm.ai) blog
+// lays out its entries: one .mdx file each, frontmatter read with gray-matter and the YAML core schema so dates stay
+// strings until checked. The site has no build step on the host: run this after editing an entry and commit the page
+// with it. Screenshots: run tools/changelog-images.mjs first, then write ![alt](/img/changelog/<name>.png) with the
+// caption as the next paragraph in italics, which becomes a figure with AVIF and WebP sources. MDX here is plain
+// markdown: raw HTML and components are rejected, so entries stay portable.
 import fs from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -20,9 +15,7 @@ const CONTENT = 'content/changelog';
 const SIZES = JSON.parse(fs.readFileSync('site/img/changelog/sizes.json', 'utf8'));
 const OUT = 'site/changelog/index.html';
 
-const FRONTMATTER_OPTIONS = {
-  engines: { yaml: (text) => loadYaml(text, { schema: CORE_SCHEMA }) },
-};
+const FRONTMATTER_OPTIONS = { engines: { yaml: (text) => loadYaml(text, { schema: CORE_SCHEMA }) } };
 
 export const escHtml = (s) =>
   String(s)
@@ -70,6 +63,7 @@ const dateLabel = (date) =>
 
 function loadEntries() {
   const entries = [];
+  const anchors = new Set();
   for (const file of fs.readdirSync(CONTENT).filter((f) => f.endsWith('.mdx')).sort()) {
     const raw = fs.readFileSync(path.join(CONTENT, file), 'utf8');
     const { data, content } = matter(raw, FRONTMATTER_OPTIONS);
@@ -82,24 +76,11 @@ function loadEntries() {
     if (/<[a-zA-Z/]/.test(content)) {
       throw new Error(`${file}: raw HTML is not allowed in changelog MDX; write plain markdown`);
     }
-    entries.push({
-      file,
-      slug: file.replace(/\.mdx$/, ''),
-      title: data.title,
-      description: data.description,
-      date: parseDate(data.date, file),
-      version: data.version,
-      release: data.release,
-      image: data.image || '',
-      draft: Boolean(data.draft),
-      content,
-      anchor: anchorFor(data.version),
-    });
-  }
-  const seen = new Set();
-  for (const e of entries) {
-    if (seen.has(e.anchor)) throw new Error(`Duplicate anchor #${e.anchor} (${e.file})`);
-    seen.add(e.anchor);
+    const anchor = anchorFor(data.version);
+    if (anchors.has(anchor)) throw new Error(`Duplicate anchor #${anchor} (${file})`);
+    anchors.add(anchor);
+    const { title, description, version, release, draft } = data;
+    entries.push({ file, title, description, version, release, draft, content, anchor, date: parseDate(data.date, file) });
   }
   return entries.filter((e) => !e.draft).sort((a, b) => b.date - a.date);
 }

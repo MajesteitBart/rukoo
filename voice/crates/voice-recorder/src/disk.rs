@@ -1,8 +1,7 @@
-//! Syncs to disk and segment creates. Every sync the recorder makes goes through [`sync`] and
-//! every segment file it creates through [`create_segment`], so the test options
-//! `--test-sync-delay-ms` and `--test-create-delay-ms` can make all of them slow, as on a busy
-//! disk or under a virus scanner, and the tests can check that no time in the timeline and no
-//! heartbeat depends on how long they take.
+//! Every sync the recorder makes goes through [`sync`] and every segment file it creates through
+//! [`create_segment`], so `--test-sync-delay-ms` and `--test-create-delay-ms` can make all of them
+//! slow, as on a busy disk or under a virus scanner, and the tests can check that no time in the
+//! timeline and no heartbeat depends on how long they take.
 
 use std::fs::File;
 use std::io;

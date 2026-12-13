@@ -12,7 +12,10 @@ name: Release Rukoo Voice
 
 on:
   push:
-    tags: ['voice-v*']
+    tags:
+      - 'voice-v*'
+      - '!voice-v*-nightly.*'
+      - '!voice-v*.nightly.*'
   workflow_dispatch:
     inputs:
       tag:

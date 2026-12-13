@@ -1,6 +1,6 @@
 # Rukoo design tokens
 
-These are the values in the code as of October 2026. When this file and the CSS disagree, the CSS wins: fix this file.
+These are the values in the code as of December 2026. When this file and the CSS disagree, the CSS wins: fix this file.
 
 ## App tokens (`src/renderer/styles.css`)
 
@@ -8,8 +8,8 @@ Dark is the default on `:root`. Light overrides it on `:root.light`, which `ui.j
 
 | Token | Dark | Light | Use |
 | --- | --- | --- | --- |
-| `--bg` | `#141519` | `#f3f4f6` | Window background behind the panes |
-| `--panel` | `#1b1c21` | `#ffffff` | Panes: list, reader, chat panel |
+| `--bg` | `#0f1013` | `#eef0f3` | The canvas: the window's background around the floating cards, Settings and setup |
+| `--panel` | `#16171b` | `#ffffff` | The workspace card and the docked chat panel's card: list, reader, calendar, meetings, chat |
 | `--panel-2` | `#212228` | `#f8f9fb` | Secondary panel fill, `kbd` |
 | `--raised` | `#25262d` | `#ffffff` | Menus, dialogs, popovers |
 | `--border` | `#2a2c33` | `#e6e8ec` | Hairlines between and inside panes |
@@ -20,7 +20,7 @@ Dark is the default on `:root`. Light overrides it on `:root.light`, which `ui.j
 | `--sel-strong` | `#353946` | `#e1e4ea` | Defined, not used yet |
 | `--chip` | `#2a2c34` | `#eff1f4` | Chip and field fill, default `.btn` |
 | `--text` | `#ecedf1` | `#16181d` | Content, names, titles |
-| `--text-2` | `#a7adba` | `#565c69` | Supporting text, icons in toolbars |
+| `--text-2` | `#b3b8c4` | `#4c5260` | Supporting text, icons in toolbars, the sidebar's rows at rest |
 | `--text-3` | `#9197a5` | `#666b7a` | Metadata, timestamps, counts, placeholders. Passes 4.5:1 on `--panel`, `--bg`, `--sel` and `--raised` in both themes; `test/chat-contrast.test.js` checks it. The selected row is the tightest: 4.57:1 in dark, 4.54:1 in light |
 | `--ch-text-3` | `var(--text-3)` | `var(--text-3)` | Team chat's old caption grey, from before `--text-3` passed 4.5:1. An alias for one release that nothing uses any more; then it goes. Don't use it in new work |
 | `--accent` | `#7aa5f5` | `#2f66d6` | Unread dot, unread stack count, accent marks |
@@ -29,10 +29,26 @@ Dark is the default on `:root`. Light overrides it on `:root.light`, which `ui.j
 | `--signature-ink` | `#565c69` | `var(--text-2)` | Signature text in the composer and Settings; dark mode inverts it, so it holds the light value |
 | `--signature-link` | `#2f63c8` | `var(--link)` | Links in a signature, inverted in dark mode like the ink |
 | `--signature-filter` | `invert(1) hue-rotate(180deg)` | `none` | Turns a signature dark the way the reader turns mail dark; pictures get it again to turn back |
-| `--primary` | `#e9ecf5` | `#1c2340` | The one filled button, the active quick filter, the chosen mode tab |
+| `--primary` | `#e9ecf5` | `#1c2340` | The one filled button, the active quick filter |
 | `--on-primary` | `#15171c` | `#ffffff` | Text on `--primary`, and the label on a filled `--danger` button (dark ink on dark's light red, white on light's red) |
-| `--on-primary-warn` | `#8f5d00` | `#f5b84c` | `--warn` where it sits on `--primary`: a booking count on the chosen mode tab |
-| `--on-primary-accent` | `#2a5bc4` | `#7aa5f5` | `--accent` where it sits on `--primary`: a chat count or dot on the chosen mode tab |
+| `--on-warn` | `#15171c` | `#16181d` | Digits on a filled `--warn` pill, such as a booking count on the section rail. Dark ink in both themes: white reaches only 3.4:1 on light's orange |
+| `--on-accent` | `#15171c` | `#ffffff` | Digits on a filled `--accent` pill, such as a chat count on the section rail. `test/chat-contrast.test.js` checks both |
+| `--sidebar-bg` | `#1c1d22` | `#f9fafb` | The floating nav card (`.nav-shell`) that holds the section rail and the sidebar |
+| `--nav-shell-ring` | white ring at 7%, 1px drop at 40% black | navy ring at 7%, 1px drop at 3% | The nav card's edge on the canvas |
+| `--rail-bg` | `#141519` | `#ffffff` | The section rail, a card inside the nav card |
+| `--rail-ring` | white ring at 6% | navy ring at 7%, 3px blur at 5% | The rail card's edge |
+| `--rail-tile` | `#24262d` | `#eff1f4` | The chosen section's neutral tile on the rail; the open agent chip |
+| `--rail-tile-ring` | 1px inner top highlight at 4% | `none` | The tile's edge |
+| `--rail-ink` | `var(--text)` | `var(--text)` | The chosen section's icon on its tile |
+| `--nav-hover` | `#262830` | `#eef0f3` | Hover fill of the rail's buttons, the sidebar's rows, its head and its account row |
+| `--nav-active` | `#2a2c34` | `#ffffff` | The chosen row in the sidebar, a raised card |
+| `--nav-active-ring` | inner top highlight, white ring at 5%, 1px drop at 35% | navy ring at 7%, 1px drop at 7%, a 6px blur at 6% | The chosen row's edge and lift |
+| `--side-btn` / `--side-btn-hover` | `#24262d` / `#2a2c34` | `#ffffff` / `#fafbfc` | The sidebar's primary action: New message, New event, Record |
+| `--side-btn-ring` | inner highlight, white ring at 9%, 1px drop | navy ring at 12%, 1px drop at 6% | Its edge |
+| `--pill-btn` / `--pill-btn-hover` / `--pill-btn-ring` | `#1f2026` / `#2a2c34` / white ring at 8% | `#ffffff` / `#fafbfc` / navy ring at 10% | The agent pill in the title bar |
+| `--search-field` / `--search-field-ring` | `#1a1b20` / white ring at 7% | `#ffffff` / navy ring at 8% with a 1px drop | The title bar's search field |
+| `--kbd-pill` | `#2a2c34` | `#f1f2f5` | A shortcut drawn as a flat key (`.search-kbd`, `.side-kbd`). Dark keeps the search field's key of the design: its sidebar key, `#2f3139`, leaves `--text-3` at 4.4:1 |
+| `--surface-ring` | white ring at 6%, a long 32px drop at 60% black | navy ring at 7%, 1px drop, a long 32px drop at 12% | A card on the canvas: the workspace and the docked chat panel |
 | `--danger` | `#ff6b6b` | `#d23b3b` | Destructive actions and errors |
 | `--star` | `#ffc23d` | `#e8a200` | The star |
 | `--ok` | `#4ccf8b` | `#1f9d5c` | Success, connected |
@@ -44,7 +60,8 @@ Dark is the default on `:root`. Light overrides it on `:root.light`, which `ui.j
 | `--radius-lg` | `12px` | | Large panels |
 | `--font` | Inter, then Segoe UI Variable Text | | Everything |
 | `--font-display` | Inter, then Segoe UI Variable Display | | Large titles |
-| `--sidebar-w` | `236px` | | Sidebar width |
+| `--nav-shell-w` | `60px`, `296px` or `0px` | | The nav card's width (the rail in its 4px inset, plus the sidebar while it takes room), set by `app.js syncNavWidth()`. The title bar's content and the narrow chat panel start 16px after it |
+| `--sidebar-w` | `236px` | | Sidebar width; `app.js` sets 0 while it is folded beside the section rail |
 | `--list-w` | `400px` | | Default list width (the user can resize it) |
 
 ## Agent panel tokens (`src/renderer/agent.css`, under `.bui`)
@@ -125,9 +142,9 @@ Spacing is a 4px grid: 4, 8, 12, 16, 24 and 32px, with 2px half steps (2, 6, 10)
 | --- | --- | --- |
 | 6px | Chips, menu rows, `.icon-btn.xs` | `--radius-chip` in `.bui` |
 | 8px | Controls: buttons, inputs, icon buttons | `--radius`; `--radius-control` in `.bui` |
-| 10px | Cards and menus | `--radius-card` in `.bui` |
+| 10px | Cards and menus; the section rail inside the nav card's 4px inset | `--radius-card` in `.bui` |
 | 12px | Large panels | `--radius-lg` |
-| 14px | Windows and popovers | `--radius-window` in `.bui` |
+| 14px | Windows and popovers; the floating cards on the canvas (nav card, workspace, chat panel) | `--radius-window` in `.bui` |
 | 9999px | Pills: panel buttons, status pills, entity chips, segmented controls, toggles | |
 | 50% | Avatars, dots | |
 

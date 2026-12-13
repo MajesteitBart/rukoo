@@ -1,15 +1,10 @@
-//! The stream follower: one thread per track of a meeting that Mistral's realtime model
-//! transcribes, and on the call labels.
-//!
-//! It streams the recorded track to the provider in 100 ms pieces, never faster than twice real
-//! time, and only while the meeting's consent check allows it. What comes back is stored in
-//! `transcript.db` as segments in meeting time, with how far the stream has answered; the
-//! pipeline builds passages from them and makes no network call itself. Mistral's realtime
-//! segments may come without times, so Voice estimates them from when they arrived.
-//!
-//! After a dropped connection a new session starts after the last answer the old one sent, and on
-//! the call it first gets a clip of every voice heard so far, named after its `call-N` id, so
-//! Mistral gives those voices the same names again. Mistral never falls back to Nemotron.
+//! The stream follower: one thread per track of a meeting Mistral's realtime model transcribes, and
+//! on the call labels. It streams the recorded track in 100 ms pieces, at most twice real time and
+//! only while the consent check allows it, and stores the answers as segments in meeting time with
+//! how far the stream answered; untimed segments get times estimated from when they arrived. After a
+//! dropped connection a new session starts after the last answer, and on the call first gets a clip
+//! of every voice heard so far, named after its `call-N` id, so Mistral names those voices the same
+//! again. Mistral never falls back to Nemotron.
 
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
@@ -24,8 +19,8 @@ use crate::library::MeetingDir;
 use crate::pipeline::{has_open_segment, read_track, track_horizon, ConsentCheck, DRIFT_GAP};
 use crate::reader::{TrackReader, PER_MS};
 use crate::speakers::clock::StreamClock;
-use crate::speakers::follower::{FollowerHandle, FollowerShared, FollowerTiming};
-use crate::speakers::{LabelState, StreamOptions};
+use crate::speakers::follower::{open, FollowerHandle, FollowerShared, FollowerTiming};
+use crate::speakers::{Flow, LabelState, StreamError as Fail, StreamOptions};
 use crate::transcript::{answered_key, call_number, LabelBatch, MapRow, StoredSegment, Transcript};
 use crate::watcher::TimelineWatcher;
 
@@ -36,19 +31,15 @@ const MS_PER_WORD: u64 = 350;
 const MIN_GUESS_MS: u64 = 300;
 const MAX_GUESS_MS: u64 = 6_000;
 /// References: at most eight voices, each the longest of its passages of at least 3 s, cut to
-/// 15 s.
+/// 15 s; a voice's segments this close together make one stretch, as words make one passage.
 const REFERENCES: usize = 8;
 const REFERENCE_MIN_MS: u64 = 3_000;
 const REFERENCE_MAX_MS: u64 = 15_000;
-/// A voice's stored segments this close together make one stretch for its reference, as words
-/// this close together make one passage.
 const REFERENCE_JOIN_MS: u64 = 900;
-/// A new session sends again at most this much of what the old one sent past its last answer.
-/// Silence gets no answer, so a muted microphone would otherwise be streamed again from the
-/// meeting's start, at twice real time at most; a provider that answered nothing for five
-/// minutes of speech is broken rather than behind. An answer without times counts up to where
-/// it was estimated to end, so audio a late provider hadn't answered for yet, a second or two
-/// at its configured delay, can still be lost when the connection drops right then.
+/// A new session sends again at most this much past the last answer: silence gets no answer, so a
+/// muted microphone would otherwise go again from the start, and a provider that answered nothing
+/// for five minutes of speech is broken. An untimed answer counts up to its estimated end, so a
+/// second or two not yet answered can still be lost when the connection drops right then.
 const REPLAY_MAX_MS: u64 = 300_000;
 /// A session that took this much audio without an error counts as working, for the retry wait.
 const HEALTHY_SAMPLES: u64 = 30 * 16_000;
@@ -58,8 +49,7 @@ pub(crate) struct StreamFollower;
 
 impl StreamFollower {
     /// Streams `track` of `dir` until the recording stopped and the provider answered for all of
-    /// it. After the stop, `give_up_after` failures in a row end it as failed. `shared` comes
-    /// from [`FollowerShared::new`], so the pipeline can hold on to it before the thread runs.
+    /// it; after the stop, `give_up_after` failures in a row end it as failed.
     pub(crate) fn start(
         dir: MeetingDir,
         track: Track,
@@ -74,11 +64,7 @@ impl StreamFollower {
             let Some(transcript) = open(&dir, &shared, &timing) else {
                 return;
             };
-            let answered = transcript
-                .meta_u64(&answered_key(track))
-                .ok()
-                .flatten()
-                .unwrap_or(0);
+            let answered = transcript.meta_u64(&answered_key(track)).ok().flatten().unwrap_or(0);
             let confirmed = transcript.segments_end(track).ok().flatten().unwrap_or(0);
             shared.set_settled(answered);
             let mut ctx = Ctx {
@@ -104,72 +90,17 @@ impl StreamFollower {
     }
 }
 
-/// Opens the meeting's `transcript.db` for a follower, trying again while it fails. `None` once
-/// the follower is asked to stop or the meeting is gone.
-pub(crate) fn open(
-    dir: &MeetingDir,
-    shared: &FollowerShared,
-    timing: &FollowerTiming,
-) -> Option<Transcript> {
-    loop {
-        if shared.stopping() || !dir.path().is_dir() {
-            return None;
-        }
-        match Transcript::open(dir.path()) {
-            Ok(t) => return Some(t),
-            Err(e) => {
-                shared.note_error(format!("the transcript store failed: {e}"));
-                shared.sleep(timing.poll * 10);
-            }
-        }
-    }
-}
-
+/// One connection: its epoch and clock, the next segment's number, the stream sample where the
+/// last segment ended, and the ids sent as references, which the provider names those voices.
 struct Session {
     stream: Box<dyn SpeechStream>,
     epoch: u64,
     clock: StreamClock,
-    /// The next segment's number.
     n: u64,
-    /// Stream samples where the last segment ended.
     prev_end: u64,
     started: Instant,
     done: bool,
-    /// The ids sent as references; the provider names those voices after them.
     references: Vec<String>,
-}
-
-/// Why a step failed.
-enum Fail {
-    Provider(ProviderError),
-    Store(String),
-}
-
-impl From<ProviderError> for Fail {
-    fn from(e: ProviderError) -> Fail {
-        Fail::Provider(e)
-    }
-}
-
-impl From<rusqlite::Error> for Fail {
-    fn from(e: rusqlite::Error) -> Fail {
-        Fail::Store(format!("the transcript store failed: {e}"))
-    }
-}
-
-impl From<std::io::Error> for Fail {
-    fn from(e: std::io::Error) -> Fail {
-        Fail::Store(format!("the meeting folder can't be read: {e}"))
-    }
-}
-
-enum Flow {
-    /// Sent or stored something; look again at once.
-    Busy,
-    /// Nothing to do now.
-    Idle,
-    /// The provider answered for the whole track.
-    Finished,
 }
 
 struct Ctx {
@@ -186,12 +117,11 @@ struct Ctx {
     /// Meeting ms up to which the provider answered, estimated from what was sent: the pipeline
     /// cuts windows up to here.
     answered: u64,
-    /// Meeting ms up to which the provider demonstrably answered: the end of the last segment it
-    /// sent, or everything it was sent once it finished.
+    /// Meeting ms up to which the provider demonstrably answered: the end of its last segment, or
+    /// everything it was sent once it finished.
     confirmed: u64,
-    /// `confirmed` when the failures were last counted from zero or a session last failed. Only
-    /// answers stored past it are progress: a new session sends the audio after the last answer
-    /// again, and the same words for it again move nothing.
+    /// `confirmed` when the failures were last reset or a session last failed. Only answers past it
+    /// are progress: the same words for the audio a new session sends again move nothing.
     counted: u64,
     /// Meeting samples sent in this session.
     fed: u64,
@@ -200,16 +130,14 @@ struct Ctx {
 
 impl Ctx {
     fn run(&mut self) {
-        let mut attempts = 0u32;
-        let mut after_stop = 0u32;
+        let (mut attempts, mut after_stop) = (0u32, 0u32);
         let mut retry_at: Option<Instant> = None;
         loop {
             if self.shared.stopping() || !self.dir.path().is_dir() {
                 return;
             }
             if let Err(e) = self.watcher.poll() {
-                self.shared
-                    .note_error(format!("the timeline can't be read: {e}"));
+                self.shared.note_error(format!("the timeline can't be read: {e}"));
                 self.shared.sleep(self.timing.poll);
                 continue;
             }
@@ -231,25 +159,22 @@ impl Ctx {
                 continue;
             }
             let stopped = self.watcher.mapper().stop().is_some();
-            match self.step() {
+            let step = self.step();
+            // Only answers past the counted position are progress, also from a session that then
+            // failed, as in its drain after the stop. The same answers for audio sent again move
+            // nothing, so a provider that fails the first audio or never finishes runs out of tries.
+            if self.confirmed > self.counted {
+                self.counted = self.confirmed;
+                (attempts, after_stop) = (0, 0);
+            }
+            match step {
                 Ok(Flow::Finished) => {
                     self.session = None;
                     self.shared.set_state(LabelState::Finished);
                     return;
                 }
                 Ok(flow) => {
-                    // Only answers past the last confirmed position count as progress after the
-                    // stop: a provider that takes the connection and then fails the first audio,
-                    // or answers the audio sent again and never finishes, still runs out of tries.
-                    if self.confirmed > self.counted {
-                        self.counted = self.confirmed;
-                        attempts = 0;
-                        after_stop = 0;
-                    } else if self
-                        .session
-                        .as_ref()
-                        .is_some_and(|s| s.clock.sent() >= HEALTHY_SAMPLES)
-                    {
+                    if self.session.as_ref().is_some_and(|s| s.clock.sent() >= HEALTHY_SAMPLES) {
                         attempts = 0;
                     }
                     retry_at = None;
@@ -261,28 +186,9 @@ impl Ctx {
                 Err(_) if self.shared.stopping() => return,
                 Err(fail) => {
                     self.drop_session();
-                    // Answers past the counted position are progress even when the session then
-                    // failed, for example in its drain after the stop: a provider that answers
-                    // part of what is left before it drops gets its tries back for the rest. The
-                    // watermark moves up, so the same answers again after a reconnect move
-                    // nothing, and this failure is counted below either way.
-                    if self.confirmed > self.counted {
-                        self.counted = self.confirmed;
-                        attempts = 0;
-                        after_stop = 0;
-                    }
-                    let message = match fail {
-                        Fail::Provider(e) if e.message.trim().is_empty() => {
-                            "The streaming transcription failed.".to_owned()
-                        }
-                        Fail::Provider(e) => e.message,
-                        Fail::Store(m) => m,
-                    };
-                    eprintln!(
-                        "voice-meetings: {}: the {} stream stopped: {message}",
-                        self.dir.id(),
-                        self.track.as_str()
-                    );
+                    let message = fail.into_message("The streaming transcription failed.");
+                    let (id, track) = (self.dir.id(), self.track.as_str());
+                    eprintln!("voice-meetings: {id}: the {track} stream stopped: {message}");
                     attempts += 1;
                     if stopped {
                         after_stop += 1;
@@ -294,20 +200,16 @@ impl Ctx {
                     self.shared.note_error(message);
                     self.shared.set_state(LabelState::Restarting);
                     let doublings = attempts.saturating_sub(1).min(16);
-                    let wait = self
-                        .timing
-                        .stream_retry_first
-                        .saturating_mul(1 << doublings)
-                        .min(self.timing.stream_retry_max);
+                    let wait =
+                        self.timing.stream_retry_first.saturating_mul(1 << doublings).min(self.timing.stream_retry_max);
                     retry_at = Some(Instant::now() + wait);
                 }
             }
         }
     }
 
-    /// Closes the session. What it sent past its last answer is sent again by the next one, so
-    /// a session that drops while the provider is behind, or after the last audio went out while
-    /// it finishes, doesn't leave that audio without answers.
+    /// Closes the session. The next one sends again what this one sent past its last answer, so a
+    /// session that drops while the provider is behind, or while it finishes, loses no answers.
     fn drop_session(&mut self) {
         self.session = None;
         self.fed = self.resume_ms() * PER_MS;
@@ -316,51 +218,30 @@ impl Ctx {
     /// Where the next session starts: after the provider's last answer, at most
     /// [`REPLAY_MAX_MS`] before the estimated position, and never after it.
     fn resume_ms(&self) -> u64 {
-        self.answered.min(
-            self.confirmed
-                .max(self.answered.saturating_sub(REPLAY_MAX_MS)),
-        )
-    }
-
-    fn reader(&mut self) -> TrackReader {
-        read_track(
-            self.dir.path(),
-            self.track,
-            self.watcher.mapper(),
-            &mut self.lengths,
-        )
+        self.answered.min(self.confirmed.max(self.answered.saturating_sub(REPLAY_MAX_MS)))
     }
 
     fn step(&mut self) -> Result<Flow, Fail> {
-        let reader = self.reader();
+        let reader = read_track(self.dir.path(), self.track, self.watcher.mapper(), &mut self.lengths);
         let mapper = self.watcher.mapper();
         let stopped = mapper.stop().is_some();
         let paused = mapper.state() == Some(MeetingState::Paused);
         let open = has_open_segment(mapper, self.track);
         let horizon = track_horizon(mapper, self.track, &reader, stopped);
-
         if self.session.is_none() {
-            let waiting = reader.covered(self.fed) || reader.next_audio(self.fed).is_some();
-            if !waiting {
-                return Ok(if stopped && self.fed >= reader.end() {
-                    Flow::Finished
-                } else {
-                    Flow::Idle
-                });
+            if !reader.covered(self.fed) && reader.next_audio(self.fed).is_none() {
+                return Ok(if stopped && self.fed >= reader.end() { Flow::Finished } else { Flow::Idle });
             }
             self.connect(&reader)?;
             return Ok(Flow::Busy);
         }
-
         if reader.covered(self.fed) {
             let span_end = reader.span_end(self.fed, 0).unwrap_or(self.fed);
             let chunk = self.timing.stream_chunk.max(1);
             let len = (span_end - self.fed).min(chunk);
             let span_closed = stopped || !open || reader.next_audio(span_end).is_some();
             let session = self.session.as_ref().expect("connected");
-            let allowed = session.started.elapsed().as_secs_f64()
-                * 16_000.0
-                * self.timing.stream_speed.max(0.01);
+            let allowed = session.started.elapsed().as_secs_f64() * 16_000.0 * self.timing.stream_speed.max(0.01);
             let ahead = session.clock.sent() as f64 >= allowed;
             if ahead || (len < chunk && !(span_closed && self.fed + len == span_end)) {
                 return self.answers(Duration::from_millis(20)).map(|_| Flow::Idle);
@@ -373,7 +254,6 @@ impl Ctx {
             self.answers(Duration::ZERO)?;
             return Ok(Flow::Busy);
         }
-
         match reader.next_audio(self.fed) {
             Some(next) => {
                 if next - self.fed >= DRIFT_GAP {
@@ -412,11 +292,9 @@ impl Ctx {
         Ok(true)
     }
 
-    /// Ends the session and waits for its last answers. Only the provider's end of the stream
-    /// counts everything sent as answered, which [`Ctx::answers`] stores. A provider that is
-    /// behind gets the wait again with every answer; one that answers nothing for that long
-    /// failed: the next session sends what it didn't answer for again, and failures after the
-    /// stop end as a failed meeting, which keeps its audio.
+    /// Ends the session and waits for its last answers; only the provider's end of the stream
+    /// counts everything sent as answered. A provider that is behind gets the wait again with every
+    /// answer; one that answers nothing for that long failed, and the next session sends again.
     fn drain(&mut self) -> Result<Flow, Fail> {
         self.shared.set_state(LabelState::CatchingUp);
         self.session.as_mut().expect("connected").stream.end()?;
@@ -428,12 +306,10 @@ impl Ctx {
             }
             let left = until.saturating_duration_since(Instant::now());
             if left.is_zero() {
+                let seconds = self.timing.stream_drain.as_secs_f64().ceil() as u64;
                 return Err(Fail::Provider(ProviderError::new(
                     ErrorKind::Timeout,
-                    format!(
-                        "The streaming transcription stopped answering for {} seconds before it finished.",
-                        self.timing.stream_drain.as_secs_f64().ceil() as u64
-                    ),
+                    format!("The streaming transcription stopped answering for {seconds} seconds before it finished."),
                 )));
             }
             self.answers(left.min(Duration::from_millis(200)))?;
@@ -448,13 +324,7 @@ impl Ctx {
 
     /// Starts a session where the last one had answered.
     fn connect(&mut self, reader: &TrackReader) -> Result<(), Fail> {
-        let previous = self
-            .transcript
-            .epochs()?
-            .into_iter()
-            .filter(|e| e.track == self.track)
-            .map(|e| e.epoch)
-            .max();
+        let previous = self.transcript.epochs()?.into_iter().filter(|e| e.track == self.track).map(|e| e.epoch).max();
         let diarize = self.track == Track::Call && self.opts.diarize;
         let references = match previous {
             Some(_) if diarize => self.references(reader)?,
@@ -476,55 +346,36 @@ impl Ctx {
         let resume = self.resume_ms();
         // What the last session sent past its last answer is sent again.
         if let Some(previous) = previous {
-            self.transcript
-                .drop_segments_from(self.track, previous, resume)?;
+            self.transcript.drop_segments_from(self.track, previous, resume)?;
         }
-        let reason = if previous.is_some() {
-            "reconnect"
-        } else {
-            "start"
-        };
-        let number = self
-            .transcript
-            .open_epoch(self.track, "mistral", resume, reason)?;
+        let reason = if previous.is_some() { "reconnect" } else { "start" };
+        let epoch = self.transcript.open_epoch(self.track, "mistral", resume, reason)?;
         self.fed = resume * PER_MS;
-        self.session = Some(Session {
-            stream,
-            epoch: number,
-            clock: StreamClock::new(),
-            n: 0,
-            prev_end: 0,
-            started: Instant::now(),
-            done: false,
-            references: names,
-        });
-        self.shared.update(|s| s.epoch = number);
+        let (clock, started) = (StreamClock::new(), Instant::now());
+        let session = Session { stream, epoch, clock, n: 0, prev_end: 0, started, done: false, references: names };
+        self.session = Some(session);
+        self.shared.update(|s| s.epoch = epoch);
         self.shared.set_state(LabelState::Listening);
         Ok(())
     }
 
-    /// A clip of each voice heard so far, named after its id: the longest of its call passages,
-    /// or of its stretches of stored segments, of at least 3 s, cut to 15 s. The most recently
-    /// heard first, at most eight. The segments count because the pipeline cuts passages behind
-    /// the stream: a voice the provider named just before a drop has its id but maybe no
-    /// passage yet, and without a clip the next session would give it a second id.
+    /// A clip of each voice heard so far, named after its id: the longest of its call passages, or
+    /// of its stretches of stored segments, of at least 3 s, cut to 15 s; the most recently heard
+    /// first, at most eight. The segments count because the pipeline cuts passages behind the
+    /// stream: a voice named just before a drop may have no passage yet, and without a clip the
+    /// next session would give it a second id.
     fn references(&self, reader: &TrackReader) -> Result<Vec<(String, Vec<u8>)>, Fail> {
         let mut spans: Vec<(String, u64, u64)> = Vec::new();
         for stored in self.transcript.passages()? {
             let p = stored.passage;
-            let Some(speaker) = p.speaker.filter(|s| call_number(s).is_some()) else {
-                continue;
-            };
-            if p.track == Track::Call {
+            if let Some(speaker) = p.speaker.filter(|s| call_number(s).is_some() && p.track == Track::Call) {
                 spans.push((speaker, p.start, p.end));
             }
         }
         let map = self.transcript.speaker_map()?;
         let mut run: Option<(String, u64, u64)> = None;
         for segment in self.transcript.segments(Track::Call, 0, u64::MAX)? {
-            let id = segment
-                .label
-                .and_then(|label| map.get(&(segment.epoch, label)).cloned());
+            let id = segment.label.and_then(|label| map.get(&(segment.epoch, label)).cloned());
             match (&mut run, id) {
                 (Some(r), Some(id)) if r.0 == id && segment.start <= r.2 + REFERENCE_JOIN_MS => {
                     r.2 = r.2.max(segment.end);
@@ -536,26 +387,23 @@ impl Ctx {
             }
         }
         spans.extend(run);
+        // Each voice's longest stretch, and where it was last heard.
         let mut best: HashMap<String, (u64, u64, u64)> = HashMap::new();
         for (speaker, start, end) in spans {
             let entry = best.entry(speaker).or_insert((0, 0, 0));
             entry.2 = entry.2.max(end);
             let length = end.saturating_sub(start);
             if length >= REFERENCE_MIN_MS && length > entry.1.saturating_sub(entry.0) {
-                entry.0 = start;
-                entry.1 = end;
+                (entry.0, entry.1) = (start, end);
             }
         }
-        let mut voices: Vec<(String, (u64, u64, u64))> = best
-            .into_iter()
-            .filter(|(_, (start, end, _))| end > start)
-            .collect();
+        let mut voices: Vec<(String, (u64, u64, u64))> =
+            best.into_iter().filter(|(_, (start, end, _))| end > start).collect();
         voices.sort_by(|a, b| b.1 .2.cmp(&a.1 .2).then(a.0.cmp(&b.0)));
         voices.truncate(REFERENCES);
         let mut references = Vec::new();
         for (id, (start, end, _)) in voices {
-            let end = end.min(start + REFERENCE_MAX_MS);
-            let pcm = reader.read(start * PER_MS, end * PER_MS)?;
+            let pcm = reader.read(start * PER_MS, end.min(start + REFERENCE_MAX_MS) * PER_MS)?;
             references.push((id, wav_bytes(&pcm, 16_000)));
         }
         Ok(references)
@@ -572,34 +420,17 @@ impl Ctx {
         let sent = session.clock.sent();
         let delay = u64::from(self.opts.delay_ms) * PER_MS;
         let labelled = self.track == Track::Call && self.opts.diarize;
-        let map = if labelled {
-            self.transcript.speaker_map()?
-        } else {
-            HashMap::new()
-        };
-        let mut next = if labelled {
-            self.transcript.highest_speaker_number()? + 1
-        } else {
-            0
-        };
+        let map = if labelled { self.transcript.speaker_map()? } else { HashMap::new() };
+        let mut next = if labelled { self.transcript.highest_speaker_number()? + 1 } else { 0 };
         let mut batch = LabelBatch::default();
         let mut rows = Vec::new();
         for event in events {
-            let (text, speaker, start, end) = match event {
-                StreamEvent::Done => {
-                    session.done = true;
-                    continue;
-                }
-                StreamEvent::Segment {
-                    text,
-                    speaker,
-                    start,
-                    end,
-                } => (text, speaker, start, end),
+            let StreamEvent::Segment { text, speaker, start, end } = event else {
+                session.done = true; // The provider's end of the stream.
+                continue;
             };
             // A delta of only a space parts the words around it, and a passage's text is trimmed
-            // once it is put together. A labelled segment of only spaces says nothing, and would
-            // only give its voice an id.
+            // once put together; a labelled segment of only spaces would only give its voice an id.
             let label = if labelled { speaker } else { None };
             if text.is_empty() || (label.is_some() && text.trim().is_empty()) {
                 continue;
@@ -618,24 +449,16 @@ impl Ctx {
             });
             session.prev_end = session.prev_end.max(b);
             let clock = &session.clock;
-            let start_ms = clock
-                .at(a.min(sent), false)
-                .or_else(|| clock.at(a.min(sent), true))
-                .map(|m| m / PER_MS);
-            let end_ms = clock
-                .at(b.min(sent), true)
-                .or_else(|| clock.at(b.min(sent), false))
-                .map(|m| m.div_ceil(PER_MS));
+            let start_ms = clock.at(a.min(sent), false).or_else(|| clock.at(a.min(sent), true)).map(|m| m / PER_MS);
+            let end_ms =
+                clock.at(b.min(sent), true).or_else(|| clock.at(b.min(sent), false)).map(|m| m.div_ceil(PER_MS));
             let (Some(start_ms), Some(end_ms)) = (start_ms, end_ms) else {
                 continue;
             };
             if let Some(label) = &label {
                 let key = (session.epoch, label.clone());
-                let known = map.contains_key(&key)
-                    || batch
-                        .map
-                        .iter()
-                        .any(|m| m.epoch == session.epoch && &m.label == label);
+                let known =
+                    map.contains_key(&key) || batch.map.iter().any(|m| m.epoch == session.epoch && &m.label == label);
                 if !known {
                     // A name Voice sent as a reference is that voice's id already.
                     let (speaker, how) = if session.references.contains(label) {
@@ -645,24 +468,11 @@ impl Ctx {
                         next += 1;
                         (id, "new")
                     };
-                    batch.map.push(MapRow {
-                        epoch: session.epoch,
-                        label: label.clone(),
-                        speaker,
-                        how: how.into(),
-                    });
+                    batch.map.push(MapRow { epoch: session.epoch, label: label.clone(), speaker, how: how.into() });
                 }
             }
-            rows.push(StoredSegment {
-                track: self.track,
-                epoch: session.epoch,
-                n: session.n,
-                label,
-                text,
-                start: start_ms,
-                end: end_ms.max(start_ms),
-                timed: timed.is_some(),
-            });
+            let (track, epoch, n, end) = (self.track, session.epoch, session.n, end_ms.max(start_ms));
+            rows.push(StoredSegment { track, epoch, n, label, text, start: start_ms, end, timed: timed.is_some() });
             session.n += 1;
         }
         let at = sent.saturating_sub(delay + ANSWER_MARGIN_MS * PER_MS);
@@ -681,10 +491,8 @@ impl Ctx {
         if let Some(end) = rows.iter().map(|r| r.end).max() {
             confirmed = confirmed.max(end);
         }
-        let epoch = session.epoch;
         if !batch.is_empty() || !rows.is_empty() || answered > self.answered {
-            self.transcript
-                .store_answers(&batch, self.track, epoch, &rows, answered)?;
+            self.transcript.store_answers(&batch, self.track, session.epoch, &rows, answered)?;
         }
         // Only what was stored counts: after a failed write the next session starts where the
         // stored answers end, and hears this audio again.

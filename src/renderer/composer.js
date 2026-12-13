@@ -1,10 +1,10 @@
 import { t, localize, translate, getLanguage } from './i18n.js';
-// The message editor. It runs inline in the main window's reading pane, or on its own in a
-// compose window (compose.js). Either way it saves drafts as you write.
 import { formatButtons, mountRichEditor } from './rich-editor.js';
 import { soleImage } from './editor-images.js';
+import { listeners } from './editor-links.js';
 import { icons } from './icons.js';
 import { api, esc, $, toast, dialog, confirmDialog, showMenu, menuOpen, menuCount, closeMenuNumber, person, formatAddress, quoteDate, fileSize, hhmm, isLight, KEEP_OPEN, afterDrag } from './ui.js';
+import { cancelButton, h } from './dom.js';
 import { fillFrame } from './mailframe.js';
 import { modeShownNow } from './mode-check.js';
 import { editMenu } from './editmenu.js';
@@ -13,24 +13,19 @@ import { FREE_LENGTHS, FREE_RANGES, pcZone, freeRange, zoneOptions, duration } f
 import { mountMentions, outgoingHtml } from './mentions.js';
 
 const EMAIL_RE = /^[^@\s,;<>]+@[^@\s,;<>]+\.[^@\s,;<>]+$/;
-// Autosave this long after the last change.
 const AUTOSAVE_MS = 8000;
 export const COMPOSE_TITLES = { get new() { return t('composer.titles.new'); }, get reply() { return t('composer.titles.reply'); }, get replyAll() { return t('composer.titles.replyAll'); }, get forward() { return t('composer.titles.forward'); }, get draft() { return t('composer.titles.draft'); } };
-
+const RECIPIENT_FIELDS = ['to', 'cc', 'bcc'];
 let contactsCache = null;
 let attachmentKey = 0;
 const keyed = (a) => ({ ...a, key: ++attachmentKey });
-
+const storedAttachments = (m) => (m.attachments || []).map((a) => keyed({ forwardIndex: a.index, filename: a.filename, size: a.size }));
 function prefixed(subject, prefix) {
   const s = subject || '';
   const re = prefix === 'Re' ? /^(re|antw|aw)\s*:/i : /^(fwd?|doorst)\s*:/i;
   return re.test(s.trim()) ? s : `${prefix}: ${s}`;
 }
-
-function sameAddress(a, b) {
-  return String(a || '').toLowerCase() === String(b || '').toLowerCase();
-}
-
+const sameAddress = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
 function uniq(list) {
   const seen = new Set();
   return list.filter((a) => {
@@ -40,8 +35,6 @@ function uniq(list) {
     return true;
   });
 }
-
-// Recipients from an agent: { name, address } objects or "Name <address>" strings.
 function toAddress(a) {
   if (typeof a === 'string') {
     const m = a.match(/^(.*)<([^>]+)>\s*$/);
@@ -49,13 +42,7 @@ function toAddress(a) {
   }
   return { name: String((a && a.name) || '').slice(0, 200), address: String((a && a.address) || '').trim().slice(0, 320) };
 }
-
 const addressList = (list) => (Array.isArray(list) ? uniq(list.slice(0, 100).map(toAddress)) : []);
-
-// A reopened draft goes into this document itself, so it is parsed in an inert
-// document and reduced to plain content: no style sheets, scripts, form controls,
-// app class names, data attributes (the composer acts on those) or fixed positioning
-// that could cover the editor. The signature and @-mentions keep their class.
 function cleanDraftHtml(html) {
   const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
   doc.querySelectorAll('style, link, meta, script, noscript, iframe, frame, object, embed, base, form, title, template, button, input, select, textarea').forEach((n) => n.remove());
@@ -68,27 +55,18 @@ function cleanDraftHtml(html) {
     }
     if (el.style && /fixed|sticky|absolute/i.test(el.style.position)) el.style.position = '';
   }
-  // The font wrapper payload() puts around the text (and Android's, the same) comes off again, also when earlier
-  // saves nested it: the text and the signature are the editor's own lines, as in a new message.
   for (let wrap = ownWrapper(doc.body); wrap; wrap = ownWrapper(doc.body)) wrap.replaceWith(...wrap.childNodes);
   return doc.body.innerHTML;
 }
-
-// The body's one element when it is that wrapper, with nothing else around it but white space. Exactly its font
-// and size: a block with any other style of its own is the user's formatting.
 function ownWrapper(body) {
   const el = body.firstElementChild;
   if (!el || body.childElementCount !== 1 || el.tagName !== 'DIV' || el.attributes.length !== 1 || el.style.length !== 2) return null;
   if ([...body.childNodes].some((n) => n !== el && n.textContent.trim())) return null;
   return el.style.fontFamily.replace(/["'\s]/g, '') === 'SegoeUI,Arial,sans-serif' && el.style.fontSize === '12pt' ? el : null;
 }
-
-// A saved reply carries the earlier mail after its own text: a header block, then a blockquote.
-// Split that off again, so a reopened draft shows it behind the "···" pill instead of in the text.
 function splitQuote(html) {
   const doc = new DOMParser().parseFromString(String(html || ''), 'text/html');
   for (const head of doc.body.querySelectorAll('div')) {
-    // New drafts carry a stable marker; recognize headers in earlier English/Dutch drafts too.
     if (!head.hasAttribute('data-rukoo-quote') && !/^-------- (Oorspronkelijk bericht|Original message) --------/.test(head.textContent.trim())) continue;
     let quote = head.nextElementSibling;
     while (quote && quote.tagName === 'BR') quote = quote.nextElementSibling;
@@ -96,62 +74,28 @@ function splitQuote(html) {
     head.querySelectorAll('br').forEach((br) => br.replaceWith('\n'));
     const text = head.textContent.trim();
     const quoteHtml = quote.innerHTML;
-    // Remove the line break before the header, the header, the breaks after it and the quote.
     if (head.previousSibling && head.previousSibling.nodeName === 'BR') head.previousSibling.remove();
-    let node = head;
-    while (node && node !== quote) {
-      const next = node.nextSibling;
-      node.remove();
-      node = next;
-    }
+    for (let node = head; node && node !== quote; ) { const next = node.nextSibling; node.remove(); node = next; }
     quote.remove();
     return { body: doc.body.innerHTML, quoted: { head: text, html: quoteHtml } };
   }
   return { body: html, quoted: null };
 }
-
-// A signature as HTML: the formatted one, or plain text the way the composer has always shown it.
-export function signatureHtml(text, html) {
-  return html || (text ? esc(text).replace(/\n/g, '<br>') : '');
-}
-
-// An account without a signature of its own (both null) uses the general one.
+export const signatureHtml = (text, html) => html || (text ? esc(text).replace(/\n/g, '<br>') : '');
 export const usesGeneralSignature = (acc) => acc.signature == null && !acc.signatureHtml;
-
-export function accountSignatureHtml(acc, settings) {
-  return usesGeneralSignature(acc) ? signatureHtml(settings.signature, settings.signatureHtml) : signatureHtml(acc.signature, acc.signatureHtml);
-}
-
-// The booking page's address as main reports it, when it is safe to put in a mail: https, or http on this computer
-// for a local development server. Anything else (a javascript: link from a hostile server) is left out.
+export const accountSignatureHtml = (acc, settings) => (usesGeneralSignature(acc) ? signatureHtml(settings.signature, settings.signatureHtml) : signatureHtml(acc.signature, acc.signatureHtml));
 export function safeBookingUrl(url) {
   if (typeof url !== 'string' || url.length > 300 || /[\s"'<>]/.test(url)) return null;
   try {
     const u = new URL(url);
     if (u.protocol === 'https:' || (u.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(u.hostname))) return url;
-  } catch (_) {
-    // Not an address.
-  }
+  } catch (_) { }
   return null;
 }
-
-// Text with {url} where the link goes, as HTML: the text escaped, the link's text the address itself, so the mail's
-// plain-text part (which drops link targets) still carries it.
-function withLink(text, url) {
-  const link = `<a href="${esc(url)}">${esc(url)}</a>`;
-  return String(text).split('{url}').map(esc).join(link);
-}
-
-// Calendar turned off in Settings > General > Tabs: the composer's calendar button (the booking link and free times)
-// goes with it. A composer has a mail account, so Calendar shows exactly when it isn't turned off (modes.js).
-function calendarOff(data) {
-  const hidden = data && data.settings && data.settings.hiddenModes;
-  return Array.isArray(hidden) && hidden.includes('calendar');
-}
-
-// The booking link under the signature (contracts f): on in the account, or in the general settings when the account
-// follows them (null), and only while the booking page is on. Its text is the account's, else the general one, else
-// the default in the booking page's language. data: main's state, with bookingUrl and bookingLocale.
+const withLink = (text, url) => String(text).split('{url}').map(esc).join(`<a href="${esc(url)}">${esc(url)}</a>`);
+const calendarOff = (data) => Array.isArray(data?.settings?.hiddenModes) && data.settings.hiddenModes.includes('calendar');
+// The booking link under the signature (contracts f): on in the account, or in the general settings when the account follows
+// them (null), while the booking page is on. Text: the account's, else the general one, else the booking page language's default.
 export function bookingFooterHtml(acc, data) {
   const url = safeBookingUrl(data && data.bookingUrl);
   if (!url) return '';
@@ -160,21 +104,15 @@ export function bookingFooterHtml(acc, data) {
   if (!(own ? acc.bookingFooter : s.bookingFooter === true)) return '';
   const fits = (v) => typeof v === 'string' && v.includes('{url}');
   const custom = own && fits(acc.bookingFooterText) ? acc.bookingFooterText : fits(s.bookingFooterText) ? s.bookingFooterText : null;
-  // The default text's {url} stays for withLink(): translate() fills in each placeholder once, so it comes out as written.
   const text = custom || translate(data.bookingLocale || getLanguage(), 'composer.booking.footerDefault', { url: '{url}' });
   return `<div>${withLink(text, url)}</div>`;
 }
-
-// What goes in the .signature div of a new message: the signature, then the booking link. The div holds the footer
-// also without a signature, so drafts and agents find it (cleanDraftHtml keeps only that class).
 export function signatureBlockHtml(acc, data) {
   const signature = accountSignatureHtml(acc, data.settings);
   const footer = bookingFooterHtml(acc, data);
   if (!footer) return signature;
   return signature ? `${signature}${footer.replace('<div>', '<div style="margin-top:12px">')}` : footer;
 }
-
-// Cc, Bcc and a rich body can be seeded too (by an agent); they come on top of what the mode filled in.
 function initialState(data, opts, m) {
   if (opts.restore) return restoredState(data, opts, m);
   const s = modeState(data, opts, m);
@@ -186,114 +124,59 @@ function initialState(data, opts, m) {
   }
   return s;
 }
-
-// Whether a new message opens with something in it besides its recipients: a subject, text or Cc/Bcc from a
-// mailto: link or an agent.
 function prefilled(st, opts) {
   if (st.mode !== 'new') return false;
   const text = opts.html != null ? new DOMParser().parseFromString(sanitizeAgentHtml(opts.html), 'text/html').body.textContent : opts.body;
   return Boolean(st.subject.trim() || st.cc.length || st.bcc.length || String(text || '').trim());
 }
-
 const COMPOSE_MODES = ['new', 'reply', 'replyAll', 'forward', 'draft'];
 const textOr = (v, fallback = null) => (typeof v === 'string' ? v : fallback);
-// Recipients as the editor held them, every one and as typed. The limits of addressList() are for what an agent
-// hands in.
-const keptPeople = (list) =>
-  (Array.isArray(list) ? list : [])
-    .filter((a) => a && typeof a.address === 'string' && a.address.trim())
-    .map((a) => ({ name: textOr(a.name, ''), address: a.address }));
-
-// An editor that opens again after Undo send, or after the server refused an email that waited: what undoState()
-// kept, on top of what its mode fills in. m: the email a reply or forward answers, kept with it. It came back
-// through the main process, so each field is checked again; the text is cleaned like a reopened draft's.
+const keptPeople = (list) => (Array.isArray(list) ? list : []).filter((a) => a && typeof a.address === 'string' && a.address.trim()).map((a) => ({ name: textOr(a.name, ''), address: a.address }));
 function restoredState(data, opts, m) {
   const r = opts.restore;
   const kept = r.state && typeof r.state === 'object' ? r.state : {};
   const mode = COMPOSE_MODES.includes(opts.mode) ? opts.mode : 'new';
   const s = modeState(data, { ...opts, mode, to: [], subject: '', body: '', html: null }, m && typeof m === 'object' ? m : null);
-  // An account removed meanwhile leaves the default account's sender.
   const acc = data.accounts.find((a) => a.id === kept.accountId);
-  if (acc) {
-    s.accountId = acc.id;
-    const own = acc.identities.find((i) => sameAddress(i.address, kept.from));
-    s.from = own ? own.address : acc.defaultFrom;
-  }
-  s.to = keptPeople(kept.to);
-  s.cc = keptPeople(kept.cc);
-  s.bcc = keptPeople(kept.bcc);
+  if (acc) { s.accountId = acc.id; const own = acc.identities.find((i) => sameAddress(i.address, kept.from)); s.from = own ? own.address : acc.defaultFrom; }
+  for (const field of RECIPIENT_FIELDS) s[field] = keptPeople(kept[field]);
   s.showCc = kept.showCc === true || s.cc.length > 0;
   s.showBcc = kept.showBcc === true || s.bcc.length > 0;
   s.subject = textOr(kept.subject, '');
   s.attachments = (Array.isArray(kept.attachments) ? kept.attachments : [])
     .filter((a) => a && typeof a.filename === 'string' && (typeof a.path === 'string' || Number.isInteger(a.forwardIndex)))
-    .map((a) => keyed(typeof a.path === 'string' ? { path: a.path, filename: a.filename, size: Number(a.size) || 0 } : { forwardIndex: a.forwardIndex, filename: a.filename, size: Number(a.size) || 0 }));
+    .map((a) => keyed({ ...(typeof a.path === 'string' ? { path: a.path } : { forwardIndex: a.forwardIndex }), filename: a.filename, size: Number(a.size) || 0 }));
   s.include = kept.include !== false;
   const q = kept.quoted;
   s.quoted = q && typeof q.head === 'string' && typeof q.html === 'string' ? { head: q.head, html: q.html } : null;
-  s.inReplyTo = textOr(kept.inReplyTo);
   s.references = Array.isArray(kept.references) ? kept.references.filter((x) => typeof x === 'string') : [];
-  s.draftId = textOr(kept.draftId);
-  s.replyToId = textOr(kept.replyToId);
-  s.forwardId = textOr(kept.forwardId);
+  for (const field of ['inReplyTo', 'draftId', 'replyToId', 'forwardId']) s[field] = textOr(kept[field]);
   s.bodyHtml = cleanDraftHtml(textOr(r.html, '')) || '<div><br></div>';
   return s;
 }
-
 function modeState(data, opts, m) {
   const accounts = data.accounts;
   const defaultAcc = accounts.find((a) => a.isDefault) || accounts[0];
   const acc = (m && accounts.find((a) => a.id === m.accountId)) || (opts.accountId && accounts.find((a) => a.id === opts.accountId)) || defaultAcc;
-  const s = {
-    mode: opts.mode,
-    accountId: acc.id,
-    from: acc.defaultFrom,
-    to: opts.to ? [...opts.to] : [],
-    cc: [],
-    bcc: [],
-    showCc: false,
-    showBcc: false,
-    subject: opts.subject || '',
-    attachments: [],
-    include: true,
-    quoteOpen: false,
-    original: null,
-    // The earlier mail of a reopened reply: { head, html }.
-    quoted: null,
-    inReplyTo: null,
-    references: [],
-    draftId: null,
-    replyToId: null,
-    forwardId: null,
-    bodyHtml: null,
-    dirty: false,
-    savedAt: null
-  };
-  // Stored signatures are cleaned by the main process (signature.js there); the booking link comes after it.
+  const s = { mode: opts.mode, accountId: acc.id, from: acc.defaultFrom, to: opts.to ? [...opts.to] : [], cc: [], bcc: [], showCc: false, showBcc: false, subject: opts.subject || '', attachments: [], include: true, quoteOpen: false, original: null, quoted: null, inReplyTo: null, references: [], draftId: null, replyToId: null, forwardId: null, bodyHtml: null, dirty: false, savedAt: null };
   const signature = signatureBlockHtml(acc, data);
   const sigHtml = signature ? `<div><br></div><div class="signature">${signature}</div>` : '';
   const body = opts.html != null ? sanitizeAgentHtml(opts.html) || '<div><br></div>' : `<div>${esc(opts.body || '').replace(/\n/g, '<br>') || '<br>'}</div>`;
   s.bodyHtml = `${body}${sigHtml}`;
-
   if (!m) return s;
-  const own = (address) => acc.identities.some((i) => sameAddress(i.address, address));
   if (opts.mode === 'draft') {
-    if (m.from && own(m.from.address)) s.from = acc.identities.find((i) => sameAddress(i.address, m.from.address)).address;
-    s.to = m.to || [];
-    s.cc = m.cc || [];
-    s.bcc = m.bcc || [];
+    if (m.from && acc.identities.some((i) => sameAddress(i.address, m.from.address))) s.from = acc.identities.find((i) => sameAddress(i.address, m.from.address)).address;
+    Object.assign(s, { to: m.to || [], cc: m.cc || [], bcc: m.bcc || [] });
     s.showCc = s.cc.length > 0;
     s.showBcc = s.bcc.length > 0;
     s.subject = m.subject || '';
-    // The quote is mail the engine already sanitized for the sandboxed frame; only the text goes into the editor.
     const parts = splitQuote(m.html);
     s.bodyHtml = cleanDraftHtml(parts.body);
     s.quoted = parts.quoted;
     s.draftId = m.id;
     s.savedAt = m.date || null;
-    // Attachments stay on the stored draft; they are copied from it when sending or re-saving.
     s.forwardId = m.id;
-    s.attachments = (m.attachments || []).map((a) => keyed({ forwardIndex: a.index, filename: a.filename, size: a.size }));
+    s.attachments = storedAttachments(m);
     s.inReplyTo = m.inReplyTo || null;
     s.references = m.references || [];
     return s;
@@ -302,27 +185,16 @@ function modeState(data, opts, m) {
   if (opts.mode === 'reply' || opts.mode === 'replyAll') {
     const envelope = replyEnvelope(acc, m, opts.mode);
     s.to = envelope.to;
-    if (opts.mode === 'replyAll') {
-      s.cc = envelope.cc;
-      s.showCc = s.cc.length > 0;
-    }
+    if (opts.mode === 'replyAll') { s.cc = envelope.cc; s.showCc = s.cc.length > 0; }
     s.subject = prefixed(m.subject, 'Re');
     s.from = replyFrom(acc, m) || s.from;
     s.inReplyTo = m.messageId;
     s.references = [...(m.references || []), m.messageId].filter(Boolean);
     s.replyToId = m.id;
   }
-  if (opts.mode === 'forward') {
-    s.subject = prefixed(m.subject, 'Fwd');
-    s.from = replyFrom(acc, m) || s.from;
-    s.forwardId = m.id;
-    s.attachments = (m.attachments || []).map((a) => keyed({ forwardIndex: a.index, filename: a.filename, size: a.size }));
-  }
+  if (opts.mode === 'forward') { s.subject = prefixed(m.subject, 'Fwd'); s.from = replyFrom(acc, m) || s.from; s.forwardId = m.id; s.attachments = storedAttachments(m); }
   return s;
 }
-
-// To and Cc of a reply to m: the sender (or its Reply-To), and for reply-all everyone else except you.
-// Mail you sent yourself is answered to its original recipients.
 export function replyEnvelope(acc, m, mode) {
   const own = (address) => acc.identities.some((i) => sameAddress(i.address, address));
   const fromSelf = own(m.from && m.from.address);
@@ -335,70 +207,34 @@ export function replyEnvelope(acc, m, mode) {
   }
   return { to, cc };
 }
-
-// Answer from the address the mail was sent to, so mail to an alias is answered from that alias.
 function replyFrom(acc, m) {
-  if (m.from && acc.identities.some((i) => sameAddress(i.address, m.from.address))) {
-    return acc.identities.find((i) => sameAddress(i.address, m.from.address)).address;
-  }
+  if (m.from && acc.identities.some((i) => sameAddress(i.address, m.from.address))) return acc.identities.find((i) => sameAddress(i.address, m.from.address)).address;
   const recipients = [...(m.to || []), ...(m.cc || [])];
   const hit = acc.identities.find((i) => !i.primary && recipients.some((r) => sameAddress(r.address, i.address)));
   if (hit) return hit.address;
-  const primary = recipients.some((r) => sameAddress(r.address, acc.email));
-  return primary ? acc.email : null;
+  return recipients.some((r) => sameAddress(r.address, acc.email)) ? acc.email : null;
 }
-
 function quoteHeader(m) {
-  const lines = [
-    t('composer.quote.marker'),
-    t('composer.quote.from', { sender: formatAddress(m.from) }),
-    t('composer.quote.date', { date: quoteDate(m.date) }),
-    t('composer.quote.to', { recipients: (m.to || []).map(formatAddress).join(', ') })
-  ];
+  const lines = [t('composer.quote.marker'), t('composer.quote.from', { sender: formatAddress(m.from) }), t('composer.quote.date', { date: quoteDate(m.date) }), t('composer.quote.to', { recipients: (m.to || []).map(formatAddress).join(', ') })];
   if (m.cc && m.cc.length) lines.push(`Cc: ${m.cc.map(formatAddress).join(', ')}`);
   lines.push(t('composer.quote.subject', { subject: m.subject || '' }));
   return lines.join('\n');
 }
-
-function recipientsHtml(list) {
-  return list
-    .map(
-      (a, i) =>
-        `<span class="recipient ${EMAIL_RE.test(a.address) ? '' : 'invalid'}" draggable="true" data-chip="${i}" title="${esc(formatAddress(a))}">${esc(person(a))}<button data-remove="${i}" data-i18n-title="common.actions.delete" title="${esc(t('common.actions.delete'))}" tabindex="-1">${icons.close}</button></span>`
-    )
-    .join('');
-}
-
+const recipientsHtml = (list) =>
+  list.map((a, i) => `<span class="recipient ${EMAIL_RE.test(a.address) ? '' : 'invalid'}" draggable="true" data-chip="${i}" title="${esc(formatAddress(a))}">${esc(person(a))}<button data-remove="${i}" data-i18n-title="common.actions.delete" title="${esc(t('common.actions.delete'))}" tabindex="-1">${icons.close}</button></span>`).join('');
 export { formatButtons } from './rich-editor.js';
-
+const identityLabel = (i) => esc(i.name ? `${i.name} <${i.address}>` : i.address);
 function template(data, st, inline) {
   const accounts = data.accounts;
-  // One entry per sending address; with several accounts the addresses are grouped per account.
-  const fromOptions = (a) =>
-    a.identities
-      .map((i) => {
-        const key = `${a.id}|${i.address}`;
-        const on = a.id === st.accountId && sameAddress(i.address, st.from);
-        return `<option value="${esc(key)}" ${on ? 'selected' : ''}>${esc(i.name ? `${i.name} <${i.address}>` : i.address)}</option>`;
-      })
-      .join('');
+  const fromOptions = (a) => a.identities.map((i) => `<option value="${esc(`${a.id}|${i.address}`)}" ${a.id === st.accountId && sameAddress(i.address, st.from) ? 'selected' : ''}>${identityLabel(i)}</option>`).join('');
   const identityCount = accounts.reduce((n, a) => n + a.identities.length, 0);
   const acc = accounts.find((a) => a.id === st.accountId);
   const me = acc.identities.find((i) => sameAddress(i.address, st.from)) || { address: st.from, name: acc.name };
-  const from =
-    identityCount > 1
-      ? `<select id="from" data-field="account">${
-          accounts.length > 1 ? accounts.map((a) => `<optgroup label="${esc(a.email)}">${fromOptions(a)}</optgroup>`).join('') : fromOptions(accounts[0])
-        }</select>`
-      : `<span class="from-static">${esc(me.name ? `${me.name} <${me.address}>` : me.address)}</span>`;
-  // New mail starts from the default account. A new message from another account offers to make that one the
-  // default, beside From like Cc and Bcc beside To. mountComposer() shows it only for an account that isn't.
-  const makeDefault =
-    st.mode === 'new' && accounts.length > 1
-      ? `<span class="cc-links from-default" data-default-link hidden><button class="link-btn" data-c="make-default" data-i18n="composer.actions.makeDefault">${esc(t('composer.actions.makeDefault'))}</button></span>`
-      : '';
+  const from = identityCount > 1
+    ? `<select id="from" data-field="account">${accounts.length > 1 ? accounts.map((a) => `<optgroup label="${esc(a.email)}">${fromOptions(a)}</optgroup>`).join('') : fromOptions(accounts[0])}</select>`
+    : `<span class="from-static">${identityLabel(me)}</span>`;
+  const makeDefault = st.mode === 'new' && accounts.length > 1 ? `<span class="cc-links from-default" data-default-link hidden><button class="link-btn" data-c="make-default" data-i18n="composer.actions.makeDefault">${esc(t('composer.actions.makeDefault'))}</button></span>` : '';
   const quoteHead = st.original ? quoteHeader(st.original) : st.quoted ? st.quoted.head : '';
-  // Left out (st.include false) only in an editor that opens again after Undo send.
   const out = st.include ? '' : 'excluded';
   const quote = st.original || st.quoted
     ? `<div class="quote-zone">
@@ -411,16 +247,12 @@ function template(data, st, inline) {
       </div>`
     : '';
   return `
-    ${
-      inline
-        ? `<div class="composer-head">
+    ${inline ? `<div class="composer-head">
             <span class="composer-title">${esc(COMPOSE_TITLES[st.mode] || t('composer.titles.new'))}</span>
             <span class="spacer"></span>
             <button class="icon-btn" data-c="popout" data-i18n-title="composer.actions.popout" title="${esc(t('composer.actions.popout'))}">${icons.popOut}</button>
             <button class="icon-btn" data-c="close" data-i18n-title="composer.actions.closeShortcut" title="${esc(t('composer.actions.closeShortcut'))}">${icons.close}</button>
-          </div>`
-        : ''
-    }
+          </div>` : ''}
     <div class="composer-scroll">
       <div class="compose-fields">
         <div class="field from-field"><label for="from" data-i18n="reader.headers.from">${esc(t('reader.headers.from'))}</label>${from}${makeDefault}</div>
@@ -460,44 +292,25 @@ function template(data, st, inline) {
     <div class="float-bar" role="toolbar" data-i18n-aria-label="composer.format.label" aria-label="${esc(t('composer.format.label'))}" hidden>${formatButtons()}</div>
     <input type="color" class="color-input" value="#d6336c" tabindex="-1" aria-hidden="true"/>`;
 }
-
-// host: the element to render in. Returns a controller the main window uses to leave or close it.
-// options: { data, opts, message, inline, onDone(), onPopOut(opts), onTitle(text) }
+function insertParsed(parent, html, ref = null) { const tpl = document.createElement('template'); tpl.innerHTML = html; parent.insertBefore(tpl.content, ref); }
 export function mountComposer(host, { data, opts, message, inline, onDone, onPopOut, onTitle }) {
   const st = initialState(data, opts, message);
-  // Opened again after Undo send (opts.restore), or after the server refused the email that waited (opts.sendError
-  // too). From here on it is an ordinary editor: popping it out or a later Undo send starts from what it holds then.
   const restored = Boolean(opts.restore);
   const sendError = opts.sendError || null;
-  // Saved to Drafts after this editor had closed (outbox.js savedToDrafts): its attachments still point at the draft
-  // that save replaced, until settleAttachments() points them at st.draftId.
   const savedElsewhere = restored && Boolean(opts.restore.state && opts.restore.state.pendingRemap === true);
   if (restored) opts = { ...opts, restore: null, sendError: null };
-  // Stable for the life of this composer: the chat panel ties an agent's draft card to it.
   const key = crypto.randomUUID();
-  // Set once the draft is deleted or sent, so nothing points at a stored draft that is gone.
   let gone = false;
-  const page = document.createElement('div');
-  page.className = `compose composer ${inline ? 'inline' : ''}`;
-  page.setAttribute('role', inline ? 'region' : 'main');
-  page.setAttribute('aria-label', COMPOSE_TITLES[st.mode] || t('composer.titles.new'));
-  page.innerHTML = template(data, st, inline);
+  const titleText = () => COMPOSE_TITLES[st.mode] || t('composer.titles.new');
+  const page = h('div', { class: `compose composer ${inline ? 'inline' : ''}`, role: inline ? 'region' : 'main', 'aria-label': titleText(), html: template(data, st, inline) });
   host.appendChild(page);
-  // Listeners outside the composer, removed when it closes.
-  const cleanups = [];
-  const listen = (target, type, fn, opt) => {
-    target.addEventListener(type, fn, opt);
-    cleanups.push(() => target.removeEventListener(type, fn, opt));
-  };
+  const { listen, cleanups } = listeners();
   const keyTarget = inline ? page : document;
-
   const editor = $('.editor', page);
   editor.innerHTML = st.bodyHtml;
   document.execCommand('styleWithCSS', false, true);
-
-  const title = () => onTitle && onTitle(st.subject.trim() || COMPOSE_TITLES[st.mode] || t('composer.titles.new'));
+  const title = () => onTitle && onTitle(st.subject.trim() || titleText());
   title();
-
   const quoteFrame = $('.quote-frame', page);
   let quoteDrawn = false;
   const drawQuote = () => {
@@ -505,15 +318,8 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     quoteDrawn = true;
     fillFrame(quoteFrame, st.original || { html: st.quoted.html, isHtml: true }, { light: isLight(), darkEmails: data.settings.darkEmails !== false });
   };
-
-  // ----- save status -----
-
   const saveState = $('.save-state', page);
-  const showSaveState = (text, tip = '') => {
-    saveState.textContent = text;
-    saveState.title = tip;
-  };
-  // Quiet while you write; only a saved draft is worth mentioning.
+  const showSaveState = (text, tip = '') => { saveState.textContent = text; saveState.title = tip; };
   const describeSaved = () => {
     page.dataset.dirty = String(st.dirty);
     if (st.saving) return showSaveState(t('common.status.saving'));
@@ -521,7 +327,6 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     showSaveState('');
   };
   describeSaved();
-
   const renderRecipients = (field) => {
     const box = $(`[data-rfield="${field}"] .recipients`, page);
     const draft = box.querySelector('input')?.value || '';
@@ -531,34 +336,14 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     input.value = draft;
     return input;
   };
-  ['to', 'cc', 'bcc'].forEach(renderRecipients);
-
-  const renderAttachments = () => {
-    $('.compose-attachments', page).innerHTML = st.attachments
-      .map(
-        (a, i) =>
-          `<span class="att-chip" title="${esc(a.path || a.filename)}">${icons.clip}<span class="n">${esc(a.filename)}</span>${a.size ? `<span class="s">${fileSize(a.size)}</span>` : ''}<button data-unattach="${i}" data-i18n-title="common.actions.delete" title="${esc(t('common.actions.delete'))}">${icons.close}</button></span>`
-      )
-      .join('');
-  };
+  RECIPIENT_FIELDS.forEach(renderRecipients);
+  const renderAttachments = () => ($('.compose-attachments', page).innerHTML = st.attachments.map((a, i) => `<span class="att-chip" title="${esc(a.path || a.filename)}">${icons.clip}<span class="n">${esc(a.filename)}</span>${a.size ? `<span class="s">${fileSize(a.size)}</span>` : ''}<button data-unattach="${i}" data-i18n-title="common.actions.delete" title="${esc(t('common.actions.delete'))}">${icons.close}</button></span>`).join(''));
   renderAttachments();
-
-  // ----- default account -----
-
-  // The link beside From, on new messages with several accounts: shown while the chosen account isn't the default.
   const defaultLink = $('[data-default-link]', page);
   let defaultId = null;
-  const showDefaultLink = () => {
-    if (defaultLink) defaultLink.hidden = st.accountId === defaultId;
-  };
-  // Main's list of accounts; the default can change in Settings or in another composer while this one is open.
-  const syncDefault = (accounts) => {
-    defaultId = (accounts.find((a) => a.isDefault) || accounts[0] || {}).id || null;
-    showDefaultLink();
-  };
+  const showDefaultLink = () => defaultLink && (defaultLink.hidden = st.accountId === defaultId);
+  const syncDefault = (accounts) => { defaultId = (accounts.find((a) => a.isDefault) || accounts[0] || {}).id || null; showDefaultLink(); };
   syncDefault(data.accounts);
-
-  // As Settings > Accounts does. It changes no part of the message, so the draft stays as it was.
   let makingDefault = false;
   async function makeDefault(b) {
     if (makingDefault) return;
@@ -568,35 +353,18 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       await api('updateAccount', id, { makeDefault: true });
       defaultId = id;
       toast(t('composer.status.defaultAccount', { address: data.accounts.find((a) => a.id === id)?.email || '' }));
-    } catch (err) {
-      toast(err.message, 5000);
-    } finally {
-      makingDefault = false;
-    }
-    // The link makes way; the keyboard goes back to From.
+    } catch (err) { toast(err.message, 5000); } finally { makingDefault = false; }
     const refocus = document.activeElement === b;
     showDefaultLink();
     if (refocus && defaultLink.hidden) $('#from', page).focus();
   }
-
-  // ----- dirty tracking and autosave -----
-
   let autosaveTimer = null;
   let autosave = true;
-  // Counts edits, so a save that started before the latest edit leaves the window dirty.
   let editCount = 0;
-  const armAutosave = () => {
-    clearTimeout(autosaveTimer);
-    if (autosave) autosaveTimer = setTimeout(() => saveDraft({ auto: true }), AUTOSAVE_MS);
-  };
-
-  // "Drafted by Clark" while an agent's text is in the editor, "· edited" once you change it.
-  // st.agent: { name, conversationId, edited } or null. agentBefore: the content its Undo link restores;
-  // covered: the agent writes (ids from the chat panel) that one Undo takes back.
+  const armAutosave = () => { clearTimeout(autosaveTimer); if (autosave) autosaveTimer = setTimeout(() => saveDraft({ auto: true }), AUTOSAVE_MS); };
   st.agent = null;
   let agentBefore = null;
   let covered = new Set();
-  // Changes of From to another account, so Undo knows whether the signature in agentBefore is still the right one.
   let accountSwitches = 0;
   const agentMark = $('.agent-mark', page);
   const describeAgent = () => {
@@ -607,14 +375,11 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     agentMark.title = text;
     $('[data-c="agent-undo"]', page).hidden = !agentBefore;
   };
-
-  // by: { name } when an agent made the change; anything else is the user's own edit.
   const changed = ({ by } = {}) => {
     editCount++;
     st.dirty = true;
     if (by) st.agent = { name: String(by.name || '').trim().slice(0, 60) || t('composer.agent.someone'), conversationId: by.conversationId ? String(by.conversationId) : null, edited: false };
     else {
-      // Counted apart from dirty: autosave clears dirty, but the words are still the user's.
       st.userEdits = (st.userEdits || 0) + 1;
       if (st.agent) st.agent.edited = true;
     }
@@ -622,26 +387,19 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     describeSaved();
     armAutosave();
   };
-
   const commit = (field, text) => {
-    const parts = String(text || '')
-      .split(/[,;\n]+/)
-      .map((s) => s.trim())
-      .filter(Boolean);
-    for (const p of parts) {
-      const m = p.match(/^(.*)<([^>]+)>$/);
-      const entry = m ? { name: m[1].trim().replace(/^"|"$/g, ''), address: m[2].trim() } : { name: '', address: p };
-      if (!st[field].some((a) => sameAddress(a.address, entry.address))) st[field].push(entry);
-    }
+    const parts = String(text || '').split(/[,;\n]+/).map((s) => s.trim()).filter(Boolean);
+    for (const p of parts) { const entry = toAddress(p); if (!st[field].some((a) => sameAddress(a.address, entry.address))) st[field].push(entry); }
     if (parts.length) changed();
   };
-
-  // Autocomplete from addresses seen in synced mail.
-  let suggest = null;
-  const closeSuggest = () => {
-    suggest?.remove();
-    suggest = null;
+  const commitInput = (input, focus) => {
+    commit(input.dataset.rinput, input.value);
+    input.value = '';
+    const next = renderRecipients(input.dataset.rinput);
+    if (focus) next.focus();
   };
+  let suggest = null;
+  const closeSuggest = () => { suggest?.remove(); suggest = null; };
   const showSuggest = async (input) => {
     const q = input.value.trim().toLowerCase();
     closeSuggest();
@@ -649,12 +407,7 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     if (!contactsCache) contactsCache = await api('contacts').catch(() => []);
     const hits = contactsCache.filter((c) => `${c.name} ${c.address}`.toLowerCase().includes(q)).slice(0, 6);
     if (!hits.length || input.value.trim().toLowerCase() !== q) return;
-    suggest = document.createElement('div');
-    suggest.className = 'suggest';
-    suggest.setAttribute('role', 'listbox');
-    suggest.innerHTML = hits
-      .map((c, i) => `<button data-i="${i}" role="option" class="${i === 0 ? 'active' : ''}"><div>${esc(c.name || c.address)}</div><div class="addr">${esc(c.address)}</div></button>`)
-      .join('');
+    suggest = h('div', { class: 'suggest', role: 'listbox', html: hits.map((c, i) => `<button data-i="${i}" role="option" class="${i === 0 ? 'active' : ''}"><div>${esc(c.name || c.address)}</div><div class="addr">${esc(c.address)}</div></button>`).join('') });
     suggest.hits = hits;
     suggest.addEventListener('mousedown', (e) => {
       const b = e.target.closest('button');
@@ -672,78 +425,38 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     closeSuggest();
     renderRecipients(field).focus();
   };
-
   page.addEventListener('input', (e) => {
     const t = e.target;
-    // A field that somehow ended up inside the text is text, not one of the composer's own fields.
     if (t !== editor && editor.contains(t)) return changed();
-    if (t.dataset.rinput) {
-      if (/[,;]/.test(t.value)) {
-        commit(t.dataset.rinput, t.value);
-        t.value = '';
-        renderRecipients(t.dataset.rinput).focus();
-        return;
-      }
-      showSuggest(t);
-      return;
-    }
-    if (t.dataset.field === 'subject') {
-      st.subject = t.value;
-      title();
-    }
+    if (t.dataset.rinput) return /[,;]/.test(t.value) ? commitInput(t, true) : showSuggest(t);
+    if (t.dataset.field === 'subject') { st.subject = t.value; title(); }
     if (t.classList.contains('color-input')) return;
     changed();
   });
   page.addEventListener('change', (e) => {
     const t = e.target;
-    if (editor.contains(t)) return;
-    if (t.dataset.field === 'account') {
-      const [accountId, ...rest] = t.value.split('|');
-      const moved = accountId !== st.accountId;
-      st.accountId = accountId;
-      st.from = rest.join('|');
-      // Signatures belong to accounts: another address of the same account keeps the one there is.
-      if (moved) {
-        accountSwitches++;
-        useAccountSignature();
-      }
-      showDefaultLink();
-      changed();
-    }
+    if (editor.contains(t) || t.dataset.field !== 'account') return;
+    const [accountId, ...rest] = t.value.split('|');
+    const moved = accountId !== st.accountId;
+    st.accountId = accountId;
+    st.from = rest.join('|');
+    if (moved) { accountSwitches++; useAccountSignature(); }
+    showDefaultLink();
+    changed();
   });
-  page.addEventListener(
-    'blur',
-    (e) => {
-      const t = e.target;
-      if (t.dataset && t.dataset.rinput && t.value.trim()) {
-        commit(t.dataset.rinput, t.value);
-        t.value = '';
-        renderRecipients(t.dataset.rinput);
-      }
-      // A moment later, so a click on a suggestion still picks it. Only the list that was open then: one that another
-      // recipient field opened in the meantime stays, or Enter there would add the typed address without its name.
-      if (t.dataset && t.dataset.rinput) {
-        const open = suggest;
-        setTimeout(() => {
-          if (suggest === open) closeSuggest();
-        }, 120);
-      }
-    },
-    true
-  );
-
+  page.addEventListener('blur', (e) => {
+    const t = e.target;
+    if (!t.dataset || !t.dataset.rinput) return;
+    if (t.value.trim()) commitInput(t, false);
+    const open = suggest;
+    setTimeout(() => suggest === open && closeSuggest(), 120);
+  }, true);
   listen(keyTarget, 'keydown', (e) => {
     if (document.querySelector('.scrim') || closing || closed) return;
     const t = e.target;
     const ctrl = e.ctrlKey || e.metaKey;
-    if (ctrl && e.key === 'Enter') {
-      e.preventDefault();
-      return send();
-    }
-    if (ctrl && e.key.toLowerCase() === 's') {
-      e.preventDefault();
-      return saveDraft({ auto: false });
-    }
+    if (ctrl && e.key === 'Enter') { e.preventDefault(); return send(); }
+    if (ctrl && e.key.toLowerCase() === 's') { e.preventDefault(); return saveDraft({ auto: false }); }
     if (e.key === 'Escape') {
       if (suggest) return closeSuggest();
       if (document.querySelector('.menu')) return;
@@ -751,66 +464,36 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       e.stopPropagation();
       return close();
     }
-    if (t.dataset && t.dataset.rinput) {
-      if (suggest && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
-        e.preventDefault();
-        const buttons = [...suggest.querySelectorAll('button')];
-        const i = buttons.findIndex((b) => b.classList.contains('active'));
-        const next = (i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
-        buttons.forEach((b, j) => b.classList.toggle('active', j === next));
-        return;
-      }
-      if (e.key === 'Enter' || (e.key === 'Tab' && t.value.trim())) {
-        if (suggest) {
-          e.preventDefault();
-          const i = [...suggest.querySelectorAll('button')].findIndex((b) => b.classList.contains('active'));
-          return pick(suggest.hits[Math.max(0, i)], t);
-        }
-        if (t.value.trim()) {
-          e.preventDefault();
-          commit(t.dataset.rinput, t.value);
-          t.value = '';
-          renderRecipients(t.dataset.rinput).focus();
-        }
-        return;
-      }
-      if (e.key === 'Backspace' && !t.value && st[t.dataset.rinput].length) {
-        st[t.dataset.rinput].pop();
-        changed();
-        renderRecipients(t.dataset.rinput).focus();
-      }
+    if (!t.dataset || !t.dataset.rinput) return;
+    if (suggest && (e.key === 'ArrowDown' || e.key === 'ArrowUp')) {
+      e.preventDefault();
+      const buttons = [...suggest.querySelectorAll('button')];
+      const i = buttons.findIndex((b) => b.classList.contains('active'));
+      const next = (i + (e.key === 'ArrowDown' ? 1 : -1) + buttons.length) % buttons.length;
+      buttons.forEach((b, j) => b.classList.toggle('active', j === next));
+      return;
     }
+    if (e.key === 'Enter' || (e.key === 'Tab' && t.value.trim())) {
+      if (suggest) {
+        e.preventDefault();
+        const i = [...suggest.querySelectorAll('button')].findIndex((b) => b.classList.contains('active'));
+        return pick(suggest.hits[Math.max(0, i)], t);
+      }
+      if (t.value.trim()) { e.preventDefault(); commitInput(t, true); }
+      return;
+    }
+    if (e.key === 'Backspace' && !t.value && st[t.dataset.rinput].length) { st[t.dataset.rinput].pop(); changed(); renderRecipients(t.dataset.rinput).focus(); }
   });
-  page.addEventListener('mousedown', (e) => {
-    // Keep the editor selection when clicking formatting buttons.
-    if (e.target.closest('.format-row button, .float-bar button')) e.preventDefault();
-  });
-
+  page.addEventListener('mousedown', (e) => e.target.closest('.format-row button, .float-bar button') && e.preventDefault());
   const richEditor = mountRichEditor(page, editor, { onChange: changed, onSelection: () => placeFloatBar() });
   cleanups.push(() => richEditor.dispose());
   const { editorRange, restoreRange, updateToolbar } = richEditor;
-
-  // ----- from the calendar -----
-
-  // At the caret when it is in the text, else above the signature (and the empty line before it), else at the end.
   function insertHtml(range, html) {
-    if (range) {
-      restoreRange(range);
-      document.execCommand('insertHTML', false, html);
-    } else {
-      const tpl = document.createElement('template');
-      tpl.innerHTML = html;
-      editor.insertBefore(tpl.content, signatureStart() || null);
-    }
+    if (range) { restoreRange(range); document.execCommand('insertHTML', false, html); } else insertParsed(editor, html, signatureStart() || null);
     changed();
   }
-
-  // What the calendar button opened and is still open: its menu (menuCount) and the free-times dialog (its close).
   let calendarMenuNumber = 0;
   let closeFreeTimes = null;
-
-  // The calendar button shows while Calendar does (calendarOff). Calendar turned off closes its menu and the
-  // free-times dialog, which then insert nothing.
   function showModes() {
     const b = page.querySelector('[data-c="calendar"]');
     const off = calendarOff(data);
@@ -820,57 +503,30 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     calendarMenuNumber = 0;
     if (closeFreeTimes) closeFreeTimes();
   }
-
-  // Calendar still shows, here and as main has it now: asked after an await, before the text changes.
   const calendarStillOn = async () => !calendarOff(data) && (await modeShownNow('calendar')) && !calendarOff(data);
-
-  // The calendar button: the booking link while the booking page is on, and free times. The compose window's copy
-  // of main's state is from when it opened, so the link is asked for again.
   async function calendarMenu(b) {
     const range = editorRange();
     const fresh = await api('state').catch(() => data);
     if (calendarOff(fresh) || !(await calendarStillOn())) return;
     const url = safeBookingUrl(fresh && fresh.bookingUrl);
-    showMenu(
-      b,
-      [
-        url
-          ? {
-              icon: 'link',
-              get label() {
-                return t('composer.booking.insertLink');
-              },
-              action: () => !calendarOff(data) && insertHtml(range, `<a href="${esc(url)}">${esc(url)}</a>`)
-            }
-          : null,
-        { icon: 'clock', get label() { return t('composer.booking.insertTimes'); }, action: () => freeTimes(range, fresh || data) }
-      ],
-      { above: true }
-    );
+    showMenu(b, [
+      url ? { icon: 'link', get label() { return t('composer.booking.insertLink'); }, action: () => !calendarOff(data) && insertHtml(range, `<a href="${esc(url)}">${esc(url)}</a>`) } : null,
+      { icon: 'clock', get label() { return t('composer.booking.insertTimes'); }, action: () => freeTimes(range, fresh || data) }
+    ], { above: true });
     calendarMenuNumber = menuCount();
   }
-
-  // The free-times dialog: length, period, hours and zone, with the lines main formats (calendarFree) as a preview,
-  // and what the preview shows goes into the text. With the booking link, the times follow the booking page's hours
-  // and the chosen meeting type's length, notice and horizon. Buffers and daily limits only count on the page itself,
-  // so the page can offer fewer times than the list.
   async function freeTimes(range, state) {
     const booking = await api('bookingState').catch(() => null);
     if (!(await calendarStillOn())) return restoreRange(range);
     const url = booking && booking.status === 'on' ? safeBookingUrl(booking.url) : null;
     const types = url && booking.settings && Array.isArray(booking.settings.types) ? booking.settings.types.filter((x) => !x.hidden) : [];
     const calendar = state && state.settings && state.settings.calendar;
-    // The next 7 days by default: late in the week, the rest of this week can hold no working hours at all.
     const f = { length: 30, range: 'days7', hours: url ? 'booking' : 'working', zone: pcZone(), link: Boolean(url), type: types[0] ? types[0].slug : null, result: null, seq: 0 };
     const MAX_LINES = 5;
     const typeOf = () => types.find((x) => x.slug === f.type) || types[0] || null;
     const linked = () => Boolean(f.link && url);
-    // The footer under the signature has the link already: the times still follow the page, without a second link.
     const inFooter = () => Boolean(url) && [...editor.querySelectorAll(':scope > .signature a[href]')].some((a) => a.getAttribute('href') === url);
-    const options = () => ({
-      length: linked() && typeOf() ? typeOf().duration : f.length,
-      hours: linked() ? 'booking' : f.hours
-    });
+    const options = () => ({ length: linked() && typeOf() ? typeOf().duration : f.length, hours: linked() ? 'booking' : f.hours });
     const html = () => {
       const r = f.result;
       if (!r || !r.lines.length) return '';
@@ -878,30 +534,25 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       const link = linked() && !inFooter() ? `<div>${withLink(t('composer.booking.linkLine', { url: '{url}' }), url)}</div>` : '';
       return `<div>${esc(t('composer.booking.intro'))}</div><ul>${lines.map((l) => `<li>${esc(l)}</li>`).join('')}</ul><div>${esc(t('composer.booking.zoneLine', { zone: r.timeZone }))}</div>${link}<div><br></div>`;
     };
+    const option = (value, label, on) => `<option value="${esc(value)}"${on ? ' selected' : ''}>${esc(label)}</option>`;
     const picked = await dialog({
       title: t('composer.booking.timesTitle'),
       wide: true,
-      buttons: [
-        { get label() { return t('common.actions.cancel'); }, value: null },
-        { get label() { return t('composer.booking.insert'); }, primary: true, value: () => html() || KEEP_OPEN }
-      ],
+      buttons: [cancelButton(), { get label() { return t('composer.booking.insert'); }, primary: true, value: () => html() || KEEP_OPEN }],
       render(body, done) {
         closeFreeTimes = () => done(null);
         const rangeLabel = { days7: t('calendar.free.range7'), week: t('calendar.free.rangeThisWeek'), next: t('calendar.free.rangeNextWeek'), days14: t('calendar.free.range14') };
         const draw = () => {
-          const lengthField =
-            linked() && types.length
-              ? `<label>${esc(t('composer.booking.type'))}<select name="type">${types
-                  .map((x) => `<option value="${esc(x.slug)}"${x.slug === (typeOf() || {}).slug ? ' selected' : ''}>${esc(`${x.title} · ${duration(x.duration * 60000)}`)}</option>`)
-                  .join('')}</select></label>`
-              : `<label>${esc(t('calendar.free.length'))}<select name="length">${FREE_LENGTHS.map((n) => `<option value="${n}"${n === f.length ? ' selected' : ''}>${esc(duration(n * 60000))}</option>`).join('')}</select></label>`;
+          const lengthField = linked() && types.length
+            ? `<label>${esc(t('composer.booking.type'))}<select name="type">${types.map((x) => option(x.slug, `${x.title} · ${duration(x.duration * 60000)}`, x.slug === (typeOf() || {}).slug)).join('')}</select></label>`
+            : `<label>${esc(t('calendar.free.length'))}<select name="length">${FREE_LENGTHS.map((n) => option(n, duration(n * 60000), n === f.length)).join('')}</select></label>`;
           const hours = [url ? ['booking', t('calendar.free.hoursBooking')] : null, ['working', t('calendar.free.hoursWorking')], ['any', t('calendar.free.hoursAny')]].filter(Boolean);
           const hourValue = options().hours;
           body.innerHTML = `<div class="form free-times-form" style="padding:0">
             <div class="free-times-grid">
               ${lengthField}
-              <label>${esc(t('calendar.free.range'))}<select name="range">${FREE_RANGES.map((r) => `<option value="${r}"${r === f.range ? ' selected' : ''}>${esc(rangeLabel[r])}</option>`).join('')}</select></label>
-              <label>${esc(t('calendar.free.hours'))}<select name="hours" ${linked() ? 'disabled' : ''}>${hours.map(([v, label]) => `<option value="${v}"${v === hourValue ? ' selected' : ''}>${esc(label)}</option>`).join('')}</select></label>
+              <label>${esc(t('calendar.free.range'))}<select name="range">${FREE_RANGES.map((r) => option(r, rangeLabel[r], r === f.range)).join('')}</select></label>
+              <label>${esc(t('calendar.free.hours'))}<select name="hours" ${linked() ? 'disabled' : ''}>${hours.map(([v, label]) => option(v, label, v === hourValue)).join('')}</select></label>
               <label>${esc(t('calendar.free.zone'))}<select name="zone">${zoneOptions(f.zone, booking && booking.settings && booking.settings.timeZone ? [booking.settings.timeZone] : [])}</select></label>
             </div>
             ${url ? `<label class="inline"><input type="checkbox" name="link" ${f.link ? 'checked' : ''}/> ${esc(t('composer.booking.withLink'))}</label><span class="field-help">${esc(t('composer.booking.withLinkHelp'))}${inFooter() ? ` ${esc(t('composer.booking.linkInFooter'))}` : ''}</span>` : ''}
@@ -910,7 +561,6 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
           </div>`;
           showPreview();
         };
-        const insertButton = () => body.closest('.dialog').querySelector('.buttons button:last-child');
         const showPreview = () => {
           const box = body.querySelector('.free-preview');
           if (!box) return;
@@ -919,13 +569,11 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
           else if (f.result.error) box.innerHTML = `<p class="free-preview-note error">${esc(f.result.error)}</p>`;
           else if (!content) box.innerHTML = `<p class="free-preview-note">${esc(t('composer.booking.none'))}</p>`;
           else {
-            // The same markup that goes into the text, parsed inert; failed accounts are said under it.
-            const tpl = document.createElement('template');
-            tpl.innerHTML = content;
-            box.replaceChildren(tpl.content);
+            box.replaceChildren();
+            insertParsed(box, content);
           }
           for (const failed of (f.result && f.result.failed) || []) box.insertAdjacentHTML('beforeend', `<p class="free-preview-note warn">${esc(t('calendar.free.failed', { email: failed.email }))}</p>`);
-          const button = insertButton();
+          const button = body.closest('.dialog').querySelector('.buttons button:last-child');
           if (button) button.disabled = !content;
         };
         const load = async () => {
@@ -934,8 +582,6 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
           showPreview();
           const r = freeRange(f.range, calendar);
           const o = options();
-          // With the link, the type's notice and how far ahead it can be booked cut the period, as on the page. The
-          // first time after the notice starts on a quarter hour.
           const type = linked() ? typeOf() : null;
           const now = Date.now();
           const start = type ? Math.max(r.start, Math.ceil((now + (Number(type.minNotice) || 0) * 60000) / 900000) * 900000) : r.start;
@@ -943,9 +589,7 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
           let result;
           try {
             result = end > start ? await api('calendarFree', { start, end, length: o.length, hours: o.hours, timeZone: f.zone }) : { lines: [], failed: [], windows: [], timeZone: f.zone };
-          } catch (err) {
-            result = { error: err.message, lines: [], failed: [] };
-          }
+          } catch (err) { result = { error: err.message, lines: [], failed: [] }; }
           if (seq !== f.seq || !body.isConnected) return;
           f.result = result;
           showPreview();
@@ -953,30 +597,18 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
         body.addEventListener('change', (e) => {
           const el = e.target;
           if (el.name === 'length') f.length = Number(el.value);
-          if (el.name === 'type') f.type = el.value;
-          if (el.name === 'range') f.range = el.value;
-          if (el.name === 'hours') f.hours = el.value;
-          if (el.name === 'zone') f.zone = el.value;
-          if (el.name === 'link') {
-            f.link = el.checked;
-            draw();
-            body.querySelector('[name="link"]')?.focus();
-          }
+          if (['type', 'range', 'hours', 'zone'].includes(el.name)) f[el.name] = el.value;
+          if (el.name === 'link') { f.link = el.checked; draw(); body.querySelector('[name="link"]')?.focus(); }
           load();
         });
         draw();
         load();
-        // The dialog focuses its first text field; this one starts on the first choice instead.
         setTimeout(() => body.querySelector('select')?.focus(), 0);
       }
     });
     closeFreeTimes = null;
-    if (picked && (await calendarStillOn())) insertHtml(range, picked);
-    else restoreRange(range);
+    if (picked && (await calendarStillOn())) insertHtml(range, picked); else restoreRange(range);
   }
-
-  // ----- formatting -----
-
   const formatRow = $('.format-row', page);
   const formatToggle = $('[data-c="format"]', page);
   const showFormatRow = (on) => {
@@ -986,18 +618,11 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     localStorage.setItem('rukoo.formatRow', on ? '1' : '');
   };
   showFormatRow(localStorage.getItem('rukoo.formatRow') === '1');
-
-  // A small toolbar above selected text, as in most current mail apps. It stays inside the text's visible area: the
-  // editor's top, or the scroll box's once the editor's top has scrolled out of view. Above the selection it would cross
-  // that line on the first lines and cover Subject, so it goes below the selection there, and it stays above
-  // the bottom of the scroll box when a tall selection leaves no room below either.
-  const floatBar = $('.float-bar', page);
+  const floatBar = $('.float-bar', page); // Above the selection, inside the text's visible area: below it on the first lines so it never covers Subject.
   const scroller = $('.composer-scroll', page);
   const placeFloatBar = () => {
     const sel = window.getSelection();
     const range = sel.rangeCount ? sel.getRangeAt(0) : null;
-    // An open menu keeps it hidden: the selection a right-click makes can report after the menu has opened. A
-    // selected image has a bar of its own (editor-images.js).
     if (!range || range.collapsed || !editor.contains(range.commonAncestorContainer) || closing || closed || menuOpen() || soleImage(range)) {
       floatBar.hidden = true;
       return;
@@ -1015,57 +640,36 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     floatBar.style.left = `${left}px`;
     floatBar.style.top = `${top - box.top}px`;
   };
-
-  listen(document, 'selectionchange', () => {
-    if (editor.contains(document.activeElement) || document.activeElement === editor) updateToolbar();
-    placeFloatBar();
-  });
+  listen(document, 'selectionchange', () => { if (editor.contains(document.activeElement) || document.activeElement === editor) updateToolbar(); placeFloatBar(); });
   scroller.addEventListener('scroll', () => (floatBar.hidden = true));
-  // Right-click in the text: spelling suggestions, cut, copy and paste. A right-click on a misspelled word selects it,
-  // which brings up the formatting bar; the menu hides it again.
   cleanups.push(editMenu(editor, { onOpen: () => (floatBar.hidden = true) }));
-
-  // ----- clicks -----
-
+  const setQuoteInclude = () => { $('.quote-pill', page).textContent = st.include ? '···' : t('composer.quote.excludedPill'); };
   page.addEventListener('click', async (e) => {
     const field = e.target.closest('.field[data-rfield]');
     if (field && !e.target.closest('button') && !e.target.closest('.suggest')) field.querySelector('input')?.focus();
     if (e.target.closest('.compose-body') && !e.target.closest('.editor, .quote-zone, button') && e.target === $('.compose-body', page)) editor.focus();
     const b = e.target.closest('button');
-    // A button inside the text (from a pasted or agent-written body) is never one of the composer's controls.
-    if (!b || editor.contains(b)) return;
+    if (!b || editor.contains(b)) return; // A button inside the text (from a pasted or agent-written body) is never one of the composer's controls.
     if (b.dataset.remove !== undefined) {
       const f = b.closest('[data-rfield]').dataset.rfield;
       st[f].splice(Number(b.dataset.remove), 1);
       changed();
       return renderRecipients(f).focus();
     }
-    if (b.dataset.unattach !== undefined) {
-      st.attachments.splice(Number(b.dataset.unattach), 1);
-      changed();
-      return renderAttachments();
-    }
+    if (b.dataset.unattach !== undefined) { st.attachments.splice(Number(b.dataset.unattach), 1); changed(); return renderAttachments(); }
     if (b.dataset.cmd) return;
     if (b.dataset.color) {
       const input = $('.color-input', page);
       const range = editorRange();
-      input.onchange = () => {
-        restoreRange(range);
-        document.execCommand(b.dataset.color, false, input.value);
-        changed();
-      };
+      input.onchange = () => { restoreRange(range); document.execCommand(b.dataset.color, false, input.value); changed(); };
       input.click();
       return;
     }
     switch (b.dataset.c) {
-      case 'send':
-        return send();
-      case 'attach':
-        return attachFiles();
-      case 'link':
-        return;
-      case 'format':
-        return showFormatRow(formatRow.hidden);
+      case 'send': return send();
+      case 'attach': return attachFiles();
+      case 'link': return;
+      case 'format': return showFormatRow(formatRow.hidden);
       case 'image': {
         const range = editorRange();
         const url = await api('pickImage');
@@ -1075,9 +679,7 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
         changed();
         return;
       }
-      case 'calendar':
-        if (calendarOff(data)) return;
-        return calendarMenu(b);
+      case 'calendar': return calendarOff(data) ? undefined : calendarMenu(b);
       case 'cc':
       case 'bcc': {
         const key = b.dataset.c;
@@ -1099,19 +701,14 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
         b.textContent = st.include ? t('composer.quote.exclude') : t('composer.quote.include');
         $('.quote', page).classList.toggle('excluded', !st.include);
         $('.quote-pill', page).classList.toggle('excluded', !st.include);
-        $('.quote-pill', page).textContent = st.include ? '···' : t('composer.quote.excludedPill');
+        setQuoteInclude();
         changed();
         return;
-      case 'discard':
-        return discard();
-      case 'agent-undo':
-        return undoAgent();
-      case 'close':
-        return close();
-      case 'popout':
-        return popOut();
-      case 'make-default':
-        return makeDefault(b);
+      case 'discard': return discard();
+      case 'agent-undo': return undoAgent();
+      case 'close': return close();
+      case 'popout': return popOut();
+      case 'make-default': return makeDefault(b);
       case 'more':
         return showMenu(b, [
           { icon: 'saved', get label() { return t('composer.actions.saveDraft'); }, shortcut: 'Ctrl+S', action: () => saveDraft({ auto: false }) },
@@ -1123,27 +720,12 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
         ], { above: true });
     }
   });
-
-  async function attachFiles() {
-    const files = await api('pickFiles');
-    if (files.length) {
-      st.attachments.push(...files.map(keyed));
-      changed();
-      renderAttachments();
-    }
-  }
-
-  // A recipient dragged from one of To, Cc and Bcc onto another moves there. The Cc and Bcc links beside To take
-  // a drop too, opening the field they name. Only this composer's own chips are accepted, never text or files, and
-  // only on those fields and links: let go over Send, the text or another control, the recipient stays where it was.
+  const addAttachments = (list) => { st.attachments.push(...list.map(keyed)); changed(); renderAttachments(); };
+  async function attachFiles() { const files = await api('pickFiles'); if (files.length) addAttachments(files); }
   const CHIP_TYPE = 'application/x-rukoo-recipient';
-  const RECIPIENT_FIELDS = ['to', 'cc', 'bcc'];
-  // { from, address, token } while one of this composer's chips is dragged. The address rather than the chip's place
-  // in its list: an agent can write the recipients while the chip is on its way. The token is the drag's CHIP_TYPE
-  // data, and a drop moves a recipient only when it brings that token back: a drag whose end never arrived leaves
-  // `dragged` set, and a chip from another compose window has the same type. Drag data can only be read on drop.
+  // { from, address, token } while a chip is dragged; an agent can write the recipients meanwhile. A drop moves only when it brings
+  // the token back: a drag whose end never arrived leaves `dragged` set, and another compose window's chip has the same type.
   let dragged = null;
-  // Where a chip let go here goes: { to, mark } with the field and the element that shows it, or null.
   const dropField = (e) => {
     if (!dragged || ![...(e.dataTransfer?.types || [])].includes(CHIP_TYPE)) return null;
     const target = e.target instanceof Element ? e.target : null;
@@ -1154,13 +736,8 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     return field && RECIPIENT_FIELDS.includes(field.dataset.rfield) ? { to: field.dataset.rfield, mark: field } : null;
   };
   const clearDropMarks = () => page.querySelectorAll('.drop-recipient').forEach((el) => el.classList.remove('drop-recipient'));
-  const endChipDrag = () => {
-    dragged = null;
-    clearDropMarks();
-    page.querySelectorAll('.recipient.dragging').forEach((el) => el.classList.remove('dragging'));
-  };
+  const endChipDrag = () => { dragged = null; clearDropMarks(); page.querySelectorAll('.recipient.dragging').forEach((el) => el.classList.remove('dragging')); };
   page.addEventListener('dragstart', (e) => {
-    // Whatever the drag before this one left behind is over now.
     if (dragged) endChipDrag();
     const chip = e.target.closest?.('.recipient[data-chip]');
     const from = chip && !editor.contains(chip) ? chip.closest('.field[data-rfield]')?.dataset.rfield : null;
@@ -1174,9 +751,7 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     closeSuggest();
     afterDrag(() => dragged === drag && endChipDrag());
   });
-  // Taken on dragenter as well as dragover, as in the chat panel (agent/panel.js): Chromium refuses a drop when the
-  // last update before it was a dragenter nobody took.
-  const acceptChip = (e) => {
+  const acceptChip = (e) => { // Taken on dragenter too (as agent/panel.js does): Chromium refuses a drop when the last update was a dragenter nobody took.
     if (!dragged) return;
     const target = dropField(e);
     clearDropMarks();
@@ -1188,9 +763,7 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
   };
   page.addEventListener('dragenter', acceptChip);
   page.addEventListener('dragover', acceptChip);
-  page.addEventListener('dragleave', (e) => {
-    if (dragged && (!e.relatedTarget || !page.contains(e.relatedTarget))) clearDropMarks();
-  });
+  page.addEventListener('dragleave', (e) => dragged && (!e.relatedTarget || !page.contains(e.relatedTarget)) && clearDropMarks());
   page.addEventListener('drop', (e) => {
     const target = dropField(e);
     if (!target) return;
@@ -1198,7 +771,6 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     e.stopPropagation();
     const { from, address, token } = dragged;
     const { to } = target;
-    // A chip from somewhere else: whatever drag `dragged` was left from is over, and no list changes.
     const ours = e.dataTransfer.getData(CHIP_TYPE) === token;
     endChipDrag();
     if (!ours) return;
@@ -1211,52 +783,28 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     renderRecipients(from);
     renderRecipients(to).focus();
   });
-
-  // Files dropped on the editor become attachments. Taken on dragenter as well as dragover, for the same reason as a
-  // recipient above. While files are over the composer, the composer itself is the drop target rather than what is in
-  // it (styles.css), so a drop never goes to an element that was drawn again just before it.
-  const dropTarget = inline ? page : document;
+  const dropTarget = inline ? page : document; // While files are over the composer, it is the drop target itself (styles.css), so a drop never lands on a redrawn element.
   page.dataset.dropHint = t('composer.attachments.dropHint');
-  // A drag that began in the composer, such as an image moved within the text, is left to the editor. Chromium gives a
-  // dragged image Files too, but it is no file to attach. Such a drag carries a mark of its own rather than setting a
-  // flag here: a drag whose source was drawn again ends without a dragend reaching the composer, and a flag left set
-  // would turn away the next files from Explorer.
+  // A drag that began in the composer (an image moved in the text, which Chromium gives Files too) carries its own mark: a flag
+  // could stay set when a redrawn source never sends dragend, and turn away the next files from Explorer.
   const INNER_TYPE = 'application/x-rukoo-composer';
   page.addEventListener('dragstart', (e) => e.dataTransfer?.setData(INNER_TYPE, '1'));
-  const filesDrag = (e) => {
-    const types = [...(e.dataTransfer?.types || [])];
-    return types.includes('Files') && !types.includes(INNER_TYPE);
-  };
-  const acceptFiles = (e) => {
-    if (!filesDrag(e)) return;
-    e.preventDefault();
-    page.classList.add('drop-files');
-  };
+  const filesDrag = (e) => { const types = [...(e.dataTransfer?.types || [])]; return types.includes('Files') && !types.includes(INNER_TYPE); };
+  const acceptFiles = (e) => { if (!filesDrag(e)) return; e.preventDefault(); page.classList.add('drop-files'); };
   listen(dropTarget, 'dragenter', acceptFiles);
   listen(dropTarget, 'dragover', acceptFiles);
-  listen(dropTarget, 'dragleave', (e) => {
-    if (!e.relatedTarget || !page.contains(e.relatedTarget)) page.classList.remove('drop-files');
-  });
+  listen(dropTarget, 'dragleave', (e) => (!e.relatedTarget || !page.contains(e.relatedTarget)) && page.classList.remove('drop-files'));
   listen(dropTarget, 'drop', (e) => {
     page.classList.remove('drop-files');
     const files = filesDrag(e) ? [...(e.dataTransfer.files || [])] : [];
     if (!files.length) return;
     e.preventDefault();
     pendingDrops += 1;
-    const read = dropFiles(files)
-      .catch(() => {})
-      .finally(() => (pendingDrops -= 1));
+    const read = dropFiles(files).catch(() => {}).finally(() => (pendingDrops -= 1));
     dropping = Promise.all([dropping, read]).then(() => {});
   });
-
-  // A dropped file on disk is attached from its path. One without a path, such as an attachment dragged from Outlook,
-  // a file inside a zip or a picture dragged out of an email, goes to main as bytes, which keeps it in a temp file
-  // (composeAddFile, #240), up to the size main takes. They are attached together, in the order dropped, once all are
-  // read; one that can't be read says so, and the draft only counts as changed when something was attached.
+  // A file without a path (an Outlook attachment, a picture from an email) goes to main as bytes (composeAddFile, #240). All are attached together, in the order dropped, once read.
   const DROP_FILE_MAX = 50 * 1024 * 1024;
-  // Drops whose files are still being read, and how many. Send, a save, popping out, moving on and closing wait for
-  // them first, so a file let go just before goes along. Closing the window or quitting waits too (isBusy and the
-  // compose window's beforeunload), also for an editor with nothing else to keep, and then asks about the file.
   let dropping = Promise.resolve();
   let pendingDrops = 0;
   async function dropFiles(files) {
@@ -1268,27 +816,15 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       if (p) added.push({ path: p, filename: f.name, size: f.size });
       else if (f.size > DROP_FILE_MAX) tooLarge = tooLarge || f.name;
       else {
-        try {
-          added.push(await api('composeAddFile', { name: f.name, data: new Uint8Array(await f.arrayBuffer()) }));
-        } catch (_) {
-          unreadable.push(f.name);
-        }
+        try { added.push(await api('composeAddFile', { name: f.name, data: new Uint8Array(await f.arrayBuffer()) })); } catch (_) { unreadable.push(f.name); }
       }
     }
     if (closed) return;
-    if (added.length) {
-      st.attachments.push(...added.map(keyed));
-      changed();
-      renderAttachments();
-    }
+    if (added.length) addAttachments(added);
     if (tooLarge) toast(t('composer.attachments.tooLarge', { name: tooLarge }), 5000);
     else if (unreadable.length === 1) toast(t('composer.attachments.unreadable', { name: unreadable[0] }), 5000);
     else if (unreadable.length) toast(t('composer.attachments.unreadableCount', { count: unreadable.length }), 5000);
   }
-
-  // ----- saving, sending, closing -----
-
-  // sending: the payload for Send rather than a draft, which links mentions only to people in To and Cc.
   function payload(attachmentList = st.attachments, { sending = false } = {}) {
     let html = outgoingHtml(editor, sending ? new Set([...st.to, ...st.cc].map((a) => String(a.address || '').toLowerCase())) : null);
     if ((st.original || st.quoted) && st.include) {
@@ -1298,59 +834,22 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     }
     const attachments = attachmentList.filter((a) => a.path).map((a) => ({ path: a.path, filename: a.filename }));
     const forwardIndexes = attachmentList.filter((a) => a.forwardIndex !== undefined).map((a) => a.forwardIndex);
-    return {
-      accountId: st.accountId,
-      from: st.from,
-      to: st.to,
-      cc: st.cc,
-      bcc: st.bcc,
-      subject: st.subject,
-      html: `<div style="font-family:'Segoe UI',Arial,sans-serif;font-size:12pt">${html}</div>`,
-      attachments,
-      forwardId: forwardIndexes.length ? st.forwardId : null,
-      forwardIndexes,
-      inReplyTo: st.inReplyTo,
-      references: st.references,
-      draftId: st.draftId,
-      replyToId: st.replyToId
-    };
+    const { accountId, from, to, cc, bcc, subject, inReplyTo, references, draftId, replyToId } = st;
+    return { accountId, from, to, cc, bcc, subject, html: `<div style="font-family:'Segoe UI',Arial,sans-serif;font-size:12pt">${html}</div>`, attachments, forwardId: forwardIndexes.length ? st.forwardId : null, forwardIndexes, inReplyTo, references, draftId, replyToId };
   }
-
-  function flushInputs() {
-    page.querySelectorAll('[data-rinput]').forEach((input) => {
-      if (input.value.trim()) {
-        commit(input.dataset.rinput, input.value);
-        input.value = '';
-        renderRecipients(input.dataset.rinput);
-      }
-    });
-  }
-
-  // A save replaces the stored draft, and with it the source of the attachments copied from it.
-  // The new draft holds what the save sent: files from disk first, then copied ones. Point those
-  // entries at the new draft; attachments added or removed during the save stay as they are.
+  const flushInputs = () => page.querySelectorAll('[data-rinput]').forEach((input) => input.value.trim() && commitInput(input, false));
   function remapAttachments(sent, saved) {
     const order = [...sent.filter((a) => a.path), ...sent.filter((a) => a.forwardIndex !== undefined)];
     const stored = [...(saved.attachments || [])].sort((a, b) => a.index - b.index);
     const pairs = new Map();
-    if (stored.length === order.length) {
-      order.forEach((a, i) => pairs.set(a.key, stored[i]));
-    } else {
+    if (stored.length === order.length) order.forEach((a, i) => pairs.set(a.key, stored[i]));
+    else {
       const free = [...stored];
-      for (const a of order) {
-        const i = free.findIndex((x) => x.filename === a.filename);
-        if (i < 0) return false;
-        pairs.set(a.key, free.splice(i, 1)[0]);
-      }
+      for (const a of order) { const i = free.findIndex((x) => x.filename === a.filename); if (i < 0) return false; pairs.set(a.key, free.splice(i, 1)[0]); }
     }
-    st.attachments = st.attachments.map((a) =>
-      pairs.has(a.key) ? { key: a.key, forwardIndex: pairs.get(a.key).index, filename: pairs.get(a.key).filename, size: pairs.get(a.key).size } : a
-    );
+    st.attachments = st.attachments.map((a) => (pairs.has(a.key) ? { key: a.key, forwardIndex: pairs.get(a.key).index, filename: pairs.get(a.key).filename, size: pairs.get(a.key).size } : a));
     return true;
   }
-
-  // Set after a save whose attachments could not be read back yet; settled before the next save or send. Also set
-  // from the start for an editor that opens again on a draft main saved for it.
   let pendingRemap = savedElsewhere && st.attachments.length ? { id: st.draftId, sent: st.attachments.slice() } : null;
   async function settleAttachments() {
     if (!pendingRemap) return;
@@ -1363,10 +862,6 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     pendingRemap = null;
     renderAttachments();
   }
-
-  // Saves run one at a time; a save requested during another runs after it. An editor that opens again on a draft
-  // main saved for it first points its attachments at that draft; when that can't be done now, the next save or send
-  // tries again and says so.
   let saving = pendingRemap ? settleAttachments().catch(() => {}).then(() => true) : Promise.resolve(true);
   function saveDraft({ auto }) {
     clearTimeout(autosaveTimer);
@@ -1380,7 +875,6 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       let failed = false;
       try {
         await settleAttachments();
-        // A corner drag only shows a size; the draft gets the one it leaves.
         await richEditor.idle();
         if (sending || closed) return false;
         const editsBefore = editCount;
@@ -1390,37 +884,18 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
         st.savedAt = Date.now();
         if (editCount === editsBefore) st.dirty = false;
         if (id && !inline) await api('composeDraft', id);
-        // Without an id the next save cannot replace this one; stop autosaving rather than pile up drafts.
         if (!id) autosave = false;
-        if (sent.length) {
-          pendingRemap = { id, sent };
-          await settleAttachments().catch(() => {});
-        }
+        if (sent.length) { pendingRemap = { id, sent }; await settleAttachments().catch(() => {}); }
         if (!auto) toast(t('composer.status.savedToDrafts'));
         return true;
-      } catch (err) {
-        failed = true;
-        if (!auto) toast(err.message, 5000);
-        return false;
-      } finally {
+      } catch (err) { failed = true; if (!auto) toast(err.message, 5000); return false; } finally {
         st.saving = false;
-        if (failed && auto) showSaveState(t('composer.errors.autosave'));
-        else describeSaved();
+        if (failed && auto) showSaveState(t('composer.errors.autosave')); else describeSaved();
       }
     });
     return saving;
   }
-
-  // Deletes the saved draft and returns the notice for it. A draft the server refuses to delete stays in Drafts, and
-  // the notice says why.
-  function dropDraft() {
-    if (!st.draftId) return null;
-    return api('discardDraft', st.draftId).then(
-      () => t('composer.status.deleted'),
-      (err) => err.message
-    );
-  }
-
+  const dropDraft = () => (st.draftId ? api('discardDraft', st.draftId).then(() => t('composer.status.deleted'), (err) => err.message) : null);
   let closed = false;
   let closing = false;
   function finish(message) {
@@ -1434,54 +909,22 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       return;
     }
     if (message) api('toastMain', message).catch(() => {});
-    // true: the editor answered (sent, saved, deleted, or nothing to keep), which main needs to know for an email it
-    // reopened after a crash (main.js heldSettled).
     api('composeClose', true);
   }
-
-  // This editor as it is now, for Undo send: main keeps it while the email waits, and restoredState() opens the
-  // editor from it again. Plain data only. original: the email a reply or forward answers, for its quote.
   function undoState() {
-    return {
-      opts: { mode: st.mode, id: opts.id || null, accountId: opts.accountId || null },
-      original: st.original || null,
-      html: editor.innerHTML,
-      state: {
-        accountId: st.accountId,
-        from: st.from,
-        to: st.to,
-        cc: st.cc,
-        bcc: st.bcc,
-        showCc: st.showCc,
-        showBcc: st.showBcc,
-        subject: st.subject,
-        attachments: st.attachments.map(({ key: _key, ...a }) => a),
-        include: st.include,
-        quoted: st.quoted,
-        inReplyTo: st.inReplyTo,
-        references: st.references,
-        draftId: st.draftId,
-        replyToId: st.replyToId,
-        forwardId: st.forwardId
-      }
-    };
+    const { accountId, from, to, cc, bcc, showCc, showBcc, subject, include, quoted, inReplyTo, references, draftId, replyToId, forwardId } = st;
+    const attachments = st.attachments.map(({ key: _key, ...a }) => a);
+    return { opts: { mode: st.mode, id: opts.id || null, accountId: opts.accountId || null }, original: st.original || null, html: editor.innerHTML, state: { accountId, from, to, cc, bcc, showCc, showBcc, subject, attachments, include, quoted, inReplyTo, references, draftId, replyToId, forwardId } };
   }
-
   let sending = false;
-  // While sending: resolves to true once the message is sent and the editor closed, false when it stays open.
   let sent = null;
   function send() {
-    // Taken before anything is awaited, so a second click cannot send the message twice.
-    // Nothing is sent once the editor is saving to close.
     if (sending || closing || closed) return;
     sending = true;
     const outcome = () => closed;
-    sent = trySend()
-      .then(outcome, outcome)
-      .finally(() => (sent = null));
+    sent = trySend().then(outcome, outcome).finally(() => (sent = null));
     return sent;
   }
-
   async function trySend() {
     const btn = page.querySelector('[data-c="send"]');
     const label = btn.querySelector('span');
@@ -1489,33 +932,22 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     let done = false;
     try {
       flushInputs();
-      if (!st.to.length && !st.cc.length && !st.bcc.length) {
-        toast(t('composer.errors.noRecipients'));
-        return $('[data-rinput="to"]', page).focus();
-      }
+      if (!st.to.length && !st.cc.length && !st.bcc.length) { toast(t('composer.errors.noRecipients')); return $('[data-rinput="to"]', page).focus(); }
       const bad = [...st.to, ...st.cc, ...st.bcc].find((a) => !EMAIL_RE.test(a.address));
       if (bad) return toast(t('common.errors.invalidEmailValue', { address: bad.address }));
-      if (!st.subject.trim()) {
-        const ok = await confirmDialog(t('composer.send.noSubjectTitle'), t('composer.send.noSubjectHelp'), t('composer.actions.send'));
-        if (!ok) return;
-      }
+      if (!st.subject.trim() && !(await confirmDialog(t('composer.send.noSubjectTitle'), t('composer.send.noSubjectHelp'), t('composer.actions.send')))) return;
       clearTimeout(autosaveTimer);
       label.textContent = t('composer.status.sending');
       showSaveState('');
-      // Nothing typed from here on would make it into the mail, so lock the editor until it is sent.
       page.inert = true;
       await dropping;
       await saving;
       await settleAttachments();
       const res = await api('send', payload(undefined, { sending: true }), undoState());
       done = true;
-      // A held email's draft stays on the server until it goes; main tells the chat's draft cards then.
       gone = !(res && res.queued);
-      // Held for Undo send: the main window says so, with Undo, and says "Email sent" once it went.
       finish(res && res.queued ? null : inline ? t('composer.status.sent') : null);
-    } catch (err) {
-      await dialog({ title: t('composer.errors.send'), body: `<p>${esc(err.message)}</p>` });
-    } finally {
+    } catch (err) { await dialog({ title: t('composer.errors.send'), body: `<p>${esc(err.message)}</p>` }); } finally {
       if (!done) {
         sending = false;
         page.inert = false;
@@ -1526,97 +958,62 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       }
     }
   }
-
+  async function discardNow() { closed = true; gone = true; await saving; finish(await dropDraft()); }
   async function discard() {
     if (sending || closing || closed) return;
-    const hasContent = st.dirty || st.draftId;
-    if (hasContent) {
+    if (st.dirty || st.draftId) {
       const ok = await confirmDialog(t('composer.discard.title'), st.draftId ? t('composer.discard.savedHelp') : t('composer.discard.unsavedHelp'), t('common.actions.delete'), true);
       if (!ok) return;
     }
     clearTimeout(autosaveTimer);
-    closed = true;
-    gone = true;
-    await saving;
-    finish(await dropDraft());
+    await discardNow();
   }
-
   let asking = false;
   let answer = null;
-  // Resolves to true once the editor has closed, false while it stays open (Cancel, or a save that failed). Called
-  // again while the question or its save is still open, it returns the same answer: a quit waits for it.
   function close() {
     if (closed) return Promise.resolve(true);
     if (answer) return answer;
-    // A quit during a send goes on once the message is sent, and is called off if it isn't.
     if (sent) return sent;
-    // Busy with another question (the agent's Undo) or a save before closing.
     if (asking || closing || sending) return Promise.resolve(false);
     answer = ask().finally(() => (answer = null));
     return answer;
   }
-
+  const finishClean = () => { finish(st.draftId && st.mode !== 'draft' ? t('composer.status.kept') : null); return true; };
   async function ask() {
     await dropping;
-    // Meanwhile the editor may have closed, or started to save and close or to send (leave(), Send): it answers as
-    // close() does then, without a question behind that.
     if (closed) return true;
     if (closing || sending) return false;
     flushInputs();
-    if (!st.dirty) {
-      finish(st.draftId && st.mode !== 'draft' ? t('composer.status.kept') : null);
-      return true;
-    }
+    if (!st.dirty) return finishClean();
     asking = true;
     const choice = await dialog({
       title: t('composer.close.title'),
       body: `<p data-i18n="composer.close.help">${esc(t('composer.close.help'))}</p>`,
-      buttons: [
-        { label: st.draftId ? t('composer.actions.discard') : t('composer.close.discard'), value: 'discard', danger: true },
-        { get label() { return t('common.actions.cancel'); }, value: null },
-        { get label() { return t('common.actions.save'); }, value: 'save', primary: true }
-      ]
+      buttons: [{ label: st.draftId ? t('composer.actions.discard') : t('composer.close.discard'), value: 'discard', danger: true }, cancelButton(), { get label() { return t('common.actions.save'); }, value: 'save', primary: true }]
     });
     asking = false;
     if (choice === 'save') return saveAndFinish(t('composer.status.savedToDrafts'));
-    if (choice === 'discard') {
-      closed = true;
-      gone = true;
-      await saving;
-      finish(await dropDraft());
-      return true;
-    }
-    return false;
+    if (choice !== 'discard') return false;
+    await discardNow();
+    return true;
   }
-
-  // Lock the editor while the last save runs, so nothing typed now is left out of it.
   async function saveAndFinish(message) {
     closing = true;
     page.inert = true;
     const ok = await saveDraft({ auto: false });
-    if (ok && !st.dirty) {
-      finish(message);
-      return true;
-    }
+    if (ok && !st.dirty) { finish(message); return true; }
     closing = false;
     page.inert = false;
     return false;
   }
-
-  // Moving on to another message: keep what was written as a draft without asking.
   async function leave() {
     if (closed) return true;
     await dropping;
     if (closed) return true;
     if (sending || closing || asking) return false;
     flushInputs();
-    if (!st.dirty) {
-      finish(st.draftId && st.mode !== 'draft' ? t('composer.status.kept') : null);
-      return true;
-    }
-    return saveAndFinish(t('composer.status.savedClosed'));
+    return st.dirty ? saveAndFinish(t('composer.status.savedClosed')) : finishClean();
   }
-
   async function popOut() {
     if (sending || closing || closed || asking) return;
     await dropping;
@@ -1631,63 +1028,35 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     finish(null);
     onPopOut && onPopOut(opts);
   }
-
-  // ----- agent writes -----
-
   const showField = (field, on) => {
     st[field === 'cc' ? 'showCc' : 'showBcc'] = on;
     $(`[data-rfield="${field}"]`, page).hidden = !on;
     $(`[data-c="${field}"]`, page).hidden = on;
   };
-  const setSubject = (subject) => {
-    st.subject = subject;
-    $('[data-field="subject"]', page).value = subject;
-    title();
-  };
+  const setSubject = (subject) => { st.subject = subject; $('[data-field="subject"]', page).value = subject; title(); };
   const snapshot = () => ({ html: editor.innerHTML, accountSwitches, to: [...st.to], cc: [...st.cc], bcc: [...st.bcc], subject: st.subject, showCc: st.showCc, showBcc: st.showBcc });
-  // Agent text goes above the signature and the empty line before it.
   const signatureStart = () => {
     const sig = editor.querySelector(':scope > .signature');
     const spacer = sig && sig.previousElementSibling;
     return spacer && !spacer.textContent.trim() && !spacer.querySelector('img') ? spacer : sig;
   };
-  // The chosen account's signature and booking link in place of the ones in the editor, as a new message from that
-  // account would have them: added at the end when there were none, gone with their empty line when it has none.
   const useAccountSignature = () => {
     const acc = data.accounts.find((a) => a.id === st.accountId);
     if (!acc) return;
     const html = signatureBlockHtml(acc, data);
     const sig = editor.querySelector(':scope > .signature');
-    if (!html) {
-      if (sig) signatureStart().remove();
-      sig?.remove();
-      return;
-    }
-    // Parsed as an inert template, then moved in.
-    const tpl = document.createElement('template');
-    tpl.innerHTML = html;
-    if (sig) return sig.replaceChildren(tpl.content);
-    const spacer = document.createElement('div');
-    spacer.append(document.createElement('br'));
-    const block = document.createElement('div');
-    block.className = 'signature';
-    block.append(tpl.content);
-    editor.append(spacer, block);
+    if (!html) { if (sig) signatureStart().remove(); sig?.remove(); return; }
+    if (sig) { sig.replaceChildren(); return insertParsed(sig, html); }
+    const block = h('div', { class: 'signature' });
+    insertParsed(block, html);
+    editor.append(h('div', null, h('br')), block);
   };
-
-  // content: { to, cc, bcc, subject, html | text }. A field left out stays as it is; an empty list clears it.
-  // writeId: the chat panel's id for this write, so its draft card can tell whether Undo still takes it back.
-  // Never sends: the user reviews and sends. The quote stays outside the editor and is added on save.
+  // content: { to, cc, bcc, subject, html | text }; a field left out stays, an empty list clears it. Never sends.
   function setContent(content = {}, { mode = 'replace', by = null, writeId = null } = {}) {
-    // Technical detail for the agent, so not translated.
     if (sending || closing || closed || asking || page.inert) throw Object.assign(new Error('The composer is busy sending, saving or closing.'), { code: 'busy' });
-    // Several writes in a row keep the snapshot from before the first; after your own edit a new one is taken.
-    if (!agentBefore || !st.agent || st.agent.edited) {
-      agentBefore = snapshot();
-      covered = new Set();
-    }
+    if (!agentBefore || !st.agent || st.agent.edited) { agentBefore = snapshot(); covered = new Set(); }
     if (writeId) covered.add(String(writeId));
-    for (const field of ['to', 'cc', 'bcc']) {
+    for (const field of RECIPIENT_FIELDS) {
       if (!Array.isArray(content[field])) continue;
       const list = addressList(content[field]);
       st[field] = list;
@@ -1699,71 +1068,34 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       const clean = content.html != null ? sanitizeAgentHtml(content.html) : textToEditorHtml(content.text);
       const stop = signatureStart();
       if (mode === 'replace') while (editor.firstChild && editor.firstChild !== stop) editor.firstChild.remove();
-      // Parsed as an inert template, then moved in.
-      const tpl = document.createElement('template');
-      tpl.innerHTML = clean || '<div><br></div>';
-      editor.insertBefore(tpl.content, stop || null);
+      insertParsed(editor, clean || '<div><br></div>', stop || null);
     }
     changed({ by: by || {} });
     return getDraft();
   }
-
-  // What is in the composer now, for the agent and the chat panel. Reads only; changes nothing.
   function getDraft() {
     const typed = (field) => ($(`[data-rinput="${field}"]`, page)?.value || '').trim();
     const people = (list) => list.map((a) => ({ name: a.name || '', address: a.address }));
+    const quote = st.original ? { from: st.original.from || null, date: st.original.date || null, subject: st.original.subject || '' } : st.quoted ? { head: st.quoted.head } : null;
+    const { mode, accountId, from, subject, include: includeQuote, draftId, replyToId, inReplyTo, dirty, savedAt } = st;
     return {
-      key,
-      mode: st.mode,
-      messageRef: st.mode !== 'draft' && opts.id ? opts.id : null,
-      accountId: st.accountId,
-      from: st.from,
-      to: people(st.to),
-      cc: people(st.cc),
-      bcc: people(st.bcc),
-      subject: st.subject,
-      html: editor.innerHTML,
-      text: editor.innerText,
-      pendingRecipients: { to: typed('to'), cc: typed('cc'), bcc: typed('bcc') },
-      quote: st.original
-        ? { from: st.original.from || null, date: st.original.date || null, subject: st.original.subject || '' }
-        : st.quoted
-          ? { head: st.quoted.head }
-          : null,
-      includeQuote: st.include,
-      attachments: st.attachments.map(({ filename, size }) => ({ filename, size: size || 0 })),
-      draftId: st.draftId,
-      replyToId: st.replyToId,
-      inReplyTo: st.inReplyTo,
-      dirty: st.dirty,
-      // Any edit of the user's own since this composer opened, saved or not; and a counter that moves on
-      // every change, so a caller that waited can tell whether the draft changed under it.
-      userEdited: Boolean(st.userEdits),
-      revision: editCount,
-      saving: Boolean(st.saving),
-      sending,
-      savedAt: st.savedAt,
+      key, mode, messageRef: st.mode !== 'draft' && opts.id ? opts.id : null, accountId, from, to: people(st.to), cc: people(st.cc), bcc: people(st.bcc), subject,
+      html: editor.innerHTML, text: editor.innerText, pendingRecipients: { to: typed('to'), cc: typed('cc'), bcc: typed('bcc') }, quote, includeQuote,
+      attachments: st.attachments.map(({ filename, size }) => ({ filename, size: size || 0 })), draftId, replyToId, inReplyTo, dirty,
+      userEdited: Boolean(st.userEdits), revision: editCount, saving: Boolean(st.saving), sending, savedAt,
       agent: st.agent ? { name: st.agent.name, conversationId: st.agent.conversationId, edited: st.agent.edited } : null
     };
   }
-
-  // Whether Undo still takes back this write (or, without an id, any agent write).
   const canUndoAgent = (writeId) => Boolean(agentBefore) && (writeId == null || covered.has(String(writeId)));
-
-  // Puts back what was there before the agent wrote. After your own edits it asks first.
-  // writeId: only when that write is what Undo takes back now.
   async function undoAgent(writeId) {
     if (!canUndoAgent(writeId) || sending || closing || closed || asking) return false;
     const target = agentBefore;
     if (st.agent && st.agent.edited) {
-      // Agent writes wait while the question is open, so the answer applies to the snapshot it was asked about.
       asking = true;
       let ok = false;
       try {
         ok = await confirmDialog(t('composer.agent.undoTitle', { name: st.agent.name }), t('composer.agent.undoHelp'), t('composer.agent.undo'));
-      } finally {
-        asking = false;
-      }
+      } finally { asking = false; }
       if (!ok || agentBefore !== target || sending || closing || closed) return false;
     }
     const before = agentBefore;
@@ -1772,39 +1104,18 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     covered = new Set();
     st.agent = null;
     editor.innerHTML = before.html;
-    // From stays as you set it, so after a change of account (also away and back) the signature is that account's now.
     if (before.accountSwitches !== accountSwitches) useAccountSignature();
-    for (const field of ['to', 'cc', 'bcc']) {
-      st[field] = before[field];
-      renderRecipients(field);
-    }
+    for (const field of RECIPIENT_FIELDS) { st[field] = before[field]; renderRecipients(field); }
     showField('cc', before.showCc);
     showField('bcc', before.showBcc);
     setSubject(before.subject);
     changed();
-    // The chat panel marks the draft cards of these writes as undone.
     page.dispatchEvent(new CustomEvent('agent-undo', { bubbles: true, detail: { key, writeIds } }));
     return true;
   }
-
-  // ----- @-mentions -----
-
-  mountMentions({
-    editor,
-    st,
-    getData: () => data,
-    listen,
-    onClose: (fn) => cleanups.push(fn),
-    changed,
-    addCc: (person) => {
-      st.cc.push(person);
-      showField('cc', true);
-      renderRecipients('cc');
-    }
-  });
-
+  const addCc = (person) => { st.cc.push(person); showField('cc', true); renderRecipients('cc'); };
+  mountMentions({ editor, st, getData: () => data, listen, onClose: (fn) => cleanups.push(fn), changed, addCc });
   if (!inline) {
-    // The window's close button: keep the window open while there are unsaved changes and ask instead.
     listen(window, 'beforeunload', (e) => {
       if (closed) return;
       if (!st.dirty && !sending && !closing && !pendingDrops) {
@@ -1813,12 +1124,10 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       }
       e.preventDefault();
       e.returnValue = false;
-      // While sending or saving before closing, the window closes by itself when that is done; otherwise this
-      // asks. Main hears the outcome, because a quit waits for it.
+      // Sending or saving closes the window by itself; otherwise this asks. Main hears the outcome, because a quit waits for it.
       setTimeout(() => close().then((done) => api('unloadAnswer', done)).catch(() => {}), 0);
     });
   }
-
   const focusStart = () => {
     if (st.mode === 'forward' || !st.to.length) return $('[data-rinput="to"]', page).focus();
     editor.focus();
@@ -1828,70 +1137,32 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
     window.getSelection().removeAllRanges();
     window.getSelection().addRange(range);
   };
-  // A composer an agent opens while you type in the chat leaves the focus where it is.
   if (opts.focus !== false) focusStart();
-  // Seeded by an agent: dirty from the start, so closing or moving on keeps it as a draft.
+  const markDirty = () => { st.dirty = true; describeSaved(); armAutosave(); };
   if (opts.agent) changed({ by: opts.agent });
-  // Back after Undo send: what it holds may be saved nowhere, so closing asks and autosave keeps it.
   else if (restored) {
-    st.dirty = true;
-    describeSaved();
-    armAutosave();
+    markDirty();
     if (sendError) dialog({ title: t('composer.errors.send'), body: `<p>${esc(sendError)}</p>` });
   }
-  // Filled in by a mailto: link (or an unsubscribe by email): there is something to lose before anyone types, so
-  // closing asks and autosave keeps it. Not through changed(), which would count the link's words as the user's own
-  // edits. Recipients alone don't count, so a new message to a contact leaves no empty draft behind. A reply or
-  // forward nobody touched still closes without asking: it holds nothing the email it answers doesn't.
-  else if (prefilled(st, opts)) {
-    st.dirty = true;
-    describeSaved();
-    armAutosave();
-  }
-
+  else if (prefilled(st, opts)) markDirty();
   return {
     el: page,
     opts,
-    get draftId() {
-      return st.draftId;
-    },
+    get draftId() { return st.draftId; },
     isDirty: () => st.dirty,
     isBusy: () => sending || closing || asking || pendingDrops > 0,
     key,
-    // The stored draft this composer leaves behind, or null once it was sent or deleted.
-    get savedDraftId() {
-      return gone ? null : st.draftId;
-    },
-    leave,
-    close,
-    popOut,
-    focus: focusStart,
-    setContent,
-    getDraft,
-    undoAgent,
-    canUndoAgent,
-    // Main's state after an update: the link beside From follows the default account, and a later change of From
-    // brings the signature as Settings has it now.
-    accountsChanged(next) {
-      data = next;
-      syncDefault(next.accounts);
-      showModes();
-    },
-    // Settings > General > Tabs changed: the calendar button comes or goes with Calendar.
-    modesChanged(next) {
-      if (next) data = next;
-      showModes();
-    },
+    get savedDraftId() { return gone ? null : st.draftId; },
+    leave, close, popOut, focus: focusStart, setContent, getDraft, undoAgent, canUndoAgent,
+    accountsChanged(next) { data = next; syncDefault(next.accounts); showModes(); },
+    modesChanged(next) { if (next) data = next; showModes(); },
     retheme(next) {
-      if (next) {
-        data = next;
-        syncDefault(next.accounts);
-      }
+      if (next) { data = next; syncDefault(next.accounts); }
       localize(page);
       page.dataset.dropHint = t('composer.attachments.dropHint');
-      page.setAttribute('aria-label', COMPOSE_TITLES[st.mode] || t('composer.titles.new'));
+      page.setAttribute('aria-label', titleText());
       const heading = page.querySelector('.composer-title');
-      if (heading) heading.textContent = COMPOSE_TITLES[st.mode] || t('composer.titles.new');
+      if (heading) heading.textContent = titleText();
       title();
       describeSaved();
       describeAgent();
@@ -1899,8 +1170,7 @@ export function mountComposer(host, { data, opts, message, inline, onDone, onPop
       page.querySelector('[data-c="quote"]')?.setAttribute('title', t(st.quoteOpen ? 'composer.quote.hide' : 'composer.quote.show'));
       const include = page.querySelector('[data-c="include"]');
       if (include) include.textContent = t(st.include ? 'composer.quote.exclude' : 'composer.quote.include');
-      const pill = page.querySelector('.quote-pill');
-      if (pill) pill.textContent = st.include ? '···' : t('composer.quote.excludedPill');
+      if (page.querySelector('.quote-pill')) setQuoteInclude();
       if (st.original) page.querySelector('.quote-head').textContent = quoteHeader(st.original);
       if (quoteDrawn) drawQuote();
     }

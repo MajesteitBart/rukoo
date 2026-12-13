@@ -1,15 +1,16 @@
-// The page at /join, in English or Dutch. An invitation link to a team chat workspace is this page's address with the
-// workspace and the invitation's secret in the fragment (#w=…&i=…), which browsers never send, so the page never sees
-// them. It says what the link is and how to use it in Rukoo: the apps don't open these links themselves yet.
-//
-// No language switch: a link to /join?lang=… would drop the fragment, and with it the invitation.
+// @ts-check
+// The page at /join, in English or Dutch. An invitation link is this address with the workspace and the invitation's
+// secret in the fragment (#w=…&i=…), which browsers never send, so the page never sees them; it says how to use
+// the link in Rukoo. No language switch: a link to /join?lang=… would drop the fragment, and with it the invitation.
 
 import { escape, link } from './page.js';
 
 const RUKOO = 'https://rukoo.io';
 
-// The steps read as copy, install, then one of two cases. Copying comes first, and the install link opens in a new tab,
-// so following it never takes the invitation away (RUK-228).
+// Copy first, then install from a link that opens in a new tab, so following it never loses the invitation (RUK-228).
+/** @typedef {{ intro: (host: string) => string, runBy: (op: string) => string, install: (rukoo: string) => string,
+ *  newAccount: (code: boolean) => string, [text: string]: any }} JoinText */
+/** @type {{ en: JoinText, nl: JoinText }} */
 const TEXT = {
   en: {
     title: 'Invitation to team chat in Rukoo',
@@ -50,14 +51,14 @@ const TEXT = {
   }
 };
 
-// cfg: config() for the request, with host (the address the link points at) and inviteSignups (whether a workspace
-// invitation stands in for an invite code here, as GET /v1/info says).
+// config() for the request, with host (the address the link points at) and inviteSignups (GET /v1/info's).
+/** @param {{ operator: { name: string | null, url: string | null, privacy: string }, signups: string, host: string,
+ *  inviteSignups: boolean }} cfg @param {string} [lang] */
 export function joinPage({ operator, signups, host, inviteSignups }, lang = 'en') {
-  const T = TEXT[lang] || TEXT.en;
+  const T = lang === 'nl' ? TEXT.nl : TEXT.en;
   const runBy = operator.name ? T.runBy(link(operator.url, operator.name)) : escape(T.unnamed);
-  // Rukoo 2.4 and later take the link before the account form, on the first screen and in Chat, and join once the
-  // account is made, so a sign-up with the invitation and one on an open server read the same. A verified server asks
-  // for a code from the address first (signups is only verified here while it can send one).
+  // Rukoo 2.4 and later take the link before the account form and join once the account is made, so an invitation
+  // sign-up reads like an open one. A verified server (one that can send codes) asks for a code from the address.
   const newcomer =
     inviteSignups || signups === 'open' || signups === 'verified'
       ? T.newAccount(signups === 'verified')

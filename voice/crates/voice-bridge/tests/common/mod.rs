@@ -6,514 +6,89 @@
 use std::fs;
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{mpsc, Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use serde_json::{json, Value};
 use tungstenite::client::IntoClientRequest;
 use tungstenite::stream::MaybeTlsStream;
 use tungstenite::{Message as Frame, WebSocket};
 use voice_bridge::{
-    BridgeServer, ControlError, EventLog, Handle, MediaKind, MediaOpenArgs, MeetingControl,
-    MeetingSummary, Options, SplitResult, StartArgs, Status, StatusDiarization, SyncSettings,
-    Track,
+    BridgeServer, ControlError, EventLog, Handle, MeetingControl, MeetingSummary, Options, SplitResult, StartArgs,
+    Status, Track,
 };
-use voice_protocol::{
-    media_read_result, validate_discovery, validate_incoming, MeetingId, MeetingState, Message,
-    Side,
-};
+use voice_protocol::{validate_discovery, validate_incoming, MeetingId, Side};
 
 /// A meeting the fake knows, which isn't recording.
 pub const DONE_MEETING: &str = "m-20261030-090000-00ff";
 /// The id the fake gives a meeting it starts.
 pub const NEW_MEETING: &str = "m-20261030-171203-4f2a";
-/// The id the fake gives every audio or frame it opens.
-pub const FAKE_MEDIA: &str = "md-a1B2c3D4e5F6g7H8i9J0kL";
-/// The length of the fake's media: two full reads and a short third one.
-pub const FAKE_MEDIA_SIZE: u64 = (2 << 20) + 100;
-
-/// The fake's media from `offset`, at most `length` bytes: byte `i` is `i mod 251`.
-pub fn fake_media(offset: u64, length: u64) -> Vec<u8> {
-    let end = offset.saturating_add(length).min(FAKE_MEDIA_SIZE);
-    (offset.min(end)..end).map(|i| (i % 251) as u8).collect()
-}
-
 /// No test waits longer than this for the server.
 pub const READ_TIMEOUT: Duration = Duration::from_secs(10);
 
-/// A folder under the system temp folder, removed on drop.
-pub struct TempDir(PathBuf);
-
-impl TempDir {
-    pub fn new(tag: &str) -> TempDir {
-        static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let path = std::env::temp_dir().join(format!(
-            "voice-bridge-{tag}-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        let _ = fs::remove_dir_all(&path);
-        fs::create_dir_all(&path).unwrap();
-        TempDir(path)
-    }
-
-    pub fn path(&self) -> &Path {
-        &self.0
-    }
-}
-
-impl Drop for TempDir {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.0);
-    }
-}
+#[rustfmt::skip]
+#[path = "../../../../test-support/tempdir.rs"]
+mod tempdir;
+pub use tempdir::TempDir;
 
 /// A `MeetingControl` that records what it was asked and answers like a small Voice.
 #[derive(Default)]
 pub struct FakeControl {
-    pub recording: Mutex<Option<String>>,
-    pub paused: Mutex<bool>,
+    recording: Mutex<Option<String>>,
     pub started: Mutex<Vec<StartArgs>>,
     pub calls: Mutex<Vec<String>>,
-    /// A mark labelled "wait" blocks until the test sends on this gate's other end.
     pub gate: Mutex<Option<mpsc::Receiver<()>>>,
-    /// What `clip.get` answers for a known meeting; `None` answers `not_available`.
-    pub clips: Mutex<Option<Value>>,
-    /// The deadline of every `clip.get`, in the order they ran.
-    pub deadlines: Mutex<Vec<Instant>>,
-    /// `clip.get` takes until its deadline, like a cut that isn't finished in time.
-    pub slow_clips: AtomicBool,
-    /// What `screen.get` answers for the recording meeting; `None` answers `not_available`.
-    /// `screen.select` knows the ids in its `monitors`.
-    pub screen: Mutex<Option<Value>>,
-    /// The deadline of every `screen.get` and `screen.select`, in the order they ran.
-    pub screen_deadlines: Mutex<Vec<Instant>>,
-    /// What the next `speakers.split` answers instead of splitting.
-    pub split_refusal: Mutex<Option<ControlError>>,
-    /// `speakers.split`s that reached the fake: the first is running, later ones are done.
-    pub splits: AtomicUsize,
-    /// What the next split that is done appends before it answers.
-    pub split_events: Mutex<Option<SplitEvents>>,
-    /// What the next `speakers.diarize` answers instead of diarizing.
-    pub diarize_refusal: Mutex<Option<ControlError>>,
-    /// `speakers.diarize`s that reached the fake: the first is running, later ones are done.
-    pub diarizations: AtomicUsize,
-    /// What `speakers.status` answers for a known meeting; `None` answers `{ state: "none" }`.
     pub speakers_status: Mutex<Option<SplitResult>>,
-    /// The `diarization` of the fake's status.
-    pub diarization: Mutex<Option<StatusDiarization>>,
-    /// `meeting.protected` waits until the test sends on this gate's other end. The server
-    /// answers it on the connection's own loop, so the loop sends nothing meanwhile.
-    pub hold_protection: Mutex<Option<mpsc::Receiver<()>>>,
-    /// Once the test hands it the log, `meeting.list` notes the log's head in `list_heads` as it
-    /// runs: an upper bound of the events stored before the command finished.
-    pub list_log: Mutex<Option<EventLog>>,
-    pub list_heads: Mutex<Vec<u64>>,
-    /// What `sync.settings.get` answers, and what `sync.settings.set` stored.
-    pub sync_settings: Mutex<Option<SyncSettings>>,
-    /// What the next `sync.settings.get` or `sync.settings.set` answers instead.
-    pub sync_refusal: Mutex<Option<ControlError>>,
-    /// `sync.settings.set` waits until the test sends on this gate's other end, as a slow Test
-    /// connection would.
-    pub hold_sync_set: Mutex<Option<mpsc::Receiver<()>>>,
-}
-
-/// Passages a split that is done appends to the log once the test opens `go`, as Voice sends a
-/// split's events before it answers `done`.
-pub struct SplitEvents {
-    pub log: EventLog,
-    pub count: u64,
-    pub go: mpsc::Receiver<()>,
-}
-
-impl FakeControl {
-    fn call(&self, what: String) {
-        self.calls.lock().unwrap().push(what);
-    }
-
-    /// Waits until `count` calls that start with `prefix` reached the fake.
-    pub fn wait_for_calls(&self, prefix: &str, count: usize) {
-        let deadline = Instant::now() + READ_TIMEOUT;
-        loop {
-            let seen = self
-                .calls
-                .lock()
-                .unwrap()
-                .iter()
-                .filter(|call| call.starts_with(prefix))
-                .count();
-            if seen >= count {
-                return;
-            }
-            assert!(
-                Instant::now() < deadline,
-                "{seen} of {count} {prefix} calls"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        }
-    }
-
-    fn known(&self, id: &str) -> Result<(), ControlError> {
-        let recording = self.recording.lock().unwrap();
-        if id == DONE_MEETING || recording.as_deref() == Some(id) {
-            Ok(())
-        } else {
-            Err(ControlError::not_found(format!("No meeting {id}.")))
-        }
-    }
-
-    fn recording(&self, id: &str) -> Result<(), ControlError> {
-        self.known(id)?;
-        if self.recording.lock().unwrap().as_deref() == Some(id) {
-            Ok(())
-        } else {
-            Err(ControlError::not_recording("The meeting isn't recording."))
-        }
-    }
 }
 
 impl MeetingControl for FakeControl {
-    fn sync_settings(&self) -> Result<Option<SyncSettings>, ControlError> {
-        self.call("sync.settings.get".into());
-        if let Some(refusal) = self.sync_refusal.lock().unwrap().take() {
-            return Err(refusal);
-        }
-        Ok(self.sync_settings.lock().unwrap().clone())
-    }
-
-    fn use_sync_settings(&self, settings: &SyncSettings) -> Result<(), ControlError> {
-        self.call(format!("sync.settings.set {}", settings.bucket));
-        let gate = self.hold_sync_set.lock().unwrap().take();
-        if let Some(gate) = gate {
-            let _ = gate.recv();
-        }
-        if let Some(refusal) = self.sync_refusal.lock().unwrap().take() {
-            return Err(refusal);
-        }
-        *self.sync_settings.lock().unwrap() = Some(settings.clone());
-        Ok(())
-    }
-
     fn start(&self, args: StartArgs) -> Result<String, ControlError> {
-        self.call("start".into());
         let mut recording = self.recording.lock().unwrap();
-        if let Some(meeting) = recording.as_ref() {
-            return Err(ControlError::busy(
-                meeting.clone(),
-                "A meeting is already recording.",
-            ));
+        if let Some(id) = recording.as_ref() {
+            return Err(ControlError::busy(id.clone(), "Already recording."));
         }
         self.started.lock().unwrap().push(args);
         *recording = Some(NEW_MEETING.into());
         Ok(NEW_MEETING.into())
     }
-
     fn stop(&self, id: &str) -> Result<(), ControlError> {
-        self.call(format!("stop {id}"));
-        self.recording(id)?;
-        *self.recording.lock().unwrap() = None;
+        assert_eq!(self.recording.lock().unwrap().take().as_deref(), Some(id));
         Ok(())
     }
-
-    fn pause(&self, id: &str) -> Result<(), ControlError> {
-        self.call(format!("pause {id}"));
-        self.recording(id)?;
-        *self.paused.lock().unwrap() = true;
-        Ok(())
+    fn pause(&self, _: &str) -> Result<(), ControlError> {
+        unreachable!()
     }
-
-    fn resume(&self, id: &str) -> Result<(), ControlError> {
-        self.call(format!("resume {id}"));
-        self.recording(id)?;
-        let mut paused = self.paused.lock().unwrap();
-        if !*paused {
-            return Err(ControlError::not_recording("The meeting isn't paused."));
-        }
-        *paused = false;
-        Ok(())
+    fn resume(&self, _: &str) -> Result<(), ControlError> {
+        unreachable!()
     }
-
-    fn mark(&self, id: &str, label: Option<&str>) -> Result<(String, u64), ControlError> {
-        self.call(format!("mark {id} {label:?}"));
-        if label == Some("panic") {
-            panic!("the fake was asked to panic");
-        }
-        if label == Some("slow") {
-            std::thread::sleep(Duration::from_millis(300));
-        }
-        if label == Some("wait") {
-            let gate = self
-                .gate
-                .lock()
-                .unwrap()
-                .take()
-                .expect("a gate for the wait");
-            gate.recv_timeout(READ_TIMEOUT)
-                .expect("the test opens the gate");
-        }
-        self.recording(id)?;
-        Ok(("k-1".into(), 4_200))
+    fn list(&self, _: usize) -> Vec<MeetingSummary> {
+        Vec::new()
     }
-
-    fn list(&self, limit: usize) -> Vec<MeetingSummary> {
-        self.call(format!("list {limit}"));
-        if let Some(log) = self.list_log.lock().unwrap().as_ref() {
-            self.list_heads.lock().unwrap().push(log.head());
-        }
-        let done = MeetingSummary {
-            id: MeetingId::parse(DONE_MEETING).unwrap(),
-            title: "Standup".into(),
-            started_at: 1_792_998_000_000,
-            ended_at: Some(1_792_998_900_000),
-            state: MeetingState::Done,
-            duration: 900_000,
-        };
-        vec![done; limit.min(2)]
+    fn get(&self, _: &str) -> Result<Value, ControlError> {
+        unreachable!()
     }
-
-    fn get(&self, id: &str) -> Result<Value, ControlError> {
-        self.call(format!("get {id}"));
-        self.known(id)?;
-        Ok(
-            json!({ "meeting": { "id": id, "state": "done" }, "speakers": [], "passages": [], "marks": [], "head": 0 }),
-        )
+    fn frame(&self, _: &str, _: u64) -> Result<Value, ControlError> {
+        unreachable!()
     }
-
-    fn frame(&self, id: &str, at: u64) -> Result<Value, ControlError> {
-        self.call(format!("frame {id} {at}"));
-        self.known(id)?;
-        Err(ControlError::not_available(
-            "The meeting didn't record the screen.",
-        ))
+    fn mark(&self, _: &str, label: Option<&str>) -> Result<(String, u64), ControlError> {
+        assert_eq!(label, Some("wait"));
+        self.gate.lock().unwrap().take().unwrap().recv_timeout(READ_TIMEOUT).unwrap();
+        Ok(("k-1".into(), 4200))
     }
-
-    fn clip(
-        &self,
-        id: &str,
-        start: u64,
-        end: u64,
-        deadline: Instant,
-    ) -> Result<Value, ControlError> {
-        self.call(format!("clip {id} {start} {end}"));
-        self.deadlines.lock().unwrap().push(deadline);
-        if self.slow_clips.load(Ordering::SeqCst) {
-            // A loop, because a sleep may end a little early.
-            loop {
-                let now = Instant::now();
-                if now >= deadline {
-                    break;
-                }
-                std::thread::sleep(deadline - now);
-            }
-        }
-        self.known(id)?;
-        self.clips
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| ControlError::not_available("The meeting didn't record video."))
-    }
-
-    fn protected(&self, id: &str) -> Result<(), ControlError> {
-        self.call(format!("protected {id}"));
-        let hold = self.hold_protection.lock().unwrap().take();
-        if let Some(hold) = hold {
-            hold.recv_timeout(READ_TIMEOUT)
-                .expect("the test lets the protection go");
-        }
-        self.known(id)
-    }
-
-    fn screen(&self, id: &str, deadline: Instant) -> Result<Value, ControlError> {
-        self.call(format!("screen {id}"));
-        self.screen_deadlines.lock().unwrap().push(deadline);
-        self.recording(id)?;
-        self.screen
-            .lock()
-            .unwrap()
-            .clone()
-            .ok_or_else(|| ControlError::not_available("The meeting records no screen."))
-    }
-
-    fn select_monitor(
-        &self,
-        id: &str,
-        monitor: &str,
-        deadline: Instant,
-    ) -> Result<String, ControlError> {
-        self.call(format!("select {id} {monitor}"));
-        self.screen_deadlines.lock().unwrap().push(deadline);
-        self.recording(id)?;
-        let screen = self.screen.lock().unwrap().clone();
-        let Some(screen) = screen else {
-            return Err(ControlError::not_available(
-                "The meeting records no screen.",
-            ));
-        };
-        let known = screen["monitors"]
-            .as_array()
-            .is_some_and(|all| all.iter().any(|m| m["id"] == monitor));
-        if known {
-            Ok(monitor.to_owned())
-        } else {
-            Err(ControlError::not_found(format!("No monitor {monitor}.")))
-        }
-    }
-
-    /// Audio and frames are ready at once as [`FAKE_MEDIA`]; the fake records no video.
-    fn media_open(&self, args: &MediaOpenArgs) -> Result<Value, ControlError> {
-        self.call(format!(
-            "media.open {} {} {} {:?}",
-            args.meeting, args.kind, args.start, args.end
-        ));
-        self.known(args.meeting.as_str())?;
-        let kind = match args.kind {
-            MediaKind::Audio => "audio/wav",
-            MediaKind::Frame => "image/jpeg",
-            MediaKind::Video => {
-                return Err(ControlError::not_available(
-                    "This meeting didn't record video.",
-                ))
-            }
-        };
-        Ok(json!({
-            "media": FAKE_MEDIA,
-            "ready": true,
-            "type": kind,
-            "size": FAKE_MEDIA_SIZE,
-            "start": args.start,
-            "end": args.end.unwrap_or(args.start),
-        }))
-    }
-
-    /// A meeting that records is busy; otherwise the first split runs and the next ones are done,
-    /// with the numbers of the shared vectors.
-    fn split_speakers(&self, id: &str, track: Track) -> Result<Value, ControlError> {
-        self.call(format!("speakers.split {id} {track}"));
-        if let Some(refusal) = self.split_refusal.lock().unwrap().take() {
-            return Err(refusal);
-        }
-        self.known(id)?;
-        if self.recording.lock().unwrap().as_deref() == Some(id) {
-            return Err(ControlError::busy(id, "The meeting is still recording."));
-        }
-        Ok(match self.splits.fetch_add(1, Ordering::SeqCst) {
-            0 => SplitResult::running(412_000, 3_605_120),
-            _ => {
-                let events = self.split_events.lock().unwrap().take();
-                if let Some(events) = events {
-                    events
-                        .go
-                        .recv_timeout(READ_TIMEOUT)
-                        .expect("the test lets the split go on");
-                    for i in 0..events.count {
-                        events
-                            .log
-                            .append("passage", Some(id), passage(i * 1000))
-                            .unwrap();
-                    }
-                }
-                SplitResult::done(3)
-            }
-        }
-        .to_value())
-    }
-
-    /// As a split, on either track: the first diarization runs and the next ones are done with
-    /// pyannoteAI, with the numbers of the shared vectors.
-    fn diarize_speakers(&self, id: &str, track: Track, force: bool) -> Result<Value, ControlError> {
-        self.call(format!("speakers.diarize {id} {track} {force}"));
-        if let Some(refusal) = self.diarize_refusal.lock().unwrap().take() {
-            return Err(refusal);
-        }
-        self.known(id)?;
-        if self.recording.lock().unwrap().as_deref() == Some(id) {
-            return Err(ControlError::busy(id, "The meeting is still recording."));
-        }
-        Ok(match self.diarizations.fetch_add(1, Ordering::SeqCst) {
-            0 => SplitResult::running(412_000, 3_605_120),
-            _ => SplitResult::Done {
-                voices: 4,
-                engine: Some("pyannote".into()),
-                model: Some("precision-3".into()),
-                generation: None,
-            },
-        }
-        .to_value())
-    }
-
-    /// What the test set, for a meeting the fake knows; it never counts as a diarization.
     fn speakers_status(&self, id: &str, track: Track) -> Result<Value, ControlError> {
-        self.call(format!("speakers.status {id} {track}"));
-        self.known(id)?;
-        Ok(self
-            .speakers_status
-            .lock()
-            .unwrap()
-            .clone()
-            .unwrap_or(SplitResult::None)
-            .to_value())
-    }
-
-    fn media_read(&self, media: &str, offset: u64, length: u64) -> Result<Value, ControlError> {
-        self.call(format!("media.read {media} {offset} {length}"));
-        if media != FAKE_MEDIA {
-            return Err(ControlError::not_found("There is no media with that id."));
+        self.calls.lock().unwrap().push(format!("speakers.status {id} {track}"));
+        if self.recording.lock().unwrap().as_deref() != Some(id) {
+            return Err(ControlError::not_found("Unknown meeting."));
         }
-        Ok(media_read_result(offset, &fake_media(offset, length)))
+        Ok(self.speakers_status.lock().unwrap().clone().unwrap_or(SplitResult::None).to_value())
     }
-
     fn status(&self) -> Status {
-        let recording = self.recording.lock().unwrap();
         Status {
-            recording: recording.as_deref().and_then(MeetingId::parse),
+            recording: self.recording.lock().unwrap().as_deref().and_then(MeetingId::parse),
             dictating: false,
             screen_default: None,
-            diarization: self.diarization.lock().unwrap().clone(),
+            diarization: None,
         }
-    }
-}
-
-/// The fake behind a Voice that predates the commands with default bodies: it passes the required
-/// methods on and leaves the rest to the trait, so the server answers them as an older Voice would.
-pub struct PlainControl(pub Arc<FakeControl>);
-
-impl MeetingControl for PlainControl {
-    fn start(&self, args: StartArgs) -> Result<String, ControlError> {
-        self.0.start(args)
-    }
-
-    fn stop(&self, id: &str) -> Result<(), ControlError> {
-        self.0.stop(id)
-    }
-
-    fn pause(&self, id: &str) -> Result<(), ControlError> {
-        self.0.pause(id)
-    }
-
-    fn resume(&self, id: &str) -> Result<(), ControlError> {
-        self.0.resume(id)
-    }
-
-    fn mark(&self, id: &str, label: Option<&str>) -> Result<(String, u64), ControlError> {
-        self.0.mark(id, label)
-    }
-
-    fn list(&self, limit: usize) -> Vec<MeetingSummary> {
-        self.0.list(limit)
-    }
-
-    fn get(&self, id: &str) -> Result<Value, ControlError> {
-        self.0.get(id)
-    }
-
-    fn frame(&self, id: &str, at: u64) -> Result<Value, ControlError> {
-        self.0.frame(id, at)
-    }
-
-    fn status(&self) -> Status {
-        self.0.status()
     }
 }
 
@@ -529,55 +104,16 @@ pub struct Bridge {
 
 impl Bridge {
     pub fn start(tag: &str) -> Bridge {
-        Bridge::start_with(tag, Options::default())
-    }
-
-    pub fn start_with(tag: &str, options: Options) -> Bridge {
         let dir = TempDir::new(tag);
         let log = EventLog::open(dir.path()).unwrap();
-        Bridge::start_on(dir, log, options)
-    }
-
-    pub fn start_on(dir: TempDir, log: EventLog, options: Options) -> Bridge {
-        Bridge::serve(dir, log, options, |fake| fake)
-    }
-
-    /// A server whose control keeps the trait's default bodies, as a Voice built before those
-    /// commands existed. `control` still records the calls that reach the fake.
-    pub fn start_plain(tag: &str) -> Bridge {
-        let dir = TempDir::new(tag);
-        let log = EventLog::open(dir.path()).unwrap();
-        Bridge::serve(dir, log, Options::default(), |fake| {
-            Arc::new(PlainControl(fake))
-        })
-    }
-
-    fn serve(
-        dir: TempDir,
-        log: EventLog,
-        options: Options,
-        wrap: impl FnOnce(Arc<FakeControl>) -> Arc<dyn MeetingControl>,
-    ) -> Bridge {
         let control = Arc::new(FakeControl::default());
         let discovery_path = dir.path().join("pair").join("bridge.json");
-        let handle = BridgeServer::start_with(
-            log.clone(),
-            wrap(control.clone()),
-            &discovery_path,
-            "0.1.0",
-            options,
-        )
-        .unwrap();
+        let handle =
+            BridgeServer::start_with(log.clone(), control.clone(), &discovery_path, "0.1.0", Options::default())
+                .unwrap();
         let discovery = read_discovery(&discovery_path);
         assert_eq!(discovery.port, handle.port());
-        Bridge {
-            handle: Some(handle),
-            log,
-            control,
-            discovery,
-            discovery_path,
-            dir,
-        }
+        Bridge { handle: Some(handle), log, control, discovery, discovery_path, dir }
     }
 
     pub fn port(&self) -> u16 {
@@ -588,7 +124,6 @@ impl Bridge {
         &self.discovery.token
     }
 
-    /// A client that sent `hello` and read `welcome`.
     pub fn client(&self, instance: Option<&str>, after: u64) -> (Client, Value) {
         let mut client = Client::connect(self.port());
         client.hello(self.token(), instance, after);
@@ -617,14 +152,8 @@ impl Client {
         Client::try_connect(port, "/bridge", &[]).unwrap()
     }
 
-    pub fn try_connect(
-        port: u16,
-        path: &str,
-        headers: &[(&'static str, &str)],
-    ) -> Result<Client, tungstenite::Error> {
-        let mut request = format!("ws://127.0.0.1:{port}{path}")
-            .into_client_request()
-            .unwrap();
+    pub fn try_connect(port: u16, path: &str, headers: &[(&'static str, &str)]) -> Result<Client, tungstenite::Error> {
+        let mut request = format!("ws://127.0.0.1:{port}{path}").into_client_request().unwrap();
         for (name, value) in headers {
             request.headers_mut().insert(*name, value.parse().unwrap());
         }
@@ -643,11 +172,6 @@ impl Client {
         self.socket.send(Frame::text(text)).unwrap();
     }
 
-    /// Sends without unwrapping, for a message the server may close the connection on while it is still written.
-    pub fn try_send_text(&mut self, text: String) -> tungstenite::Result<()> {
-        self.socket.send(Frame::text(text))
-    }
-
     pub fn hello(&mut self, token: &str, instance: Option<&str>, after: u64) {
         self.send(json!({ "type": "hello", "protocol": voice_protocol::PROTOCOL, "token": token, "client": "rukoo", "clientVersion": "2.3.0", "instance": instance, "after": after }));
     }
@@ -656,7 +180,6 @@ impl Client {
         self.send(json!({ "type": "command", "id": id, "command": command, "args": args }));
     }
 
-    /// The next message from Voice, which must pass Rukoo's checks.
     pub fn read(&mut self) -> Value {
         loop {
             match self.socket.read().expect("a message from Voice") {
@@ -673,12 +196,6 @@ impl Client {
         }
     }
 
-    /// The next message from Voice, typed.
-    pub fn read_message(&mut self) -> Message {
-        validate_incoming(Side::Voice, &self.read()).unwrap()
-    }
-
-    /// The next reply, which must answer `id`.
     pub fn read_reply(&mut self, id: &str) -> Value {
         let reply = self.read();
         assert_eq!(reply["type"], "reply", "{reply}");
@@ -686,7 +203,6 @@ impl Client {
         reply
     }
 
-    /// Reads events until `seq` arrives and returns every seq read.
     pub fn read_events_until(&mut self, seq: u64) -> Vec<u64> {
         let mut seqs = Vec::new();
         loop {
@@ -712,18 +228,13 @@ impl Client {
         }
     }
 
-    /// Reads the `error` message and the close that follows it.
     pub fn read_refusal(&mut self) -> (String, Option<u16>) {
         let error = self.read();
         assert_eq!(error["type"], "error", "{error}");
-        (
-            error["code"].as_str().unwrap().to_owned(),
-            self.read_close(),
-        )
+        (error["code"].as_str().unwrap().to_owned(), self.read_close())
     }
 }
 
-/// The data of a valid passage on the microphone that starts at `start`.
 pub fn passage(start: u64) -> Value {
     json!({ "id": format!("mic-{start:09}"), "track": "mic", "speaker": "mic", "start": start, "end": start + 500, "text": "hello", "revision": 1, "dictation": false, "language": "en" })
 }

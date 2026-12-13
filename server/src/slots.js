@@ -1,10 +1,9 @@
 // Open times on a booking page (PROTOCOL.md, Slots). Pure functions over what the booking device published and the
 // bookings the page holds; the Booking object calls them inside its synchronous stretches, so nothing here awaits.
 
-import { DAY, addDays, offsetMs, zonedInstant, zonedParts } from './zone.js';
+import { DAY, addDays, offsetMs, pad, zonedInstant, zonedParts } from './zone.js';
 
 const MINUTE = 60000;
-const pad = (n) => String(n).padStart(2, '0');
 export const PENDING_HOLD = 48 * 60 * 60 * 1000;
 
 // The lengths a guest can pick for a type, shortest first. A profile published before types had several lengths has
@@ -16,15 +15,14 @@ export function lengths(type) {
 // The type as booked at one of its lengths: duration is that length, and so is the step between start times when the
 // host left it to follow the length (step()).
 export function withLength(type, minutes) {
-  if (minutes === type.duration) return type;
-  return { ...type, duration: minutes };
+  return minutes === type.duration ? type : { ...type, duration: minutes };
 }
 
 // Minutes between start times. slotFollowsLength: they follow the length, the one picked on a type with several
 // (input.js stores the default duration in slotInterval then, for Workers from before several lengths). A null
 // slotInterval means the same.
 export function step(type) {
-  return type.slotFollowsLength || type.slotInterval === null || type.slotInterval === undefined ? type.duration : type.slotInterval;
+  return type.slotFollowsLength ? type.duration : (type.slotInterval ?? type.duration);
 }
 
 // The meeting type a guest asked for: by slug (hidden types too), or the only visible one when none was named. With
@@ -33,15 +31,9 @@ export function step(type) {
 // durations: [minutes] }.
 export function resolveType(profile, slug, duration = null) {
   const visible = profile.types.filter((t) => !t.hidden).map((t) => t.slug);
-  let type = null;
-  if (slug) {
-    type = profile.types.find((t) => t.slug === slug);
-    if (!type) return { error: 'unknown_type', visible };
-  } else if (visible.length === 1) {
-    type = profile.types.find((t) => t.slug === visible[0]);
-  } else {
-    return { error: visible.length ? 'type_required' : 'unknown_type', visible };
-  }
+  if (!slug && visible.length !== 1) return { error: visible.length ? 'type_required' : 'unknown_type', visible };
+  const type = profile.types.find((t) => t.slug === (slug || visible[0]));
+  if (!type) return { error: 'unknown_type', visible };
   if (duration === null || duration === undefined) return { type };
   const offered = lengths(type);
   return offered.includes(duration) ? { type: withLength(type, duration) } : { error: 'unknown_duration', durations: offered };

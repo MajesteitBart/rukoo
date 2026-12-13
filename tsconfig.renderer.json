@@ -1,0 +1,16 @@
+{
+  // The same strict checks for window code: the translation catalogs (also loaded by main) and the renderer modules
+  // listed below, with the DOM's types and without Node's, as in a sandboxed window. It also checks the declaration
+  // files themselves, so a mistake inside src/contracts fails here; tsconfig.json skips them because Electron's own
+  // typings don't pass these options.
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "lib": ["ES2023", "DOM", "DOM.Iterable"],
+    "module": "preserve",
+    "moduleResolution": "bundler",
+    "types": [],
+    "skipLibCheck": false
+  },
+  "files": ["src/i18n/index.js", "src/i18n/en.js", "src/i18n/nl.js", "src/renderer/i18n.js"],
+  "include": ["src/contracts/**/*.d.ts"]
+}

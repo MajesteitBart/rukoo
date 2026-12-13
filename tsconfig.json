@@ -1,0 +1,23 @@
+{
+  // Strict checks for the main-process files listed below and the contracts in src/contracts. Nothing is emitted:
+  // Rukoo runs its JavaScript as it is. `npm run typecheck` runs this and tsconfig.renderer.json.
+  "compilerOptions": {
+    "target": "ES2023",
+    "lib": ["ES2023"],
+    "module": "node16",
+    "moduleResolution": "node16",
+    "types": ["node"],
+    "allowJs": true,
+    "checkJs": true,
+    "noEmit": true,
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "exactOptionalPropertyTypes": true,
+    "noImplicitOverride": true,
+    "noFallthroughCasesInSwitch": true,
+    "forceConsistentCasingInFileNames": true,
+    "skipLibCheck": true
+  },
+  "files": ["src/main/preload.js", "src/main/calendar/ipc.js", "src/main/voice/protocol.js"],
+  "include": ["src/contracts/**/*.d.ts"]
+}

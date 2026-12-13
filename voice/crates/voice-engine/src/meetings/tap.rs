@@ -1,5 +1,5 @@
-//! Dictation's microphone during a meeting: the recorder's `tap` of the `mic` track, so the
-//! microphone is captured once for both (decision 9).
+//! Dictation's microphone during a meeting: the recorder's `tap` of the `mic` track, so the microphone is captured
+//! once for both (decision 9).
 
 use std::io::Read;
 use std::net::{Shutdown, TcpStream};
@@ -34,65 +34,38 @@ impl Drop for Tap {
     fn drop(&mut self) {
         self.closing.store(true, Ordering::SeqCst);
         let _ = self.socket.shutdown(Shutdown::Both);
-        if let Some(reader) = self.reader.take() {
-            // The end callback may replace the tap from the reader thread itself.
-            if reader.thread().id() != thread::current().id() {
-                let _ = reader.join();
-            }
+        // The end callback may replace the tap from the reader thread itself.
+        if let Some(reader) = self.reader.take().filter(|reader| reader.thread().id() != thread::current().id()) {
+            let _ = reader.join();
         }
     }
 }
 
-/// Tells the recorder whether the user dictates on its microphone (decision 9): `start` or
-/// `end`. Fails unless the recorder answered yes.
+/// Tells the recorder whether the user dictates on its microphone (decision 9): `start` or `end`.
 pub fn dictation(file: &RecorderFile, state: &str) -> Result<(), String> {
-    let reply = controller::request(
-        file,
-        json!({"cmd": "dictation", "state": state}),
-        Duration::from_secs(2),
-    )
-    .map_err(|e| format!("The recorder didn't answer: {e}"))?;
+    let reply = controller::request(file, json!({"cmd": "dictation", "state": state}), Duration::from_secs(2))
+        .map_err(|e| format!("The recorder didn't answer: {e}"))?;
     if reply["ok"] == true {
-        Ok(())
-    } else {
-        Err(format!(
-            "The recorder refused: {}",
-            reply["error"].as_str().unwrap_or("unexpected answer")
-        ))
+        return Ok(());
     }
+    Err(format!("The recorder refused: {}", reply["error"].as_str().unwrap_or("unexpected answer")))
 }
 
-/// Opens the tap; blocks until the recorder said yes or no.
-pub fn open(file: &RecorderFile, on_audio: AudioSink) -> Result<Tap, String> {
-    open_until(file, on_audio, Box::new(|| {}))
-}
-
-/// [`open`], with `on_end` run on the reader thread when the recorder ends the tap: the meeting
-/// stopped or its recorder died. It doesn't run when Voice drops the tap.
-pub fn open_until(
-    file: &RecorderFile,
-    mut on_audio: AudioSink,
-    on_end: TapEnd,
-) -> Result<Tap, String> {
+/// Opens the tap; `on_end` runs on the reader thread when the recorder ends it, not when Voice drops it.
+pub fn open_until(file: &RecorderFile, mut on_audio: AudioSink, on_end: TapEnd) -> Result<Tap, String> {
     let mut client = Client::connect(file.port, Duration::from_secs(1))
         .map_err(|e| format!("The meeting's microphone isn't reachable: {e}"))?;
     let reply = client
         .request(&json!({"token": file.token, "cmd": "tap", "track": "mic"}))
         .map_err(|e| format!("The recorder didn't answer: {e}"))?;
     if reply["ok"] != true || reply["rate"] != 16_000 {
-        return Err(format!(
-            "The recorder refused the microphone tap: {}",
-            reply["error"].as_str().unwrap_or("unexpected answer")
-        ));
+        let why = reply["error"].as_str().unwrap_or("unexpected answer");
+        return Err(format!("The recorder refused the microphone tap: {why}"));
     }
     let mut pcm = client.into_pcm();
-    let socket = pcm
-        .get_ref()
-        .try_clone()
-        .map_err(|e| format!("The meeting's microphone isn't readable: {e}"))?;
-    socket
-        .set_read_timeout(None)
-        .map_err(|e| format!("The meeting's microphone isn't readable: {e}"))?;
+    let unreadable = |e: std::io::Error| format!("The meeting's microphone isn't readable: {e}");
+    let socket = pcm.get_ref().try_clone().map_err(unreadable)?;
+    socket.set_read_timeout(None).map_err(unreadable)?;
     let closing = Arc::new(AtomicBool::new(false));
     let closed = Arc::clone(&closing);
     let reader = thread::Builder::new()
@@ -127,9 +100,5 @@ pub fn open_until(
             }
         })
         .map_err(|e| format!("Couldn't start reading the microphone: {e}"))?;
-    Ok(Tap {
-        socket,
-        closing,
-        reader: Some(reader),
-    })
+    Ok(Tap { socket, closing, reader: Some(reader) })
 }

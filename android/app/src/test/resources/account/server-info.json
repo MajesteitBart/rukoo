@@ -1,0 +1,21 @@
+{
+  "protocol": 1,
+  "version": "1.0.0-test",
+  "operator": {
+    "name": "Test operator",
+    "url": "https://example.test",
+    "contact": "ops@example.test",
+    "privacy": "https://example.test/privacy"
+  },
+  "hosting": {
+    "provider": "Cloudflare",
+    "company": "Cloudflare, Inc.",
+    "country": "US"
+  },
+  "limits": {
+    "records": 250000,
+    "bytes": 104857600,
+    "recordBytes": 16384,
+    "batch": 500
+  }
+}

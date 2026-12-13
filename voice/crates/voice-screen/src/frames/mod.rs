@@ -1,7 +1,5 @@
-//! Frames: a small luma thumbnail of each captured frame decides with
-//! `voice_screen_files::frames::Saver` which ones to keep; a kept frame becomes a JPEG and the
-//! text the platform reads on it. The queue and its two threads (`worker`) are platform-neutral;
-//! the thumbnail, JPEG and OCR implementations are behind `crate::platform`.
+//! Frames: a small luma thumbnail of each captured frame decides with `voice_screen_files::frames::Saver`
+//! which to keep; a kept frame becomes a JPEG and the text the platform reads on it (`worker`).
 
 pub mod upscale;
 pub mod worker;
@@ -22,19 +20,16 @@ pub mod ocr_vision;
 #[cfg(target_os = "macos")]
 pub mod thumb_mac;
 
-/// The macOS JPEG code under the name the Windows module has, so callers (and the crash tests)
-/// name one module on both platforms.
+/// The macOS JPEG code under the Windows module's name, so callers (and the crash tests) name one module.
 #[cfg(target_os = "macos")]
 pub use self::jpeg_mac as jpeg;
-
 /// Every language this computer's text reader reads, as BCP-47 tags.
 #[cfg(windows)]
-pub fn languages() -> Vec<String> {
-    ocr::languages()
-}
-
-/// Every language this computer's text reader reads, as BCP-47 tags.
+pub use self::ocr::languages;
 #[cfg(target_os = "macos")]
-pub fn languages() -> Vec<String> {
-    ocr_vision::languages()
+pub use self::ocr_vision::languages;
+
+/// BT.601 luma from BGRA, as the Windows thumbnail's GPU path mixes it.
+pub fn luma_of(b: u8, g: u8, r: u8) -> u8 {
+    ((u32::from(b) * 29 + u32::from(g) * 150 + u32::from(r) * 77) >> 8) as u8
 }

@@ -94,7 +94,7 @@ jobs:
             fi
           fi
 
-          previous=$(gh release list --exclude-drafts --limit 200 --json tagName,createdAt --jq '[.[] | select(.tagName | test("-nightly\\."))] | sort_by(.createdAt) | last | .tagName // ""')
+          previous=$(gh release list --exclude-drafts --limit 200 --json tagName,createdAt --jq '[.[] | select(.tagName | test("^v.*-nightly\\."))] | sort_by(.createdAt) | last | .tagName // ""')
           latest=$(gh release view --json tagName --jq .tagName 2>/dev/null || true)
           if [[ "$FORCE" != true ]]; then
             for tag in "$previous" "$latest"; do
@@ -267,7 +267,7 @@ jobs:
         run: |
           set -euo pipefail
           gh release list --limit 200 --json tagName,createdAt \
-            --jq "[.[] | select(.tagName | test(\"-nightly\\\\.\"))] | sort_by(.createdAt) | reverse | .[$KEEP_NIGHTLIES:] | .[].tagName" |
+            --jq "[.[] | select(.tagName | test(\"^v.*-nightly\\\\.\"))] | sort_by(.createdAt) | reverse | .[$KEEP_NIGHTLIES:] | .[].tagName" |
           while read -r old; do
             echo "Removing $old"
             # A draft left by a failed run has no tag to clean up.

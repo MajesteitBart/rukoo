@@ -86,7 +86,7 @@ Beautiful UI exists for this, and Rukoo's chat panel depends on it.
 
 - Check every change in dark and in light.
 - Check it in English and in Dutch. Every visible string goes through the catalogs in `src/i18n` (see `src/i18n/AGENTS.md`). Dutch labels are often longer, so let a row truncate with an ellipsis where it can't wrap, and give flex children `min-width: 0`.
-- The window can be narrow, and zoom runs from 80 to 200 percent. The sidebar collapses to an icon rail, and the chat panel can narrow until the effort button shows only its dial. Avoid fixed widths around text.
+- The window can be narrow, and zoom runs from 80 to 200 percent. The sidebar folds away beside the section rail and opens over the workspace where the window has no room for it, and the chat panel can narrow until the effort button shows only its dial. Avoid fixed widths around text.
 - Every action has a keyboard path. `:focus-visible` draws a 2px `--focus` outline; don't remove it without drawing something in its place.
 - Rukoo runs on touch screens, with swipe actions in the list. Anything revealed on hover needs another way in: a context menu, a shortcut, or a visible control on the selected row.
 - `body` is `user-select: none`. Turn selection back on for text people copy: the email, addresses, agent answers and drafts.
@@ -124,7 +124,7 @@ The app's icons are in `icons.js`: a 24px grid with 1.6px round strokes. The pan
 - Sizes are on the 4px grid, and heights come from the usual set.
 - Motion is short, eases out strongly, plays once and has a reduced-motion fallback.
 - The layout doesn't jump when the state changes.
-- New strings have i18n keys with descriptions, and the Dutch labels fit.
+- New strings have i18n keys in en.js and nl.js, and the Dutch labels fit.
 - It works by keyboard with a visible focus ring, and hover-only controls have another way in.
 - Agent and user text is set with `textContent`.
 - New panel components are in the gallery, and documented screenshots are current.

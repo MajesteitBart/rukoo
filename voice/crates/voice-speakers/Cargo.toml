@@ -13,6 +13,7 @@ name = "rukoo-voice-speakers"
 path = "src/main.rs"
 
 [dependencies]
+voice-worker = { path = "../voice-worker" }
 base64 = "0.22"
 libc = "0.2"
 serde = { version = "1", features = ["derive"] }

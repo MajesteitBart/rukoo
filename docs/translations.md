@@ -4,7 +4,7 @@ English (`en`) is the default interface language. Dutch (`nl`) is also available
 
 ## Find a label
 
-Start in `src/i18n/en.js`. Each key contains a `message` and a `description`. The description identifies the screen or control and the source modules and functions that use it. Search the key to find every call site. The matching Dutch text is in `src/i18n/nl.js`.
+Start in `src/i18n/en.js`, which maps each key to its English text, one key per line. Search the key in `src/renderer` and `src/main` to find every call site and see what fills its placeholders. The matching Dutch text is on the same key in `src/i18n/nl.js`.
 
 Keys describe the screen, feature, and purpose, rather than the displayed wording. For example, `settings.general.theme` is the theme setting's title, while `settings.theme.system` is an option in its picker. Keep keys stable when changing the wording.
 
@@ -31,13 +31,10 @@ Persistent controls also carry attributes such as `data-i18n="composer.actions.s
 
 ## Messages, placeholders, and plurals
 
-The English source entry includes context:
+The English entry maps the key to its text:
 
 ```js
-"setup.signIn.title": {
-  "message": "Sign in to {provider}",
-  "description": "Provider login form heading; provider is a provider display name."
-}
+"setup.signIn.title": "Sign in to {provider}"
 ```
 
 A translation uses the same key and named placeholder:
@@ -46,35 +43,32 @@ A translation uses the same key and named placeholder:
 "setup.signIn.title": "Aanmelden bij {provider}"
 ```
 
-Call it with `t('setup.signIn.title', { provider: name })`. Translate the whole sentence so another language can reorder its words. Preserve placeholder names; translate the words around them. Descriptions belong in the English catalog and are never displayed.
+Call it with `t('setup.signIn.title', { provider: name })`. Translate the whole sentence so another language can reorder its words. Preserve placeholder names; translate the words around them.
 
 Messages that change with a count use plural forms:
 
 ```js
-"native.notifications.newCount": {
-  "one": "{count} new email",
-  "other": "{count} new emails"
-}
+"native.notifications.newCount": { "one": "{count} new email", "other": "{count} new emails" }
 ```
 
-In the English catalog this object is the entry's `message`; in another catalog it is the entry itself. Selection uses `Intl.PluralRules` for the active language. Always supply `other`; include any additional categories your language needs, such as `zero`, `two`, `few`, or `many`. Every form preserves the named placeholders. Pass a numeric `count`.
+The object is the entry in every catalog. Selection uses `Intl.PluralRules` for the active language. Always supply `other`; include any additional categories your language needs, such as `zero`, `two`, `few`, or `many`. Every form preserves the named placeholders. Pass a numeric `count`.
 
 `t()` returns plain text. Use `esc(t(...))` when placing it in an HTML template, and `textContent` or `setAttribute` when updating an existing element. Unknown keys and missing parameters throw errors so mistakes are visible. A missing language-specific entry falls back to English; release checks require complete catalogs.
 
 ## Add a language
 
-1. Copy `src/i18n/nl.js` to the new language code, such as `src/i18n/de.js`. Keep the wrapper, change its registry code, and translate each value using the English descriptions. Do not translate keys or placeholders.
-2. Register the catalog in `src/i18n/index.js`: add its `require()` to the main-process catalog map, and add an entry to `languages` with its code, native name, `Intl` locale, and text direction. Native names make the picker understandable in every language.
+1. Copy `src/i18n/nl.js` to the new language code, such as `src/i18n/de.js`. Keep the wrapper and its `Catalog` type, change its registry code, and translate each value. Search a key in the source when its use isn't clear. Do not translate keys or placeholders.
+2. Register the catalog in `src/i18n/index.js`: add its `require()` to the main-process catalog map, and add an entry to `languages` with its code, native name, `Intl` locale, and text direction. Add the code to `LanguageCode` in `src/contracts/i18n.d.ts`. Native names make the picker understandable in every language.
 3. Add its catalog script to both `src/renderer/index.html` and `src/renderer/compose.html`, before `../i18n/index.js`. The sandbox loads local scripts and does not fetch translation files. The language pickers populate from the registry automatically.
 4. Copy `build/mac/nl.lproj` to the new language code and translate its `InfoPlist.strings`, then add the folder to `build.mac.extraResources` in `package.json`. macOS shows these texts in its own questions for Rukoo, such as the one about local network access. The English texts are under `build.mac.extendInfo`.
-5. Run `npm run i18n:check`, `npm test`, and `npm run test:e2e`. The catalog check covers registered languages, key completeness, descriptions, plural forms, placeholders, source references and the macOS texts. Add UI assertions for the new language in `test/e2e/i18n.spec.js`.
+5. Run `npm run i18n:check`, `npm test`, and `npm run test:e2e`. The catalog check runs the catalog typecheck (every English key, no other, plural forms where English has them) and covers placeholders, source references and the macOS texts. Add UI assertions for the new language in `test/e2e/i18n.spec.js`.
 6. Inspect setup, settings, search, reading, composing, and native dialogs with the new language. Check long labels, dates, counts, and an open draft while switching languages. Right-to-left languages also need a layout review; setting the document direction alone does not prove layout support.
 
 The runtime works in both CommonJS and the sandboxed browser without a framework or build step. Date, time, file size, sender sorting, and plural rules use the registered `Intl` locale.
 
 ## Add or change a label
 
-Use an existing key when the meaning and context are shared. Give different meanings separate keys even when their English wording is identical. Add a description naming the screen, control, and purpose, and explain each parameter. Add the value to every registered catalog and keep it out of application code.
+Use an existing key when the meaning and context are shared. Give different meanings separate keys even when their English wording is identical, and name the key after the screen, control and purpose. Add the value to every registered catalog and keep it out of application code.
 
 The texts macOS shows in its permission questions live outside the catalogs: English under `build.mac.extendInfo` in `package.json`, other languages in `build/mac/<code>.lproj/InfoPlist.strings`. Change them together.
 

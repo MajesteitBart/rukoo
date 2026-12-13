@@ -5,7 +5,7 @@ Packs a built NeMo runtime folder into the release zip and writes the manifest t
 .DESCRIPTION
 Checks the folder build.ps1 wrote against its runtime.json (every file present with its size and SHA-256, nothing
 else), zips it as <name>-win-x64.zip with the files at the top of the archive, and writes two files next to it:
-manifest.json, which is runtime.json plus the archive's download URL, size and SHA-256, and notes.md, the release notes
+manifest.json (manifest-vulkan.json for Vulkan), which is runtime.json plus the archive's download URL, size and SHA-256, and notes.md, the release notes
 with the source, flags, toolset, licenses and every hash. See README.md for publishing the selected backend's archive
 and keeping its manifest separate from other backends.
 
@@ -13,7 +13,7 @@ and keeping its manifest separate from other backends.
 The runtime folder build.ps1 wrote.
 
 .PARAMETER Out
-Where the zip and manifest.json go.
+Where the zip, backend manifest and notes go.
 
 .PARAMETER Repository
 The GitHub repository the release belongs to.
@@ -47,12 +47,16 @@ function Get-Sha256 {
 
 $Runtime = Resolve-Full $Runtime
 $Out = Resolve-Full $Out
-$pins = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'manifest.json') -Raw | ConvertFrom-Json
 $runtimeJson = Join-Path $Runtime 'runtime.json'
 if (-not (Test-Path -LiteralPath $runtimeJson)) { throw "$Runtime has no runtime.json; build it with build.ps1" }
 $built = Get-Content -LiteralPath $runtimeJson -Raw | ConvertFrom-Json
-if ($built.name -notin @($pins.name, "$($pins.name)-vulkan") -or $built.commit -ne $pins.commit) {
-  throw "$Runtime holds $($built.name) at $($built.commit), not $($pins.name) at $($pins.commit)"
+$vulkan = $built.files.path -contains 'ggml-vulkan.dll'
+$manifestName = if ($vulkan) { 'manifest-vulkan.json' } else { 'manifest.json' }
+$pins = Get-Content -LiteralPath (Join-Path $PSScriptRoot $manifestName) -Raw | ConvertFrom-Json
+foreach ($key in @('format', 'name', 'repository', 'commit', 'submodules', 'build', 'flags', 'vcpkg', 'cpu')) {
+  if ((ConvertTo-Json -Compress $built.$key) -cne (ConvertTo-Json -Compress $pins.$key)) {
+    throw "$Runtime has a different $key than $manifestName"
+  }
 }
 
 $paths = @('runtime.json')
@@ -93,13 +97,14 @@ foreach ($property in $built.PSObject.Properties) {
   $manifest[$property.Name] = $property.Value
 }
 $json = ($manifest | ConvertTo-Json -Depth 6).Replace("`r`n", "`n")
-[IO.File]::WriteAllText((Join-Path $Out 'manifest.json'), $json + "`n", $Utf8)
+[IO.File]::WriteAllText((Join-Path $Out $manifestName), $json + "`n", $Utf8)
 
 # The release notes: what was built, from which source, with which toolset, under which licenses, and every hash.
+$runtimeFolder = if ($vulkan) { 'nemo_speech_vulkan' } else { 'nemo_speech' }
 $short = $built.commit.Substring(0, 7)
 $flags = ($built.flags.PSObject.Properties | ForEach-Object { "$($_.Name)=$($_.Value)" }) -join ', '
 $notes = New-Object System.Text.StringBuilder
-[void]$notes.Append("Rukoo Voice's speaker worker loads this NeMo-Speech.cpp runtime from the ``nemo_speech\`` folder to label speakers with NVIDIA Nemotron 3 Diarization. The accompanying manifest pins the files in this archive.`n`n")
+[void]$notes.Append("Rukoo Voice's speaker worker loads this NeMo-Speech.cpp runtime from the ``$runtimeFolder\`` folder to label speakers with NVIDIA Nemotron 3 Diarization. The accompanying manifest pins the files in this archive.`n`n")
 [void]$notes.Append("- Source: [NVIDIA/NeMo-Speech.cpp](https://github.com/NVIDIA/NeMo-Speech.cpp) at [``$short``](https://github.com/NVIDIA/NeMo-Speech.cpp/commit/$($built.commit)), with ggml at ``$($built.submodules.ggml)`` and llama.cpp at ``$($built.submodules.'llama.cpp')``.`n")
 [void]$notes.Append("- Build: $($built.build). ggml flags: $flags.`n")
 $crtVersion = ($built.files | Where-Object { $_.path -eq 'msvcp140.dll' } | Select-Object -First 1).version
@@ -120,4 +125,4 @@ foreach ($file in $built.files) {
 [IO.File]::WriteAllText((Join-Path $Out 'notes.md'), $notes.ToString(), $Utf8)
 
 Write-Host "Packed $zipName ($('{0:N0}' -f $manifest.archive.size) bytes, SHA-256 $($manifest.archive.sha256))"
-Write-Host "Wrote manifest.json and notes.md in $Out"
+Write-Host "Wrote $manifestName and notes.md in $Out"

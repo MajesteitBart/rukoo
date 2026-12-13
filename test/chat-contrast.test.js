@@ -148,3 +148,46 @@ test("the count pill draws its digits in the panel color, readable on the accent
   assert.equal(badge.get('color'), 'var(--panel)');
   for (const [name, theme] of Object.entries(themes)) atLeast(theme.get('--panel'), theme.get('--accent'), 4.5, `${name} count pill`);
 });
+
+// A token's color: a plain value, a var() or a color-mix over the window background.
+const solid = (value, theme) => (/^color-mix\(/.test(value) ? mixed(value, theme, resolve(theme.get('--bg'), theme)) : resolve(value, theme));
+
+test('the chosen section on the rail is a neutral tile with its icon in the ink, and the others read on the rail, in both themes', () => {
+  assert.equal(rule('.mode-rail .mode-thumb').get('background'), 'var(--rail-tile)');
+  assert.equal(rule(".mode-rail .mode-tabs button[aria-selected='true']").get('color'), 'var(--rail-ink)');
+  assert.equal(rule('.mode-rail').get('background'), 'var(--rail-bg)');
+  for (const [name, theme] of Object.entries(themes)) {
+    const rail = solid(theme.get('--rail-bg'), theme);
+    const tile = solid(theme.get('--rail-tile'), theme);
+    assert.notEqual(tile, rail, `${name} tile shows on the rail`);
+    assert.notEqual(solid(theme.get('--nav-hover'), theme), rail, `${name} hover shows on the rail`);
+    atLeast(solid(theme.get('--rail-ink'), theme), tile, 4.5, `${name} chosen section icon on its tile`);
+    atLeast(resolve(theme.get('--text-3'), theme), rail, 4.5, `${name} other sections on the rail`);
+  }
+});
+
+test('the nav card stands off the canvas, and its rail, rows, primary action and keys keep text readable in both themes', () => {
+  assert.equal(rule('body.has-mode-rail .nav-shell').get('background'), 'var(--sidebar-bg)');
+  assert.equal(rule('body.has-mode-rail .shell > .workspace').get('box-shadow'), 'var(--surface-ring)');
+  for (const [name, theme] of Object.entries(themes)) {
+    const canvas = solid(theme.get('--bg'), theme);
+    assert.notEqual(solid(theme.get('--sidebar-bg'), theme), canvas, `${name} nav card shows on the canvas`);
+    assert.notEqual(solid(theme.get('--panel'), theme), canvas, `${name} workspace card shows on the canvas`);
+    for (const surface of ['--sidebar-bg', '--rail-bg', '--nav-active', '--nav-hover', '--side-btn', '--search-field', '--pill-btn', '--kbd-pill']) {
+      const bg = solid(theme.get(surface), theme);
+      atLeast(theme.get('--text'), bg, 4.5, `${name} --text on ${surface}`);
+      atLeast(theme.get('--text-2'), bg, 4.5, `${name} --text-2 on ${surface}`);
+      atLeast(resolve(theme.get('--text-3'), theme), bg, 4.5, `${name} --text-3 on ${surface}`);
+    }
+    assert.notEqual(solid(theme.get('--nav-active'), theme), solid(theme.get('--nav-hover'), theme), `${name} chosen row differs from a hovered one`);
+  }
+});
+
+test('the counts on the section rail read at 4.5:1 on their orange and accent pills in both themes', () => {
+  for (const [selector, fill, ink] of [['.mode-rail .mode-badge', '--warn', '--on-warn'], ['.mode-rail .mode-badge.is-mention', '--accent', '--on-accent']]) {
+    const badge = rule(selector);
+    assert.equal(badge.get('background'), `var(${fill})`, selector);
+    assert.equal(badge.get('color'), `var(${ink})`, selector);
+    for (const [name, theme] of Object.entries(themes)) atLeast(resolve(theme.get(ink), theme), resolve(theme.get(fill), theme), 4.5, `${name} ${selector}`);
+  }
+});

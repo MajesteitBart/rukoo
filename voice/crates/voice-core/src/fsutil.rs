@@ -2,23 +2,19 @@
 
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Write};
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub(crate) fn now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.as_millis() as u64)
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.as_millis() as u64)
 }
 
 /// A name no other call in this process will produce, for temporary files and folders.
 pub(crate) fn unique_name(prefix: &str, suffix: &str) -> String {
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |elapsed| elapsed.subsec_nanos());
+    let nanos = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |elapsed| elapsed.subsec_nanos());
     format!("{prefix}{}-{nanos:08x}-{count}{suffix}", std::process::id())
 }
 
@@ -38,12 +34,8 @@ pub(crate) fn create_new(path: &Path) -> io::Result<File> {
 /// Replaces `path` with `bytes` so a crash leaves either the old file or the new one: write a
 /// temporary file next to it, flush it to disk, then rename it over the old one.
 pub(crate) fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let dir = path.parent().unwrap_or_else(|| Path::new("."));
-    let stem = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("file");
-    let temp: PathBuf = dir.join(unique_name(&format!(".{stem}-"), ".tmp"));
+    let stem = path.file_name().and_then(|name| name.to_str()).unwrap_or("file");
+    let temp = path.parent().unwrap_or_else(|| Path::new(".")).join(unique_name(&format!(".{stem}-"), ".tmp"));
     let result = (|| {
         let mut file = create_new(&temp)?;
         file.write_all(bytes)?;

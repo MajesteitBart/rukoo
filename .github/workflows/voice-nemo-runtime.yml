@@ -11,6 +11,7 @@ on:
       - 'voice/nemo-runtime/**'
       # The macOS runtime's files build in voice-nemo-runtime-macos.yml.
       - '!voice/nemo-runtime/manifest-macos.json'
+      - '!voice/nemo-runtime/manifest-vulkan.json'
       - '!voice/nemo-runtime/build-macos.sh'
       - '!voice/nemo-runtime/macos.patch'
       - '!voice/nemo-runtime/pack-macos.mjs'
@@ -21,6 +22,7 @@ on:
     paths:
       - 'voice/nemo-runtime/**'
       - '!voice/nemo-runtime/manifest-macos.json'
+      - '!voice/nemo-runtime/manifest-vulkan.json'
       - '!voice/nemo-runtime/build-macos.sh'
       - '!voice/nemo-runtime/macos.patch'
       - '!voice/nemo-runtime/pack-macos.mjs'
@@ -110,7 +112,9 @@ jobs:
         run: |
           $assets = Join-Path $env:RUNNER_TEMP 'speaker-assets'
           $report = Join-Path $env:RUNNER_TEMP 'self-test.json'
-          & target\release\rukoo-voice-speakers.exe --self-test `
+          $gpuArgs = @()
+          if ($env:NEMO_BACKEND -eq 'vulkan') { $gpuArgs += '--gpu' }
+          & target\release\rukoo-voice-speakers.exe --self-test @gpuArgs `
             --runtime "$env:RUNNER_TEMP\nemo-runtime\nemo_speech" `
             --model "$assets\nemotron\Nemotron-3-Diarization.q8_0.gguf" `
             --wav "$assets\ami\ami_en2002d_2132.wav" `
@@ -124,7 +128,8 @@ jobs:
         run: |
           ./voice/nemo-runtime/pack.ps1 -Runtime "$env:RUNNER_TEMP\nemo-runtime\nemo_speech" -Out "$env:RUNNER_TEMP\nemo-release" -Repository $env:GITHUB_REPOSITORY
           Copy-Item -LiteralPath "$env:RUNNER_TEMP\self-test.json" -Destination "$env:RUNNER_TEMP\nemo-release"
-          Get-Content -LiteralPath "$env:RUNNER_TEMP\nemo-release\manifest.json"
+          $manifestName = if ($env:NEMO_BACKEND -eq 'vulkan') { 'manifest-vulkan.json' } else { 'manifest.json' }
+          Get-Content -LiteralPath "$env:RUNNER_TEMP\nemo-release\$manifestName"
       - uses: actions/upload-artifact@v7
         with:
           name: ${{ env.RUNTIME_NAME }}

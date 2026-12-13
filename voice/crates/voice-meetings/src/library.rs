@@ -13,8 +13,7 @@ use serde_json::{json, Map, Value};
 use voice_bridge::EventLog;
 use voice_core::config::Retention;
 use voice_protocol::{
-    events, MeetingId, MeetingState, MeetingStateChange, MeetingSummary, Object, ScreenMode,
-    StartedBy, Track,
+    events, MeetingId, MeetingState, MeetingStateChange, MeetingSummary, Object, ScreenMode, StartedBy, Track,
 };
 use voice_recorder::timeline::{self, Line};
 
@@ -25,15 +24,12 @@ use crate::watcher::derive;
 pub const MEETINGS: &str = "meetings";
 pub const MEETING_FILE: &str = "meeting.json";
 /// The version of `meeting.json`, as in voice/RECORDING.md.
-pub const FORMAT_VERSION: u32 = 1;
+const FORMAT_VERSION: u32 = 1;
 /// The `meeting.json` field with Settings > Meetings > Keep audio as it was when the meeting
 /// started: `days7`, `keep` or `after_transcription`. See [`MeetingDir::retention`].
-pub const RETENTION_FIELD: &str = "retention";
+const RETENTION_FIELD: &str = "retention";
 
-/// `meeting.json`: the app's description of a meeting, written once before the recorder starts.
-///
-/// The file also holds [`RETENTION_FIELD`] when the library had one to stamp; it is read on its
-/// own, so a file without it, from before Voice stored it, reads the same.
+/// `meeting.json`, written once before the recorder starts; [`RETENTION_FIELD`] is read on its own.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MeetingFile {
@@ -97,10 +93,7 @@ impl MeetingDir {
     /// The meeting in `path`, whose folder name is its id.
     pub fn at(path: &Path) -> Option<MeetingDir> {
         let id = MeetingId::parse(path.file_name()?.to_str()?)?;
-        Some(MeetingDir {
-            id,
-            path: path.to_owned(),
-        })
+        Some(MeetingDir { id, path: path.to_owned() })
     }
 
     pub fn id(&self) -> &MeetingId {
@@ -126,8 +119,8 @@ impl MeetingDir {
         self.path.join("audio")
     }
 
-    /// The screen media folders: `screen/video`, `screen/frames` and `screen/clips`. Retention
-    /// removes them with `audio/`; the screen journal stays, so frame text survives.
+    /// `screen/video`, `screen/frames` and `screen/clips`, which retention removes with `audio/`;
+    /// the screen journal stays, so frame text survives.
     pub fn screen_media_dirs(&self) -> [PathBuf; 3] {
         voice_screen_files::paths::media_dirs(&self.path)
     }
@@ -137,9 +130,8 @@ impl MeetingDir {
         self.audio_dir().is_dir() || self.screen_media_dirs().iter().any(|d| d.is_dir())
     }
 
-    /// How long this meeting's audio is kept, as chosen when it started (Ownkey kept it per
-    /// meeting too, so changing the setting never removes older meetings' audio). `None` for a
-    /// meeting from before Voice stored it, or an unreadable `meeting.json`.
+    /// How long this meeting's audio is kept, as chosen when it started (as Ownkey did, so a
+    /// changed setting never removes older audio). `None` for an older or unreadable file.
     pub fn retention(&self) -> Option<Retention> {
         let bytes = fs::read(self.path.join(MEETING_FILE)).ok()?;
         let value: Value = serde_json::from_slice(&bytes).ok()?;
@@ -148,8 +140,7 @@ impl MeetingDir {
 
     /// Whether the timeline ends with `stop`. Reads only the end of the file.
     pub fn stopped(&self) -> bool {
-        last_line(&self.path.join(timeline::FILE_NAME))
-            .is_some_and(|line| matches!(line, Line::Stop { .. }))
+        last_line(&self.path.join(timeline::FILE_NAME)).is_some_and(|line| matches!(line, Line::Stop { .. }))
     }
 }
 
@@ -166,32 +157,23 @@ impl Library {
     pub fn open(data_dir: &Path) -> io::Result<Library> {
         let root = data_dir.join(MEETINGS);
         fs::create_dir_all(&root)?;
-        Ok(Library {
-            root,
-            retention: Arc::default(),
-        })
+        Ok(Library { root, retention: Arc::default() })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
 
-    /// The audio retention every meeting made from now on keeps: Settings > Meetings > Keep
-    /// audio. The app sets it at start and whenever the setting changes.
+    /// The audio retention new meetings keep (Settings > Meetings > Keep audio), set on change.
     pub fn set_retention(&self, retention: Retention) {
-        *self
-            .retention
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = Some(retention);
+        *self.retention.lock().unwrap_or_else(PoisonError::into_inner) = Some(retention);
     }
 
-    /// Makes the folder and `meeting.json` of a new meeting. The id is new: when the folder of
-    /// one made in the same second exists, another suffix is tried.
+    /// Makes a new meeting's folder and `meeting.json`, trying another id while one is taken.
     pub fn create(&self, args: &CreateMeeting) -> io::Result<MeetingDir> {
         let now = SystemTime::now();
-        let created_at = now
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
+        let created_at =
+            now.duration_since(SystemTime::UNIX_EPOCH).map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
         for _ in 0..64 {
             let id = MeetingId::new(now);
             let path = self.root.join(id.as_str());
@@ -211,36 +193,26 @@ impl Library {
                 context: args.context.clone(),
                 version: FORMAT_VERSION,
             };
-            let retention = *self
-                .retention
-                .lock()
-                .unwrap_or_else(PoisonError::into_inner);
-            let written = serde_json::to_value(&file)
-                .map_err(io::Error::other)
-                .and_then(|mut value| {
-                    if let Some(retention) = retention {
-                        value[RETENTION_FIELD] = json!(retention);
-                    }
-                    write_atomic(&path.join(MEETING_FILE), &value)
-                });
+            let retention = *self.retention.lock().unwrap_or_else(PoisonError::into_inner);
+            let written = serde_json::to_value(&file).map_err(io::Error::other).and_then(|mut value| {
+                if let Some(retention) = retention {
+                    value[RETENTION_FIELD] = json!(retention);
+                }
+                write_atomic(&path.join(MEETING_FILE), &value)
+            });
             if let Err(e) = written {
                 let _ = fs::remove_dir_all(&path);
                 return Err(e);
             }
             return Ok(MeetingDir { id, path });
         }
-        Err(io::Error::new(
-            io::ErrorKind::AlreadyExists,
-            "no free meeting id in this second",
-        ))
+        Err(io::Error::new(io::ErrorKind::AlreadyExists, "no free meeting id in this second"))
     }
 
     pub fn dir(&self, id: &str) -> Option<MeetingDir> {
         let id = MeetingId::parse(id)?;
         let path = self.root.join(id.as_str());
-        path.join(MEETING_FILE)
-            .is_file()
-            .then_some(MeetingDir { id, path })
+        path.join(MEETING_FILE).is_file().then_some(MeetingDir { id, path })
     }
 
     /// Every meeting folder that has a `meeting.json`.
@@ -259,27 +231,36 @@ impl Library {
 
     /// The newest meetings first, at most `limit`, in the shape of `meeting.list`.
     pub fn list(&self, limit: usize) -> Vec<MeetingSummary> {
-        let mut all: Vec<MeetingSummary> = self.dirs().iter().filter_map(summary).collect();
-        all.sort_by(|a, b| {
-            b.started_at
-                .cmp(&a.started_at)
-                .then_with(|| b.id.cmp(&a.id))
-        });
+        let mut all: Vec<MeetingSummary> = self
+            .dirs()
+            .iter()
+            .filter_map(|dir| {
+                let file = dir.meeting().ok()?;
+                let state = recorded_state(dir);
+                Some(MeetingSummary {
+                    id: dir.id.clone(),
+                    title: file.title,
+                    started_at: file.created_at,
+                    ended_at: state.ended_at,
+                    state: state.state,
+                    duration: state.length,
+                })
+            })
+            .collect();
+        all.sort_by(|a, b| b.started_at.cmp(&a.started_at).then_with(|| b.id.cmp(&a.id)));
         all.truncate(limit);
         all
     }
 
-    /// The snapshot `meeting.get` answers: `{ meeting, speakers, passages, marks, frames, head }`.
-    ///
-    /// It is the current version of everything the event log holds for the meeting, up to the
-    /// head it was read with, so the events after `head` apply on top of it. Frames keep their
-    /// text newest first while the frames stay under `SNAPSHOT_FRAME_TEXT`; older ones come with
-    /// `"text": ""` and `"textOmitted": true`, and `frame.get` has their text.
+    /// The snapshot `meeting.get` answers: `{ meeting, speakers, passages, marks, frames, head }`,
+    /// the current version of everything the event log holds for the meeting up to `head`. Frames
+    /// keep their text newest first while they stay under `SNAPSHOT_FRAME_TEXT`; older ones come
+    /// with `"text": ""` and `"textOmitted": true`, and `frame.get` has their text.
     pub fn get(&self, id: &str, log: &EventLog) -> Option<Value> {
         let dir = self.dir(id)?;
         let file = dir.meeting().ok()?;
         let (head, stored) = log.meeting_events(id).ok()?;
-        let mut snapshot = Snapshot::new(file.started());
+        let mut snapshot = Snapshot { meeting: file.started(), ..Snapshot::default() };
         for event in &stored {
             if event.event == events::MEETING_REMOVED {
                 return None;
@@ -287,15 +268,20 @@ impl Library {
             snapshot.apply(&event.event, &event.data);
         }
         let state = match snapshot.state.take() {
-            Some(state) => Known::from(state),
+            Some(change) => Known {
+                state: change.state,
+                at: Some(change.at),
+                ended_at: change.ended_at,
+                reason: change.reason,
+                length: change.at,
+            },
             None => recorded_state(&dir),
         };
         Some(snapshot.finish(id, state, head))
     }
 
     /// Meetings whose timeline has no `stop` and whose recorder doesn't answer: the app finalizes
-    /// them at its start. A meeting being created right now counts too, so call this before
-    /// starting one.
+    /// them at its start. One being created right now counts too, so call this before starting.
     pub fn interrupted(&self) -> Vec<String> {
         self.dirs()
             .into_iter()
@@ -311,20 +297,6 @@ impl Library {
     }
 }
 
-/// A meeting's `meeting.list` entry.
-fn summary(dir: &MeetingDir) -> Option<MeetingSummary> {
-    let file = dir.meeting().ok()?;
-    let state = recorded_state(dir);
-    Some(MeetingSummary {
-        id: dir.id.clone(),
-        title: file.title,
-        started_at: file.created_at,
-        ended_at: state.ended_at,
-        state: state.state,
-        duration: state.length,
-    })
-}
-
 /// A meeting's state as far as it is known.
 struct Known {
     state: MeetingState,
@@ -336,28 +308,10 @@ struct Known {
     length: u64,
 }
 
-impl From<MeetingStateChange> for Known {
-    fn from(change: MeetingStateChange) -> Known {
-        Known {
-            state: change.state,
-            at: Some(change.at),
-            ended_at: change.ended_at,
-            reason: change.reason,
-            length: change.at,
-        }
-    }
-}
-
 /// The meeting's state from what the pipeline stored, or else from the timeline.
 fn recorded_state(dir: &MeetingDir) -> Known {
-    if let Some(outcome) = transcript::stored_outcome(&dir.path) {
-        return Known {
-            state: outcome.state,
-            at: Some(outcome.at),
-            ended_at: Some(outcome.ended_at),
-            reason: outcome.reason,
-            length: outcome.at,
-        };
+    if let Some(o) = transcript::stored_outcome(&dir.path) {
+        return Known { state: o.state, at: Some(o.at), ended_at: Some(o.ended_at), reason: o.reason, length: o.at };
     }
     let (mapper, _) = derive(&dir.timeline());
     match mapper.stop() {
@@ -379,6 +333,7 @@ fn recorded_state(dir: &MeetingDir) -> Known {
 }
 
 /// The meeting as its events describe it, the newest version of each thing.
+#[derive(Default)]
 struct Snapshot {
     meeting: Value,
     state: Option<MeetingStateChange>,
@@ -389,66 +344,34 @@ struct Snapshot {
 }
 
 impl Snapshot {
-    fn new(started: Value) -> Snapshot {
-        Snapshot {
-            meeting: started,
-            state: None,
-            speakers: Vec::new(),
-            passages: HashMap::new(),
-            marks: HashMap::new(),
-            frames: HashMap::new(),
-        }
-    }
-
     fn apply(&mut self, event: &str, data: &Value) {
-        let id = || data["id"].as_str().map(str::to_owned);
-        match event {
-            events::MEETING_STARTED => self.meeting = data.clone(),
-            events::MEETING_STATE => {
+        match (event, data["id"].as_str().map(str::to_owned)) {
+            (events::MEETING_STARTED, _) => self.meeting = data.clone(),
+            (events::MEETING_STATE, _) => {
                 if let Ok(state) = serde_json::from_value(data.clone()) {
                     self.state = Some(state);
                 }
             }
-            events::SPEAKER => {
-                if let Some(id) = id() {
-                    match self.speakers.iter_mut().find(|(known, _)| *known == id) {
-                        Some(entry) => entry.1 = data.clone(),
-                        None => self.speakers.push((id, data.clone())),
-                    }
-                }
-            }
+            (events::SPEAKER, Some(id)) => match self.speakers.iter_mut().find(|(known, _)| *known == id) {
+                Some(entry) => entry.1 = data.clone(),
+                None => self.speakers.push((id, data.clone())),
+            },
             // A diarization that ran again left the speaker without passages.
-            events::SPEAKER_REMOVED => {
-                if let Some(id) = id() {
-                    self.speakers.retain(|(known, _)| *known != id);
+            (events::SPEAKER_REMOVED, Some(id)) => self.speakers.retain(|(known, _)| *known != id),
+            (events::PASSAGE, Some(id)) => {
+                let revision = |v: &Value| v["revision"].as_u64().unwrap_or(0);
+                if self.passages.get(&id).is_none_or(|old| revision(data) >= revision(old)) {
+                    self.passages.insert(id, data.clone());
                 }
             }
-            events::PASSAGE => {
-                if let Some(id) = id() {
-                    let revision = |v: &Value| v["revision"].as_u64().unwrap_or(0);
-                    let newer = self
-                        .passages
-                        .get(&id)
-                        .is_none_or(|old| revision(data) >= revision(old));
-                    if newer {
-                        self.passages.insert(id, data.clone());
-                    }
-                }
+            (events::PASSAGE_REMOVED, Some(id)) => {
+                self.passages.remove(&id);
             }
-            events::PASSAGE_REMOVED => {
-                if let Some(id) = id() {
-                    self.passages.remove(&id);
-                }
+            (events::MARK, Some(id)) => {
+                self.marks.insert(id, data.clone());
             }
-            events::MARK => {
-                if let Some(id) = id() {
-                    self.marks.insert(id, data.clone());
-                }
-            }
-            events::FRAME => {
-                if let Some(id) = id() {
-                    self.frames.insert(id, data.clone());
-                }
+            (events::FRAME, Some(id)) => {
+                self.frames.insert(id, data.clone());
             }
             _ => {}
         }
@@ -468,28 +391,10 @@ impl Snapshot {
         if let Some(reason) = state.reason {
             meeting.insert("reason".into(), reason.into());
         }
-        let mut passages: Vec<Value> = self.passages.into_values().collect();
-        passages.sort_by(|a, b| {
-            let key = |v: &Value| {
-                (
-                    v["start"].as_u64().unwrap_or(0),
-                    v["track"].as_str().unwrap_or("").to_owned(),
-                )
-            };
-            key(a).cmp(&key(b))
-        });
-        let mut marks: Vec<Value> = self.marks.into_values().collect();
-        marks.sort_by(|a, b| {
-            let key = |v: &Value| {
-                (
-                    v["at"].as_u64().unwrap_or(0),
-                    v["id"].as_str().unwrap_or("").to_owned(),
-                )
-            };
-            key(a).cmp(&key(b))
-        });
+        let passages = sorted(self.passages.into_values(), "start", "track");
+        let marks = sorted(self.marks.into_values(), "at", "id");
         let speakers: Vec<Value> = self.speakers.into_iter().map(|(_, v)| v).collect();
-        let frames = snapshot_frames(self.frames.into_values().collect());
+        let frames = snapshot_frames(sorted(self.frames.into_values(), "at", "id"));
         json!({
             "meeting": meeting,
             "speakers": speakers,
@@ -501,19 +406,17 @@ impl Snapshot {
     }
 }
 
+/// The values sorted by the number under `first`, then the text under `second`.
+fn sorted(values: impl Iterator<Item = Value>, first: &str, second: &str) -> Vec<Value> {
+    let mut values: Vec<Value> = values.collect();
+    values.sort_by_key(|v| (v[first].as_u64().unwrap_or(0), v[second].as_str().unwrap_or("").to_owned()));
+    values
+}
+
 /// The snapshot's frames, oldest first. Walking from the newest back, each keeps its text while
 /// the frames' JSON stays within `SNAPSHOT_FRAME_TEXT`; every older frame gets `"text": ""` and
 /// `"textOmitted": true`, so a meeting with hours of text-heavy frames still fits one reply.
-fn snapshot_frames(mut frames: Vec<Value>) -> Vec<Value> {
-    frames.sort_by(|a, b| {
-        let key = |v: &Value| {
-            (
-                v["at"].as_u64().unwrap_or(0),
-                v["id"].as_str().unwrap_or("").to_owned(),
-            )
-        };
-        key(a).cmp(&key(b))
-    });
+fn snapshot_frames(frames: Vec<Value>) -> Vec<Value> {
     let size = |v: &Value| serde_json::to_vec(v).map_or(0, |b| b.len()) + 1;
     let omitted: Vec<Value> = frames
         .iter()
@@ -564,18 +467,16 @@ fn last_line(path: &Path) -> Option<Line> {
     const TAIL: u64 = 64 * 1024;
     let mut file = File::open(path).ok()?;
     let len = file.metadata().ok()?.len();
-    let from = len.saturating_sub(TAIL);
-    file.seek(SeekFrom::Start(from)).ok()?;
+    file.seek(SeekFrom::Start(len.saturating_sub(TAIL))).ok()?;
     let mut bytes = Vec::new();
     file.read_to_end(&mut bytes).ok()?;
     let end = bytes.iter().rposition(|&b| b == b'\n')?;
-    let complete = &bytes[..end];
-    let mut lines = complete.split(|&b| b == b'\n').rev();
     // When the tail starts mid-line, its first piece doesn't parse and is passed over.
-    lines.find_map(|raw| serde_json::from_slice::<Line>(raw).ok())
+    bytes[..end].split(|&b| b == b'\n').rev().find_map(|raw| serde_json::from_slice::<Line>(raw).ok())
 }
 
-fn folder_size(path: &Path) -> u64 {
+/// The bytes of every file under `path`.
+pub(crate) fn folder_size(path: &Path) -> u64 {
     let Ok(entries) = fs::read_dir(path) else {
         return 0;
     };
@@ -587,312 +488,4 @@ fn folder_size(path: &Path) -> u64 {
             Err(_) => 0,
         })
         .sum()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::test_support::TempDir;
-
-    fn args(title: &str) -> CreateMeeting {
-        CreateMeeting {
-            title: title.into(),
-            tracks: vec![Track::Mic, Track::Call],
-            sources: [
-                ("mic".to_owned(), "default-input".to_owned()),
-                ("call".to_owned(), "default-output".to_owned()),
-            ]
-            .into(),
-            screen: ScreenMode::Off,
-            started_by: StartedBy::Voice,
-            context: None,
-        }
-    }
-
-    #[test]
-    fn creates_a_meeting_folder_with_its_meeting_json() {
-        let tmp = TempDir::new("library-create");
-        let lib = Library::open(tmp.path()).unwrap();
-        let a = lib.create(&args("Weekly")).unwrap();
-        let b = lib.create(&args("Weekly")).unwrap();
-        assert_ne!(a.id(), b.id());
-        assert_eq!(a.path(), lib.root().join(a.id().as_str()));
-        let file = a.meeting().unwrap();
-        assert_eq!(file.title, "Weekly");
-        assert_eq!(file.version, 1);
-        let raw: Value =
-            serde_json::from_slice(&fs::read(a.path().join(MEETING_FILE)).unwrap()).unwrap();
-        assert_eq!(raw["sources"]["mic"], "default-input");
-        assert_eq!(raw["startedBy"], "voice");
-        assert_eq!(raw["context"], Value::Null);
-        assert!(lib.dir(a.id().as_str()).is_some());
-        assert!(lib.dir("m-20200101-000000-0000").is_none());
-        assert!(lib.dir("../etc").is_none());
-        assert!(!a.path().join("meeting.json.tmp").exists());
-    }
-
-    fn timeline(dir: &MeetingDir, lines: &[Value]) {
-        let mut text = String::new();
-        for line in lines {
-            text.push_str(&line.to_string());
-            text.push('\n');
-        }
-        fs::write(dir.path().join(timeline::FILE_NAME), text).unwrap();
-    }
-
-    #[test]
-    fn lists_the_newest_first_with_their_state() {
-        let tmp = TempDir::new("library-list");
-        let lib = Library::open(tmp.path()).unwrap();
-        let old = lib.create(&args("Old")).unwrap();
-        let mut file = old.meeting().unwrap();
-        file.created_at -= 60_000;
-        write_atomic(&old.path().join(MEETING_FILE), &file).unwrap();
-        timeline(
-            &old,
-            &[
-                json!({"kind":"session","t":0,"wall":1,"session":1,"pid":1,"resumed":false,"version":1}),
-                json!({"kind":"stop","t":4200,"wall":4201,"reason":"user"}),
-            ],
-        );
-        let new = lib.create(&args("New")).unwrap();
-        timeline(
-            &new,
-            &[
-                json!({"kind":"session","t":0,"wall":1,"session":1,"pid":1,"resumed":false,"version":1}),
-                json!({"kind":"pause","t":900}),
-                json!({"kind":"heartbeat","t":1000,"wall":2,"samples":{}}),
-            ],
-        );
-        fs::create_dir(lib.root().join("not-a-meeting")).unwrap();
-
-        let list = lib.list(10);
-        assert_eq!(list.len(), 2);
-        assert_eq!(list[0].title, "New");
-        assert_eq!(
-            (list[0].state, list[0].ended_at, list[0].duration),
-            (MeetingState::Paused, None, 1000)
-        );
-        assert_eq!(
-            (list[1].state, list[1].ended_at, list[1].duration),
-            (MeetingState::Processing, Some(4201), 4200)
-        );
-        assert_eq!(lib.list(1).len(), 1);
-        assert!(new.path().join(timeline::FILE_NAME).is_file());
-        assert!(
-            !old.path().join(transcript::FILE_NAME).exists(),
-            "listing creates nothing"
-        );
-
-        // Without a stop and without a recorder, the newer meeting was cut off.
-        assert_eq!(lib.interrupted(), vec![new.id().to_string()]);
-        assert!(lib.usage_bytes() > 0);
-    }
-
-    #[test]
-    fn the_snapshot_is_the_newest_version_of_each_event_up_to_the_head() {
-        let tmp = TempDir::new("library-get");
-        let lib = Library::open(tmp.path()).unwrap();
-        let log = EventLog::open(tmp.path()).unwrap();
-        let dir = lib.create(&args("Snap")).unwrap();
-        let id = dir.id().as_str();
-        let passage = |start: u64, revision: u64, text: &str| json!({"id": voice_protocol::passage_id("mic", start), "track":"mic","speaker":"mic","start":start,"end":start + 500,"text":text,"revision":revision,"dictation":false,"language":null});
-        // Nothing in the log yet: the state comes from the (missing) timeline.
-        let snap = lib.get(id, &log).unwrap();
-        assert_eq!(snap["meeting"]["state"], "recording");
-        assert_eq!(snap["meeting"]["endedAt"], Value::Null);
-        assert_eq!(snap["meeting"]["title"], "Snap");
-        assert_eq!(snap["head"], 0);
-
-        log.append(
-            "meeting.started",
-            Some(id),
-            dir.meeting().unwrap().started(),
-        )
-        .unwrap();
-        log.append(
-            "speaker",
-            Some(id),
-            json!({"id":"mic","track":"mic","label":"You"}),
-        )
-        .unwrap();
-        log.append("passage", Some(id), passage(2000, 1, "second"))
-            .unwrap();
-        log.append("passage", Some(id), passage(1000, 1, "first"))
-            .unwrap();
-        log.append("passage", Some(id), passage(1000, 2, "first, better"))
-            .unwrap();
-        log.append("passage", Some(id), passage(3000, 1, "gone"))
-            .unwrap();
-        log.append(
-            "passage.removed",
-            Some(id),
-            json!({"id": voice_protocol::passage_id("mic", 3000)}),
-        )
-        .unwrap();
-        log.append("mark", Some(id), json!({"id":"k-1","kind":"user","at":1500,"until":null,"track":null,"detail":null,"label":"Here"})).unwrap();
-        log.append(
-            "frame",
-            Some(id),
-            json!({"id":"f-000002500","at":2500,"width":1920,"height":1080,"text":"Q3 roadmap"}),
-        )
-        .unwrap();
-        log.append(
-            "frame",
-            Some(id),
-            json!({"id":"f-000000500","at":500,"width":1920,"height":1080,"text":""}),
-        )
-        .unwrap();
-        log.append(
-            "meeting.state",
-            Some(id),
-            json!({"state":"processing","at":4000,"endedAt":99,"reason":"user"}),
-        )
-        .unwrap();
-        log.append(
-            "status",
-            None,
-            json!({"recording": null, "dictating": false}),
-        )
-        .unwrap();
-
-        let snap = lib.get(id, &log).unwrap();
-        assert_eq!(snap["head"], 12);
-        assert_eq!(snap["meeting"]["state"], "processing");
-        assert_eq!(snap["meeting"]["endedAt"], 99);
-        assert_eq!(snap["meeting"]["reason"], "user");
-        assert_eq!(snap["meeting"]["id"], id);
-        let texts: Vec<&str> = snap["passages"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|p| p["text"].as_str().unwrap())
-            .collect();
-        assert_eq!(texts, ["first, better", "second"]);
-        assert_eq!(snap["speakers"].as_array().unwrap().len(), 1);
-        assert_eq!(snap["marks"][0]["label"], "Here");
-        let frames: Vec<(&str, &str)> = snap["frames"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .map(|f| (f["id"].as_str().unwrap(), f["text"].as_str().unwrap()))
-            .collect();
-        assert_eq!(
-            frames,
-            [("f-000000500", ""), ("f-000002500", "Q3 roadmap")],
-            "oldest first, with their text"
-        );
-        assert!(snap["frames"][1].get("textOmitted").is_none());
-
-        // Every item passes the checks Rukoo applies to events.
-        for (event, list) in [
-            ("passage", "passages"),
-            ("speaker", "speakers"),
-            ("mark", "marks"),
-            ("frame", "frames"),
-        ] {
-            for data in snap[list].as_array().unwrap() {
-                let message = json!({"type":"event","seq":1,"event":event,"meeting":id,"createdAt":0,"data":data});
-                voice_protocol::validate_incoming(voice_protocol::Side::Voice, &message).unwrap();
-            }
-        }
-        let started = json!({"type":"event","seq":1,"event":"meeting.started","meeting":id,"createdAt":0,"data":snap["meeting"]});
-        voice_protocol::validate_incoming(voice_protocol::Side::Voice, &started).unwrap();
-
-        log.remove_meeting(id).unwrap();
-        assert!(lib.get(id, &log).is_none(), "a removed meeting isn't found");
-        assert!(lib.get("m-20200101-000000-0000", &log).is_none());
-    }
-
-    #[test]
-    fn three_thousand_frames_of_text_still_fit_one_reply() {
-        // 8,000 characters each, many of them three bytes in UTF-8: about 14 KB per frame, so
-        // 3,000 of them would be over 40 MB with every text in it.
-        let text: String = "Agenda \u{6f22}\u{5b57} \u{fc}n\u{ef}c\u{f6}d\u{e9} "
-            .chars()
-            .cycle()
-            .take(8_000)
-            .collect();
-        assert_eq!(text.chars().count(), voice_protocol::MAX_FRAME_TEXT_CHARS);
-        let mut snapshot = Snapshot::new(json!({"title": "Long"}));
-        for n in 0..3_000u64 {
-            let at = n * 10_000;
-            snapshot.apply(
-                events::FRAME,
-                &json!({"id": format!("f-{at:09}"), "at": at, "width": 2560, "height": 1440, "text": text}),
-            );
-        }
-        let known = Known {
-            state: MeetingState::Done,
-            at: Some(30_000_000),
-            ended_at: Some(1),
-            reason: None,
-            length: 30_000_000,
-        };
-        let snap = snapshot.finish("m-20261030-171203-4f2a", known, 3_000);
-        let reply = json!({"type": "reply", "id": "c-1", "ok": true, "result": snap});
-        let bytes = serde_json::to_vec(&reply).unwrap().len();
-        assert!(
-            bytes < voice_protocol::MAX_VOICE_MESSAGE,
-            "{bytes} bytes don't fit"
-        );
-        let frames = snap["frames"].as_array().unwrap();
-        assert_eq!(frames.len(), 3_000);
-        assert!(
-            serde_json::to_vec(&snap["frames"]).unwrap().len()
-                <= voice_protocol::SNAPSHOT_FRAME_TEXT
-        );
-        // The newest keep their text, the oldest are marked; nothing in between is mixed up.
-        let kept = frames.iter().filter(|f| f["text"] == text).count();
-        assert!(kept > 100, "only {kept} frames kept their text");
-        let first_kept = frames.len() - kept;
-        assert!(frames[..first_kept]
-            .iter()
-            .all(|f| f["text"] == "" && f["textOmitted"] == true));
-        assert!(frames[first_kept..]
-            .iter()
-            .all(|f| f.get("textOmitted").is_none()));
-        assert_eq!(frames[0]["at"], 0, "oldest first");
-    }
-
-    #[test]
-    fn media_is_audio_or_screen_media() {
-        let tmp = TempDir::new("library-media");
-        let lib = Library::open(tmp.path()).unwrap();
-        let dir = lib.create(&args("Media")).unwrap();
-        assert!(!dir.has_media());
-        let [video, frames, clips] = dir.screen_media_dirs();
-        assert_eq!(video, dir.path().join("screen").join("video"));
-        assert_eq!(frames, dir.path().join("screen").join("frames"));
-        assert_eq!(clips, dir.path().join("screen").join("clips"));
-        fs::create_dir_all(&frames).unwrap();
-        assert!(dir.has_media(), "frames alone are media");
-        fs::remove_dir_all(&frames).unwrap();
-        fs::create_dir_all(dir.audio_dir()).unwrap();
-        assert!(dir.has_media());
-    }
-
-    #[test]
-    fn the_last_line_tells_whether_the_recording_stopped() {
-        let tmp = TempDir::new("library-last-line");
-        let path = tmp.path().join("t.jsonl");
-        assert!(last_line(&path).is_none());
-        let mut text = String::new();
-        for t in 0..3000 {
-            text.push_str(
-                &json!({"kind":"heartbeat","t":t,"wall":t,"samples":{"mic": t}}).to_string(),
-            );
-            text.push('\n');
-        }
-        fs::write(&path, &text).unwrap();
-        assert!(matches!(
-            last_line(&path),
-            Some(Line::Heartbeat { t: 2999, .. })
-        ));
-        text.push_str(
-            "{\"kind\":\"stop\",\"t\":3000,\"wall\":1,\"reason\":\"user\"}\n{\"kind\":\"hea",
-        );
-        fs::write(&path, &text).unwrap();
-        assert!(matches!(last_line(&path), Some(Line::Stop { t: 3000, .. })));
-    }
 }

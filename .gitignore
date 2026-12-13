@@ -5,3 +5,5 @@ playwright-report/
 *.log
 .DS_Store
 tmp/
+# The team chat's emoji data, generated from emojibase-data by scripts/emoji-data.js on npm install, start and dist.
+src/renderer/emoji/data-*.js

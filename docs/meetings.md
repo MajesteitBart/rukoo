@@ -1,6 +1,6 @@
 # Meetings
 
-[Rukoo Voice](../voice/README.md) records your meetings on this computer: your microphone, the call audio and, if you want, the screen. Rukoo shows them as they happen, next to your agent. The **Meet** tab in the title bar, or `Ctrl+3`, replaces the message list and the reader with the meeting view.
+[Rukoo Voice](../voice/README.md) records your meetings on this computer: your microphone, the call audio and, if you want, the screen. Rukoo shows them as they happen, next to your agent. The **Meet** tab on the left of the window, or `Ctrl+3`, replaces the message list and the reader with the meeting view.
 
 Rukoo can't start Rukoo Voice. While Voice isn't running, the view says so and still shows the meetings Rukoo kept from before. With no meeting on screen it says where to open Voice and offers **Get Rukoo Voice**, the download for Windows or a Mac with Apple silicon from rukoo.io, and **Check again**, which looks for Voice for a few seconds. **Record a meeting** in the sidebar waits, with the reason under it. The sidebar's status line says Voice not running, Update needed when Rukoo or Voice is too old for the other (with **Check for updates** or **Update Rukoo Voice**), or Not connected when Rukoo refused Voice's connection file because other accounts on the computer can read it. Settings › Meetings & Voice offers the same steps. Choosing Meetings in the [setup wizard](setup.md) brings a step with Voice's downloads and install steps for Windows and macOS, and a card that turns green once Voice connects.
 
@@ -31,6 +31,8 @@ Voice keeps recording when Rukoo quits or loses the connection. When Rukoo comes
 ## The meeting view
 
 Use the edit button beside the title, or **Rename meeting** in the sidebar's right-click menu, to rename a meeting. Enter saves, Escape cancels; titles have 1 to 200 characters. Rukoo keeps the title across restarts and uses it in meeting search and transcript tools. Voice keeps the original title; with bucket sync on, the new one reaches your other computers too ([Your other computers](#your-other-computers)).
+
+When Voice couldn't finish the transcript, for example because its transcription model or key was wrong, the header says **Transcript incomplete**; hover it for Voice's reason. Fix the cause in Voice's Settings, then use **Transcribe again** in the header or in the sidebar's right-click menu. Voice transcribes the audio it kept, the state changes to **Finishing the transcript**, and the missing lines arrive. Voice also tries again by itself each time it starts. When the audio is gone or Voice's Settings still don't allow transcription, Rukoo says so. An older Voice needs an update first.
 
 The header menu and sidebar offer **Delete meeting** once recording and processing have finished. The confirmation names the data being removed: audio, screen recordings, transcript, notes, speaker names and corrections. Deletion is permanent on this computer. Voice queues a bucket index tombstone, including while offline, so the meeting cannot be restored after the next connection, and your other computers that sync to the bucket delete it too the next time they look; encrypted objects remain subject to the bucket's lifecycle rules. Chats stay and show **Meeting deleted**. An older Voice needs an update before it can delete a meeting.
 

@@ -1,0 +1,477 @@
+{
+  "INBOX": [
+    {
+      "from": {
+        "name": "ANWB Newsletter",
+        "address": "newsletter@anwb.nl"
+      },
+      "subject": "Traffic fines in 2027: what you will pay",
+      "time": {
+        "days": 0,
+        "hour": 14,
+        "minute": 45
+      },
+      "unread": true,
+      "newsletter": {
+        "brand": "ANWB",
+        "color": "#0b5cad",
+        "title": "Driving in low sun: keep your windows clean",
+        "intro": "Follow these tips to improve visibility and avoid dangerous situations.",
+        "items": [
+          {
+            "title": "Top 10 cheapest new cars",
+            "text": "These models cost the least to buy and maintain."
+          },
+          {
+            "title": "Traffic fines in 2027: what you will pay",
+            "text": "An overview of the new fines for each offence."
+          },
+          {
+            "title": "Winter tyres: when should you switch?",
+            "text": "Below 7°C, winter tyres offer better grip than summer tyres."
+          }
+        ]
+      }
+    },
+    {
+      "from": {
+        "name": "Forward Future (Matthew Berman)",
+        "address": "newsletter@forwardfuture.ai"
+      },
+      "subject": "The music industry can't agree on AI",
+      "time": {
+        "days": 0,
+        "hour": 14,
+        "minute": 6
+      },
+      "unread": true,
+      "newsletter": {
+        "brand": "Forward Future",
+        "color": "#111111",
+        "title": "Video: 28 Days of OpenAI",
+        "intro": "This week in AI: labels split on licensing, new agent benchmarks and a look back at a busy month.",
+        "items": [
+          {
+            "title": "The music industry can't agree on AI",
+            "text": "Two major labels signed deals while a third filed suit."
+          },
+          {
+            "title": "Agents in the enterprise",
+            "text": "Why most pilots stall after the demo, and what the successful ones do differently."
+          }
+        ]
+      }
+    },
+    {
+      "from": {
+        "name": "Vandebron",
+        "address": "support@vandebron.nl"
+      },
+      "subject": "Here is another copy of your contract",
+      "time": {
+        "days": 0,
+        "hour": 13,
+        "minute": 0
+      },
+      "unread": true,
+      "attachments": [
+        "Contract-confirmation.pdf"
+      ],
+      "text": "Dear Demo User,\n\nCustomer number: 2434702\n\nDo you agree to your new contract? The contract confirmation is attached.\n\nGreen regards,\nVandebron"
+    },
+    {
+      "from": {
+        "name": "Vandebron",
+        "address": "support@vandebron.nl"
+      },
+      "subject": "Here is another copy of your contract",
+      "time": {
+        "days": 0,
+        "hour": 12,
+        "minute": 54
+      },
+      "unread": true,
+      "attachments": [
+        "Contract-confirmation.pdf"
+      ],
+      "text": "Dear Demo User,\n\nCustomer number: 2434702\n\nDo you agree to your new contract? The contract confirmation is attached.\n\nGreen regards,\nVandebron"
+    },
+    {
+      "from": {
+        "name": "Vandebron No Reply",
+        "address": "noreply@vandebron.nl"
+      },
+      "subject": "Your password has changed",
+      "time": {
+        "days": 0,
+        "hour": 12,
+        "minute": 30
+      },
+      "unread": true,
+      "text": "Your password has changed.\n\nIf this was not you, contact us immediately."
+    },
+    {
+      "from": {
+        "name": "Vandebron No Reply",
+        "address": "noreply@vandebron.nl"
+      },
+      "subject": "Your sign-in details have been updated",
+      "time": {
+        "days": 0,
+        "hour": 12,
+        "minute": 30
+      },
+      "text": "Your sign-in details have been updated.\n\nYou can now sign in to My Vandebron with your new details."
+    },
+    {
+      "from": {
+        "name": "Vandebron No Reply",
+        "address": "noreply@vandebron.nl"
+      },
+      "subject": "How to change your My Vandebron password",
+      "time": {
+        "days": 0,
+        "hour": 12,
+        "minute": 29
+      },
+      "text": "How to change your My Vandebron password.\n\nClick the link below to set a new password:\nhttps://example.com/password"
+    },
+    {
+      "from": {
+        "name": "Vandebron No Reply",
+        "address": "noreply@vandebron.nl"
+      },
+      "subject": "Failed sign-in attempt on your My Vandebron account",
+      "time": {
+        "days": 0,
+        "hour": 12,
+        "minute": 29
+      },
+      "text": "Failed sign-in attempt on your My Vandebron account.\n\nWe noticed a failed sign-in attempt. If this was not you, change your password."
+    },
+    {
+      "from": {
+        "name": "Bencompare",
+        "address": "info@bencompare.nl"
+      },
+      "subject": "Sign in to Bencompare",
+      "time": {
+        "days": 0,
+        "hour": 12,
+        "minute": 28
+      },
+      "text": "Your Bencompare account\n\nSign in using the link below. The link is valid for 15 minutes.\nhttps://example.com/sign-in"
+    },
+    {
+      "from": {
+        "name": "Google",
+        "address": "no-reply@accounts.google.com"
+      },
+      "subject": "You updated some of your Google Account details",
+      "time": {
+        "days": 0,
+        "hour": 11,
+        "minute": 2
+      },
+      "unread": true,
+      "newsletter": {
+        "brand": "Google",
+        "color": "#1a73e8",
+        "title": "Your Google Account details have been updated",
+        "intro": "You updated some of your Google Account details. If this was you, no action is needed.",
+        "items": [
+          {
+            "title": "Security check",
+            "text": "Review recent security activity in your Google Account."
+          }
+        ]
+      }
+    },
+    {
+      "from": {
+        "name": "Serus",
+        "address": "alerts@serus.example"
+      },
+      "subject": "5 more exposures ready to review",
+      "time": {
+        "days": 0,
+        "hour": 10,
+        "minute": 20
+      },
+      "starred": true,
+      "newsletter": {
+        "brand": "Serus",
+        "color": "#7b61ff",
+        "title": "5 more exposures ready to review",
+        "intro": "Your email may be exposed in data breaches. Unlock all now or review the ones below.",
+        "items": [
+          {
+            "title": "Myspace (High)",
+            "text": "Account data exposed in a historic breach."
+          },
+          {
+            "title": "Wbgames (Low)",
+            "text": "Account e-mail address exposed."
+          },
+          {
+            "title": "Adobe (High)",
+            "text": "E-mail address and password hint exposed."
+          }
+        ]
+      }
+    },
+    {
+      "from": {
+        "name": "Sanne de Vries",
+        "address": "sanne@example.com"
+      },
+      "subject": "Call on Thursday",
+      "time": {
+        "days": 1,
+        "hour": 16,
+        "minute": 12
+      },
+      "to": [
+        {
+          "name": "Demo User",
+          "address": "demo@example.com"
+        }
+      ],
+      "cc": [
+        {
+          "name": "Joris Bakker",
+          "address": "joris@example.com"
+        }
+      ],
+      "unread": true,
+      "key": "call",
+      "attachments": [
+        "Proposal-v3.pdf"
+      ],
+      "text": "Hi!\n\nShall we have a call on Thursday at 10:00 to discuss the proposal? I have attached the latest version.\n\nBest,\nSanne"
+    },
+    {
+      "from": {
+        "name": "NS",
+        "address": "noreply@ns.nl"
+      },
+      "subject": "Your travel summary for September",
+      "time": {
+        "days": 1,
+        "hour": 9,
+        "minute": 3
+      },
+      "text": "Your travel summary for September is ready in My NS.\n\nTotal distance travelled: 412 km."
+    },
+    {
+      "from": {
+        "name": "bol",
+        "address": "service@bol.com"
+      },
+      "subject": "Your parcel is on its way",
+      "time": {
+        "days": 2,
+        "hour": 18,
+        "minute": 40
+      },
+      "text": "Good news! Your parcel is on its way and will arrive tomorrow between 13:00 and 16:00."
+    },
+    {
+      "from": {
+        "name": "Joris Bakker",
+        "address": "joris@example.com"
+      },
+      "subject": "Re: Dinner on Saturday",
+      "time": {
+        "days": 3,
+        "hour": 20,
+        "minute": 15
+      },
+      "to": [
+        {
+          "name": "Demo User",
+          "address": "demo@example.com"
+        }
+      ],
+      "starred": true,
+      "replyTo": "dinner",
+      "text": "Great, I will book a table for 19:30. See you on Saturday!\n\n> Saturday works for me too."
+    },
+    {
+      "from": {
+        "name": "Dutch Tax Administration",
+        "address": "noreply@belastingdienst.example"
+      },
+      "subject": "You have a new message",
+      "time": {
+        "days": 9,
+        "hour": 8,
+        "minute": 0
+      },
+      "text": "You have a new message in your inbox on MijnOverheid."
+    }
+  ],
+  "Sent": [
+    {
+      "from": {
+        "name": "Demo User",
+        "address": "demo@example.com"
+      },
+      "subject": "Re: Call on Thursday",
+      "time": {
+        "days": 1,
+        "hour": 17,
+        "minute": 2
+      },
+      "to": [
+        {
+          "name": "Sanne de Vries",
+          "address": "sanne@example.com"
+        }
+      ],
+      "replyTo": "call",
+      "text": "Thursday at 10:00 works for me. I will call you.\n\nSent from my PC"
+    },
+    {
+      "from": {
+        "name": "Demo User",
+        "address": "demo@example.com"
+      },
+      "subject": "Dinner on Saturday",
+      "time": {
+        "days": 3,
+        "hour": 19,
+        "minute": 50
+      },
+      "to": [
+        {
+          "name": "Joris Bakker",
+          "address": "joris@example.com"
+        }
+      ],
+      "key": "dinner",
+      "text": "Saturday works for me too. Could you book a table?"
+    },
+    {
+      "from": {
+        "name": "Demo User",
+        "address": "demo@example.com"
+      },
+      "subject": "Question about my contract",
+      "time": {
+        "days": 4,
+        "hour": 10,
+        "minute": 30
+      },
+      "to": [
+        {
+          "name": "Vandebron",
+          "address": "support@vandebron.nl"
+        }
+      ],
+      "text": "Good afternoon,\n\nCould you send the contract again? I have not received it.\n\nKind regards,\nDemo User"
+    }
+  ],
+  "Drafts": [
+    {
+      "from": {
+        "name": "Demo User",
+        "address": "demo@example.com"
+      },
+      "subject": "Quote request",
+      "time": {
+        "days": 2,
+        "hour": 11,
+        "minute": 0
+      },
+      "to": [
+        {
+          "name": "",
+          "address": "info@example.com"
+        }
+      ],
+      "text": "Hello,\n\nI would like to request a quote for"
+    },
+    {
+      "from": {
+        "name": "Demo User",
+        "address": "demo@example.com"
+      },
+      "subject": "Holiday ideas",
+      "time": {
+        "days": 5,
+        "hour": 21,
+        "minute": 0
+      },
+      "to": [],
+      "text": "Lisbon? Porto?"
+    },
+    {
+      "from": {
+        "name": "Demo User",
+        "address": "demo@example.com"
+      },
+      "subject": "Notes",
+      "time": {
+        "days": 6,
+        "hour": 9,
+        "minute": 30
+      },
+      "to": [
+        {
+          "name": "Sanne de Vries",
+          "address": "sanne@example.com"
+        }
+      ],
+      "text": "Action items:\n- send the proposal\n- create a schedule"
+    }
+  ],
+  "Trash": [
+    {
+      "from": {
+        "name": "Webshop",
+        "address": "promo@webshop.example"
+      },
+      "subject": "Last chance: 50% off",
+      "time": {
+        "days": 4,
+        "hour": 7,
+        "minute": 0
+      },
+      "text": "Today only: half price."
+    }
+  ],
+  "Invoices": [
+    {
+      "from": {
+        "name": "Ziggo",
+        "address": "billing@ziggo.example"
+      },
+      "subject": "Your invoice for October",
+      "time": {
+        "days": 5,
+        "hour": 6,
+        "minute": 0
+      },
+      "attachments": [
+        "Invoice-October.pdf"
+      ],
+      "text": "Your invoice for October is ready. The amount of €54.95 will be debited around the 28th."
+    }
+  ],
+  "Travel": [
+    {
+      "from": {
+        "name": "KLM",
+        "address": "noreply@klm.example"
+      },
+      "subject": "Your booking to Lisbon",
+      "time": {
+        "days": 12,
+        "hour": 14,
+        "minute": 0
+      },
+      "text": "Thank you for your booking. Booking reference: QX7P2L.\nDeparture: 14 November, 07:15 from Amsterdam Schiphol."
+    }
+  ]
+}

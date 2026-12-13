@@ -13,7 +13,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, serde::Deserialize)]
 pub struct Span {
     pub start: u64,
     pub end: u64,
@@ -21,10 +21,7 @@ pub struct Span {
 }
 
 /// Each scored passage with its reference speaker, and the id to reference speaker mapping.
-fn assign<'a>(
-    passages: &'a [Span],
-    reference: &[Span],
-) -> (Vec<(&'a Span, String)>, BTreeMap<String, String>) {
+fn assign<'a>(passages: &'a [Span], reference: &[Span]) -> (Vec<(&'a Span, String)>, BTreeMap<String, String>) {
     let mut scored = Vec::new();
     for p in passages {
         let mut overlap: BTreeMap<&str, u64> = BTreeMap::new();
@@ -75,12 +72,7 @@ pub fn accuracy(passages: &[Span], reference: &[Span]) -> f64 {
     }
     let right: u64 = scored
         .iter()
-        .filter(|(p, name)| {
-            p.speaker
-                .as_ref()
-                .and_then(|id| mapping.get(id))
-                .is_some_and(|mapped| mapped == name)
-        })
+        .filter(|(p, name)| p.speaker.as_ref().and_then(|id| mapping.get(id)).is_some_and(|mapped| mapped == name))
         .map(|(p, _)| p.end - p.start)
         .sum();
     right as f64 / total as f64

@@ -78,12 +78,7 @@
 /* ---------- scoped preflight ---------- */
 
 /* Zero specificity (:where) so any class rule, Rukoo's or ours, still wins. */
-:where(.bui *, .bui *::before, .bui *::after) {
-  box-sizing: border-box;
-  margin: 0;
-  padding: 0;
-  border: 0 solid;
-}
+:where(.bui *, .bui *::before, .bui *::after) { box-sizing: border-box; margin: 0; padding: 0; border: 0 solid; }
 :where(.bui button, .bui input, .bui textarea) {
   font: inherit;
   font-feature-settings: inherit;
@@ -94,125 +89,54 @@
   border-radius: 0;
   opacity: 1;
 }
-:where(.bui svg, .bui img, .bui video, .bui canvas) {
-  display: block;
-  vertical-align: middle;
-}
-:where(.bui img, .bui video) {
-  max-width: 100%;
-  height: auto;
-}
-:where(.bui a) {
-  color: inherit;
-  text-decoration: inherit;
-}
-.bui ::placeholder {
-  opacity: 1;
-  color: var(--ink-3);
-}
-.bui ::selection {
-  background: var(--accent-tint);
-  color: var(--ink);
-}
-.bui button:not(:disabled),
-.bui [role='button']:not([aria-disabled='true']),
-.bui a {
-  cursor: pointer;
-}
-.bui button:disabled {
-  cursor: default;
-}
-.bui textarea:focus-visible,
-.bui input:focus-visible {
-  outline: none;
-}
-.bui svg {
-  flex-shrink: 0;
-}
+:where(.bui svg, .bui img, .bui video, .bui canvas) { display: block; vertical-align: middle; }
+:where(.bui img, .bui video) { max-width: 100%; height: auto; }
+:where(.bui a) { color: inherit; text-decoration: inherit; }
+.bui ::placeholder { opacity: 1; color: var(--ink-3); }
+.bui ::selection { background: var(--accent-tint); color: var(--ink); }
+.bui button:not(:disabled), .bui [role='button']:not([aria-disabled='true']), .bui a { cursor: pointer; }
+.bui button:disabled { cursor: default; }
+.bui textarea:focus-visible, .bui input:focus-visible { outline: none; }
+.bui svg { flex-shrink: 0; }
 
 /* ---------- keyframes ---------- */
 
 @keyframes bui-shimmer-pulse {
-  0%,
-  100% {
-    opacity: 0.48;
-  }
-  50% {
-    opacity: 1;
-  }
+  0%, 100% { opacity: 0.48; }
+  50% { opacity: 1; }
 }
 @keyframes bui-fade-up {
-  from {
-    opacity: 0;
-    transform: translateY(8px);
-  }
-  to {
-    opacity: 1;
-    transform: translateY(0);
-  }
+  from { opacity: 0; transform: translateY(8px); }
+  to { opacity: 1; transform: translateY(0); }
 }
 @keyframes bui-fade-in {
-  from {
-    opacity: 0;
-  }
-  to {
-    opacity: 1;
-  }
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @keyframes bui-pop-in {
-  from {
-    opacity: 0;
-    transform: scale(0.95);
-  }
-  to {
-    opacity: 1;
-    transform: scale(1);
-  }
+  from { opacity: 0; transform: scale(0.95); }
+  to { opacity: 1; transform: scale(1); }
 }
 @keyframes bui-spin {
-  to {
-    transform: rotate(360deg);
-  }
+  to { transform: rotate(360deg); }
 }
 @keyframes bui-caret-blink {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0;
-  }
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0; }
 }
 @keyframes bui-pixel-on {
-  0%,
-  100% {
-    opacity: 0.15;
-  }
-  18%,
-  42% {
-    opacity: 1;
-  }
-  62% {
-    opacity: 0.15;
-  }
+  0%, 100% { opacity: 0.15; }
+  18%, 42% { opacity: 1; }
+  62% { opacity: 0.15; }
 }
 @keyframes bui-eq-bounce {
-  0%,
-  100% {
-    transform: scaleY(0.35);
-  }
-  50% {
-    transform: scaleY(1);
-  }
+  0%, 100% { transform: scaleY(0.35); }
+  50% { transform: scaleY(1); }
 }
 
 /* ---------- atoms ---------- */
 
-.bui-shimmer {
-  display: inline-block;
-  color: var(--ink-2);
-  animation: bui-shimmer-pulse 1.8s ease-in-out infinite;
-}
+.bui-shimmer { display: inline-block; color: var(--ink-2); animation: bui-shimmer-pulse 1.8s ease-in-out infinite; }
 
 .bui-spin {
   display: inline-block;
@@ -233,23 +157,13 @@
   border-radius: 9999px;
   background: var(--ink-3);
 }
-.bui-dot--ready {
-  background: var(--green);
-}
-.bui-dot--offline {
-  background: var(--red);
-}
-.bui-dot--busy {
-  background: var(--orange);
-}
+.bui-dot--ready { background: var(--green); }
+.bui-dot--offline { background: var(--red); }
+.bui-dot--busy { background: var(--orange); }
 /* Not in BUI: a chat with an answer you have not seen, blue like unread mail. */
-.bui-dot--unread {
-  background: var(--accent);
-}
+.bui-dot--unread { background: var(--accent); }
 /* An empty slot that keeps a row's text in line with the rows that have a dot. */
-.bui-dot--none {
-  visibility: hidden;
-}
+.bui-dot--none { visibility: hidden; }
 
 /* Buttons: pill shaped, press snaps to .96 like the original (scale is not transitioned). */
 .bui-btn {
@@ -259,77 +173,30 @@
   font-weight: 500;
   white-space: nowrap;
   user-select: none;
-  transition:
-    transform 150ms var(--ease-out),
-    background-color 150ms var(--ease-out),
-    opacity 150ms var(--ease-out);
+  transition: transform 150ms var(--ease-out), background-color 150ms var(--ease-out), opacity 150ms var(--ease-out);
 }
-.bui-btn:active {
-  scale: 0.96;
-}
-.bui-btn:disabled {
-  opacity: 0.5;
-  pointer-events: none;
-}
-.bui-btn--primary {
-  background: var(--ink);
-  color: var(--canvas);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-}
-.bui-btn--primary:hover {
-  opacity: 0.9;
-}
-.bui-btn--secondary {
-  background: var(--surface);
-  color: var(--ink);
-  box-shadow: var(--shadow-btn);
-}
-.bui-btn--secondary:hover {
-  background: var(--inset);
-}
-.bui-btn--secondary[aria-expanded='true'] {
-  background: var(--hover);
-}
-.bui-btn--ghost {
-  background: var(--hover-2);
-  color: var(--ink);
-}
-.bui-btn--ghost:hover {
-  background: var(--line-strong);
-}
-.bui-btn--accent {
-  background: var(--accent);
-  color: #fff;
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
-}
-.bui-btn--accent:hover {
-  background: var(--accent-ink);
-}
+.bui-btn:active { scale: 0.96; }
+.bui-btn:disabled { opacity: 0.5; pointer-events: none; }
+.bui-btn--primary { background: var(--ink); color: var(--canvas); box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14); }
+.bui-btn--primary:hover { opacity: 0.9; }
+.bui-btn--secondary { background: var(--surface); color: var(--ink); box-shadow: var(--shadow-btn); }
+.bui-btn--secondary:hover { background: var(--inset); }
+.bui-btn--secondary[aria-expanded='true'] { background: var(--hover); }
+.bui-btn--ghost { background: var(--hover-2); color: var(--ink); }
+.bui-btn--ghost:hover { background: var(--line-strong); }
+.bui-btn--accent { background: var(--accent); color: #fff; box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14); }
+.bui-btn--accent:hover { background: var(--accent-ink); }
 .bui-btn--danger {
   background: var(--red-tint);
   color: var(--red);
   box-shadow: 0 0 0 1px color-mix(in oklch, var(--red) 28%, transparent);
 }
-.bui-btn--danger:hover {
-  background: color-mix(in oklch, var(--red) 22%, transparent);
-}
-.bui-btn--quiet {
-  color: var(--ink);
-}
-.bui-btn--quiet:hover {
-  background: var(--hover);
-}
+.bui-btn--danger:hover { background: color-mix(in oklch, var(--red) 22%, transparent); }
+.bui-btn--quiet { color: var(--ink); }
+.bui-btn--quiet:hover { background: var(--hover); }
 /* Not in BUI: a text link that behaves like a button ("Set up Claude"). */
-.bui-btn--link {
-  color: var(--accent-ink);
-  padding: 0;
-  height: auto;
-  font-size: inherit;
-}
-.bui-btn--link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
+.bui-btn--link { color: var(--accent-ink); padding: 0; height: auto; font-size: inherit; }
+.bui-btn--link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .bui-btn--xs {
   height: 28px;
   border-radius: 9999px;
@@ -339,24 +206,9 @@
   line-height: 1;
   gap: 4px;
 }
-.bui-btn--sm {
-  height: 27px;
-  padding: 0 12px;
-  font-size: 13px;
-  line-height: 1;
-  border-radius: 9999px;
-  gap: 6px;
-}
-.bui-btn--md {
-  padding: 9px 16px;
-  font-size: 14px;
-  line-height: 1;
-  border-radius: 9999px;
-  gap: 8px;
-}
-.bui-btn--link.bui-btn--sm,
-.bui-btn--link.bui-btn--md,
-.bui-btn--link.bui-btn--xs {
+.bui-btn--sm { height: 27px; padding: 0 12px; font-size: 13px; line-height: 1; border-radius: 9999px; gap: 6px; }
+.bui-btn--md { padding: 9px 16px; font-size: 14px; line-height: 1; border-radius: 9999px; gap: 8px; }
+.bui-btn--link.bui-btn--sm, .bui-btn--link.bui-btn--md, .bui-btn--link.bui-btn--xs {
   height: auto;
   padding: 0;
   border-radius: 3px;
@@ -380,29 +232,10 @@
   background: hsl(var(--h) 38% 27%);
   color: hsl(var(--h) 70% 84%);
 }
-:root.light .bui-mono {
-  background: hsl(var(--h) 60% 93%);
-  color: hsl(var(--h) 45% 32%);
-}
-.bui-mono.has-img,
-:root.light .bui-mono.has-img {
-  background: #fff;
-  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08);
-}
-.bui-mono img {
-  width: 72%;
-  height: 72%;
-  object-fit: contain;
-  border-radius: 2px;
-}
-.bui-mono--agent {
-  background: var(--accent-tint);
-  color: var(--accent-ink);
-}
-:root.light .bui-mono--agent {
-  background: var(--accent-tint);
-  color: var(--accent-ink);
-}
+:root.light .bui-mono { background: hsl(var(--h) 60% 93%); color: hsl(var(--h) 45% 32%); }
+.bui-mono.has-img, :root.light .bui-mono.has-img { background: #fff; box-shadow: inset 0 0 0 1px rgba(0, 0, 0, 0.08); }
+.bui-mono img { width: 72%; height: 72%; object-fit: contain; border-radius: 2px; }
+.bui-mono--agent, :root.light .bui-mono--agent { background: var(--accent-tint); color: var(--accent-ink); }
 
 /* Entity chip: the composer's context chip (sender monogram, subject, remove). */
 .bui-entity {
@@ -417,9 +250,7 @@
   box-shadow: var(--shadow-hairline);
   animation: bui-pop-in 200ms var(--ease-out-strong) both;
 }
-.bui-entity.has-remove {
-  padding-right: 3px;
-}
+.bui-entity.has-remove { padding-right: 3px; }
 .bui-entity__name {
   flex-shrink: 0;
   max-width: 144px;
@@ -447,14 +278,9 @@
   justify-content: center;
   border-radius: 9999px;
   color: var(--ink-3);
-  transition:
-    color 100ms var(--ease-default),
-    background-color 100ms var(--ease-default);
+  transition: color 100ms var(--ease-default), background-color 100ms var(--ease-default);
 }
-.bui-entity__x:hover {
-  background: color-mix(in oklab, var(--line) 70%, transparent);
-  color: var(--ink);
-}
+.bui-entity__x:hover { background: color-mix(in oklab, var(--line) 70%, transparent); color: var(--ink); }
 /* Instead of a monogram: a mail badge, as on email sources, for the newer email a chat was continued from. */
 .bui-entity__badge {
   display: inline-flex;
@@ -473,9 +299,7 @@
   background: color-mix(in oklab, var(--ink-3) 18%, transparent);
   color: var(--ink-2);
 }
-.bui-entity--attached .bui-entity__sub {
-  flex-shrink: 0;
-}
+.bui-entity--attached .bui-entity__sub { flex-shrink: 0; }
 /* A pending attachment pulses gently on the compositor while upload or conversion runs. */
 .bui-entity--attached.is-pending .bui-entity__name {
   color: var(--ink-2);
@@ -494,38 +318,15 @@
     background-color 100ms var(--ease-default),
     border-color 100ms var(--ease-default);
 }
-.bui-entity--add svg {
-  color: var(--ink-3);
-  transition: color 100ms var(--ease-default);
-}
-.bui-entity--add .bui-entity__name {
-  color: inherit;
-}
-.bui-entity--add:hover {
-  border-color: var(--ink-3);
-  background: var(--field);
-  color: var(--ink);
-}
-.bui-entity--add:hover svg {
-  color: var(--ink-2);
-}
-.bui-entity--add:active {
-  scale: 0.97;
-}
+.bui-entity--add svg { color: var(--ink-3); transition: color 100ms var(--ease-default); }
+.bui-entity--add .bui-entity__name { color: inherit; }
+.bui-entity--add:hover { border-color: var(--ink-3); background: var(--field); color: var(--ink); }
+.bui-entity--add:hover svg { color: var(--ink-2); }
+.bui-entity--add:active { scale: 0.97; }
 
 /* Loading state: 3x3 pixel grid, label, live timer. */
-.bui-load {
-  display: flex;
-  width: fit-content;
-  align-items: center;
-  gap: 10px;
-}
-.bui-load__grid {
-  display: grid;
-  flex-shrink: 0;
-  grid-template-columns: repeat(3, 4px);
-  gap: 1.5px;
-}
+.bui-load { display: flex; width: fit-content; align-items: center; gap: 10px; }
+.bui-load__grid { display: grid; flex-shrink: 0; grid-template-columns: repeat(3, 4px); gap: 1.5px; }
 .bui-load__cell {
   width: 4px;
   height: 4px;
@@ -534,11 +335,7 @@
   opacity: 0.15;
   animation: bui-pixel-on 650ms ease-in-out var(--delay) infinite;
 }
-.bui-load__label {
-  font-size: 13px;
-  font-weight: 500;
-  color: var(--ink-2);
-}
+.bui-load__label { font-size: 13px; font-weight: 500; color: var(--ink-2); }
 .bui-load__time {
   font-family: var(--font-mono);
   font-size: 12px;
@@ -548,44 +345,17 @@
 
 /* ---------- stream text ---------- */
 
-.bui-stream {
-  user-select: text;
-  font-size: 13px;
-  line-height: 1.625;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-}
+.bui-stream { user-select: text; font-size: 13px; line-height: 1.625; color: var(--ink); overflow-wrap: anywhere; }
 /* :where() keeps these at the specificity of the spacing rule below, so the spacing wins. */
-.bui-stream :where(p, ul, ol, pre, blockquote) {
-  margin: 0;
-}
-.bui-stream p {
-  text-wrap: pretty;
-}
-.bui-stream > * + *,
-.bui-stream blockquote > * + * {
-  margin-top: 8px;
-}
+.bui-stream :where(p, ul, ol, pre, blockquote) { margin: 0; }
+.bui-stream p { text-wrap: pretty; }
+.bui-stream > * + *, .bui-stream blockquote > * + * { margin-top: 8px; }
 /* The markdown subset agents write: lists, code, quotes, headings as bold lines. */
-.bui-stream ul,
-.bui-stream ol {
-  padding-left: 20px;
-}
-.bui-stream li {
-  padding-left: 2px;
-}
-.bui-stream li + li,
-.bui-stream li > ul,
-.bui-stream li > ol {
-  margin-top: 3px;
-}
-.bui-stream li::marker {
-  color: var(--ink-3);
-}
-.bui-stream strong,
-.bui-stream .bui-md-h {
-  font-weight: 600;
-}
+.bui-stream ul, .bui-stream ol { padding-left: 20px; }
+.bui-stream li { padding-left: 2px; }
+.bui-stream li + li, .bui-stream li > ul, .bui-stream li > ol { margin-top: 3px; }
+.bui-stream li::marker { color: var(--ink-3); }
+.bui-stream strong, .bui-stream .bui-md-h { font-weight: 600; }
 .bui-stream code {
   border-radius: 4px;
   background: var(--field);
@@ -604,23 +374,9 @@
   white-space: pre;
   overflow-wrap: normal;
 }
-.bui-stream pre code {
-  border-radius: 0;
-  background: none;
-  padding: 0;
-  font-size: inherit;
-}
-.bui-stream blockquote {
-  border-left: 2px solid var(--line-strong);
-  padding-left: 10px;
-  color: var(--ink-2);
-}
-.bui-stream hr,
-.bui-stream > * + hr {
-  margin: 12px 0;
-  border: 0;
-  border-top: 1px solid var(--line);
-}
+.bui-stream pre code { border-radius: 0; background: none; padding: 0; font-size: inherit; }
+.bui-stream blockquote { border-left: 2px solid var(--line-strong); padding-left: 10px; color: var(--ink-2); }
+.bui-stream hr, .bui-stream > * + hr { margin: 12px 0; border: 0; border-top: 1px solid var(--line); }
 .bui-stream a {
   color: var(--accent-ink);
   text-decoration: underline;
@@ -628,13 +384,8 @@
   text-underline-offset: 2px;
   transition: text-decoration-color 150ms var(--ease-default);
 }
-.bui-stream a:hover {
-  text-decoration-color: currentColor;
-}
-.bui-stream--interim {
-  font-size: 12.5px;
-  color: var(--ink-2);
-}
+.bui-stream a:hover { text-decoration-color: currentColor; }
+.bui-stream--interim { font-size: 12.5px; color: var(--ink-2); }
 .bui-stream__tail {
   filter: blur(1.6px);
   -webkit-mask-image: linear-gradient(to right, #000 20%, rgba(0, 0, 0, 0.2));
@@ -651,17 +402,11 @@
   vertical-align: text-bottom;
   animation: bui-caret-blink 1s step-end infinite;
 }
-.bui-stream__caret.is-streaming {
-  animation: none;
-}
+.bui-stream__caret.is-streaming { animation: none; }
 
 /* ---------- thinking ---------- */
 
-.bui-think {
-  display: flex;
-  width: 100%;
-  flex-direction: column;
-}
+.bui-think { display: flex; width: 100%; flex-direction: column; }
 .bui-think__head {
   margin: 0 -6px;
   display: flex;
@@ -672,37 +417,14 @@
   border-radius: 8px;
   padding: 4px 6px;
   text-align: left;
-  transition:
-    color 100ms var(--ease-default),
-    background-color 100ms var(--ease-default);
+  transition: color 100ms var(--ease-default), background-color 100ms var(--ease-default);
 }
-.bui-think.has-text .bui-think__head:hover {
-  background: var(--hover-2);
-}
-.bui-think__head:disabled {
-  cursor: default;
-}
-.bui-think__icon {
-  display: flex;
-  flex-shrink: 0;
-  color: var(--ink-3);
-  transition: color 200ms var(--ease-default);
-}
-.bui-think.is-working .bui-think__icon {
-  color: var(--ink-2);
-}
-.bui-think__status {
-  display: flex;
-  align-items: baseline;
-  gap: 6px;
-  min-width: 0;
-}
-.bui-think__active {
-  font-size: 13px;
-  font-weight: 500;
-  white-space: nowrap;
-  color: var(--ink-2);
-}
+.bui-think.has-text .bui-think__head:hover { background: var(--hover-2); }
+.bui-think__head:disabled { cursor: default; }
+.bui-think__icon { display: flex; flex-shrink: 0; color: var(--ink-3); transition: color 200ms var(--ease-default); }
+.bui-think.is-working .bui-think__icon { color: var(--ink-2); }
+.bui-think__status { display: flex; align-items: baseline; gap: 6px; min-width: 0; }
+.bui-think__active { font-size: 13px; font-weight: 500; white-space: nowrap; color: var(--ink-2); }
 .bui-think__secs {
   font-family: var(--font-mono);
   font-size: 11.5px;
@@ -716,34 +438,17 @@
   color: var(--ink-2);
   animation: bui-fade-in 350ms var(--ease-out) both;
 }
-.bui-think__chev {
-  color: var(--ink-3);
-  transition: transform 300ms var(--ease-default);
-}
-.bui-think.is-expanded .bui-think__chev {
-  transform: rotate(180deg);
-}
+.bui-think__chev { color: var(--ink-3); transition: transform 300ms var(--ease-default); }
+.bui-think.is-expanded .bui-think__chev { transform: rotate(180deg); }
 .bui-think__collapse {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
-  transition:
-    grid-template-rows 400ms var(--ease-out-strong),
-    opacity 400ms var(--ease-out-strong);
+  transition: grid-template-rows 400ms var(--ease-out-strong), opacity 400ms var(--ease-out-strong);
 }
-.bui-think.is-expanded > .bui-think__collapse {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-.bui-think__collapse > div {
-  overflow: hidden;
-}
-.bui-think__wrap {
-  position: relative;
-  margin-top: 4px;
-  margin-left: 5px;
-  padding-left: 16px;
-}
+.bui-think.is-expanded > .bui-think__collapse { grid-template-rows: 1fr; opacity: 1; }
+.bui-think__collapse > div { overflow: hidden; }
+.bui-think__wrap { position: relative; margin-top: 4px; margin-left: 5px; padding-left: 16px; }
 .bui-think__rail {
   position: absolute;
   left: 3px;
@@ -753,12 +458,7 @@
   background: var(--line);
   transition: height 500ms var(--ease-out-strong);
 }
-.bui-think__trace {
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  padding: 4px 0;
-}
+.bui-think__trace { display: flex; flex-direction: column; gap: 4px; padding: 4px 0; }
 .bui-think__text {
   padding: 2px 6px;
   font-size: 12.5px;
@@ -772,18 +472,8 @@
 
 /* ---------- tool chips ---------- */
 
-.bui-tools {
-  display: flex;
-  width: 100%;
-  flex-direction: column;
-  gap: 4px;
-}
-.bui-tools__row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  max-width: 100%;
-}
+.bui-tools { display: flex; width: 100%; flex-direction: column; gap: 4px; }
+.bui-tools__row { display: flex; flex-wrap: wrap; gap: 6px; max-width: 100%; }
 .bui-tool {
   display: inline-flex;
   height: 28px;
@@ -798,20 +488,12 @@
   color: var(--ink);
   text-align: left;
   box-shadow: var(--shadow-btn);
-  transition:
-    color 100ms var(--ease-default),
-    background-color 100ms var(--ease-default);
+  transition: color 100ms var(--ease-default), background-color 100ms var(--ease-default);
   animation: bui-pop-in 250ms var(--ease-out-strong) both;
 }
-.bui-tool.has-detail:hover {
-  background: var(--hover);
-}
-.bui-tool[aria-expanded='true'] {
-  background: var(--hover-2);
-}
-.bui-tool:not(.has-detail) {
-  cursor: default;
-}
+.bui-tool.has-detail:hover { background: var(--hover); }
+.bui-tool[aria-expanded='true'] { background: var(--hover-2); }
+.bui-tool:not(.has-detail) { cursor: default; }
 .bui-tool__ico {
   display: flex;
   width: 14px;
@@ -821,24 +503,10 @@
   justify-content: center;
   color: var(--ink-3);
 }
-.bui-tool.is-rukoo .bui-tool__ico {
-  color: var(--accent-ink);
-}
-.bui-tool__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.bui-tool.is-running .bui-tool__label {
-  color: var(--ink-2);
-}
-.bui-tool__count {
-  flex-shrink: 0;
-  margin-left: -2px;
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-}
+.bui-tool.is-rukoo .bui-tool__ico { color: var(--accent-ink); }
+.bui-tool__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bui-tool.is-running .bui-tool__label { color: var(--ink-2); }
+.bui-tool__count { flex-shrink: 0; margin-left: -2px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
 .bui-tool__status {
   display: flex;
   width: 12px;
@@ -847,12 +515,8 @@
   align-items: center;
   justify-content: center;
 }
-.bui-tool.is-done .bui-tool__status {
-  color: var(--green);
-}
-.bui-tool.is-error .bui-tool__status {
-  color: var(--red);
-}
+.bui-tool.is-done .bui-tool__status { color: var(--green); }
+.bui-tool.is-error .bui-tool__status { color: var(--red); }
 .bui-tool__detail {
   margin: 2px 0 2px 8px;
   border-left: 1px solid var(--line);
@@ -865,31 +529,14 @@
   user-select: text;
   animation: bui-fade-up 200ms var(--ease-out-strong) both;
 }
-.bui-tool__detail.is-mono {
-  font-family: var(--font-mono);
-  font-size: 11px;
-}
+.bui-tool__detail.is-mono { font-family: var(--font-mono); font-size: 11px; }
 
 /* ---------- transcript lines ---------- */
 
-.bui-ubwrap {
-  display: flex;
-  justify-content: flex-end;
-  padding-left: 56px;
-}
+.bui-ubwrap { display: flex; justify-content: flex-end; padding-left: 56px; }
 /* What went along with a message: its chips above the text, right-aligned like the bubble. */
-.bui-ubwrap:has(.bui-ubatt) {
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 6px;
-}
-.bui-ubatt {
-  display: flex;
-  max-width: 100%;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 6px;
-}
+.bui-ubwrap:has(.bui-ubatt) { flex-direction: column; align-items: flex-end; gap: 6px; }
+.bui-ubatt { display: flex; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; gap: 6px; }
 .bui-ub {
   border-radius: 12px;
   background: var(--field);
@@ -904,16 +551,8 @@
 }
 /* A message that waits: the bubble with a dashed edge, like other things that aren't there yet, and a quiet line
  * under it that says when it goes, with its actions. */
-.bui-queued {
-  flex-direction: column;
-  align-items: flex-end;
-  gap: 4px;
-}
-.bui-queued .bui-ub {
-  color: var(--ink-2);
-  outline: 1px dashed var(--line-strong);
-  outline-offset: -1px;
-}
+.bui-queued { flex-direction: column; align-items: flex-end; gap: 4px; }
+.bui-queued .bui-ub { color: var(--ink-2); outline: 1px dashed var(--line-strong); outline-offset: -1px; }
 .bui-queued__line {
   display: flex;
   max-width: 100%;
@@ -923,16 +562,8 @@
   font-size: 11.5px;
   color: var(--ink-3);
 }
-.bui-queued__ico {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-}
-.bui-queued__status {
-  min-width: 0;
-  margin-right: 2px;
-  text-wrap: pretty;
-}
+.bui-queued__ico { display: flex; flex-shrink: 0; align-items: center; }
+.bui-queued__status { min-width: 0; margin-right: 2px; text-wrap: pretty; }
 .bui-queued__btn {
   display: flex;
   width: 22px;
@@ -942,18 +573,10 @@
   justify-content: center;
   border-radius: 6px;
   color: var(--ink-3);
-  transition:
-    color 120ms var(--ease-default),
-    background-color 120ms var(--ease-default);
+  transition: color 120ms var(--ease-default), background-color 120ms var(--ease-default);
 }
-.bui-queued__btn:hover:enabled {
-  background: var(--hover);
-  color: var(--ink);
-}
-.bui-queued__btn:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
+.bui-queued__btn:hover:enabled { background: var(--hover); color: var(--ink); }
+.bui-queued__btn:disabled { opacity: 0.45; cursor: default; }
 .bui-sys {
   display: flex;
   align-items: center;
@@ -975,9 +598,7 @@
   background: var(--green);
   color: #fff;
 }
-.bui-sys--declined .bui-sys__ico {
-  background: var(--red);
-}
+.bui-sys--declined .bui-sys__ico { background: var(--red); }
 .bui-sys__title {
   min-width: 0;
   overflow: hidden;
@@ -1009,28 +630,12 @@
   background: var(--line-strong);
   color: var(--ink-2);
 }
-.bui-notice--success .bui-notice__ico {
-  background: var(--green);
-  color: #fff;
-}
-.bui-notice--error .bui-notice__ico {
-  background: var(--red);
-  color: #fff;
-}
-.bui-notice--error .bui-notice__text {
-  color: var(--ink);
-}
+.bui-notice--success .bui-notice__ico { background: var(--green); color: #fff; }
+.bui-notice--error .bui-notice__ico { background: var(--red); color: #fff; }
+.bui-notice--error .bui-notice__text { color: var(--ink); }
 /* A line with an icon of its own (the paperclip New chat leaves about attachments): the icon alone, no disc. */
-.bui-notice--icon .bui-notice__ico {
-  background: none;
-  color: var(--ink-3);
-}
-.bui-notice__text {
-  min-width: 0;
-  flex: 1;
-  overflow-wrap: anywhere;
-  user-select: text;
-}
+.bui-notice--icon .bui-notice__ico { background: none; color: var(--ink-3); }
+.bui-notice__text { min-width: 0; flex: 1; overflow-wrap: anywhere; user-select: text; }
 .bui-notice__undo {
   flex-shrink: 0;
   margin-top: 1px;
@@ -1039,10 +644,7 @@
   color: var(--accent-ink);
   border-radius: 3px;
 }
-.bui-notice__undo:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
+.bui-notice__undo:hover { text-decoration: underline; text-underline-offset: 2px; }
 
 /* ---------- done pill (approval, draft) ---------- */
 
@@ -1070,32 +672,15 @@
   background: var(--green);
   color: #fff;
 }
-.bui-donepill > span:last-child {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.bui-donepill--red {
-  background: var(--red-tint);
-  color: var(--red);
-}
-.bui-donepill--red .bui-donepill__circle {
-  background: var(--red);
-}
-.bui-donepill--grey {
-  background: var(--field);
-  color: var(--ink-2);
-}
-.bui-donepill--grey .bui-donepill__circle {
-  background: var(--ink-3);
-}
+.bui-donepill > span:last-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bui-donepill--red { background: var(--red-tint); color: var(--red); }
+.bui-donepill--red .bui-donepill__circle { background: var(--red); }
+.bui-donepill--grey { background: var(--field); color: var(--ink-2); }
+.bui-donepill--grey .bui-donepill__circle { background: var(--ink-3); }
 
 /* ---------- approval card ---------- */
 
-.bui-approval {
-  width: 100%;
-}
+.bui-approval { width: 100%; }
 .bui-approval__card {
   position: relative;
   overflow: hidden;
@@ -1104,16 +689,8 @@
   box-shadow: var(--shadow-card);
   animation: bui-fade-up 380ms var(--ease-out-strong) both;
 }
-.bui-approval__pad {
-  padding: 12px;
-}
-.bui-approval__title {
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.4;
-  color: var(--ink);
-  text-wrap: pretty;
-}
+.bui-approval__pad { padding: 12px; }
+.bui-approval__title { font-size: 14px; font-weight: 500; line-height: 1.4; color: var(--ink); text-wrap: pretty; }
 .bui-approval__detail {
   margin-top: 6px;
   font-size: 12.5px;
@@ -1131,31 +708,14 @@
   font-size: 12.5px;
   line-height: 1.5;
 }
-.bui-approval__k {
-  color: var(--ink-3);
-  white-space: nowrap;
-}
-.bui-approval__v {
-  min-width: 0;
-  color: var(--ink);
-  overflow-wrap: anywhere;
-  user-select: text;
-}
-.bui-approval__text {
-  white-space: pre-wrap;
-}
+.bui-approval__k { color: var(--ink-3); white-space: nowrap; }
+.bui-approval__v { min-width: 0; color: var(--ink); overflow-wrap: anywhere; user-select: text; }
+.bui-approval__text { white-space: pre-wrap; }
 /* An event to add: its times line up digit by digit. */
-.bui-approval[data-kind='calendar'] .bui-approval__fields {
-  font-variant-numeric: tabular-nums;
-}
+.bui-approval[data-kind='calendar'] .bui-approval__fields { font-variant-numeric: tabular-nums; }
 /* A command, path or file content: its label above, the value in a box across the card. */
-.bui-approval__k.is-code,
-.bui-approval__v.is-code {
-  grid-column: 1 / -1;
-}
-.bui-approval__v.is-code + .bui-approval__k {
-  margin-top: 4px;
-}
+.bui-approval__k.is-code, .bui-approval__v.is-code { grid-column: 1 / -1; }
+.bui-approval__v.is-code + .bui-approval__k { margin-top: 4px; }
 .bui-approval__v.is-code .bui-approval__text {
   border-radius: 6px;
   background: var(--inset);
@@ -1172,9 +732,7 @@
   -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 2.2em), transparent);
   mask-image: linear-gradient(to bottom, #000 calc(100% - 2.2em), transparent);
 }
-.bui-approval__v.is-code.is-folded .bui-approval__text {
-  max-height: calc(6 * 1.55em + 12px);
-}
+.bui-approval__v.is-code.is-folded .bui-approval__text { max-height: calc(6 * 1.55em + 12px); }
 .bui-approval__more {
   margin-top: 2px;
   border-radius: 4px;
@@ -1183,15 +741,8 @@
   font-weight: 500;
   color: var(--accent-ink);
 }
-.bui-approval__more:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
-.bui-approval__cut {
-  margin-top: 2px;
-  font-size: 12px;
-  color: var(--ink-3);
-}
+.bui-approval__more:hover { text-decoration: underline; text-underline-offset: 2px; }
+.bui-approval__cut { margin-top: 2px; font-size: 12px; color: var(--ink-3); }
 .bui-approval__footer {
   display: flex;
   flex-wrap: wrap;
@@ -1209,16 +760,8 @@
   font-size: 12px;
   color: var(--ink-3);
 }
-.bui-approval__state .bui-shimmer {
-  font-size: 12px;
-  font-weight: 500;
-}
-.bui-approval__choice {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.bui-approval__state .bui-shimmer { font-size: 12px; font-weight: 500; }
+.bui-approval__choice { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bui-approval__actions {
   margin-left: auto;
   margin-right: -2px;
@@ -1230,9 +773,7 @@
 }
 /* Four choices: a row of their own, two by two, the primary last. The columns follow the labels
    ("Toestaan voor dit antwoord" is long); on the narrowest panel they stack. */
-.bui-approval__card {
-  container: bui-approval / inline-size;
-}
+.bui-approval__card { container: bui-approval / inline-size; }
 .bui-approval__actions.is-many {
   flex-basis: 100%;
   margin: 0;
@@ -1241,9 +782,7 @@
   justify-content: stretch;
 }
 @container bui-approval (max-width: 320px) {
-  .bui-approval__actions.is-many {
-    grid-template-columns: minmax(0, 1fr);
-  }
+  .bui-approval__actions.is-many { grid-template-columns: minmax(0, 1fr); }
 }
 .bui-approval__actions.is-many > .bui-btn {
   min-width: 0;
@@ -1256,12 +795,8 @@
 .bui-approval:not([data-status='pending']) .bui-approval__fields {
   display: none;
 }
-.bui-approval:not([data-status='pending']) .bui-approval__pad {
-  padding-bottom: 8px;
-}
-.bui-approval:not([data-status='pending']) .bui-approval__title {
-  font-size: 13px;
-}
+.bui-approval:not([data-status='pending']) .bui-approval__pad { padding-bottom: 8px; }
+.bui-approval:not([data-status='pending']) .bui-approval__title { font-size: 13px; }
 .bui-approval[data-status='expired'] .bui-approval__title,
 .bui-approval[data-status='expired'] .bui-approval__detail,
 .bui-approval[data-status='expired'] .bui-approval__fields {
@@ -1270,23 +805,15 @@
 
 /* ---------- plan (task rows, list variant) ---------- */
 
-.bui-plan,
-.bui-ctx {
-  display: flex;
-  width: 100%;
-  flex-direction: column;
-  gap: 8px;
-}
-.bui-plan__head,
-.bui-ctx__head {
+.bui-plan, .bui-ctx { display: flex; width: 100%; flex-direction: column; gap: 8px; }
+.bui-plan__head, .bui-ctx__head {
   display: flex;
   align-items: center;
   gap: 8px;
   padding: 0 2px;
   animation: bui-fade-in 400ms var(--ease-out) both;
 }
-.bui-plan__title,
-.bui-ctx__title {
+.bui-plan__title, .bui-ctx__title {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1323,12 +850,8 @@
   transition: background-color 300ms var(--ease-default);
   animation: bui-fade-up 450ms var(--ease-out-strong) calc(var(--i) * 80ms) both;
 }
-.bui-task:last-child {
-  border-bottom: 0;
-}
-.bui-task.has-detail:hover {
-  background: var(--inset);
-}
+.bui-task:last-child { border-bottom: 0; }
+.bui-task.has-detail:hover { background: var(--inset); }
 .bui-task__head {
   display: flex;
   min-height: 44px;
@@ -1338,9 +861,7 @@
   padding: 8px 10px;
   text-align: left;
 }
-.bui-task:not(.has-detail) .bui-task__head {
-  cursor: default;
-}
+.bui-task:not(.has-detail) .bui-task__head { cursor: default; }
 .bui-task__slot {
   display: flex;
   width: 24px;
@@ -1390,23 +911,10 @@
   font-weight: 500;
   animation: bui-fade-in 200ms var(--ease-out) both;
 }
-.bui-task__pill--done {
-  background: var(--green-tint);
-  color: var(--green);
-}
-.bui-task__pill--failed {
-  background: var(--red-tint);
-  color: var(--red);
-}
-.bui-task__pill--proposed {
-  background: var(--field);
-  color: var(--ink-2);
-  box-shadow: var(--shadow-hairline);
-}
-.bui-task__pill--skipped {
-  background: var(--field);
-  color: var(--ink-3);
-}
+.bui-task__pill--done { background: var(--green-tint); color: var(--green); }
+.bui-task__pill--failed { background: var(--red-tint); color: var(--red); }
+.bui-task__pill--proposed { background: var(--field); color: var(--ink-2); box-shadow: var(--shadow-hairline); }
+.bui-task__pill--skipped { background: var(--field); color: var(--ink-3); }
 .bui-task__chev {
   margin-left: -8px;
   display: flex;
@@ -1418,27 +926,16 @@
   border-radius: 9999px;
   color: var(--ink-3);
 }
-.bui-task__chev svg {
-  transition: transform 300ms var(--ease-default);
-}
-.bui-task.is-open .bui-task__chev svg {
-  transform: rotate(180deg);
-}
+.bui-task__chev svg { transition: transform 300ms var(--ease-default); }
+.bui-task.is-open .bui-task__chev svg { transform: rotate(180deg); }
 .bui-task__drawer {
   display: grid;
   grid-template-rows: 0fr;
   opacity: 0;
-  transition:
-    grid-template-rows 300ms var(--ease-out-strong),
-    opacity 300ms var(--ease-out-strong);
+  transition: grid-template-rows 300ms var(--ease-out-strong), opacity 300ms var(--ease-out-strong);
 }
-.bui-task.is-open > .bui-task__drawer {
-  grid-template-rows: 1fr;
-  opacity: 1;
-}
-.bui-task__clip {
-  overflow: hidden;
-}
+.bui-task.is-open > .bui-task__drawer { grid-template-rows: 1fr; opacity: 1; }
+.bui-task__clip { overflow: hidden; }
 .bui-task__detail {
   margin-bottom: 10px;
   display: grid;
@@ -1446,18 +943,8 @@
   gap: 10px;
   padding: 0 10px;
 }
-.bui-task__rail {
-  margin: 0 auto;
-  height: 100%;
-  width: 1px;
-  background: var(--line);
-}
-.bui-task__steps {
-  display: flex;
-  min-width: 0;
-  flex-direction: column;
-  gap: 6px;
-}
+.bui-task__rail { margin: 0 auto; height: 100%; width: 1px; background: var(--line); }
+.bui-task__steps { display: flex; min-width: 0; flex-direction: column; gap: 6px; }
 .bui-task__text {
   font-size: 12.5px;
   line-height: 1.625;
@@ -1465,13 +952,7 @@
   overflow-wrap: anywhere;
   user-select: text;
 }
-.bui-task__step {
-  --j: 0;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-}
+.bui-task__step { --j: 0; display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .bui-task.is-open .bui-task__step {
   animation: bui-fade-up 300ms var(--ease-out-strong) calc(120ms + var(--j) * 100ms) both;
 }
@@ -1483,16 +964,7 @@
   font-size: 12px;
   color: var(--ink-2);
 }
-.bui-task__step > span:first-child svg {
-  color: var(--ink-3);
-}
-.bui-task__meta {
-  flex-shrink: 0;
-  font-family: var(--font-mono);
-  font-size: 11.5px;
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-}
+.bui-task__step > span:first-child svg { color: var(--ink-3); }
 .bui-task__link {
   display: inline-flex;
   min-width: 0;
@@ -1503,16 +975,8 @@
   color: var(--accent-ink);
   border-radius: 3px;
 }
-.bui-task__link > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.bui-task__link:hover {
-  text-decoration: underline;
-  text-underline-offset: 2px;
-}
+.bui-task__link > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bui-task__link:hover { text-decoration: underline; text-underline-offset: 2px; }
 .bui-badge {
   display: flex;
   width: 22px;
@@ -1524,16 +988,9 @@
   color: #fff;
   animation: bui-pop-in 300ms var(--ease-out-strong) both;
 }
-.bui-badge--green {
-  background: var(--green);
-}
-.bui-badge--red {
-  background: var(--red);
-}
-.bui-badge--grey {
-  background: var(--line-strong);
-  color: var(--ink-2);
-}
+.bui-badge--green { background: var(--green); }
+.bui-badge--red { background: var(--red); }
+.bui-badge--grey { background: var(--line-strong); color: var(--ink-2); }
 .bui-ring {
   position: relative;
   display: inline-flex;
@@ -1543,13 +1000,8 @@
   align-items: center;
   justify-content: center;
 }
-.bui-ring > svg {
-  position: absolute;
-  inset: 0;
-}
-.bui-ring.is-active > svg {
-  animation: bui-spin 1.1s linear infinite;
-}
+.bui-ring > svg { position: absolute; inset: 0; }
+.bui-ring.is-active > svg { animation: bui-spin 1.1s linear infinite; }
 .bui-ring__n {
   position: relative;
   font-size: 10.5px;
@@ -1557,9 +1009,7 @@
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
-.bui-ring.is-muted .bui-ring__n {
-  color: var(--ink-3);
-}
+.bui-ring.is-muted .bui-ring__n { color: var(--ink-3); }
 
 /* ---------- context cards (sources) ---------- */
 
@@ -1580,9 +1030,7 @@
   text-align: left;
   transition: background-color 150ms var(--ease-default);
 }
-.bui-ctx__bar.is-link:hover {
-  background: var(--hover);
-}
+.bui-ctx__bar.is-link:hover { background: var(--hover); }
 .bui-ctx__name {
   display: flex;
   min-width: 0;
@@ -1593,15 +1041,8 @@
   font-weight: 500;
   color: var(--ink);
 }
-.bui-ctx__name svg {
-  color: var(--ink-3);
-}
-.bui-ctx__name > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.bui-ctx__name svg { color: var(--ink-3); }
+.bui-ctx__name > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .bui-ctx__size {
   margin-left: auto;
   flex-shrink: 0;
@@ -1628,12 +1069,8 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.bui-ctx__foot {
-  padding: 6px 12px 12px;
-}
-.bui-ctx__body + .bui-ctx__foot {
-  padding-top: 6px;
-}
+.bui-ctx__foot { padding: 6px 12px 12px; }
+.bui-ctx__body + .bui-ctx__foot { padding-top: 6px; }
 .bui-ctx__chip {
   --i: 0;
   display: inline-flex;
@@ -1656,23 +1093,10 @@
     background-color 150ms var(--ease-default),
     color 150ms var(--ease-default);
 }
-.bui-ctx.chips-shown .bui-ctx__chip {
-  opacity: 1;
-  transform: scale(1);
-}
-.bui-ctx__chip:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-.bui-ctx__chip > span {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.bui-ctx__chip svg:last-child {
-  color: var(--ink-3);
-}
+.bui-ctx.chips-shown .bui-ctx__chip { opacity: 1; transform: scale(1); }
+.bui-ctx__chip:hover { background: var(--hover); color: var(--ink); }
+.bui-ctx__chip > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bui-ctx__chip svg:last-child { color: var(--ink-3); }
 .bui-ctx__badge {
   --h: 220;
   display: flex;
@@ -1688,18 +1112,8 @@
   background: hsl(var(--h) 38% 30%);
   color: hsl(var(--h) 70% 86%);
 }
-:root.light .bui-ctx__badge {
-  background: hsl(var(--h) 55% 90%);
-  color: hsl(var(--h) 45% 32%);
-}
-.bui-ctx__badge--mail {
-  background: var(--accent-tint);
-  color: var(--accent-ink);
-}
-:root.light .bui-ctx__badge--mail {
-  background: var(--accent-tint);
-  color: var(--accent-ink);
-}
+:root.light .bui-ctx__badge { background: hsl(var(--h) 55% 90%); color: hsl(var(--h) 45% 32%); }
+.bui-ctx__badge--mail, :root.light .bui-ctx__badge--mail { background: var(--accent-tint); color: var(--accent-ink); }
 
 /* ---------- recommendation card ---------- */
 
@@ -1711,9 +1125,7 @@
   box-shadow: var(--shadow-card);
   animation: bui-fade-up 380ms var(--ease-out-strong) both;
 }
-.bui-rec__top {
-  padding: 12px;
-}
+.bui-rec__top { padding: 12px; }
 .bui-rec__eyebrow {
   display: flex;
   align-items: center;
@@ -1723,13 +1135,7 @@
   font-weight: 500;
   color: var(--ink-3);
 }
-.bui-rec__title {
-  font-size: 14px;
-  font-weight: 500;
-  line-height: 1.4;
-  color: var(--ink);
-  text-wrap: pretty;
-}
+.bui-rec__title { font-size: 14px; font-weight: 500; line-height: 1.4; color: var(--ink); text-wrap: pretty; }
 .bui-rec__body {
   margin: 6px 0 0;
   font-size: 13px;
@@ -1748,21 +1154,10 @@
 }
 /* A button never gets wider than the card: "Chat with {name}" for a 40-character custom agent ends in an ellipsis
    (the button's title and accessible name keep the whole label). */
-.bui-rec__foot .bui-btn {
-  max-width: 100%;
-  min-width: 0;
-  font-size: 12.5px;
-}
-.bui-rec__label {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
+.bui-rec__foot .bui-btn { max-width: 100%; min-width: 0; font-size: 12.5px; }
+.bui-rec__label { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 /* Under way (Try again while the check runs): still focusable, so the keyboard stays on it. */
-.bui-rec__foot .bui-btn[aria-busy='true'] {
-  opacity: 0.55;
-  cursor: progress;
-}
+.bui-rec__foot .bui-btn[aria-busy='true'] { opacity: 0.55; cursor: progress; }
 
 /* ---------- draft card ---------- */
 
@@ -1776,12 +1171,7 @@
   box-shadow: var(--shadow-card);
   animation: bui-fade-up 380ms var(--ease-out-strong) both;
 }
-.bui-draft__bar {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 8px 8px 0 12px;
-}
+.bui-draft__bar { display: flex; align-items: center; gap: 8px; padding: 8px 8px 0 12px; }
 .bui-draft__ico {
   display: flex;
   width: 22px;
@@ -1803,12 +1193,7 @@
   font-weight: 500;
   color: var(--ink);
 }
-.bui-draft__acts {
-  display: flex;
-  flex-shrink: 0;
-  align-items: center;
-  gap: 4px;
-}
+.bui-draft__acts { display: flex; flex-shrink: 0; align-items: center; gap: 4px; }
 .bui-draft__meta {
   padding: 2px 12px 0;
   overflow: hidden;
@@ -1831,14 +1216,8 @@
   -webkit-box-orient: vertical;
   overflow: hidden;
 }
-.bui-draft.is-undone .bui-draft__title,
-.bui-draft.is-undone .bui-draft__sum {
-  color: var(--ink-3);
-}
-.bui-draft.is-undone .bui-draft__ico {
-  background: var(--field);
-  color: var(--ink-3);
-}
+.bui-draft.is-undone .bui-draft__title, .bui-draft.is-undone .bui-draft__sum { color: var(--ink-3); }
+.bui-draft.is-undone .bui-draft__ico { background: var(--field); color: var(--ink-3); }
 .bui-draft__undone {
   display: inline-flex;
   height: 22px;
@@ -1853,11 +1232,7 @@
 
 /* ---------- suggestion chips ---------- */
 
-.bui-sugg {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-}
+.bui-sugg { display: flex; flex-wrap: wrap; gap: 6px; }
 .bui-sugg__chip {
   --i: 0;
   display: inline-flex;
@@ -1873,36 +1248,16 @@
   color: var(--ink-2);
   white-space: nowrap;
   box-shadow: var(--shadow-hairline);
-  transition:
-    color 100ms var(--ease-default),
-    background-color 100ms var(--ease-default);
+  transition: color 100ms var(--ease-default), background-color 100ms var(--ease-default);
   animation: bui-pop-in 200ms var(--ease-out-strong) calc(var(--i) * 40ms) both;
 }
-.bui-sugg__chip svg {
-  color: var(--ink-3);
-  transition: color 100ms var(--ease-default);
-}
-.bui-sugg__chip:hover {
-  background: var(--hover-2);
-  color: var(--ink);
-}
-.bui-sugg__chip:hover svg {
-  color: var(--ink-2);
-}
-.bui-sugg__chip:active {
-  scale: 0.97;
-}
+.bui-sugg__chip svg { color: var(--ink-3); transition: color 100ms var(--ease-default); }
+.bui-sugg__chip:hover { background: var(--hover-2); color: var(--ink); }
+.bui-sugg__chip:hover svg { color: var(--ink-2); }
+.bui-sugg__chip:active { scale: 0.97; }
 /* Not in BUI: the way to the shortcut settings, a round chip without a fill that comes forward on hover. */
-.bui-sugg__edit {
-  width: 26px;
-  justify-content: center;
-  padding: 0;
-  background: transparent;
-  box-shadow: none;
-}
-.bui-sugg__edit:hover {
-  box-shadow: var(--shadow-hairline);
-}
+.bui-sugg__edit { width: 26px; justify-content: center; padding: 0; background: transparent; box-shadow: none; }
+.bui-sugg__edit:hover { box-shadow: var(--shadow-hairline); }
 
 /* ---------- offer row ---------- */
 
@@ -1917,32 +1272,13 @@
   text-align: left;
   color: var(--ink-3);
   box-shadow: var(--shadow-hairline);
-  transition:
-    color 100ms var(--ease-default),
-    background-color 100ms var(--ease-default);
+  transition: color 100ms var(--ease-default), background-color 100ms var(--ease-default);
   animation: bui-fade-up 380ms var(--ease-out-strong) 120ms both;
 }
-.bui-offer:hover {
-  background: var(--hover-2);
-  color: var(--ink-2);
-}
-.bui-offer:active {
-  scale: 0.99;
-}
-.bui-offer__text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 1px;
-}
-.bui-offer__label {
-  font-size: 12.5px;
-  font-weight: 500;
-  line-height: 1.4;
-  color: var(--ink);
-  text-wrap: pretty;
-}
+.bui-offer:hover { background: var(--hover-2); color: var(--ink-2); }
+.bui-offer:active { scale: 0.99; }
+.bui-offer__text { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 1px; }
+.bui-offer__label { font-size: 12.5px; font-weight: 500; line-height: 1.4; color: var(--ink); text-wrap: pretty; }
 .bui-offer__sub {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -1953,10 +1289,7 @@
 
 /* ---------- chat composer ---------- */
 
-.bui-pb {
-  position: relative;
-  width: 100%;
-}
+.bui-pb { position: relative; width: 100%; }
 .bui-pb__box {
   position: relative;
   isolation: isolate;
@@ -1971,30 +1304,15 @@
   box-shadow: var(--shadow-card);
   transition: border-color 150ms var(--ease-default);
 }
-.bui-pb__box:focus-within {
-  border-color: var(--line-strong);
-}
-.bui-pb.is-disabled .bui-pb__box {
-  background: var(--inset);
-}
+.bui-pb__box:focus-within { border-color: var(--line-strong); }
+.bui-pb.is-disabled .bui-pb__box { background: var(--inset); }
 /* An input that is off but keeps its text readable (setDisabled's readable): shown only while it holds text, and
    selectable to copy, which the page's text otherwise isn't. */
-.bui-pb.is-disabled .bui-pb__ta {
-  user-select: text;
-}
-.bui-pb.is-disabled .bui-pb__ta.is-empty {
-  display: none;
-}
-.bui-pb__files {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding: 2px 2px 0;
-}
+.bui-pb.is-disabled .bui-pb__ta { user-select: text; }
+.bui-pb.is-disabled .bui-pb__ta.is-empty { display: none; }
+.bui-pb__files { display: flex; flex-wrap: wrap; gap: 6px; padding: 2px 2px 0; }
 /* The chips row: the paperclip first, then the chat's email and the attachments. The slots only group them. */
-.bui-pb__slot {
-  display: contents;
-}
+.bui-pb__slot { display: contents; }
 .bui-pb__attach {
   display: flex;
   width: 26px;
@@ -2004,17 +1322,10 @@
   justify-content: center;
   border-radius: 9999px;
   color: var(--ink-3);
-  transition:
-    color 100ms var(--ease-default),
-    background-color 100ms var(--ease-default);
+  transition: color 100ms var(--ease-default), background-color 100ms var(--ease-default);
 }
-.bui-pb__attach:hover {
-  background: var(--hover);
-  color: var(--ink);
-}
-.bui-pb__attach:active {
-  scale: 0.94;
-}
+.bui-pb__attach:hover { background: var(--hover); color: var(--ink); }
+.bui-pb__attach:active { scale: 0.94; }
 .bui-pb__ta {
   position: relative;
   display: block;
@@ -2068,16 +1379,8 @@
   white-space: nowrap;
   cursor: default;
 }
-.bui-skill svg {
-  width: 1.17em;
-  height: 1.17em;
-}
-.bui-skill__name {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  line-height: 1.25;
-}
+.bui-skill svg { width: 1.17em; height: 1.17em; }
+.bui-skill__name { min-width: 0; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
 .bui-pb__disabled {
   display: flex;
   min-height: 28px;
@@ -2089,15 +1392,8 @@
   line-height: 18px;
   color: var(--ink-3);
 }
-.bui-pb__row {
-  display: flex;
-  align-items: center;
-  gap: 4px;
-  container-type: inline-size;
-}
-.bui-pb__spacer {
-  flex: 1;
-}
+.bui-pb__row { display: flex; align-items: center; gap: 4px; container-type: inline-size; }
+.bui-pb__spacer { flex: 1; }
 .bui-pb__modelbtn {
   display: flex;
   height: 28px;
@@ -2110,29 +1406,14 @@
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-2);
-  transition:
-    color 150ms var(--ease-default),
-    background-color 150ms var(--ease-default);
+  transition: color 150ms var(--ease-default), background-color 150ms var(--ease-default);
 }
-.bui-pb__modelbtn:hover,
-.bui-pb__modelbtn[aria-expanded='true'] {
-  background: var(--hover);
-  color: var(--ink);
-}
-.bui-pb__modelbtn > span:not(.bui-dot) {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-.bui-pb__modelbtn > svg {
-  color: var(--ink-3);
-}
+.bui-pb__modelbtn:hover, .bui-pb__modelbtn[aria-expanded='true'] { background: var(--hover); color: var(--ink); }
+.bui-pb__modelbtn > span:not(.bui-dot) { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bui-pb__modelbtn > svg { color: var(--ink-3); }
 /* The model and effort menus beside the agent picker: quieter buttons of the same kind. In a narrow panel the
  * model name gives way first; the agent and the effort keep their width. */
-.bui-pb__modelbtn {
-  flex-shrink: 0;
-}
+.bui-pb__modelbtn { flex-shrink: 0; }
 .bui-pb__opt {
   display: flex;
   height: 28px;
@@ -2144,49 +1425,25 @@
   font-size: 12px;
   font-weight: 500;
   color: var(--ink-3);
-  transition:
-    color 150ms var(--ease-default),
-    background-color 150ms var(--ease-default);
+  transition: color 150ms var(--ease-default), background-color 150ms var(--ease-default);
 }
-.bui-pb__opt[data-pick='model'] {
-  flex-shrink: 4;
-}
-.bui-pb__opt[data-pick='effort'] {
-  flex-shrink: 0;
-}
+.bui-pb__opt[data-pick='model'] { flex-shrink: 4; }
+.bui-pb__opt[data-pick='effort'] { flex-shrink: 0; }
 /* The chat's permission level by Send: a shield per level and its short name. Full permission never asks, so its
  * shield is orange, like other states that want your attention. */
-.bui-pb__opt[data-pick='permission'] {
-  flex-shrink: 0;
-}
-.bui-pb__opt[data-pick='permission'][data-tone='warn'] > svg:first-child {
-  color: var(--orange);
-}
-.bui-pb__opt:hover,
-.bui-pb__opt[aria-expanded='true'] {
-  background: var(--hover);
-  color: var(--ink);
-}
-.bui-pb__opt > svg {
-  flex-shrink: 0;
-}
-.bui-pb__opttext {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
+.bui-pb__opt[data-pick='permission'] { flex-shrink: 0; }
+.bui-pb__opt[data-pick='permission'][data-tone='warn'] > svg:first-child { color: var(--orange); }
+.bui-pb__opt:hover, .bui-pb__opt[aria-expanded='true'] { background: var(--hover); color: var(--ink); }
+.bui-pb__opt > svg { flex-shrink: 0; }
+.bui-pb__opttext { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* A panel at its usual 380px or narrower: the menus beside the agent lose their chevrons, so the model name and the
  * permission level both fit, also in Dutch ("Standaard", "Vooraf vragen"). The narrowest panels: the effort
  * dial alone shows the level, and the shield the permission (their names are in the tooltips). */
 @container (max-width: 360px) {
-  .bui-pb__opt > [data-icon='chevron'] {
-    display: none;
-  }
+  .bui-pb__opt > [data-icon='chevron'] { display: none; }
 }
 @container (max-width: 330px) {
-  .bui-pb__opt[data-pick='effort'] .bui-pb__opttext,
-  .bui-pb__opt[data-pick='permission'] .bui-pb__opttext {
+  .bui-pb__opt[data-pick='effort'] .bui-pb__opttext, .bui-pb__opt[data-pick='permission'] .bui-pb__opttext {
     display: none;
   }
 }
@@ -2200,27 +1457,14 @@
   border-radius: 8px;
   background: var(--line-strong);
   color: var(--ink-2);
-  transition:
-    background-color 200ms var(--ease-default),
-    color 200ms var(--ease-default);
+  transition: background-color 200ms var(--ease-default), color 200ms var(--ease-default);
 }
-.bui-pb__send:enabled {
-  background: var(--ink);
-  color: var(--surface);
-}
-.bui-pb__send:enabled:active {
-  scale: 0.94;
-}
+.bui-pb__send:enabled { background: var(--ink); color: var(--surface); }
+.bui-pb__send:enabled:active { scale: 0.94; }
 /* While the agent works and the input holds a message: Stop steps back to a ring, so the split button beside it is
  * the one filled control. */
-.bui-pb__send.is-quiet:enabled {
-  background: var(--surface);
-  color: var(--ink-2);
-  box-shadow: var(--shadow-btn);
-}
-.bui-pb__send.is-quiet:enabled:hover {
-  color: var(--ink);
-}
+.bui-pb__send.is-quiet:enabled { background: var(--surface); color: var(--ink-2); box-shadow: var(--shadow-btn); }
+.bui-pb__send.is-quiet:enabled:hover { color: var(--ink); }
 /* Steer (or Queue) and the chevron with both, as one pill-cornered control of two buttons. */
 .bui-pb__split {
   display: flex;
@@ -2231,11 +1475,8 @@
   color: var(--surface);
   animation: bui-pop-in 160ms var(--ease-out-strong) both;
 }
-.bui-pb__split[hidden] {
-  display: none;
-}
-.bui-pb__go,
-.bui-pb__more {
+.bui-pb__split[hidden] { display: none; }
+.bui-pb__go, .bui-pb__more {
   display: flex;
   height: 28px;
   align-items: center;
@@ -2243,29 +1484,18 @@
   color: inherit;
   transition: background-color 150ms var(--ease-default);
 }
-.bui-pb__go {
-  width: 30px;
-  border-radius: 8px 0 0 8px;
-}
+.bui-pb__go { width: 30px; border-radius: 8px 0 0 8px; }
 .bui-pb__more {
   width: 20px;
   border-radius: 0 8px 8px 0;
   /* A hairline between the two halves, in the control's own ink. */
   box-shadow: inset 1px 0 0 color-mix(in srgb, var(--surface) 22%, transparent);
 }
-.bui-pb__go:hover:enabled,
-.bui-pb__more:hover,
-.bui-pb__more[aria-expanded='true'] {
+.bui-pb__go:hover:enabled, .bui-pb__more:hover, .bui-pb__more[aria-expanded='true'] {
   background: color-mix(in srgb, var(--surface) 14%, transparent);
 }
-.bui-pb__go:disabled {
-  opacity: 0.45;
-  cursor: default;
-}
-.bui-pb__go:enabled:active,
-.bui-pb__more:active {
-  scale: 0.94;
-}
+.bui-pb__go:disabled { opacity: 0.45; cursor: default; }
+.bui-pb__go:enabled:active, .bui-pb__more:active { scale: 0.94; }
 .bui-pb__menu {
   position: absolute;
   left: 0;
@@ -2288,11 +1518,7 @@
   max-height: min(360px, 45vh);
   overflow-y: auto;
 }
-.bui-pb__menu .bui-glide__hl {
-  left: 0;
-  right: 0;
-  border-radius: 6px;
-}
+.bui-pb__menu .bui-glide__hl { left: 0; right: 0; border-radius: 6px; }
 .bui-pb__cmd {
   position: relative;
   z-index: 10;
@@ -2315,12 +1541,7 @@
   justify-content: center;
   color: var(--ink-2);
 }
-.bui-pb__cmdname {
-  flex-shrink: 0;
-  font-size: 12.5px;
-  font-weight: 500;
-  color: var(--ink);
-}
+.bui-pb__cmdname { flex-shrink: 0; font-size: 12.5px; font-weight: 500; color: var(--ink); }
 .bui-pb__cmddesc {
   min-width: 0;
   flex: 1;
@@ -2340,12 +1561,7 @@
   color: var(--ink-3);
 }
 /* The $ menu: whose skills these are, above the list. */
-.bui-pb__heading {
-  padding: 6px 8px 4px;
-  font-size: 11.5px;
-  font-weight: 500;
-  color: var(--ink-3);
-}
+.bui-pb__heading { padding: 6px 8px 4px; font-size: 11.5px; font-weight: 500; color: var(--ink-3); }
 /* A skill's group (Hermes' category, Claude Code's plugin), after its description. */
 .bui-pb__cmdtag {
   flex-shrink: 0;
@@ -2359,9 +1575,7 @@
 
 /* ---------- glide menu (popover on body) ---------- */
 
-.bui-glide {
-  position: relative;
-}
+.bui-glide { position: relative; }
 .bui-glide__hl {
   pointer-events: none;
   position: absolute;
@@ -2372,10 +1586,7 @@
   opacity: 0;
   border-radius: 8px;
   background: var(--hover);
-  transition:
-    top 220ms var(--ease-out-strong),
-    height 220ms var(--ease-out-strong),
-    opacity 150ms ease;
+  transition: top 220ms var(--ease-out-strong), height 220ms var(--ease-out-strong), opacity 150ms ease;
 }
 .bui-menu {
   position: fixed;
@@ -2392,13 +1603,8 @@
   box-shadow: var(--shadow-raised);
   animation: bui-pop-in 180ms var(--ease-out-strong) both;
 }
-.bui-menu__list {
-  display: flex;
-  flex-direction: column;
-}
-.bui-menu .bui-glide__hl {
-  border-radius: 6px;
-}
+.bui-menu__list { display: flex; flex-direction: column; }
+.bui-menu .bui-glide__hl { border-radius: 6px; }
 .bui-menu__row {
   position: relative;
   z-index: 10;
@@ -2411,13 +1617,9 @@
   padding: 0 8px;
   text-align: left;
 }
-.bui-menu__row:focus-visible {
-  outline: none;
-}
+.bui-menu__row:focus-visible { outline: none; }
 /* A row that can't be picked now: its name dims, and the line under it, which can say why, stays readable. */
-.bui-menu__row:disabled {
-  cursor: default;
-}
+.bui-menu__row:disabled { cursor: default; }
 .bui-menu__row:disabled .bui-menu__ico,
 .bui-menu__row:disabled .bui-menu__top,
 .bui-menu__row:disabled > .bui-menu__label {
@@ -2442,64 +1644,27 @@
   font-weight: 500;
   color: var(--ink);
 }
-.bui-menu__tag {
-  flex-shrink: 0;
-  font-size: 11px;
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
-}
-.bui-menu__check {
-  display: flex;
-  flex-shrink: 0;
-  color: var(--ink);
-  visibility: hidden;
-}
-.bui-menu__row.is-checked .bui-menu__check {
-  visibility: visible;
-}
+.bui-menu__tag { flex-shrink: 0; font-size: 11px; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.bui-menu__check { display: flex; flex-shrink: 0; color: var(--ink); visibility: hidden; }
+.bui-menu__row.is-checked .bui-menu__check { visibility: visible; }
 /* Not in BUI: a row that can't be picked, such as a permission level a chat can't have, reads quieter. */
-.bui-menu__row:disabled .bui-menu__label,
-.bui-menu__row:disabled .bui-menu__ico {
-  color: var(--ink-3);
-}
+.bui-menu__row:disabled .bui-menu__label, .bui-menu__row:disabled .bui-menu__ico { color: var(--ink-3); }
 /* Not in BUI: a row with a second line, such as a chat in the chat list with its agent and what it is doing. The
  * status mark and the check sit on the first line. 6 + 18 + 2 + 16 + 6 = 48px. */
-.bui-menu__row--two {
-  height: auto;
-  align-items: flex-start;
-  padding: 6px 8px;
-}
-.bui-menu__mark,
-.bui-menu__row--two .bui-menu__check {
+.bui-menu__row--two { height: auto; align-items: flex-start; padding: 6px 8px; }
+.bui-menu__mark, .bui-menu__row--two .bui-menu__check {
   display: flex;
   height: 18px;
   flex-shrink: 0;
   align-items: center;
   justify-content: center;
 }
-.bui-menu__mark {
-  width: 12px;
-}
-.bui-menu__text {
-  display: flex;
-  min-width: 0;
-  flex: 1;
-  flex-direction: column;
-  gap: 2px;
-}
-.bui-menu__top {
-  display: flex;
-  min-width: 0;
-  align-items: baseline;
-  gap: 8px;
-}
-.bui-menu__row--two .bui-menu__label {
-  line-height: 18px;
-}
+.bui-menu__mark { width: 12px; }
+.bui-menu__text { display: flex; min-width: 0; flex: 1; flex-direction: column; gap: 2px; }
+.bui-menu__top { display: flex; min-width: 0; align-items: baseline; gap: 8px; }
+.bui-menu__row--two .bui-menu__label { line-height: 18px; }
 /* An icon in a row with a second line sits on the first line, like the check. */
-.bui-menu__row--two .bui-menu__ico {
-  height: 18px;
-}
+.bui-menu__row--two .bui-menu__ico { height: 18px; }
 .bui-menu__sub {
   overflow: hidden;
   text-overflow: ellipsis;
@@ -2508,11 +1673,7 @@
   line-height: 16px;
   color: var(--ink-3);
 }
-.bui-menu__sep {
-  margin: 4px 0;
-  height: 1px;
-  background: var(--line);
-}
+.bui-menu__sep { margin: 4px 0; height: 1px; background: var(--line); }
 /* Text for a screen reader only, such as what a status dot in a menu row means. */
 .bui-sr {
   position: absolute;
@@ -2539,44 +1700,23 @@
 /* ---------- reduced motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
-  .bui *,
-  .bui *::before,
-  .bui *::after {
+  .bui *, .bui *::before, .bui *::after {
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
   }
-  .bui-stream__caret,
-  .bui-shimmer,
-  .bui-entity--attached.is-pending .bui-entity__name {
-    animation: none;
-  }
-  .bui-stream__tail {
-    filter: none;
-    -webkit-mask-image: none;
-    mask-image: none;
-  }
+  .bui-stream__caret, .bui-shimmer, .bui-entity--attached.is-pending .bui-entity__name { animation: none; }
+  .bui-stream__tail { filter: none; -webkit-mask-image: none; mask-image: none; }
 }
 
 /* ---------- on the canvas ---------- */
 
 /* In Rukoo the chat sits on the canvas (the folders' grey), not on a card. What is drawn straight onto it
  * takes the raised surface, so bubbles, chips and code keep their contrast in light mode too. */
-.agentpane .bui-ub,
-.agentpane .bui-sugg__chip,
-.agentpane .bui-stream code,
-.agentpane .bui-stream pre {
+.agentpane .bui-ub, .agentpane .bui-sugg__chip, .agentpane .bui-stream code, .agentpane .bui-stream pre {
   background: var(--raised);
   box-shadow: var(--shadow-hairline);
 }
-.agentpane .bui-sugg__chip:hover {
-  background: var(--hover-2);
-}
-.agentpane .bui-sugg__edit {
-  background: transparent;
-  box-shadow: none;
-}
-.agentpane .bui-sugg__edit:hover {
-  background: var(--hover-2);
-  box-shadow: var(--shadow-hairline);
-}
+.agentpane .bui-sugg__chip:hover { background: var(--hover-2); }
+.agentpane .bui-sugg__edit { background: transparent; box-shadow: none; }
+.agentpane .bui-sugg__edit:hover { background: var(--hover-2); box-shadow: var(--shadow-hairline); }

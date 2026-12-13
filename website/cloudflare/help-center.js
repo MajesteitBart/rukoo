@@ -1,8 +1,6 @@
-// The help center at https://help.rukoo.io, built from help-center/ into site/help/ by npm run help:build.
-//
-// That host is answered from site/help/ only: /mail/write/ is site/help/mail/write/index.html. A missing page gets
-// the help center's own 404 page with a 404 status, and no request on that host reaches the rest of the site or the
-// account server. The help center was at rukoo.io/help/ before, so those addresses redirect to the same page here.
+// The help center at https://help.rukoo.io, built from help-center/ into site/help/ by npm run help:build. That host is
+// answered from site/help/ only, a missing page with the help center's own 404 page, and no request on it reaches the
+// rest of the site or the account server. The old rukoo.io/help/ addresses redirect to the same page there.
 
 export const HELP_HOST = 'help.rukoo.io';
 // Where the help center's files sit among the site's files.
@@ -18,10 +16,8 @@ export function isHelpPath(pathname) {
   return pathname === DIR || pathname.startsWith(DIR + '/');
 }
 
-/**
- * rukoo.io/help/mail/write/ moved to https://help.rukoo.io/mail/write/, also from plain http. Under `wrangler dev`
- * the help center is help.localhost on the same scheme and port.
- */
+// rukoo.io/help/mail/write/ moved to https://help.rukoo.io/mail/write/, also from plain http. Under `wrangler dev` the
+// help center is help.localhost on the same scheme and port.
 export function helpRedirect(url) {
   const target = url.hostname === 'rukoo.io' ? new URL(`https://${HELP_HOST}`) : new URL(url);
   if (target.hostname !== HELP_HOST) target.hostname = LOCAL_HOST;

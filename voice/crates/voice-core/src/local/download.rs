@@ -1,11 +1,8 @@
-//! Downloading a pinned model into Voice's own `models/` (`local_models.py:198-337`).
-//!
-//! An archive model (Orukeet) goes to a temporary folder next to the install folder, is checked
-//! against its pinned size and SHA-256, and is extracted with strict rules: every entry must be
-//! one of the pinned files, at exactly one level under the archive's root folder, with its
-//! pinned size. A file model (Nemotron) downloads each pinned file from its own URL into that
-//! temporary folder, checking size and SHA-256 while it streams. Either way the finished folder
-//! replaces the old one in one rename.
+//! Downloading a pinned model into Voice's own `models/` (`local_models.py:198-337`). An archive
+//! model (Orukeet) goes to a temporary folder next to the install folder, is checked against its
+//! pinned size and SHA-256, and is extracted strictly: every entry one of the pinned files, one
+//! level under the archive's root folder, at its pinned size. A file model (Nemotron) streams each
+//! pinned file from its own URL, checking size and SHA-256. Either way one rename swaps it in.
 
 use std::collections::HashSet;
 use std::fs::{self, File};
@@ -19,12 +16,11 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 
 use super::registry::{
-    files_present, hex, validate, Located, Location, ModelError, ModelErrorKind, ModelRegistry,
-    ModelSpec,
+    files_present, hex, is_link, validate, Archive, Located, Location, ModelError, ModelErrorKind, ModelRegistry,
+    ModelSpec, BLOCK,
 };
 use crate::fsutil;
 
-const BLOCK: usize = 1 << 20;
 /// Headroom on top of the archive and the extracted files, as Ownkey asks for.
 const SPARE_BYTES: u64 = 64 << 20;
 const NETWORK_TIMEOUT: Duration = Duration::from_secs(10);
@@ -62,25 +58,21 @@ fn archive_error(message: impl Into<String>) -> ModelError {
     ModelError::new(ModelErrorKind::Archive, message)
 }
 
-fn check_cancel(cancel: &AtomicBool) -> Result<(), ModelError> {
-    if cancel.load(Ordering::Relaxed) {
-        Err(ModelError::cancelled())
-    } else {
-        Ok(())
-    }
+fn refused(message: &str) -> ModelError {
+    ModelError::new(ModelErrorKind::Refused, message)
 }
 
-fn is_link(path: &Path) -> bool {
-    fs::symlink_metadata(path).is_ok_and(|meta| meta.file_type().is_symlink())
+fn check_cancel(cancel: &AtomicBool) -> Result<(), ModelError> {
+    if cancel.load(Ordering::Relaxed) {
+        return Err(ModelError::cancelled());
+    }
+    Ok(())
 }
 
 /// Refuses an install folder that is a link, or that holds anything besides the pinned files.
 fn check_replaceable(spec: &ModelSpec, dir: &Path) -> Result<(), ModelError> {
     if is_link(dir) {
-        return Err(ModelError::new(
-            ModelErrorKind::Refused,
-            "Choose a model folder without a symbolic link or junction.",
-        ));
+        return Err(refused("Choose a model folder without a symbolic link or junction."));
     }
     let Ok(entries) = fs::read_dir(dir) else {
         return Ok(());
@@ -89,32 +81,10 @@ fn check_replaceable(spec: &ModelSpec, dir: &Path) -> Result<(), ModelError> {
         let name = entry.file_name().to_string_lossy().to_string();
         let regular = entry.file_type().is_ok_and(|kind| kind.is_file());
         if !regular || !spec.files.iter().any(|file| file.name == name) {
-            return Err(ModelError::new(
-                ModelErrorKind::Refused,
-                "This folder contains other files. Choose an empty folder for the download.",
-            ));
+            return Err(refused("This folder contains other files. Choose an empty folder for the download."));
         }
     }
     Ok(())
-}
-
-/// How a model's files arrive.
-enum Source<'a> {
-    Archive(&'a super::registry::Archive),
-    /// Every pinned file has its own URL.
-    Files,
-}
-
-impl Source<'_> {
-    fn of(spec: &ModelSpec) -> Option<Source<'_>> {
-        match &spec.archive {
-            Some(archive) => Some(Source::Archive(archive)),
-            None if !spec.files.is_empty() && spec.files.iter().all(|f| f.url.is_some()) => {
-                Some(Source::Files)
-            }
-            None => None,
-        }
-    }
 }
 
 pub(crate) fn download(
@@ -123,152 +93,86 @@ pub(crate) fn download(
     progress: &mut dyn FnMut(Progress),
     cancel: &AtomicBool,
 ) -> Result<Located, ModelError> {
-    let Some(source) = Source::of(spec) else {
-        return Err(ModelError::new(
-            ModelErrorKind::Refused,
-            format!(
-                "Downloading {} isn't available in this version of Voice.",
-                spec.label
-            ),
-        ));
-    };
+    // An archive, or every pinned file with its own URL.
+    let archive = spec.archive.as_ref();
+    if archive.is_none() && (spec.files.is_empty() || spec.files.iter().any(|f| f.url.is_none())) {
+        let message = format!("Downloading {} isn't available in this version of Voice.", spec.label);
+        return Err(ModelError::new(ModelErrorKind::Refused, message));
+    }
     let install = registry.own_dir(spec);
     {
-        let mut running = RUNNING
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut running = RUNNING.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         if running.contains(&install) {
-            return Err(ModelError::new(
-                ModelErrorKind::Busy,
-                "This model is already downloading.",
-            ));
+            return Err(ModelError::new(ModelErrorKind::Busy, "This model is already downloading."));
         }
         running.push(install.clone());
     }
     let _guard = RunningGuard(install.clone());
-
     if files_present(spec, &install) {
         // Never replace a potentially loaded model, even if its hash is bad.
-        return Err(ModelError::new(
-            ModelErrorKind::Refused,
-            "The model is already downloaded. Switch away and remove it before downloading again.",
-        ));
+        return Err(refused("The model is already downloaded. Switch away and remove it before downloading again."));
     }
     check_replaceable(spec, &install)?;
-
-    let parent = install
-        .parent()
-        .map(Path::to_path_buf)
-        .unwrap_or_else(|| registry.own_root());
+    let parent = install.parent().map(Path::to_path_buf).unwrap_or_else(|| registry.own_root());
     fs::create_dir_all(&parent).map_err(ModelError::io)?;
-    let needed = match source {
-        Source::Archive(archive) => archive.size + spec.extracted_size() + SPARE_BYTES,
-        Source::Files => spec.extracted_size() + SPARE_BYTES,
-    };
+    let needed = archive.map_or(0, |archive| archive.size) + spec.extracted_size() + SPARE_BYTES;
     if super::disk::free_space(&parent).is_some_and(|free| free < needed) {
-        let what = match source {
-            Source::Archive(_) => "the download and extraction",
-            Source::Files => "the download",
-        };
+        let what = if archive.is_some() { "the download and extraction" } else { "the download" };
         return Err(ModelError::new(
             ModelErrorKind::Disk,
-            format!(
-                "Not enough disk space. Free at least {:.1} GB for {what}.",
-                needed as f64 / 1e9
-            ),
+            format!("Not enough disk space. Free at least {:.1} GB for {what}.", needed as f64 / 1e9),
         ));
     }
-
     let temp = parent.join(fsutil::unique_name(".download-", ""));
     fs::create_dir(&temp).map_err(ModelError::io)?;
-    let result = match source {
-        Source::Archive(archive) => install_from(spec, archive, &install, &temp, progress, cancel),
-        Source::Files => install_files(spec, &install, &temp, progress, cancel),
-    };
-    remove_temp(&registry.own_root(), &temp);
-    result?;
-    progress(Progress {
-        stage: Stage::Installed,
-        done: spec.extracted_size(),
-        total: Some(spec.extracted_size()),
-    });
-    Ok(Located {
-        dir: install,
-        location: Location::Voice,
-    })
-}
-
-fn install_from(
-    spec: &ModelSpec,
-    archive: &super::registry::Archive,
-    install: &Path,
-    temp: &Path,
-    progress: &mut dyn FnMut(Progress),
-    cancel: &AtomicBool,
-) -> Result<(), ModelError> {
-    let archive_path = temp.join("model.tar.bz2");
-    let pin = Pin {
-        url: &archive.url,
-        size: archive.size,
-        sha256: &archive.sha256,
-        file: None,
-    };
-    fetch(&pin, &archive_path, (0, archive.size), progress, cancel)?;
-
-    let staging = temp.join("staging");
-    fs::create_dir(&staging).map_err(ModelError::io)?;
-    let input = File::open(&archive_path).map_err(ModelError::io)?;
-    extract(spec, &archive.root, input, &staging, progress, cancel)?;
-    validate(spec, &staging, cancel)?;
-    swap_in(spec, &staging, install, temp)
-}
-
-/// File mode: every pinned file from its own URL into the staging folder, each checked against
-/// its size and SHA-256 while it streams in.
-fn install_files(
-    spec: &ModelSpec,
-    install: &Path,
-    temp: &Path,
-    progress: &mut dyn FnMut(Progress),
-    cancel: &AtomicBool,
-) -> Result<(), ModelError> {
-    let staging = temp.join("staging");
-    fs::create_dir(&staging).map_err(ModelError::io)?;
-    let total = spec.extracted_size();
-    let mut before = 0;
-    for file in &spec.files {
-        let pin = Pin {
-            url: file.url.as_deref().unwrap_or_default(),
-            size: file.size,
-            sha256: &file.sha256,
-            file: Some(&file.name),
-        };
-        fetch(
-            &pin,
-            &staging.join(&file.name),
-            (before, total),
-            progress,
-            cancel,
-        )?;
-        before += file.size;
+    let result = install_into(spec, archive, &install, &temp, progress, cancel);
+    // Only a folder inside Voice's own model folder goes, and never through a link.
+    let root = registry.own_root();
+    if temp.starts_with(&root) && temp != root && !is_link(&temp) {
+        let _ = fs::remove_dir_all(&temp);
     }
-    swap_in(spec, &staging, install, temp)
+    result?;
+    progress(Progress { stage: Stage::Installed, done: spec.extracted_size(), total: Some(spec.extracted_size()) });
+    Ok(Located { dir: install, location: Location::Voice })
 }
 
-/// Swaps the finished folder in; puts the old one back if the rename fails.
-fn swap_in(
+/// Fills `temp/staging` from the archive, or file by file with each checked while it streams in,
+/// then swaps it in for `install`, putting the old folder back if the rename fails.
+fn install_into(
     spec: &ModelSpec,
-    staging: &Path,
+    archive: Option<&Archive>,
     install: &Path,
     temp: &Path,
+    progress: &mut dyn FnMut(Progress),
+    cancel: &AtomicBool,
 ) -> Result<(), ModelError> {
+    let staging = temp.join("staging");
+    if let Some(archive) = archive {
+        let archive_path = temp.join("model.tar.bz2");
+        let pin = Pin { url: &archive.url, size: archive.size, sha256: &archive.sha256, file: None };
+        fetch(&pin, &archive_path, (0, archive.size), progress, cancel)?;
+        fs::create_dir(&staging).map_err(ModelError::io)?;
+        let input = File::open(&archive_path).map_err(ModelError::io)?;
+        extract(spec, &archive.root, input, &staging, progress, cancel)?;
+        validate(spec, &staging, cancel)?;
+    } else {
+        fs::create_dir(&staging).map_err(ModelError::io)?;
+        let total = spec.extracted_size();
+        let mut before = 0;
+        for file in &spec.files {
+            let url = file.url.as_deref().unwrap_or_default();
+            let pin = Pin { url, size: file.size, sha256: &file.sha256, file: Some(&file.name) };
+            fetch(&pin, &staging.join(&file.name), (before, total), progress, cancel)?;
+            before += file.size;
+        }
+    }
     check_replaceable(spec, install)?;
     let previous = temp.join("previous");
     let had_previous = install.exists();
     if had_previous {
         fs::rename(install, &previous).map_err(ModelError::io)?;
     }
-    if let Err(error) = fs::rename(staging, install) {
+    if let Err(error) = fs::rename(&staging, install) {
         if had_previous {
             let _ = fs::rename(&previous, install);
         }
@@ -277,12 +181,11 @@ fn swap_in(
     Ok(())
 }
 
-/// One download and what it must be.
+/// One download and what it must be. `file` is the model file's name in file mode.
 struct Pin<'a> {
     url: &'a str,
     size: u64,
     sha256: &'a str,
-    /// The model file's name in file mode; `None` for an archive.
     file: Option<&'a str>,
 }
 
@@ -297,9 +200,7 @@ impl Pin<'_> {
     fn mismatch(&self) -> ModelError {
         archive_error(match self.file {
             None => "Model archive checksum does not match. Try downloading again.".to_string(),
-            Some(name) => {
-                format!("Model file checksum does not match: {name}. Try downloading again.")
-            }
+            Some(name) => format!("Model file checksum does not match: {name}. Try downloading again."),
         })
     }
 }
@@ -320,47 +221,25 @@ fn fetch(
         .user_agent(format!("rukoo-voice/{}", env!("CARGO_PKG_VERSION")))
         .build()
         .into();
-    let download_error = |detail: String| {
-        ModelError::new(
-            ModelErrorKind::Download,
-            format!("Couldn't download the model: {detail}"),
-        )
-    };
-    let mut response = agent
-        .get(pin.url)
-        .call()
-        .map_err(|error| download_error(error.to_string()))?;
+    let download_error =
+        |detail: String| ModelError::new(ModelErrorKind::Download, format!("Couldn't download the model: {detail}"));
+    let mut response = agent.get(pin.url).call().map_err(|error| download_error(error.to_string()))?;
     if !response.status().is_success() {
-        return Err(download_error(format!(
-            "the server answered {}.",
-            response.status()
-        )));
+        return Err(download_error(format!("the server answered {}.", response.status())));
     }
-    let mut body = response
-        .body_mut()
-        .with_config()
-        .limit(pin.size + 1)
-        .reader();
+    let mut body = response.body_mut().with_config().limit(pin.size + 1).reader();
     let mut output = fsutil::create_new(path).map_err(ModelError::io)?;
     let mut hasher = Sha256::new();
     let mut buffer = vec![0u8; BLOCK];
     let mut done = 0u64;
-    progress(Progress {
-        stage: Stage::Downloading,
-        done: before,
-        total: Some(total),
-    });
+    progress(Progress { stage: Stage::Downloading, done: before, total: Some(total) });
     loop {
         check_cancel(cancel)?;
         let read = match body.read(&mut buffer) {
             Ok(read) => read,
-            Err(error) => {
-                if done >= pin.size {
-                    // The reader refuses to read past its limit: the server sent too much.
-                    return Err(pin.too_big());
-                }
-                return Err(download_error(error.to_string()));
-            }
+            // The reader refuses to read past its limit: the server sent too much.
+            Err(_) if done >= pin.size => return Err(pin.too_big()),
+            Err(error) => return Err(download_error(error.to_string())),
         };
         if read == 0 {
             break;
@@ -371,18 +250,10 @@ fn fetch(
         }
         hasher.update(&buffer[..read]);
         output.write_all(&buffer[..read]).map_err(ModelError::io)?;
-        progress(Progress {
-            stage: Stage::Downloading,
-            done: before + done,
-            total: Some(total),
-        });
+        progress(Progress { stage: Stage::Downloading, done: before + done, total: Some(total) });
     }
     output.sync_all().map_err(ModelError::io)?;
-    progress(Progress {
-        stage: Stage::Verifying,
-        done: 0,
-        total: None,
-    });
+    progress(Progress { stage: Stage::Verifying, done: 0, total: None });
     if done != pin.size || !hex(&hasher.finalize()).eq_ignore_ascii_case(pin.sha256) {
         return Err(pin.mismatch());
     }
@@ -399,21 +270,16 @@ pub fn extract(
     progress: &mut dyn FnMut(Progress),
     cancel: &AtomicBool,
 ) -> Result<(), ModelError> {
-    let decoder = bzip2::read::BzDecoder::new(BufReader::new(archive));
-    let mut tar = tar::Archive::new(decoder);
+    let unreadable = || archive_error("The model archive can't be read.");
+    let unexpected = || archive_error("Unexpected entry in model archive.");
+    let mut tar = tar::Archive::new(bzip2::read::BzDecoder::new(BufReader::new(archive)));
     let total = spec.extracted_size();
     let mut done = 0u64;
     let mut seen = HashSet::new();
-    let entries = tar
-        .entries()
-        .map_err(|_| archive_error("The model archive can't be read."))?;
-    for entry in entries {
+    for entry in tar.entries().map_err(|_| unreadable())? {
         check_cancel(cancel)?;
-        let mut entry = entry.map_err(|_| archive_error("The model archive can't be read."))?;
-        let raw = entry.path_bytes().into_owned();
-        let Ok(name) = String::from_utf8(raw) else {
-            return Err(archive_error("Unexpected entry in model archive."));
-        };
+        let mut entry = entry.map_err(|_| unreadable())?;
+        let name = String::from_utf8(entry.path_bytes().into_owned()).map_err(|_| unexpected())?;
         // Reject absolute paths, drive letters, backslashes and parent references outright.
         if name.contains('\\')
             || name.contains(':')
@@ -430,12 +296,11 @@ pub fn extract(
         // Links, devices and anything else that isn't a plain file are refused.
         let parts: Vec<&str> = name.split('/').collect();
         if !kind.is_file() || parts.len() != 2 || parts[0] != root {
-            return Err(archive_error("Unexpected entry in model archive."));
+            return Err(unexpected());
         }
         let file_name = parts[1];
-        let pinned = spec.files.iter().find(|file| file.name == file_name);
         let size = entry.header().size().unwrap_or(u64::MAX);
-        match pinned {
+        match spec.files.iter().find(|file| file.name == file_name) {
             Some(file) if file.size == size && !seen.contains(file_name) => {}
             _ => return Err(archive_error(format!("Unexpected model file: {file_name}"))),
         }
@@ -445,19 +310,13 @@ pub fn extract(
         // Copy in blocks so cancel and progress also work inside the 653 MB encoder file.
         loop {
             check_cancel(cancel)?;
-            let read = entry
-                .read(&mut buffer)
-                .map_err(|_| archive_error("The model archive can't be read."))?;
+            let read = entry.read(&mut buffer).map_err(|_| unreadable())?;
             if read == 0 {
                 break;
             }
             output.write_all(&buffer[..read]).map_err(ModelError::io)?;
             done += read as u64;
-            progress(Progress {
-                stage: Stage::Extracting,
-                done,
-                total: Some(total),
-            });
+            progress(Progress { stage: Stage::Extracting, done, total: Some(total) });
         }
         output.sync_all().map_err(ModelError::io)?;
     }
@@ -465,12 +324,4 @@ pub fn extract(
         return Err(archive_error("The model archive is incomplete."));
     }
     Ok(())
-}
-
-/// Removes a temporary download folder, but only one inside Voice's own model folder and never
-/// through a link.
-fn remove_temp(root: &Path, temp: &PathBuf) {
-    if temp.starts_with(root) && temp != root && !is_link(temp) {
-        let _ = fs::remove_dir_all(temp);
-    }
 }

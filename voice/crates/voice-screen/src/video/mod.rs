@@ -1,5 +1,5 @@
-//! The video files: a queue and one encoder thread per file, with the platform's writer behind
-//! `platform::VideoWriter` (Media Foundation's sink writer on Windows).
+//! The video files: a queue and one encoder thread per file (`thread`), with the platform's writer behind
+//! `platform::VideoWriter`: Media Foundation's sink writer on Windows, VideoToolbox and fMP4 on macOS.
 
 pub mod size;
 #[cfg(any(windows, target_os = "macos"))]

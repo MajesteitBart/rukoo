@@ -1,0 +1,38 @@
+scenario,callback,network,state/losses,handoff
+capabilities and block status,available,wifi,pending/0,false
+capabilities and block status,suspended,wifi,pending/0,false
+capabilities and block status,internet,wifi,pending/0,false
+capabilities and block status,unblocked,wifi,usable/0,false
+same network unblocks,available,wifi,pending/0,false
+same network unblocks,internet,wifi,pending/0,false
+same network unblocks,blocked,wifi,down/0,false
+same network unblocks,unblocked,wifi,usable/0,false
+handoff ignores old loss,available,wifi,pending/0,false
+handoff ignores old loss,internet,wifi,pending/0,false
+handoff ignores old loss,unblocked,wifi,usable/0,false
+handoff ignores old loss,available,cell,pending/0,false
+handoff ignores old loss,internet,cell,pending/0,false
+handoff ignores old loss,unblocked,cell,usable/0,true
+handoff ignores old loss,lost,wifi,usable/0,false
+handoff ignores old loss,internet,cell,usable/0,false
+handoff ignores old loss,lost,cell,down/1,false
+no handoff after gap,available,wifi,pending/0,false
+no handoff after gap,internet,wifi,pending/0,false
+no handoff after gap,unblocked,wifi,usable/0,false
+no handoff after gap,lost,wifi,down/1,false
+no handoff after gap,available,cell,pending/1,false
+no handoff after gap,internet,cell,pending/1,false
+no handoff after gap,unblocked,cell,usable/1,false
+blocked replacement,available,wifi,pending/0,false
+blocked replacement,internet,wifi,pending/0,false
+blocked replacement,unblocked,wifi,usable/0,false
+blocked replacement,available,cell,pending/0,false
+blocked replacement,internet,cell,pending/0,false
+blocked replacement,blocked,cell,down/1,false
+watch unavailable,available,wifi,pending/0,false
+watch unavailable,internet,wifi,pending/0,false
+watch unavailable,unblocked,wifi,usable/0,false
+watch unavailable,unwatched,wifi,down/1,false
+watch unavailable,available,cell,down/1,false
+watch unavailable,internet,cell,down/1,false
+watch unavailable,unblocked,cell,down/1,false

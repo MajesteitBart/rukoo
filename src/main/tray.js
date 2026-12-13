@@ -1,16 +1,9 @@
 'use strict';
-
-// The tray icon: its picture, tooltip and menu. main.js decides when there is one and what the menu items do.
 const { EventEmitter } = require('events');
 const { Tray, Menu, nativeImage } = require('electron');
 const { t } = require('../i18n');
-
-// The colour of the taskbar badge (drawBadge in app.js); the dot on the tray icon stands in for that badge.
 const DOT = { red: 0xd6, green: 0x33, blue: 0x6c };
-
-// Paints the dot into the bottom-right corner of a square bitmap in nativeImage's format on Windows: BGRA with
-// premultiplied alpha. The macOS menu bar icon assumes the same order. A transparent ring keeps the dot apart from
-// the pigeon. Returns a new buffer.
+// Paints the dot into a square bitmap in nativeImage's Windows format (BGRA, premultiplied alpha), ringed by clear pixels.
 function withDot(bitmap, size) {
   const out = Buffer.from(bitmap);
   const radius = size * 0.22;
@@ -25,35 +18,22 @@ function withDot(bitmap, size) {
       if (!clear) continue;
       const fill = coverage(radius, d);
       const i = (y * size + x) * 4;
-      for (let k = 0; k < 4; k++) {
-        const kept = out[i + k] * (1 - clear);
-        out[i + k] = Math.round(colour[k] * fill + kept * (1 - fill));
-      }
+      for (let k = 0; k < 4; k++) out[i + k] = Math.round(colour[k] * fill + out[i + k] * (1 - clear) * (1 - fill));
     }
   }
   return out;
 }
-
-function tooltip(unread) {
-  return unread > 0 ? t('native.tray.tooltip', { count: unread }) : 'Rukoo Mail';
-}
-
-// The icon's representations: a scale factor and a size in pixels for each. Windows draws tray icons at 16 px at
-// 100% scaling, and an image of exactly that size stays sharp. The macOS menu bar wants an 18 pt icon, as tall as
-// the system icons next to it, with a 2x copy for Retina screens; one bitmap of 32 px would show at 32 pt.
+function tooltip(unread) { return unread > 0 ? t('native.tray.tooltip', { count: unread }) : 'Rukoo Mail'; }
+// Windows draws tray icons at 16 px at 100% scaling; the macOS menu bar wants 18 pt with a 2x copy for Retina.
 function traySizes(platform, scaleFactor) {
   if (platform === 'darwin') return [{ scaleFactor: 1, size: 18 }, { scaleFactor: 2, size: 36 }];
   return [{ scaleFactor: 1, size: Math.round(16 * scaleFactor) }];
 }
-
-// The plain icon and the one with the dot.
 function trayImages(icon, platform, scaleFactor) {
   const sizes = traySizes(platform, scaleFactor);
-  // nativeImage reads from inside app.asar, like the notification icon does.
   const source = nativeImage.createFromPath(icon);
+  // Windows and Linux keep the resized image itself, which Linux's tray resizes again on HiDPI screens.
   if (platform !== 'darwin') {
-    // Windows and Linux keep the resized image itself. Asked for a higher scale factor, it resizes the source
-    // again, which Linux's tray does on HiDPI screens; a bitmap added as a representation can't do that.
     const [{ size }] = sizes;
     const plain = source.resize({ width: size, height: size, quality: 'best' });
     return { plain, dot: nativeImage.createFromBitmap(withDot(plain.toBitmap(), size), { width: size, height: size }) };
@@ -67,25 +47,14 @@ function trayImages(icon, platform, scaleFactor) {
   }
   return { plain, dot };
 }
-
 // Test mode (SEM_HIDDEN) puts no icon in the notification area; tests click this one through global.__semTray.
 class TestTray extends EventEmitter {
-  setImage(image) {
-    this.image = image;
-  }
-  setToolTip(text) {
-    this.tooltip = text;
-  }
-  setContextMenu(menu) {
-    this.menu = menu;
-  }
-  destroy() {
-    this.destroyed = true;
-  }
+  setImage(image) { this.image = image; }
+  setToolTip(text) { this.tooltip = text; }
+  setContextMenu(menu) { this.menu = menu; }
+  destroy() { this.destroyed = true; }
 }
-
 class TrayIcon {
-  // actions: { open, compose, sync, quit, mail }; mail(), optional, says whether Mail shows. platform and scaleFactor (the primary display's) pick the sizes.
   constructor({ icon, platform, scaleFactor, actions, test = false }) {
     this.images = trayImages(icon, platform, scaleFactor);
     const { plain } = this.images;
@@ -97,9 +66,6 @@ class TrayIcon {
     this.tray.on('click', () => actions.open());
     this.relabel();
   }
-
-  // Builds the menu and the tooltip again, in the current language, and with New email only while Mail shows
-  // (actions.mail; Settings > General > Tabs).
   relabel() {
     const a = this.actions;
     const mail = !a.mail || a.mail();
@@ -113,18 +79,12 @@ class TrayIcon {
     this.tray.setContextMenu(this.menu);
     this.tray.setToolTip(tooltip(this.unread));
   }
-
-  // unread: the count in the tooltip. dot: whether the taskbar badge has a count, which a hidden window can't show.
   update({ unread, dot }) {
     if (unread !== this.unread) this.tray.setToolTip(tooltip(unread));
     if (dot !== this.dot) this.tray.setImage(dot ? this.images.dot : this.images.plain);
     this.unread = unread;
     this.dot = dot;
   }
-
-  destroy() {
-    this.tray.destroy();
-  }
+  destroy() { this.tray.destroy(); }
 }
-
 module.exports = { TrayIcon, withDot, tooltip, traySizes, trayImages };

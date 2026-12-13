@@ -1,28 +1,20 @@
-//! The pill window's native side (pill-settings-design.md 3.2 and 3.3): Win32 here, AppKit in
-//! `window_mac.rs`. Everything runs on the event loop thread, which owns the window.
-//!
-//! tao rewrites `GWL_EXSTYLE` from its own flags on every show, hide and flag change, and it has no flag
-//! for `WS_EX_TOOLWINDOW`, so only this module shows or hides the pill and it reapplies the styles after
-//! each tao call.
+//! The pill window's native side on the event loop thread (pill-settings-design.md 3.2, 3.3): Win32 here, AppKit
+//! in `window_mac.rs`. tao rewrites `GWL_EXSTYLE` on every show, hide and flag change and knows no
+//! `WS_EX_TOOLWINDOW`, so only this module shows or hides the pill, reapplying the styles after each tao call.
 
 use std::sync::OnceLock;
 
 use tauri::WebviewWindow;
 use voice_engine::Edge;
 
-#[cfg(any(windows, target_os = "macos"))]
 pub use imp::*;
 
 #[cfg(target_os = "macos")]
 #[path = "window_mac.rs"]
 mod imp;
 
-/// What the pill reacts to while it runs: a display change (after it settles) and another app coming to
-/// the foreground (to stay above other topmost windows).
-///
-/// `main.rs` registers these on every platform; the Windows window hooks and the macOS notification
-/// observers call them. Gating them would gate that registration and the pill's two handlers with it,
-/// so they stay where they are and only their dead-code check is those platforms'.
+/// A display change and another app coming to the foreground. `main.rs` registers these everywhere, but only the
+/// Windows hooks and macOS observers call them, so only there are they checked for dead code.
 #[cfg_attr(not(any(windows, target_os = "macos")), allow(dead_code))]
 pub struct Callbacks {
     pub display_changed: Box<dyn Fn() + Send + Sync>,
@@ -58,35 +50,27 @@ mod imp {
 
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
     use windows::Win32::Graphics::Gdi::{
-        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR,
-        MONITORINFO, MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
+        ClientToScreen, GetMonitorInfoW, MonitorFromPoint, MonitorFromWindow, HMONITOR, MONITORINFO,
+        MONITOR_DEFAULTTONEAREST, MONITOR_DEFAULTTONULL, MONITOR_DEFAULTTOPRIMARY,
     };
-    use windows::Win32::System::RemoteDesktop::{
-        WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION,
-    };
+    use windows::Win32::System::RemoteDesktop::{WTSRegisterSessionNotification, NOTIFY_FOR_THIS_SESSION};
     use windows::Win32::UI::Accessibility::{SetWinEventHook, UnhookWinEvent, HWINEVENTHOOK};
     use windows::Win32::UI::HiDpi::{GetDpiForMonitor, GetDpiForWindow, MDT_EFFECTIVE_DPI};
     use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
     use windows::Win32::UI::WindowsAndMessaging::{
-        GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect,
-        IsWindowVisible, SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow,
-        EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE, HWND_TOPMOST, SPI_SETWORKAREA, SWP_FRAMECHANGED,
-        SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, SW_SHOWNOACTIVATE,
-        WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
-        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WS_EX_APPWINDOW,
-        WS_EX_LAYERED, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
+        GetClassNameW, GetCursorPos, GetForegroundWindow, GetWindowLongPtrW, GetWindowRect, IsWindowVisible,
+        SetWindowDisplayAffinity, SetWindowLongPtrW, SetWindowPos, ShowWindow, EVENT_SYSTEM_FOREGROUND, GWL_EXSTYLE,
+        HWND_TOPMOST, SPI_SETWORKAREA, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
+        SW_SHOWNOACTIVATE, WDA_EXCLUDEFROMCAPTURE, WDA_NONE, WINEVENT_OUTOFCONTEXT, WINEVENT_SKIPOWNPROCESS,
+        WM_DISPLAYCHANGE, WM_DPICHANGED, WM_SETTINGCHANGE, WM_WTSSESSION_CHANGE, WS_EX_APPWINDOW, WS_EX_LAYERED,
+        WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_EX_TRANSPARENT,
     };
 
     use super::*;
     use crate::pill::place::{self, Rect};
 
-    /// The pill never activates, never shows in the taskbar or Alt+Tab, stays in the topmost band and lets
-    /// every click through. The stop button is a separate window (hit.rs).
-    const SET: u32 = WS_EX_TOOLWINDOW.0
-        | WS_EX_NOACTIVATE.0
-        | WS_EX_TOPMOST.0
-        | WS_EX_TRANSPARENT.0
-        | WS_EX_LAYERED.0;
+    /// Never activates, never in the taskbar or Alt+Tab, topmost and click-through; the buttons are hit.rs.
+    const SET: u32 = WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0 | WS_EX_TOPMOST.0 | WS_EX_TRANSPARENT.0 | WS_EX_LAYERED.0;
     /// tao adds it to every window without an owner, even with skip_taskbar, and it beats TOOLWINDOW.
     const CLEAR: u32 = WS_EX_APPWINDOW.0;
 
@@ -99,7 +83,7 @@ mod imp {
         static FOREGROUND_HOOK: Cell<isize> = const { Cell::new(0) };
     }
 
-    pub fn hwnd(window: &WebviewWindow) -> Option<HWND> {
+    fn hwnd(window: &WebviewWindow) -> Option<HWND> {
         window.hwnd().ok()
     }
 
@@ -125,15 +109,8 @@ mod imp {
             let next = (ex | SET) & !CLEAR;
             if next != ex {
                 SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next as isize);
-                let _ = SetWindowPos(
-                    hwnd,
-                    None,
-                    0,
-                    0,
-                    0,
-                    0,
-                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                );
+                let flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED;
+                let _ = SetWindowPos(hwnd, None, 0, 0, 0, 0, flags);
             }
         }
     }
@@ -143,9 +120,7 @@ mod imp {
         let _ = window.show();
         apply_styles(window);
         if let Some(hwnd) = hwnd(window) {
-            unsafe {
-                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            }
+            let _ = unsafe { ShowWindow(hwnd, SW_SHOWNOACTIVATE) };
         }
     }
 
@@ -154,33 +129,16 @@ mod imp {
         apply_styles(window);
     }
 
-    /// Ownkey #14: SetWindowPos(HWND_TOPMOST) without activating, on every show and resync. A hidden
-    /// window keeps WS_EX_TOPMOST while normal windows stack above it, and tao only calls SetWindowPos
-    /// when its own always-on-top flag changes.
-    pub fn raise(window: &WebviewWindow) -> bool {
-        let Some(hwnd) = hwnd(window) else {
-            return false;
-        };
-        raise_hwnd(hwnd)
-    }
-
-    pub fn raise_hwnd(hwnd: HWND) -> bool {
-        unsafe {
-            SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
-            )
-            .is_ok()
+    /// Ownkey #14: SetWindowPos(HWND_TOPMOST) on every show and resync: a hidden window keeps WS_EX_TOPMOST while
+    /// normal windows stack above it, and tao only calls SetWindowPos when its always-on-top flag changes.
+    pub fn raise(window: &WebviewWindow) {
+        if let Some(hwnd) = hwnd(window) {
+            let _ =
+                unsafe { SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) };
         }
     }
 
-    /// The monitor the user works on: the foreground window's, unless that is the desktop or the
-    /// taskbar; else the cursor's; else the primary monitor.
+    /// The foreground window's monitor unless that is the desktop or taskbar, else the cursor's, else the primary.
     pub fn target_monitor() -> Monitor {
         unsafe {
             let foreground = GetForegroundWindow();
@@ -202,15 +160,12 @@ mod imp {
     pub fn cursor_work_area() -> Option<(Rect, f64)> {
         let mut cursor = POINT::default();
         unsafe { GetCursorPos(&mut cursor) }.ok()?;
-        work_area_and_scale(
-            unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) }.0 as isize,
-        )
+        work_area_and_scale(unsafe { MonitorFromPoint(cursor, MONITOR_DEFAULTTONEAREST) }.0 as isize)
     }
 
     /// The monitor the window is on, or the nearest one when that monitor is gone.
     pub fn current_monitor(window: &WebviewWindow) -> Option<Monitor> {
-        let hwnd = hwnd(window)?;
-        Some(unsafe { MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST).0 as isize })
+        Some(unsafe { MonitorFromWindow(hwnd(window)?, MONITOR_DEFAULTTONEAREST).0 as isize })
     }
 
     fn class_name(hwnd: HWND) -> String {
@@ -221,29 +176,15 @@ mod imp {
 
     fn work_area_and_scale(monitor: Monitor) -> Option<(Rect, f64)> {
         let monitor = HMONITOR(monitor as *mut _);
-        let mut info = MONITORINFO {
-            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
-            ..Default::default()
-        };
+        let mut info = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
         unsafe {
             if !GetMonitorInfoW(monitor, &mut info).as_bool() {
                 return None;
             }
             let (mut dpi_x, mut dpi_y) = (0u32, 0u32);
-            let dpi = match GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y) {
-                Ok(()) => dpi_x,
-                Err(_) => 96,
-            };
+            let dpi = GetDpiForMonitor(monitor, MDT_EFFECTIVE_DPI, &mut dpi_x, &mut dpi_y).map_or(96, |()| dpi_x);
             let w = info.rcWork;
-            Some((
-                Rect {
-                    left: w.left,
-                    top: w.top,
-                    right: w.right,
-                    bottom: w.bottom,
-                },
-                place::scale_for_dpi(dpi),
-            ))
+            Some((Rect { left: w.left, top: w.top, right: w.right, bottom: w.bottom }, place::scale_for_dpi(dpi)))
         }
     }
 
@@ -253,20 +194,10 @@ mod imp {
         let (work, scale) = work_area_and_scale(monitor)?;
         let r = place::pill_window_rect(&work, scale, edge);
         unsafe {
-            let set = || {
-                SetWindowPos(
-                    hwnd,
-                    Some(HWND_TOPMOST),
-                    r.left,
-                    r.top,
-                    r.width(),
-                    r.height(),
-                    SWP_NOACTIVATE,
-                )
-            };
+            let set = || SetWindowPos(hwnd, Some(HWND_TOPMOST), r.left, r.top, r.width(), r.height(), SWP_NOACTIVATE);
             let _ = set();
-            // Crossing to a monitor with another DPI sends WM_DPICHANGED during the call above, and tao
-            // then resizes the window to keep its logical size. Measure again and correct once.
+            // Crossing to a monitor with another DPI sends WM_DPICHANGED during the call above, and tao then
+            // resizes the window to keep its logical size. Measure again and correct once.
             let mut now = RECT::default();
             if GetWindowRect(hwnd, &mut now).is_ok()
                 && (now.left, now.top, now.right, now.bottom) != (r.left, r.top, r.right, r.bottom)
@@ -277,33 +208,19 @@ mod imp {
         Some(r)
     }
 
-    /// The client area's top left on screen and the window's scale, to put the stop window over the
-    /// button.
+    /// The client area's top left on screen and the window's scale, to put the button windows over the buttons.
     pub fn origin_and_scale(window: &WebviewWindow) -> Option<((i32, i32), f64)> {
         let hwnd = hwnd(window)?;
-        unsafe {
-            let mut origin = POINT::default();
-            if !ClientToScreen(hwnd, &mut origin).as_bool() {
-                return None;
-            }
-            Some((
-                (origin.x, origin.y),
-                place::scale_for_dpi(GetDpiForWindow(hwnd)),
-            ))
-        }
+        let mut origin = POINT::default();
+        unsafe { ClientToScreen(hwnd, &mut origin).as_bool() }
+            .then(|| ((origin.x, origin.y), place::scale_for_dpi(unsafe { GetDpiForWindow(hwnd) })))
     }
 
     pub fn set_capture_excluded(hwnd: HWND, excluded: bool) -> bool {
-        let affinity = if excluded {
-            WDA_EXCLUDEFROMCAPTURE
-        } else {
-            WDA_NONE
-        };
-        if let Err(error) = unsafe { SetWindowDisplayAffinity(hwnd, affinity) } {
-            log::warn!("pill: display affinity {}: {error}", affinity.0);
-            return false;
-        }
-        true
+        let affinity = if excluded { WDA_EXCLUDEFROMCAPTURE } else { WDA_NONE };
+        unsafe { SetWindowDisplayAffinity(hwnd, affinity) }
+            .inspect_err(|error| log::warn!("pill: display affinity {}: {error}", affinity.0))
+            .is_ok()
     }
 
     pub fn styles_of(hwnd: HWND) -> Styles {
@@ -324,20 +241,13 @@ mod imp {
         hwnd(window).map(styles_of)
     }
 
-    /// While the pill shows, every new foreground window re-raises it, so a call app's own topmost
-    /// window (Teams' compact view, Zoom's controls) can't keep it covered.
+    /// While the pill shows, every new foreground window re-raises it above a call app's own topmost window.
     pub fn foreground_hook(on: bool) {
         FOREGROUND_HOOK.with(|hook| unsafe {
             if on && hook.get() == 0 {
-                let handle = SetWinEventHook(
-                    EVENT_SYSTEM_FOREGROUND,
-                    EVENT_SYSTEM_FOREGROUND,
-                    None,
-                    Some(foreground_proc),
-                    0,
-                    0,
-                    WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS,
-                );
+                let flags = WINEVENT_OUTOFCONTEXT | WINEVENT_SKIPOWNPROCESS;
+                let event = EVENT_SYSTEM_FOREGROUND;
+                let handle = SetWinEventHook(event, event, None, Some(foreground_proc), 0, 0, flags);
                 hook.set(handle.0 as isize);
             } else if !on && hook.get() != 0 {
                 let _ = UnhookWinEvent(HWINEVENTHOOK(hook.get() as *mut _));
@@ -346,45 +256,35 @@ mod imp {
         });
     }
 
-    unsafe extern "system" fn foreground_proc(
-        _hook: HWINEVENTHOOK,
-        _event: u32,
-        _hwnd: HWND,
-        _object: i32,
-        _child: i32,
-        _thread: u32,
-        _time: u32,
-    ) {
+    fn call(callback: impl FnOnce(&Callbacks)) {
         if let Some(callbacks) = CALLBACKS.get() {
-            (callbacks.foreground_changed)();
+            callback(callbacks);
         }
     }
 
-    /// Display changes (#13): Remote Desktop in and out, a monitor added or removed, a new scale or a
-    /// moved taskbar. The pill repairs itself once they settle.
+    unsafe extern "system" fn foreground_proc(_: HWINEVENTHOOK, _: u32, _: HWND, _: i32, _: i32, _: u32, _: u32) {
+        call(|c| (c.foreground_changed)());
+    }
+
+    /// Display changes (#13): Remote Desktop, a monitor added or removed, a new scale or a moved taskbar.
     unsafe extern "system" fn subclass_proc(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
-        _id: usize,
-        _data: usize,
+        _: usize,
+        _: usize,
     ) -> LRESULT {
         let changed = match msg {
             WM_DISPLAYCHANGE | WM_DPICHANGED => true,
             WM_SETTINGCHANGE => wparam.0 as u32 == SPI_SETWORKAREA.0,
-            WM_WTSSESSION_CHANGE => matches!(
-                wparam.0,
-                WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT | WTS_SESSION_UNLOCK
-            ),
+            WM_WTSSESSION_CHANGE => matches!(wparam.0, WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT | WTS_SESSION_UNLOCK),
             _ => false,
         };
         // tao handles WM_DPICHANGED itself; let it finish before the repair is scheduled.
         let result = unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) };
         if changed {
-            if let Some(callbacks) = CALLBACKS.get() {
-                (callbacks.display_changed)();
-            }
+            call(|c| (c.display_changed)());
         }
         result
     }
@@ -407,9 +307,7 @@ mod imp {
     pub fn hide(window: &WebviewWindow) {
         let _ = window.hide();
     }
-    pub fn raise(_window: &WebviewWindow) -> bool {
-        true
-    }
+    pub fn raise(_window: &WebviewWindow) {}
     pub fn target_monitor() -> Monitor {
         0
     }
@@ -427,6 +325,3 @@ mod imp {
     }
     pub fn foreground_hook(_on: bool) {}
 }
-
-#[cfg(not(any(windows, target_os = "macos")))]
-pub use imp::*;

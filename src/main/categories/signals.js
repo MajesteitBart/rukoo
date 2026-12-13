@@ -1,14 +1,7 @@
 'use strict';
-
-// What kind of mail a message is, from the few headers mailing software adds: the signals inbox categories start
-// from (categories/rules.js). Kept small, because every cached inbox message carries them.
-
-// The headers a sync fetches for this (imap.js).
+// What kind of mail a message is, from the headers mailing software adds; kept small, as every cached inbox message has it.
 const SIGNAL_HEADERS = ['list-id', 'list-unsubscribe', 'precedence', 'auto-submitted', 'feedback-id', 'x-campaign', 'x-mailer'];
-
-// Mailing services whose X-Mailer gives away a campaign.
 const BULK_MAILERS = /mailchimp|sendgrid|mailgun|hubspot|marketo|salesforce|klaviyo|brevo|sendinblue|mailjet|customer\.io|campaign|newsletter|mailerlite|constant ?contact|acoustic|exacttarget|emarsys|selligent|spotler|laposta/i;
-
 // Header names to values, from raw header text (a Buffer from IMAP) or an object of header fields.
 function headerMap(raw) {
   const out = {};
@@ -24,10 +17,8 @@ function headerMap(raw) {
   }
   return out;
 }
-
-// { list, bulk, auto, campaign }: on a mailing list or with an unsubscribe link; sent in bulk (marked so, or with
-// the Feedback-ID large senders add); sent by a machine; sent by campaign software. Only the true ones are kept.
-// Notifications from a bank or an app are bulk too; campaign is the one that points to marketing.
+// { list, bulk, auto, campaign }, only the true ones. Notifications from a bank or an app are bulk too; campaign is the
+// one that points to marketing.
 function mailSignals(raw) {
   const h = headerMap(raw);
   const out = {};

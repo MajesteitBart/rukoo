@@ -1,10 +1,9 @@
-// The 404 page of a former root of the booking pages (BOOKING_FORMER_ROOTS), such as rukoo.io: an address there that
-// names no booking page gets this instead of a redirect to the booking pages' own 404 (index.js). It looks like the
-// website at rukoo.io, whose 404 it stands in for: dark, Inter, the pigeon and one way back. No scripts, and nothing
-// loaded from elsewhere; the font comes from this address, where the website or this server answers it (fonts.js).
+// The 404 page of a former root of the booking pages (BOOKING_FORMER_ROOTS), such as rukoo.io, for an address there
+// that names no booking page (index.js). It looks like the website's own 404: dark, Inter, the pigeon and one way
+// back. No scripts and nothing from elsewhere; the font comes from this address (fonts.js).
 
 import { fontFaces } from './fonts.js';
-import { baseHeaders, NOINDEX } from './http.js';
+import { baseHeaders, NOINDEX, textResponse } from './http.js';
 import { escape } from './page.js';
 
 const CSP = "default-src 'none'; style-src 'unsafe-inline'; font-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -60,9 +59,7 @@ ${PIGEON}
 `;
 }
 
-export function lostPage({ bookingHost, fonts }, method) {
-  return new Response(method === 'HEAD' ? null : lostHtml({ bookingHost, fonts }), {
-    status: 404,
-    headers: baseHeaders({ 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP, ...NOINDEX })
-  });
+export function lostPage(where, method) {
+  const headers = baseHeaders({ 'content-type': 'text/html; charset=utf-8', 'content-security-policy': CSP, ...NOINDEX });
+  return textResponse(404, lostHtml(where), method, headers);
 }

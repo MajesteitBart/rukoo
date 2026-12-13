@@ -1,307 +1,293 @@
 package nl.bvdm.rukoo.workspaces
 
-import kotlinx.serialization.KSerializer
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.add
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
-import kotlinx.serialization.json.putJsonArray
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import kotlinx.coroutines.*
+import kotlinx.serialization.json.*
 import nl.bvdm.rukoo.account.AccountDetails
 import nl.bvdm.rukoo.account.BorrowedSession
 import nl.bvdm.rukoo.core.RukooJson
+import nl.bvdm.rukoo.core.jsonObjectOf
+import nl.bvdm.rukoo.core.net.readResponse
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
+import okhttp3.MediaType.Companion.toMediaType
+import okio.BufferedSink
 
-/** An answer that is either new (201) or one that already existed (200): a join, a DM start, a block. */
 data class Created<T>(val value: T, val created: Boolean)
-
-/**
- * The team chat routes of the Rukoo account server, one suspend function each (android.md "Routes", contract 2 and
- * server/WORKSPACES.md "Gate 1 routes"). Paths below `/v1/workspaces/{w}` take the workspace's raw `w_` ID.
- *
- * Each call borrows the session at call time from [session] and throws `signed_out` without one, before anything is
- * sent. The session's server is where the call goes, so the token only ever reaches the address it signed in at. A
- * 401 tells [refused] once, with the session it was for, which signs the phone out when that is still its session:
- * the server answers an ended session with `scope: account`. A 401 with `scope: workspace` is about a socket ticket
- * and signs nothing out. A denial is never retried under another account.
- *
- * Failures are [WorkspaceError]s: the server's refusals as decoded by [WorkspaceError.fromAnswer], `network` when no
- * answer came, and `server` for an answer of the wrong shape.
- */
-class WorkspaceClient internal constructor(
-    private val http: WorkspaceHttp,
-    private val session: () -> BorrowedSession?,
-    private val refused: (BorrowedSession) -> Unit,
-) {
-    // ---- the account and the list ----
-
-    /** `GET /v1/account`: the account's [AccountDetails.accountClass] and [AccountDetails.incarnation]. */
-    suspend fun identity(): AccountDetails = fetch("/v1/account", AccountDetails.serializer())
-
-    /** `GET /v1/workspaces`: the workspaces the account is an active member of. */
-    suspend fun list(): List<WorkspaceRef> = fetch("/v1/workspaces", WorkspaceList.serializer()).workspaces
-
-    /** `POST /v1/workspaces`: a new workspace with the caller as its owner, named [displayName] there. */
-    suspend fun create(name: String, displayName: String): Joined =
-        send("POST", "/v1/workspaces", Joined.serializer(), buildJsonObject {
-            put("name", name)
-            put("displayName", displayName)
-        })
-
-    /** `GET /v1/workspaces/{w}`: its generation, key, limits and the server's clock, and the caller. */
-    suspend fun get(w: String): WorkspaceDetails = fetch(ws(w), WorkspaceDetails.serializer())
-
-    /** `DELETE /v1/workspaces/{w}`: only its owner, and only while nobody else is in it (contract 2.14). */
+/** The team chat routes of the Rukoo account server. A denial is never retried under another account. */
+class WorkspaceClient internal constructor(private val http: WorkspaceHttp, private val session: () -> BorrowedSession?,
+    private val refused: (BorrowedSession) -> Unit) {
+    suspend fun identity(): AccountDetails = fetch<AccountDetails>("/v1/account")
+    suspend fun list(): List<WorkspaceRef> = fetch<WorkspaceList>("/v1/workspaces").workspaces
+    suspend fun create(name: String, displayName: String) = post<Joined>("/v1/workspaces", jsonObjectOf("name" to name, "displayName" to displayName))
+    suspend fun get(w: String): WorkspaceDetails = fetch<WorkspaceDetails>(ws(w))
     suspend fun deleteWorkspace(w: String) = none("DELETE", ws(w))
-
-    // ---- members ----
-
-    /** `GET …/members`: every active member, and for full members the most recent former ones. */
-    suspend fun members(w: String): MembersPage = fetch(ws(w, "/members"), MembersPage.serializer())
-
-    /** `PATCH …/members/me`: the caller's name in this workspace. */
-    suspend fun renameMe(w: String, name: String): Member =
-        send("PATCH", ws(w, "/members/me"), MeAnswer.serializer(), buildJsonObject { put("name", name) }).me
-
-    /** `PATCH …/members/{u}`: owner, admin, member or guest. */
-    suspend fun setRole(w: String, member: String, role: String): Member =
-        send("PATCH", ws(w, "/members/${id(member)}"), MemberAnswer.serializer(), buildJsonObject { put("role", role) }).member
-
-    /** `DELETE …/members/{u}`. */
+    suspend fun members(w: String): MembersPage = fetch<MembersPage>(ws(w, "/members"))
+    suspend fun renameMe(w: String, name: String): Member = patch<MeAnswer>(ws(w, "/members/me"), jsonObjectOf("name" to name)).me
+    suspend fun setRole(w: String, member: String, role: String) = patch<MemberAnswer>(ws(w, "/members/${id(member)}"), jsonObjectOf("role" to role)).member
     suspend fun removeMember(w: String, member: String) = none("DELETE", ws(w, "/members/${id(member)}"))
-
-    /** `DELETE …/members/me`: the caller leaves the workspace. */
     suspend fun leave(w: String) = none("DELETE", ws(w, "/members/me"))
-
-    // ---- invitations and joining ----
-
-    /** `GET …/invites`: the open invitations, for owners and admins. */
-    suspend fun invites(w: String): List<Invite> = fetch(ws(w, "/invites"), InvitesPage.serializer()).invites
-
-    /** `POST …/invites`: [role] `member` or `guest`, into [channels], for [expiresIn] seconds (the server's default when null). */
+    suspend fun invites(w: String): List<Invite> = fetch<InvitesPage>(ws(w, "/invites")).invites
     suspend fun createInvite(w: String, role: String, channels: List<String>, expiresIn: Long?): CreatedInvite =
-        send("POST", ws(w, "/invites"), CreatedInvite.serializer(), buildJsonObject {
-            put("role", role)
-            putJsonArray("channels") { channels.forEach { add(it) } }
+        post<CreatedInvite>(ws(w, "/invites"), buildJsonObject {
+            put("role", role); putJsonArray("channels") { channels.forEach { add(it) } }
             if (expiresIn != null) put("expiresIn", expiresIn)
         })
-
-    /** `DELETE …/invites/{i}`. */
     suspend fun withdrawInvite(w: String, invite: String) = none("DELETE", ws(w, "/invites/${id(invite)}"))
-
-    /** `POST …/invites/preview`: what the invitation [secret] is for, before joining. */
-    suspend fun previewInvite(w: String, secret: String): InvitePreview =
-        send("POST", ws(w, "/invites/preview"), InvitePreview.serializer(), buildJsonObject { put("invite", secret) })
-
-    /** `POST …/join`: in [Created.created] false when the caller was a member already. */
-    suspend fun join(w: String, secret: String, name: String): Created<Joined> =
-        created("POST", ws(w, "/join"), Joined.serializer(), buildJsonObject {
-            put("invite", secret)
-            put("name", name)
-        })
-
-    // ---- channels ----
-
-    /** `GET …/channels`: the channels the caller can see. DMs aren't channels. */
-    suspend fun channels(w: String): List<Channel> = fetch(ws(w, "/channels"), ChannelsPage.serializer()).channels
-
-    /** `POST …/channels`: [visibility] `workspace` or `private`. */
+    suspend fun previewInvite(w: String, secret: String) = post<InvitePreview>(ws(w, "/invites/preview"), jsonObjectOf("invite" to secret))
+    suspend fun join(w: String, secret: String, name: String) = created<Joined>(ws(w, "/join"), jsonObjectOf("invite" to secret, "name" to name))
+    suspend fun channels(w: String): List<Channel> = fetch<ChannelsPage>(ws(w, "/channels")).channels
     suspend fun createChannel(w: String, name: String, visibility: String): Channel =
-        send("POST", ws(w, "/channels"), ChannelAnswer.serializer(), buildJsonObject {
-            put("name", name)
-            put("visibility", visibility)
-        }).channel
-
-    /** `PATCH …/channels/{c}` with a name. */
+        post<ChannelAnswer>(ws(w, "/channels"), jsonObjectOf("name" to name, "visibility" to visibility)).channel
     suspend fun renameChannel(w: String, channel: String, name: String): Channel =
-        send("PATCH", ws(w, "/channels/${id(channel)}"), ChannelAnswer.serializer(), buildJsonObject { put("name", name) }).channel
-
-    /** `PATCH …/channels/{c}` with `archived: true`. */
+        patch<ChannelAnswer>(ws(w, "/channels/${id(channel)}"), jsonObjectOf("name" to name)).channel
     suspend fun archiveChannel(w: String, channel: String): Channel =
-        send("PATCH", ws(w, "/channels/${id(channel)}"), ChannelAnswer.serializer(), buildJsonObject { put("archived", true) }).channel
-
-    /** `POST …/channels/{c}/join`: a channel visible to the whole workspace. */
-    suspend fun joinChannel(w: String, channel: String): Channel =
-        send("POST", ws(w, "/channels/${id(channel)}/join"), ChannelAnswer.serializer()).channel
-
-    /** `GET …/channels/{c}/members`. */
-    suspend fun channelMembers(w: String, channel: String): List<RoomMember> =
-        fetch(ws(w, "/channels/${id(channel)}/members"), RoomMembersPage.serializer()).members
-
-    /** `POST …/channels/{c}/members`: a manager adds someone. */
+        patch<ChannelAnswer>(ws(w, "/channels/${id(channel)}"), jsonObjectOf("archived" to true)).channel
+    suspend fun joinChannel(w: String, channel: String): Channel = post<ChannelAnswer>(ws(w, "/channels/${id(channel)}/join")).channel
+    suspend fun channelMembers(w: String, channel: String) = fetch<RoomMembersPage>(ws(w, "/channels/${id(channel)}/members")).members
     suspend fun admit(w: String, channel: String, member: String): RoomMember =
-        send("POST", ws(w, "/channels/${id(channel)}/members"), RoomMember.serializer(), buildJsonObject { put("member", member) })
-
-    /** `PATCH …/channels/{c}/members/{u}`: manager or member. */
+        post<RoomMember>(ws(w, "/channels/${id(channel)}/members"), jsonObjectOf("member" to member))
     suspend fun setChannelRole(w: String, channel: String, member: String, role: String): RoomMember =
-        send("PATCH", ws(w, "/channels/${id(channel)}/members/${id(member)}"), RoomMember.serializer(), buildJsonObject { put("role", role) })
-
-    /** `DELETE …/channels/{c}/members/{u}`, with `?successor=` when the last manager goes. */
+        patch<RoomMember>(ws(w, "/channels/${id(channel)}/members/${id(member)}"), jsonObjectOf("role" to role))
     suspend fun removeFromChannel(w: String, channel: String, member: String, successor: String? = null) =
         none("DELETE", ws(w, "/channels/${id(channel)}/members/${id(member)}") + successorQuery(successor))
-
-    /** `DELETE …/channels/{c}/members/me`: the caller leaves, naming [successor] when they are its last manager. */
     suspend fun leaveChannel(w: String, channel: String, successor: String? = null) =
         none("DELETE", ws(w, "/channels/${id(channel)}/members/me") + successorQuery(successor))
-
-    // ---- direct messages and blocks ----
-
-    /**
-     * `POST …/dms` with the other participants: the DM's feed row, new ([Created.created]) or the open one for exactly
-     * this set. A retry after a lost answer finds the same DM, so it takes no operation ID (contract 2.2).
-     */
-    suspend fun startDm(w: String, members: List<String>): Created<Change> {
-        val answer = created("POST", ws(w, "/dms"), DmAnswer.serializer(), buildJsonObject {
-            putJsonArray("members") { members.forEach { add(it) } }
-        })
-        return Created(answer.value.dm, answer.created)
-    }
-
-    /** `POST …/dms/{c}/leave`: the caller's grant ends, and an open DM closes for the others. */
+    suspend fun startDm(w: String, members: List<String>): Created<Change> =
+        created<DmAnswer>(ws(w, "/dms"), buildJsonObject { putJsonArray("members") { members.forEach { add(it) } } })
+            .let { Created(it.value.dm, it.created) }
     suspend fun leaveDm(w: String, dm: String) = none("POST", ws(w, "/dms/${id(dm)}/leave"))
-
-    /** `GET …/blocks`: the caller's own blocks, newest first. */
-    suspend fun blocks(w: String): List<Block> = fetch(ws(w, "/blocks"), BlocksPage.serializer()).blocks
-
-    /** `POST …/blocks`: new, or the block that was there with its first time. */
-    suspend fun block(w: String, member: String): Created<Block> {
-        val answer = created("POST", ws(w, "/blocks"), BlockAnswer.serializer(), buildJsonObject { put("member", member) })
-        return Created(answer.value.block, answer.created)
-    }
-
-    /** `DELETE …/blocks/{u}`, also when there was no block. */
+    suspend fun blocks(w: String): List<Block> = fetch<BlocksPage>(ws(w, "/blocks")).blocks
+    suspend fun block(w: String, member: String): Created<Block> =
+        created<BlockAnswer>(ws(w, "/blocks"), jsonObjectOf("member" to member)).let { Created(it.value.block, it.created) }
     suspend fun unblock(w: String, member: String) = none("DELETE", ws(w, "/blocks/${id(member)}"))
-
-    // ---- agents ----
-
-    /** `GET …/agents`: every active agent, for full members. */
-    suspend fun agents(w: String): List<Agent> = fetch(ws(w, "/agents"), AgentsPage.serializer()).agents
-
-    /** `POST …/agents`: an agent the caller sponsors, with its key. [members] counts only for `answers: members`. */
+    suspend fun agents(w: String): List<Agent> = fetch<AgentsPage>(ws(w, "/agents")).agents
     suspend fun createAgent(w: String, name: String, answers: String, members: List<String>, agents: Boolean): MadeAgent =
-        send("POST", ws(w, "/agents"), MadeAgent.serializer(), buildJsonObject {
-            put("name", name)
-            put("answers", answers)
-            putJsonArray("members") { members.forEach { add(it) } }
-            put("agents", agents)
+        post<MadeAgent>(ws(w, "/agents"), buildJsonObject {
+            put("name", name); put("answers", answers)
+            putJsonArray("members") { members.forEach { add(it) } }; put("agents", agents)
         })
-
-    /** `PATCH …/agents/{u}`: what is given changes, the rest stays. */
-    suspend fun updateAgent(w: String, agent: String, name: String? = null, answers: String? = null, members: List<String>? = null, agents: Boolean? = null): Agent =
-        send("PATCH", ws(w, "/agents/${id(agent)}"), AgentAnswer.serializer(), buildJsonObject {
-            if (name != null) put("name", name)
-            if (answers != null) put("answers", answers)
-            if (members != null) putJsonArray("members") { members.forEach { add(it) } }
-            if (agents != null) put("agents", agents)
-        }).agent
-
-    /** `POST …/agents/{u}/key`: a new key; the old one stops working at once. */
-    suspend fun agentKey(w: String, agent: String): MadeAgent = send("POST", ws(w, "/agents/${id(agent)}/key"), MadeAgent.serializer())
-
-    /** `DELETE …/agents/{u}`: its grants end and its key stops working. */
+    suspend fun updateAgent(w: String, agent: String, name: String? = null, answers: String? = null, members: List<String>? = null,
+        agents: Boolean? = null): Agent = patch<AgentAnswer>(ws(w, "/agents/${id(agent)}"), buildJsonObject {
+        if (name != null) put("name", name); if (answers != null) put("answers", answers)
+        if (members != null) putJsonArray("members") { members.forEach { add(it) } }; if (agents != null) put("agents", agents)
+    }).agent
+    suspend fun agentKey(w: String, agent: String): MadeAgent = post<MadeAgent>(ws(w, "/agents/${id(agent)}/key"))
     suspend fun removeAgent(w: String, agent: String) = none("DELETE", ws(w, "/agents/${id(agent)}"))
-
-    // ---- messages ----
-
-    /** `POST …/conversations/{c}/messages`: the same [body] on every attempt; a replay answers the first result. */
     suspend fun post(w: String, conversation: String, body: SendBody): SendAck =
-        send("POST", ws(w, "/conversations/${id(conversation)}/messages"), SendAck.serializer(), RukooJson.encodeToJsonElement(SendBody.serializer(), body))
-
-    /**
-     * `GET …/conversations/{c}/operations/{op}`: where the message of operation [op] landed, or null when the server
-     * has none from it. A conversation the caller can't reach still throws its `not_found` with a scope.
-     */
+        post<SendAck>(ws(w, "/conversations/${id(conversation)}/messages"), RukooJson.encodeToJsonElement(SendBody.serializer(), body))
     suspend fun operation(w: String, conversation: String, op: String): OperationResult? = try {
-        fetch(ws(w, "/conversations/${id(conversation)}/operations/${id(op)}"), OperationResult.serializer())
+        fetch<OperationResult>(ws(w, "/conversations/${id(conversation)}/operations/${id(op)}"))
     } catch (e: WorkspaceError) {
         if (e.code == "not_found" && e.scope == null) null else throw e
     }
-
-    /**
-     * `GET …/conversations/{c}/events`: after [after] going forward, or before [before] going back, at most [limit]
-     * (1 to 100). Without either it starts at the beginning, as the server does.
-     */
     suspend fun events(w: String, conversation: String, after: Long? = null, before: Long? = null, limit: Int = 50): EventPage {
         require(after == null || before == null) { "after or before, not both" }
-        val query = buildList {
-            if (after != null) add("after=$after")
-            if (before != null) add("before=$before")
-            add("limit=$limit")
-        }.joinToString("&")
-        return fetch(ws(w, "/conversations/${id(conversation)}/events?$query"), EventPage.serializer())
+        val query = listOfNotNull(after?.let { "after=$it" }, before?.let { "before=$it" }, "limit=$limit").joinToString("&")
+        return fetch<EventPage>(ws(w, "/conversations/${id(conversation)}/events?$query"))
     }
-
-    /** `POST …/conversations/{c}/messages/{e}/redact`: by its author, or a channel's manager. */
     suspend fun redact(w: String, conversation: String, message: String): RedactAck =
-        send("POST", ws(w, "/conversations/${id(conversation)}/messages/${id(message)}/redact"), RedactAck.serializer())
-
-    /** `POST …/conversations/{c}/read`: the read position, which never goes back on the server. */
+        post<RedactAck>(ws(w, "/conversations/${id(conversation)}/messages/${id(message)}/redact"))
     suspend fun read(w: String, conversation: String, seq: Long): ReadAck =
-        send("POST", ws(w, "/conversations/${id(conversation)}/read"), ReadAck.serializer(), buildJsonObject { put("seq", seq) })
-
-    // ---- the feed and the socket ----
-
-    /**
-     * `GET …/changes`: the rooms changed after cursor [after] (all of them without one), at most [limit] per page.
-     * [active] and [roomAfter] ask for the open room's new events inline.
-     */
+        post<ReadAck>(ws(w, "/conversations/${id(conversation)}/read"), jsonObjectOf("seq" to seq))
     suspend fun changes(w: String, after: String? = null, limit: Int? = null, active: String? = null, roomAfter: Long? = null): FeedPage {
-        val query = buildList {
-            if (after != null) add("after=${id(after)}")
-            if (limit != null) add("limit=$limit")
-            if (active != null) add("active=${id(active)}")
-            if (roomAfter != null) add("roomAfter=$roomAfter")
-        }
-        return fetch(ws(w, "/changes") + if (query.isEmpty()) "" else "?" + query.joinToString("&"), FeedPage.serializer())
+        val query = listOfNotNull(after?.let { "after=${id(it)}" }, limit?.let { "limit=$it" }, active?.let { "active=${id(it)}" },
+            roomAfter?.let { "roomAfter=$it" })
+        return fetch<FeedPage>(ws(w, "/changes") + if (query.isEmpty()) "" else "?" + query.joinToString("&"))
     }
-
-    /** `POST …/socket-ticket`: a short-lived ticket for the wake socket's `Authorization: Ticket` header. */
-    suspend fun socketTicket(w: String): SocketTicket = send("POST", ws(w, "/socket-ticket"), SocketTicket.serializer())
-
-    // ---- plumbing ----
-
+    suspend fun socketTicket(w: String): SocketTicket = post<SocketTicket>(ws(w, "/socket-ticket"))
     private suspend fun call(method: String, path: String, body: JsonElement?): WorkspaceAnswer {
         val s = session() ?: throw WorkspaceError("signed_out")
-        try {
-            return http.request(s.server, method, path, body, s.token)
-        } catch (e: WorkspaceError) {
+        return try { http.request(s.server, method, path, body, s.token) } catch (e: WorkspaceError) {
             if (e.status == 401 && e.scope != "workspace") refused(s)
             throw e
         }
     }
-
-    private fun <T> decode(answer: WorkspaceAnswer, serializer: KSerializer<T>): T {
+    private inline fun <reified T> decode(answer: WorkspaceAnswer): T {
         val body = answer.body as? JsonObject ?: throw WorkspaceError("server", answer.status, message = "no answer")
-        return try {
-            RukooJson.decodeFromJsonElement(serializer, body)
-        } catch (e: IllegalArgumentException) {
-            // kotlinx.serialization's SerializationException is one: an answer of a shape this version can't read.
+        return try { RukooJson.decodeFromJsonElement<T>(body) } catch (e: IllegalArgumentException) {
             throw WorkspaceError("server", answer.status, message = "an answer of the wrong shape", cause = e)
         }
     }
-
-    private suspend fun <T> fetch(path: String, serializer: KSerializer<T>): T = decode(call("GET", path, null), serializer)
-
-    private suspend fun <T> send(method: String, path: String, serializer: KSerializer<T>, body: JsonElement? = null): T =
-        decode(call(method, path, body), serializer)
-
-    private suspend fun <T> created(method: String, path: String, serializer: KSerializer<T>, body: JsonElement?): Created<T> {
-        val answer = call(method, path, body)
-        return Created(decode(answer, serializer), answer.status == 201)
-    }
-
-    private suspend fun none(method: String, path: String) {
-        call(method, path, null)
-    }
-
+    private suspend inline fun <reified T> fetch(path: String): T = decode(call("GET", path, null))
+    private suspend inline fun <reified T> post(path: String, body: JsonElement? = null): T = decode(call("POST", path, body))
+    private suspend inline fun <reified T> patch(path: String, body: JsonElement): T = decode(call("PATCH", path, body))
+    private suspend inline fun <reified T> created(path: String, body: JsonElement): Created<T> =
+        call("POST", path, body).let { Created(decode<T>(it), it.status == 201) }
+    private suspend fun none(method: String, path: String) { call(method, path, null) }
     private fun successorQuery(successor: String?) = if (successor == null) "" else "?successor=${id(successor)}"
-
     private fun ws(w: String, rest: String = "") = "/v1/workspaces/${id(w)}$rest"
-
     companion object {
-        // Every ID, cursor and operation ID is base64url or a UUID. Anything else is refused here as the server would
-        // refuse it, so nothing such as ".." or "/" ever lands in a path.
+        // IDs, cursors and operation IDs are base64url or UUIDs; anything else is refused, so ".." or "/" never lands in a path.
         private val SEGMENT = Regex("^[A-Za-z0-9_-]{1,400}$")
-
         private fun id(value: String): String = if (SEGMENT.matches(value)) value else throw WorkspaceError("not_found", message = "not an id")
+    }
+}
+class WorkspaceAnswer(val status: Int, val body: JsonElement?)
+fun interface WorkspaceHttp {
+    suspend fun request(server: String, method: String, path: String, body: JsonElement?, token: String): WorkspaceAnswer
+}
+class OkHttpWorkspaceHttp(base: OkHttpClient) : WorkspaceHttp {
+    // Redirects aren't followed: a bearer token never goes to another address, or from https to http.
+    internal val client: OkHttpClient = base.newBuilder().connectTimeout(15, TimeUnit.SECONDS)
+        .readTimeout(30, TimeUnit.SECONDS).writeTimeout(30, TimeUnit.SECONDS).callTimeout(45, TimeUnit.SECONDS)
+        .followRedirects(false).followSslRedirects(false).build()
+    override suspend fun request(server: String, method: String, path: String, body: JsonElement?, token: String): WorkspaceAnswer =
+        withContext(Dispatchers.IO) { send(server, method, path, body, token) }
+    private suspend fun send(server: String, method: String, path: String, body: JsonElement?, token: String): WorkspaceAnswer {
+        val url = (server + path).toHttpUrlOrNull() ?: throw WorkspaceError("server", message = "not an address")
+        // Every write goes out once: OkHttp silently resends a request whose pooled connection dropped unless its body is
+        // one-shot, and a create sent twice makes a second one. A DELETE gets an empty body too; GETs keep OkHttp's retries.
+        val payload = if (method == "GET") null
+        else OneShotBody(body?.let { RukooJson.encodeToString(JsonElement.serializer(), it).encodeToByteArray() })
+        val request = Request.Builder().url(url).header("Accept", "application/json")
+            .header("Authorization", "Bearer $token").header(VERSION_HEADER, WORKSPACE_VERSION.toString())
+            .method(method, payload).build()
+        val res = try {
+            client.newCall(request).readResponse { Read(it.code, read(it), it.header("Retry-After")) }
+        } catch (e: IOException) {
+            throw WorkspaceError("network", message = e.message, cause = e)
+        }
+        val text = res.text
+        val json = text?.takeIf { it.isNotEmpty() }?.let { runCatching { RukooJson.parseToJsonElement(it) }.getOrNull() }
+        if (res.code in 200..299) {
+            if (text != null && text.isNotEmpty() && json == null) throw WorkspaceError("server", res.code, message = "the answer isn't JSON")
+            return WorkspaceAnswer(res.code, json)
+        }
+        throw WorkspaceError.fromAnswer(res.code, json as? JsonObject, res.retryAfter)
+    }
+    private class Read(val code: Int, val text: String?, val retryAfter: String?)
+    // Counted after OkHttp undid any gzip, so a small compressed answer can't unpack into more.
+    private fun read(res: Response): String? {
+        val source = res.body?.source() ?: return null
+        source.request(MAX_BYTES + 1)
+        if (source.buffer.size > MAX_BYTES) throw WorkspaceError("server", res.code, message = "the answer is too large")
+        return source.buffer.readUtf8()
+    }
+    private class OneShotBody(private val bytes: ByteArray?) : RequestBody() {
+        override fun contentType(): MediaType? = if (bytes != null) JSON else null
+        override fun contentLength(): Long = bytes?.size?.toLong() ?: 0L
+        override fun writeTo(sink: BufferedSink) { bytes?.let { sink.write(it) } }
+        override fun isOneShot(): Boolean = true
+    }
+    companion object {
+        const val MAX_BYTES = 16L * 1024 * 1024; const val VERSION_HEADER = "Rukoo-Workspace-Version"
+        private val JSON = "application/json".toMediaType()
+    }
+}
+class WorkspaceError(code: String, val status: Int = 0, val scope: String? = null, val field: String? = null,
+    val retryAfterS: Long? = null, val minVersion: Int? = null, val channels: List<String> = emptyList(),
+    val member: String? = null, val limit: String? = null, message: String? = null, cause: Throwable? = null,
+) : Exception(message ?: code, cause) {
+    val code: String = known(code)
+    val internal: Boolean get() = code in ENGINE_CODES
+    override fun toString(): String = buildString {
+        append("WorkspaceError(").append(code)
+        if (status != 0) append(", ").append(status)
+        scope?.let { append(", scope=").append(it) }; field?.let { append(", field=").append(it) }
+        limit?.let { append(", limit=").append(it) }
+        append(')')
+    }
+    companion object {
+        val UI_CODES: Set<String> = setOf(
+            "network", "signed_out", "upgrade_required", "rate_limited", "not_found", "forbidden", "cosign_required",
+            "workspace_limit", "workspaces_full", "workspace_account_scope", "dm_unavailable", "blocked", "name_taken",
+            "last_owner", "last_manager", "members_remain", "archived", "invite_gone", "quota", "invalid", "bad_link",
+            "other_server", "not_saved", "paused", "server",
+            "agent_limit", "agent_in_dm", "agent_not_manager", "agent_block", "agent_role", "sponsor_not_in_channel")
+        val ENGINE_CODES: Set<String> =
+            setOf("operation_conflict", "submission_expired", "stale_grant", "stale_generation", "history_regressed", "reset_required")
+        val CODES: Set<String> = UI_CODES + ENGINE_CODES
+        fun known(code: String?): String = if (code != null && code in CODES) code else "server"
+        private val SCOPES = setOf("workspace", "conversation", "account")
+        private const val MAX_CHANNELS = 100; private const val MAX_TEXT = 200
+        private val BY_STATUS = mapOf(429 to "rate_limited", 404 to "not_found", 403 to "forbidden")
+        fun fromAnswer(status: Int, body: JsonObject?, retryAfter: String? = null): WorkspaceError {
+            fun text(name: String): String? = (body?.get(name) as? JsonPrimitive)?.takeIf { it.isString }?.contentOrNull?.take(MAX_TEXT)
+            val sent = text("error")
+            val code = when {
+                status == 401 -> "signed_out"
+                status == 426 -> "upgrade_required"
+                status >= 500 -> "server"
+                // A body without a code we know, such as a proxy's own HTML 429 page, still says what its status says.
+                else -> known(sent).let { if (it == "server") BY_STATUS[status] ?: it else it }
+            }
+            val channels = (body?.get("channels") as? JsonArray).orEmpty()
+                .mapNotNull { (it as? JsonPrimitive)?.takeIf { p -> p.isString }?.content }
+                .filter { WorkspaceIds.CONVERSATION.matches(it) }.take(MAX_CHANNELS)
+            return WorkspaceError(code = code, status = status, scope = text("scope")?.takeIf { it in SCOPES },
+                field = text("field")?.takeIf { it.length <= 40 }, retryAfterS = retryAfterSeconds(retryAfter),
+                minVersion = (body?.get("minVersion") as? JsonPrimitive)?.intOrNull, channels = channels,
+                member = text("member")?.takeIf { WorkspaceIds.MEMBER.matches(it) },
+                limit = text("limit")?.takeIf { it.length <= 40 }, message = text("message"))
+        }
+        fun retryAfterSeconds(header: String?): Long? = header?.trim()?.toLongOrNull()?.coerceIn(1, 3600)
+    }
+}
+/** An invitation link, `<credential URL>/join#w=<w_id>&i=<secret>`; the fragment never reaches the server. */
+data class InviteLink(val server: String, val workspace: String, val secret: String) {
+    val text: String get() = format(server, workspace, secret)
+    // The secret lets anyone in; keep it out of logs and crash reports.
+    override fun toString(): String = "InviteLink($server, $workspace)"
+    companion object {
+        const val EMULATOR_HOST = "10.0.2.2"; private val LOCAL = setOf("localhost", "127.0.0.1", "::1")
+        // JavaScript's \s, so a link ends where desktop's ends.
+        private const val SPACE = "\\t\\n\\u000B\\f\\r \\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000\\ufeff"
+        private val URL_IN_TEXT = Regex("https?://[^$SPACE]+"); private val WORDS = Regex("[$SPACE]+")
+        // Characters that can't end a link (a sentence's full stop, a bracket) or start one written without its scheme.
+        private const val QUOTES = "‘’‚“”„«»‹›"
+        private val CLOSING = Regex("[.,;:!?)\\]}>'\"$QUOTES]+\\z"); private val OPENING = Regex("^[(\\[{<'\"$QUOTES]+")
+        private val WITHOUT_SCHEME = Regex("[A-Za-z0-9.-]+(:[0-9]+)?(/[^$SPACE]*)?/join#[^$SPACE]*")
+        private fun linkIn(text: String): String? {
+            val trimmed = text.trim()
+            URL_IN_TEXT.find(trimmed)?.let { return it.value.replace(CLOSING, "") }
+            for (word in trimmed.split(WORDS)) {
+                val bare = word.replace(OPENING, "").replace(CLOSING, "")
+                if (WITHOUT_SCHEME.matches(bare)) return "https://$bare"
+            }
+            return null
+        }
+        private fun originOf(url: HttpUrl, local: Boolean): String? {
+            if (url.scheme != "https" && !(url.scheme == "http" && local)) return null
+            if (url.username.isNotEmpty() || url.password.isNotEmpty()) return null
+            val host = url.host.lowercase()
+            val defaultPort = if (url.scheme == "https") 443 else 80
+            return "${url.scheme}://${if (host.contains(':')) "[$host]" else host}${if (url.port != defaultPort) ":${url.port}" else ""}"
+        }
+        fun parse(text: String, devHosts: Boolean): InviteLink? {
+            val url = linkIn(text)?.toHttpUrlOrNull() ?: return null
+            val host = url.host.lowercase()
+            val origin = originOf(url, host in LOCAL || (devHosts && host == EMULATOR_HOST)) ?: return null
+            val path = url.encodedPath
+            if (!path.endsWith("/join")) return null
+            val pairs = url.encodedFragment.orEmpty().split('&').map { p -> p.split('=', limit = 2).let { it[0] to it.getOrNull(1) } }
+            if (pairs.size != 2) return null
+            val fragment = pairs.toMap()
+            val w = fragment["w"]; val i = fragment["i"]
+            if (fragment.keys != setOf("w", "i") || w == null || !WorkspaceIds.WORKSPACE.matches(w) || i == null) return null
+            return if (WorkspaceIds.SECRET.matches(i)) InviteLink(origin + path.removeSuffix("/join").trimEnd('/'), w, i) else null
+        }
+        fun check(text: String, configured: String, devHosts: Boolean): InviteLink = check(text, listOf(configured), devHosts)
+        fun check(text: String, servers: List<String>, devHosts: Boolean): InviteLink {
+            val link = parse(text, devHosts) ?: throw WorkspaceError("bad_link")
+            if (link.server !in servers) throw WorkspaceError("other_server")
+            return link
+        }
+        /** Addresses that are one server (RUK-234): rukoo.io was rukoo-account.bvdm.ai (AccountService.FORMER_SERVERS). */
+        val SAME_SERVERS: List<List<String>> = listOf(listOf("https://rukoo.io", "https://rukoo-account.bvdm.ai"))
+        fun homeOf(origin: String?): String? {
+            if (origin.isNullOrEmpty() || origin.length > 2000) return null
+            val url = origin.toHttpUrlOrNull() ?: return null
+            val host = url.host.lowercase()
+            return originOf(url, host in LOCAL || host == EMULATOR_HOST)
+        }
+        fun sameServers(configured: String): List<String> {
+            if (configured.isEmpty()) return emptyList()
+            val group = SAME_SERVERS.firstOrNull { configured in it } ?: return listOf(configured)
+            return listOf(configured) + group.filter { it != configured }
+        }
+        fun inviteServer(server: String, home: String?): String = if (!home.isNullOrEmpty() && home in sameServers(server)) home else server
+        fun format(server: String, workspace: String, secret: String): String = "$server/join#w=$workspace&i=$secret"
     }
 }

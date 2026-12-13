@@ -20,9 +20,7 @@ if (dialog) {
 
   close.addEventListener('click', () => dialog.close());
   // A click on the backdrop lands on the dialog itself, outside the image.
-  dialog.addEventListener('click', (event) => {
-    if (event.target === dialog) dialog.close();
-  });
+  dialog.addEventListener('click', (event) => event.target === dialog && dialog.close());
   dialog.addEventListener('close', () => {
     full.removeAttribute('src');
     opener?.focus();

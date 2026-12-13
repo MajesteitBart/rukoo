@@ -86,6 +86,7 @@ jobs:
       # set they fail rather than skip when it's missing, as in ci.yml.
       - name: Install the account server for the chat tests
         run: npm ci --prefix server
+      - run: npm run typecheck
       - run: npm test
       - name: Install Linux desktop dependencies
         if: runner.os == 'Linux'

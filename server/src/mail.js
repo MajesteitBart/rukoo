@@ -1,32 +1,32 @@
-// Mail from the account server, sent through Resend (https://resend.com). The server sends the codes that check an
-// email address (codes.js), to the address someone typed in, with text this server wrote, and an alert to its operator
-// (signups.js, OPERATOR_EMAIL) when sign-ups need a look. The API key is
-// the RESEND_API_KEY secret and the sender the MAIL_FROM variable. Without both, the server sends no mail and offers
-// no codes.
+// @ts-check
+// Mail through Resend (https://resend.com): the codes that check an address (codes.js), with text this server wrote,
+// and alerts to the operator (signups.js). The key is the RESEND_API_KEY secret and the sender MAIL_FROM; without
+// both the server sends no mail and offers no codes.
 
 const RESEND = 'https://api.resend.com/emails';
-// Codes go out after the answer, in the time the platform gives a request's waitUntil (30 seconds), which looking up
-// the account takes a little of: three tries of at most 5 seconds each, with at most 2 seconds between them.
+// Codes go out after the answer, within a request's 30 seconds of waitUntil, part of which the account lookup takes:
+// three tries of at most 5 seconds each, at most 2 seconds apart.
 const TIMEOUT = 5000;
 const TRIES = 3;
 const MAX_WAIT = 2000;
 
-function text(value) {
+// A setting's trimmed text, or null when it is empty or isn't text.
+export function text(/** @type {unknown} */ value) {
   const s = typeof value === 'string' ? value.trim() : '';
   return s || null;
 }
 
 // { key, from } when the server can send mail, else null.
-export function mailer(env) {
+export function mailer(/** @type {ServerEnv} */ env) {
   const key = text(env.RESEND_API_KEY);
   const from = text(env.MAIL_FROM);
   return key && from ? { key, from } : null;
 }
 
-// Sends one message: 'sent' when Resend took it, 'refused' when Resend answered that it didn't, and 'unknown' when the
-// last try got no answer. A failure that may pass, such as Resend's limit of requests per second or a server error,
-// is tried again, under one idempotency key so a message never goes out twice. A failure is logged with Resend's
-// status and error name only: never the address, the text or the key.
+// Sends one message: 'sent' when Resend took it, 'refused' when it answered that it didn't, 'unknown' when the last
+// try got no answer. A failure that may pass is tried again under one idempotency key, so a message never goes out
+// twice. Failures log Resend's status and error name only: never the address, the text or the key.
+/** @param {ServerEnv} env @param {{ to: string, subject: string, text: string, html: string }} message */
 export async function sendMail(env, { to, subject, text: plain, html }) {
   const mail = mailer(env);
   if (!mail) return 'refused';
@@ -44,7 +44,7 @@ export async function sendMail(env, { to, subject, text: plain, html }) {
 }
 
 // One request to Resend: { ok } or { ok: false, again, wait, status, name }.
-async function post(key, body, idempotency) {
+async function post(/** @type {string} */ key, /** @type {string} */ body, /** @type {string} */ idempotency) {
   let res;
   try {
     res = await fetch(RESEND, {
@@ -54,7 +54,7 @@ async function post(key, body, idempotency) {
       body
     });
   } catch (err) {
-    return { ok: false, again: true, name: err?.name };
+    return { ok: false, again: true, name: /** @type {Error | undefined} */ (err)?.name };
   }
   if (res.ok) {
     await res.body?.cancel();
@@ -62,7 +62,7 @@ async function post(key, body, idempotency) {
   }
   let name = null;
   try {
-    const value = (await res.json())?.name;
+    const value = /** @type {{ name?: unknown } | null} */ (await res.json())?.name;
     name = typeof value === 'string' ? value.slice(0, 60) : null;
   } catch {
     // Not JSON; the status says enough.

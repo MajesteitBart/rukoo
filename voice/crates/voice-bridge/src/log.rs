@@ -6,13 +6,10 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use std::{fmt, fs, io};
 
-use rusqlite::{params, Connection, OptionalExtension, Row, TransactionBehavior};
+use rusqlite::{params, Connection, OptionalExtension, Row, Transaction, TransactionBehavior};
 use serde_json::{Map, Value};
 use tokio::sync::broadcast;
-use voice_protocol::{
-    events, is_instance, new_instance, validate_incoming, EventBody, Invalid, MeetingId, Side,
-    MAX_VOICE_MESSAGE,
-};
+use voice_protocol::{events, is_instance, new_instance, validate_incoming, Invalid, Side, MAX_VOICE_MESSAGE};
 
 /// The event log's file name in Voice's data folder.
 pub const DB_FILE: &str = "bridge.db";
@@ -58,22 +55,22 @@ pub struct Stored {
 
 impl Stored {
     /// The `event` message that carries this event.
-    pub fn to_message(&self) -> Value {
-        let mut message = Map::new();
-        message.insert("type".into(), "event".into());
-        message.insert("seq".into(), self.seq.into());
-        message.insert("event".into(), self.event.as_str().into());
-        if let Some(meeting) = &self.meeting {
-            message.insert("meeting".into(), meeting.as_str().into());
-        }
-        message.insert("createdAt".into(), self.created_at.into());
-        message.insert("data".into(), self.data.clone());
-        Value::Object(message)
-    }
-
     pub fn to_json(&self) -> String {
-        self.to_message().to_string()
+        event_message(self.seq, &self.event, self.meeting.as_deref(), self.created_at, self.data.clone()).to_string()
     }
+}
+
+fn event_message(seq: u64, event: &str, meeting: Option<&str>, created_at: u64, data: Value) -> Value {
+    let mut message = Map::new();
+    message.insert("type".into(), "event".into());
+    message.insert("seq".into(), seq.into());
+    message.insert("event".into(), event.into());
+    if let Some(meeting) = meeting {
+        message.insert("meeting".into(), meeting.into());
+    }
+    message.insert("createdAt".into(), created_at.into());
+    message.insert("data".into(), data);
+    Value::Object(message)
 }
 
 /// Why the log couldn't do something.
@@ -97,12 +94,7 @@ impl fmt::Display for LogError {
             LogError::Db(e) => write!(f, "the event log failed: {e}"),
             LogError::Io(e) => write!(f, "the event log's folder failed: {e}"),
             LogError::Invalid(e) => write!(f, "the event is invalid: {e}"),
-            LogError::TooLarge { bytes } => {
-                write!(
-                    f,
-                    "the event is {bytes} bytes, more than a message may hold"
-                )
-            }
+            LogError::TooLarge { bytes } => write!(f, "the event is {bytes} bytes, more than a message may hold"),
             LogError::Corrupt(what) => write!(f, "bridge.db can't be read: {what}"),
         }
     }
@@ -119,37 +111,23 @@ impl std::error::Error for LogError {
     }
 }
 
-impl From<rusqlite::Error> for LogError {
-    fn from(e: rusqlite::Error) -> LogError {
-        LogError::Db(e)
-    }
+macro_rules! from_error {
+    ($($source:ty => $variant:ident),+) => {
+        $(impl From<$source> for LogError {
+            fn from(e: $source) -> LogError {
+                LogError::$variant(e)
+            }
+        })+
+    };
 }
 
-impl From<io::Error> for LogError {
-    fn from(e: io::Error) -> LogError {
-        LogError::Io(e)
-    }
-}
+from_error!(rusqlite::Error => Db, io::Error => Io, Invalid => Invalid);
 
-impl From<Invalid> for LogError {
-    fn from(e: Invalid) -> LogError {
-        LogError::Invalid(e)
-    }
-}
-
-/// The events Voice keeps for Rukoo, numbered across restarts.
-///
-/// Clones share one connection, and so does every [`EventLog::open`] of the same folder in one
-/// process. Every method blocks on SQLite; in async code call them from a blocking task.
+/// The events Voice keeps for Rukoo, numbered across restarts; one connection per folder and process.
+/// Every method blocks on SQLite: call them from a blocking task in async code.
 #[derive(Clone)]
 pub struct EventLog {
     inner: Arc<Inner>,
-}
-
-/// The logs open in this process, by canonical data folder.
-fn open_logs() -> &'static Mutex<HashMap<PathBuf, Weak<Inner>>> {
-    static OPEN: OnceLock<Mutex<HashMap<PathBuf, Weak<Inner>>>> = OnceLock::new();
-    OPEN.get_or_init(Default::default)
 }
 
 struct Inner {
@@ -166,30 +144,19 @@ struct Db {
 }
 
 impl EventLog {
-    /// Opens `bridge.db` in `data_dir`, creating the folder and the file when they're missing.
-    ///
-    /// A new file gets a new instance id, which tells Rukoo that the numbers started again.
-    /// When this process has the folder's log open already, this returns that log.
+    /// Opens or creates `bridge.db` in `data_dir`; a new file gets a new instance id, so Rukoo knows
+    /// the numbers started again.
     pub fn open(data_dir: &Path) -> Result<EventLog, LogError> {
-        EventLog::open_with_live_capacity(data_dir, LIVE_CAPACITY)
-    }
-
-    /// [`EventLog::open`] with a smaller live buffer, so tests can make subscribers lag. The
-    /// capacity counts only when this opens the file.
-    #[doc(hidden)]
-    pub fn open_with_live_capacity(
-        data_dir: &Path,
-        live_capacity: usize,
-    ) -> Result<EventLog, LogError> {
+        static OPEN: OnceLock<Mutex<HashMap<PathBuf, Weak<Inner>>>> = OnceLock::new();
         fs::create_dir_all(data_dir)?;
-        // A second log on the same file would number events on its own and push them to its
-        // own subscribers, so the bridge would never see what the other log appends.
+        // A second log on the same file would number events on its own and push them to its own
+        // subscribers, so the bridge would never see what the other appends: share one per folder.
         let key = fs::canonicalize(data_dir).unwrap_or_else(|_| data_dir.to_owned());
-        let mut open = open_logs().lock().unwrap_or_else(PoisonError::into_inner);
+        let mut open = OPEN.get_or_init(Default::default).lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(inner) = open.get(&key).and_then(Weak::upgrade) {
             return Ok(EventLog { inner });
         }
-        let inner = Arc::new(Inner::open(data_dir, live_capacity)?);
+        let inner = Arc::new(Inner::open(data_dir)?);
         open.retain(|_, log| log.strong_count() > 0);
         open.insert(key, Arc::downgrade(&inner));
         Ok(EventLog { inner })
@@ -197,57 +164,39 @@ impl EventLog {
 }
 
 impl Inner {
-    fn open(data_dir: &Path, live_capacity: usize) -> Result<Inner, LogError> {
+    fn open(data_dir: &Path) -> Result<Inner, LogError> {
         let path = data_dir.join(DB_FILE);
         let mut conn = Connection::open(&path)?;
         conn.query_row("PRAGMA journal_mode=WAL", [], |row| row.get::<_, String>(0))?;
-        // NORMAL survives a crash of Voice; a power cut can lose the last events, and Rukoo
-        // copes with that the way it copes with removed events.
+        // NORMAL survives a crash of Voice; a power cut can lose the last events, which Rukoo takes as removed.
         conn.pragma_update(None, "synchronous", "NORMAL")?;
         conn.busy_timeout(Duration::from_secs(5))?;
-
         let tx = conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let version: i64 = tx.query_row("PRAGMA user_version", [], |row| row.get(0))?;
         if version > SCHEMA_VERSION {
-            return Err(LogError::Corrupt(format!(
-                "it has schema version {version}, from a newer Voice"
-            )));
+            return Err(LogError::Corrupt(format!("it has schema version {version}, from a newer Voice")));
         }
         tx.execute_batch(SCHEMA)?;
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
         let meta: Option<(String, i64)> = tx
-            .query_row("SELECT instance, head FROM meta WHERE id = 1", [], |row| {
-                Ok((row.get(0)?, row.get(1)?))
-            })
+            .query_row("SELECT instance, head FROM meta WHERE id = 1", [], |row| Ok((row.get(0)?, row.get(1)?)))
             .optional()?;
         let (instance, head) = match meta {
-            Some((instance, head)) => {
-                if !is_instance(&instance) {
-                    return Err(LogError::Corrupt("its instance id is malformed".into()));
-                }
-                (instance, from_sql(head)?)
+            Some((instance, _)) if !is_instance(&instance) => {
+                return Err(LogError::Corrupt("its instance id is malformed".into()))
             }
+            Some((instance, head)) => (instance, from_sql(head)?),
             None => {
                 let instance = new_instance()?;
-                tx.execute(
-                    "INSERT INTO meta (id, instance, head) VALUES (1, ?1, 0)",
-                    [&instance],
-                )?;
+                tx.execute("INSERT INTO meta (id, instance, head) VALUES (1, ?1, 0)", [&instance])?;
                 (instance, 0)
             }
         };
-        let highest: Option<i64> =
-            tx.query_row("SELECT MAX(seq) FROM events", [], |row| row.get(0))?;
+        let highest: Option<i64> = tx.query_row("SELECT MAX(seq) FROM events", [], |row| row.get(0))?;
         let head = head.max(highest.map(from_sql).transpose()?.unwrap_or(0));
         tx.commit()?;
-
-        let (live, _) = broadcast::channel(live_capacity.max(1));
-        Ok(Inner {
-            db: Mutex::new(Db { conn, head }),
-            instance,
-            path,
-            live,
-        })
+        let (live, _) = broadcast::channel(LIVE_CAPACITY);
+        Ok(Inner { db: Mutex::new(Db { conn, head }), instance, path, live })
     }
 }
 
@@ -262,24 +211,18 @@ impl EventLog {
         &self.inner.path
     }
 
-    /// Stores an event and pushes it to subscribers. Returns its sequence number.
-    ///
-    /// The event is checked as Rukoo will check it, so a bug that builds a bad event fails here
-    /// instead of being stored for good and dropped by Rukoo.
-    ///
-    /// A `status` event replaces the stored one: only the newest says what Voice does now, and
-    /// every dictation sends two, so keeping them all would grow `bridge.db` and every full
-    /// replay without bound (PROTOCOL.md, Events). Their numbers are never given out again.
+    /// Checks an event as Rukoo will (a bad one fails here instead of being stored for good), stores
+    /// it and pushes it to subscribers. Returns its sequence number.
     pub fn append(&self, event: &str, meeting: Option<&str>, data: Value) -> Result<u64, LogError> {
         let created_at = now_ms();
         let (data, data_json) = check(event, meeting, created_at, data)?;
         let mut db = self.lock();
         let head = db.head;
-        let tx = db
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let seq = next_seq(&tx, head)?;
         insert(&tx, seq, event, meeting, created_at, &data_json)?;
+        // Only the newest `status` counts, and every dictation sends two: keeping them all would grow
+        // `bridge.db` and every full replay without bound (PROTOCOL.md, Events).
         if event == events::STATUS && meeting.is_none() {
             tx.execute(
                 "DELETE FROM events WHERE event = ?1 AND meeting IS NULL AND seq < ?2",
@@ -299,30 +242,11 @@ impl EventLog {
         }
         tx.commit()?;
         db.head = seq;
-        self.push(Stored {
-            seq,
-            event: event.to_owned(),
-            meeting: meeting.map(str::to_owned),
-            created_at,
-            data,
-        });
+        self.push(Stored { seq, event: event.to_owned(), meeting: meeting.map(str::to_owned), created_at, data });
         Ok(seq)
     }
 
-    /// [`EventLog::append`] for a typed event.
-    pub fn append_event(
-        &self,
-        meeting: Option<&MeetingId>,
-        body: EventBody,
-    ) -> Result<u64, LogError> {
-        let (event, data) = body.into_parts();
-        self.append(&event, meeting.map(MeetingId::as_str), data)
-    }
-
-    /// Deletes a meeting's events, then appends `meeting.removed` for it. Returns the sequence
-    /// number of `meeting.removed`.
-    ///
-    /// The numbers of the deleted events are never given out again.
+    /// Deletes a meeting's events (their numbers are never given out again) and appends `meeting.removed`.
     pub fn remove_meeting(&self, meeting: &str) -> Result<u64, LogError> {
         self.remove_meeting_with_data(meeting, Value::Object(Map::new()))
     }
@@ -338,34 +262,22 @@ impl EventLog {
         let (data, data_json) = check(event, Some(meeting), created_at, value)?;
         let mut db = self.lock();
         let head = db.head;
-        let tx = db
-            .conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let tx = db.conn.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let seq = next_seq(&tx, head)?;
         tx.execute("DELETE FROM events WHERE meeting = ?1", [meeting])?;
         tx.execute("DELETE FROM notes WHERE meeting = ?1", [meeting])?;
         insert(&tx, seq, event, Some(meeting), created_at, &data_json)?;
         tx.commit()?;
         db.head = seq;
-        self.push(Stored {
-            seq,
-            event: event.to_owned(),
-            meeting: Some(meeting.to_owned()),
-            created_at,
-            data,
-        });
+        self.push(Stored { seq, event: event.to_owned(), meeting: Some(meeting.to_owned()), created_at, data });
         Ok(seq)
     }
 
-    /// Notes that every event of `key` for `meeting` is stored, such as all of a split's. Call it
-    /// after appending them: the note shares their file and comes after them, so a power cut
-    /// that loses some of those events loses the note too. Removing the meeting removes it.
+    /// Notes that every event of `key` for `meeting` is stored. Call it after appending them: a power
+    /// cut that loses some of them loses the note too. Removing the meeting removes it.
     pub fn note(&self, meeting: &str, key: &str) -> Result<(), LogError> {
         let db = self.lock();
-        db.conn.execute(
-            "INSERT OR IGNORE INTO notes (meeting, key) VALUES (?1, ?2)",
-            params![meeting, key],
-        )?;
+        db.conn.execute("INSERT OR IGNORE INTO notes (meeting, key) VALUES (?1, ?2)", params![meeting, key])?;
         Ok(())
     }
 
@@ -393,17 +305,11 @@ impl EventLog {
              WHERE seq > ?1 ORDER BY seq LIMIT ?2",
         )?;
         let rows = statement.query_map(params![to_sql(seq)?, limit], read_row)?;
-        let mut stored = Vec::new();
-        for row in rows {
-            stored.push(row??);
-        }
-        Ok(stored)
+        rows.map(|row| row?).collect()
     }
 
-    /// Every stored event of `meeting`, oldest first, and the head they are complete up to.
-    ///
-    /// Both are read under one lock, so the events are exactly the meeting's events up to that
-    /// head: what `meeting.get` needs for its snapshot.
+    /// Every stored event of `meeting`, oldest first, and the head they are complete up to, read under
+    /// one lock for `meeting.get`'s snapshot.
     pub fn meeting_events(&self, meeting: &str) -> Result<(u64, Vec<Stored>), LogError> {
         let db = self.lock();
         let mut statement = db.conn.prepare_cached(
@@ -411,11 +317,7 @@ impl EventLog {
              WHERE meeting = ?1 ORDER BY seq",
         )?;
         let rows = statement.query_map([meeting], read_row)?;
-        let mut stored = Vec::new();
-        for row in rows {
-            stored.push(row??);
-        }
-        Ok((db.head, stored))
+        Ok((db.head, rows.map(|row| row?).collect::<Result<_, LogError>>()?))
     }
 
     /// The newest stored `event` of `meeting`, such as its last `meeting.state`.
@@ -425,10 +327,7 @@ impl EventLog {
             "SELECT seq, event, meeting, created_at, data FROM events
              WHERE meeting = ?1 AND event = ?2 ORDER BY seq DESC LIMIT 1",
         )?;
-        let found = statement
-            .query_row(params![meeting, event], read_row)
-            .optional()?;
-        found.transpose()
+        statement.query_row(params![meeting, event], read_row).optional()?.transpose()
     }
 
     /// The last sequence number given out, or 0.
@@ -436,17 +335,10 @@ impl EventLog {
         self.lock().head
     }
 
-    /// The lowest stored sequence number, or `head + 1` when nothing is stored.
-    pub fn oldest(&self) -> Result<u64, LogError> {
-        Ok(self.bounds()?.1)
-    }
-
-    /// `(head, oldest)`, read together.
+    /// `(head, oldest)`, read together; `oldest` is `head + 1` when nothing is stored.
     pub fn bounds(&self) -> Result<(u64, u64), LogError> {
         let db = self.lock();
-        let lowest: Option<i64> = db
-            .conn
-            .query_row("SELECT MIN(seq) FROM events", [], |row| row.get(0))?;
+        let lowest: Option<i64> = db.conn.query_row("SELECT MIN(seq) FROM events", [], |row| row.get(0))?;
         let oldest = match lowest {
             Some(lowest) => from_sql(lowest)?,
             None => db.head + 1,
@@ -454,23 +346,18 @@ impl EventLog {
         Ok((db.head, oldest))
     }
 
-    /// Every event appended from now on, in order.
-    ///
-    /// A subscriber that falls more than 1024 events behind gets `RecvError::Lagged`; it then
-    /// reads what it missed with [`EventLog::after`].
+    /// Every event appended from now on, in order; 1024 behind gives `Lagged`, then read [`EventLog::after`].
     pub fn subscribe(&self) -> broadcast::Receiver<Stored> {
         self.inner.live.subscribe()
     }
 
     fn push(&self, stored: Stored) {
-        // Called with the database locked, so subscribers get events in sequence order. No
-        // subscriber is not an error.
+        // Called with the database locked, so subscribers get events in order. No subscriber is fine.
         let _ = self.inner.live.send(stored);
     }
 
     fn lock(&self) -> MutexGuard<'_, Db> {
-        // A panic while locked can't leave a half-written event: SQLite rolls the
-        // transaction back, and `head` changes only after a commit.
+        // A panic while locked can't leave a half-written event: SQLite rolls back, `head` moves after commit.
         self.inner.db.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -485,23 +372,9 @@ impl fmt::Debug for EventLog {
 }
 
 /// Checks an event as Rukoo will and returns its data with the data's JSON.
-fn check(
-    event: &str,
-    meeting: Option<&str>,
-    created_at: u64,
-    data: Value,
-) -> Result<(Value, String), LogError> {
-    let mut message = Map::new();
-    message.insert("type".into(), "event".into());
+fn check(event: &str, meeting: Option<&str>, created_at: u64, data: Value) -> Result<(Value, String), LogError> {
     // Any valid number: the real one is given out under the lock.
-    message.insert("seq".into(), 1.into());
-    message.insert("event".into(), event.into());
-    if let Some(meeting) = meeting {
-        message.insert("meeting".into(), meeting.into());
-    }
-    message.insert("createdAt".into(), created_at.into());
-    message.insert("data".into(), data);
-    let mut message = Value::Object(message);
+    let mut message = event_message(1, event, meeting, created_at, data);
     validate_incoming(Side::Voice, &message)?;
     let data = message["data"].take();
     let data_json = data.to_string();
@@ -512,15 +385,14 @@ fn check(
     Ok((data, data_json))
 }
 
-/// The number for the next event. The head in `meta` counts too: another process with the same
-/// data folder (a second development copy) may have given out numbers since this one last did.
-fn next_seq(tx: &rusqlite::Transaction<'_>, head: u64) -> Result<u64, LogError> {
+/// The next number; `meta`'s head counts too, as another process on the same folder may have given out more.
+fn next_seq(tx: &Transaction<'_>, head: u64) -> Result<u64, LogError> {
     let stored: i64 = tx.query_row("SELECT head FROM meta WHERE id = 1", [], |row| row.get(0))?;
     Ok(head.max(from_sql(stored)?) + 1)
 }
 
 fn insert(
-    tx: &rusqlite::Transaction<'_>,
+    tx: &Transaction<'_>,
     seq: u64,
     event: &str,
     meeting: Option<&str>,
@@ -536,30 +408,11 @@ fn insert(
 }
 
 fn read_row(row: &Row<'_>) -> rusqlite::Result<Result<Stored, LogError>> {
-    let seq: i64 = row.get(0)?;
-    let event: String = row.get(1)?;
-    let meeting: Option<String> = row.get(2)?;
-    let created_at: i64 = row.get(3)?;
-    let data: String = row.get(4)?;
-    Ok(stored(seq, event, meeting, created_at, &data))
-}
-
-fn stored(
-    seq: i64,
-    event: String,
-    meeting: Option<String>,
-    created_at: i64,
-    data: &str,
-) -> Result<Stored, LogError> {
-    let data = serde_json::from_str(data)
-        .map_err(|e| LogError::Corrupt(format!("event {seq} holds bad JSON: {e}")))?;
-    Ok(Stored {
-        seq: from_sql(seq)?,
-        event,
-        meeting,
-        created_at: from_sql(created_at)?,
-        data,
-    })
+    let (seq, event, meeting, created_at, data): (i64, String, Option<String>, i64, String) =
+        (row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?);
+    let data = serde_json::from_str(&data).map_err(|e| LogError::Corrupt(format!("event {seq} holds bad JSON: {e}")));
+    Ok(data
+        .and_then(|data| Ok(Stored { seq: from_sql(seq)?, event, meeting, created_at: from_sql(created_at)?, data })))
 }
 
 fn to_sql(value: u64) -> Result<i64, LogError> {
@@ -570,9 +423,63 @@ fn from_sql(value: i64) -> Result<u64, LogError> {
     u64::try_from(value).map_err(|_| LogError::Corrupt(format!("a negative number: {value}")))
 }
 
-fn now_ms() -> u64 {
-    let since_epoch = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .unwrap_or_default();
+pub(crate) fn now_ms() -> u64 {
+    let since_epoch = SystemTime::now().duration_since(UNIX_EPOCH).unwrap_or_default();
     u64::try_from(since_epoch.as_millis()).unwrap_or(u64::MAX)
+}
+
+#[cfg(test)]
+#[rustfmt::skip]
+#[path = "../../../test-support/tempdir.rs"]
+mod log_test_dir;
+
+#[cfg(test)]
+mod tests {
+    use super::log_test_dir::TempDir;
+    use super::*;
+    use serde_json::json;
+    use std::thread;
+
+    const A: &str = "m-20261030-171203-4f2a";
+
+    fn passage(start: u64) -> Value {
+        json!({ "id": format!("mic-{start:09}"), "track": "mic", "speaker": "mic", "start": start, "end": start + 500, "text": "hello", "revision": 1, "dictation": false, "language": "en" })
+    }
+
+    #[test]
+    fn removing_the_newest_events_never_hands_their_numbers_out_again() {
+        let dir = TempDir::new("log-remove-newest");
+        {
+            let log = EventLog::open(dir.path()).unwrap();
+            log.append("passage", Some(A), passage(0)).unwrap(); // 1
+            log.append("passage", Some(A), passage(1_000)).unwrap(); // 2
+            log.remove_meeting(A).unwrap(); // 3, and 1 and 2 go
+            assert_eq!(log.remove_meeting(A).unwrap(), 4);
+            assert_eq!(log.bounds().unwrap(), (4, 4));
+        }
+        let log = EventLog::open(dir.path()).unwrap();
+        assert_eq!(log.head(), 4);
+        assert_eq!(log.append("status", None, json!({ "recording": null, "dictating": false })).unwrap(), 5);
+    }
+
+    #[test]
+    fn concurrent_appends_get_distinct_consecutive_numbers() {
+        let dir = TempDir::new("log-concurrent");
+        let log = Arc::new(EventLog::open(dir.path()).unwrap());
+        let writers: Vec<_> = (0..4u64)
+            .map(|writer| {
+                let log = log.clone();
+                thread::spawn(move || {
+                    for i in 0..100u64 {
+                        log.append("passage", Some(A), passage(writer * 1_000_000 + i * 1_000)).unwrap();
+                    }
+                })
+            })
+            .collect();
+        for writer in writers {
+            writer.join().unwrap();
+        }
+        let seqs: Vec<u64> = log.after(0).unwrap().iter().map(|s| s.seq).collect();
+        assert_eq!(seqs, (1..=400).collect::<Vec<_>>());
+    }
 }
