@@ -80,10 +80,11 @@ data class Pending(val local: String, val ws: String, val conversation: String, 
     val mentions: List<Mention>, val state: PendingState, val reason: String?, val nextAt: Long, val createdAt: Long)
 @Serializable data class Draft(val text: String, val mentions: List<Mention> = emptyList()); enum class ResendMode { SEND, RETRY, WITHOUT_MENTIONS }
 @Serializable data class Mention(val actor: String, val start: Int, val end: Int)
+@Serializable data class WorkspacePushInfo(val vapid: String? = null)
 @Serializable data class WorkspaceServerInfo(val versions: List<Int> = emptyList(), val home: WorkspaceHome? = null,
     val capabilities: List<String> = emptyList(), val limits: WorkspaceServerLimits = WorkspaceServerLimits(),
     val retention: WorkspaceRetention? = null, val inviteSignups: Boolean = false, val inviteSignupsNeedCode: Boolean = false,
-    val agents: WorkspaceAgentLimits? = null) {
+    val agents: WorkspaceAgentLimits? = null, val push: WorkspacePushInfo? = null) {
     val agentsOn: Boolean get() = AGENTS_CAPABILITY in capabilities
 }
 @Serializable data class WorkspaceAgentLimits(val max: Int = 0, val depth: Int = 3, val repliesPerHour: Int = 0)

@@ -1,5 +1,6 @@
 package nl.bvdm.rukoo.ui.settings
 
+import nl.bvdm.rukoo.workspaces.ChatDelivery
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
@@ -461,8 +462,26 @@ object NotificationPermission {
             val chatAvailable = chatState?.available == true
             if (chatAvailable) NotificationSwitch(R.string.settings_general_chat_notifications, R.string.settings_general_chat_notifications_help,
                 settings.notifyChat) { copy(notifyChat = it) }
+            val push = s.chatPush
+            val pushState = push?.state?.collectAsStateWithLifecycle()?.value
+            if (push != null && pushState != null && chatAvailable && settings.notifyChat && DeliveryTexts.shows(pushState.delivery)) {
+                // A distributor installed or removed while Rukoo was in the background shows when the page comes back.
+                // Returning from the distributor's own app, as after ACTION_REQUIRED, tries a failed registration again.
+                LaunchedEffect(lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { push.check(force = true) } }
+                DeliveryRow(push, pushState)
+            }
+            // How soon a message notifies with Rukoo in the background: Android's battery setting, and Phone tools.
+            // It shows with the switch on or off, while someone is signed in; its line says what the switch's state means.
             if (BatteryTexts.showUnderChat(chatAvailable, signedIn = chatState?.signedIn == true)) {
-                BatteryRow(BatteryPlace.TeamChat, phoneTools = s.mcp.status.collectAsStateWithLifecycle().value.running, notifyChat = settings.notifyChat)
+                val phoneTools = s.mcp.status.collectAsStateWithLifecycle().value.running
+                val instant = pushState?.delivery as? ChatDelivery.Instant
+                BatteryRow(
+                    BatteryPlace.TeamChat,
+                    phoneTools = phoneTools,
+                    notifyChat = settings.notifyChat,
+                    pushThrough = instant?.let { distributorLabel(context, it.distributor) },
+                    pushEmbedded = instant?.distributor == context.packageName,
+                )
             }
         }
         GapCard(10.dp) {
@@ -523,17 +542,40 @@ private fun openNotificationSettings(context: Context) {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) { Spacer(Modifier.height(10.dp)); NoteBox(str(R.string.settings_language_old_android)) }
     }
 }
-private data class License(val name: String, val license: String, val url: String)
-private val LICENSES = listOf(License("Rukoo Mail", "MIT", "https://github.com/MajesteitBart/rukoo"), License("Inter", "SIL Open Font License 1.1",
-    "https://github.com/rsms/inter"), License("JetBrains Mono", "SIL Open Font License 1.1", "https://github.com/JetBrains/JetBrainsMono"),
-    License("Beautiful UI", "MIT", "https://www.beautifului.dev"), License("dudan", "MIT", "https://github.com/MajesteitBart/dudan"), License("Angus Mail",
-    "EPL 2.0 or GPL 2.0 with Classpath Exception", "https://eclipse-ee4j.github.io/angus-mail/"), License("jsoup", "MIT", "https://jsoup.org/license"),
-    License("commonmark-java", "BSD 2-Clause", "https://github.com/commonmark/commonmark-java"), License("autolink-java", "MIT",
-    "https://github.com/robinst/autolink-java"), License("OkHttp", "Apache 2.0", "https://square.github.io/okhttp/"), License("Bouncy Castle", "MIT",
-    "https://www.bouncycastle.org/about/license/"), License("AndroidX, Jetpack Compose, Kotlin", "Apache 2.0",
-    "https://developer.android.com/jetpack/androidx"))
+internal data class License(val name: String, val license: String, val url: String, val text: String? = null)
+
+/** The libraries the About page lists, in the order it lists them. */
+internal val LICENSES = listOf(
+    License("Rukoo Mail", "MIT", "https://github.com/MajesteitBart/rukoo"),
+    License("Inter", "SIL Open Font License 1.1", "https://github.com/rsms/inter"),
+    License("JetBrains Mono", "SIL Open Font License 1.1", "https://github.com/JetBrains/JetBrainsMono"),
+    License("Beautiful UI", "MIT", "https://www.beautifului.dev"),
+    License("dudan", "MIT", "https://github.com/MajesteitBart/dudan"),
+    License("Angus Mail", "EPL 2.0 or GPL 2.0 with Classpath Exception", "https://eclipse-ee4j.github.io/angus-mail/"),
+    License("jsoup", "MIT", "https://jsoup.org/license"),
+    License("commonmark-java", "BSD 2-Clause", "https://github.com/commonmark/commonmark-java"),
+    License("autolink-java", "MIT", "https://github.com/robinst/autolink-java"),
+    License("OkHttp", "Apache 2.0", "https://square.github.io/okhttp/"),
+    License("Bouncy Castle", "MIT", "https://www.bouncycastle.org/about/license/"),
+    License("UnifiedPush connector", "Apache 2.0", "https://codeberg.org/UnifiedPush/android-connector"),
+    License("Tink", "Apache 2.0", "https://github.com/tink-crypto/tink-java"),
+    License("AndroidX, Jetpack Compose, Kotlin", "Apache 2.0", "https://developer.android.com/jetpack/androidx"),
+) + listOfNotNull(
+    // UnifiedPush's embedded FCM distributor, in builds that have it (-Prukoo.fcm=off leaves it out). Its Maven POM for
+    // 3.1.0 says Apache 2.0, but the LICENSE file in its repository at tag 3.1.0 is the LGPL 2.1, so Rukoo treats it as
+    // LGPL 2.1: the About page shows that license's text and links to the library's source at that tag.
+    License(
+        "UnifiedPush embedded FCM distributor 3.1.0",
+        "LGPL 2.1",
+        "https://codeberg.org/UnifiedPush/android-embedded_fcm_distributor/src/tag/3.1.0",
+        text = "licenses/LGPL-2.1.txt",
+    ).takeIf { BuildConfig.EMBEDDED_FCM },
+)
+
+/** Version, what the app stores on this phone, and the open-source licenses. */
 @Composable fun AboutPage() {
     val context = LocalContext.current
+    var shown by remember { mutableStateOf<License?>(null) }
     val size by produceState<Long?>(null) { value = withContext(Dispatchers.IO) { folderSize(context.dataDir) + folderSize(context.externalCacheDir) } }
     SettingsPageBody(top = 12.dp) {
         SettingsCard {
@@ -543,11 +585,53 @@ private val LICENSES = listOf(License("Rukoo Mail", "MIT", "https://github.com/M
                 trailing = { SettingsTrailingValue(size?.let { Formatter.formatShortFileSize(context, it) } ?: "…") })
         }
         SettingsSection(R.string.settings_about_licenses) {
-            for (l in LICENSES) SettingsRow(l.name, description = l.license, trailing = { RowIcon(PanelIcons.ArrowOut, Rk.colors.text3) },
-                onClick = { openWebPage(context, l.url) })
+            for (l in LICENSES) {
+                SettingsRow(
+                    title = l.name,
+                    description = l.license,
+                    trailing = { RowIcon(if (l.text != null) RukooIcons.ChevronRight else PanelIcons.ArrowOut, Rk.colors.text3) },
+                    onClick = { if (l.text != null) shown = l else openWebPage(context, l.url) },
+                )
+            }
         }
     }
+    shown?.let { l -> LicenseSheet(l, onDismiss = { shown = null }) }
 }
+
+/**
+ * A license text written for 80 columns, as paragraphs a phone wraps itself: the lines of each paragraph joined. The
+ * file in the app stays as the library ships it.
+ */
+internal fun reflow(text: String): String =
+    text.replace("\r\n", "\n").split(Regex("\n\\s*\n")).joinToString("\n\n") { paragraph ->
+        paragraph.lines().map { it.trim() }.filter { it.isNotEmpty() }.joinToString(" ")
+    }.trim()
+
+/** A license text bundled with the app, and the library's source. */
+@Composable
+private fun LicenseSheet(license: License, onDismiss: () -> Unit) {
+    val context = LocalContext.current
+    val text by produceState<String?>(null, license.text) {
+        value = withContext(Dispatchers.IO) {
+            runCatching { reflow(context.assets.open(license.text!!).bufferedReader().use { it.readText() }) }.getOrNull()
+        }
+    }
+    RkBottomSheet(onDismissRequest = onDismiss, title = license.name) {
+        SheetRow(
+            label = str(R.string.settings_about_license_source),
+            icon = PanelIcons.ArrowOut,
+            hint = license.license,
+            onClick = { openWebPage(context, license.url) },
+        )
+        Text(
+            text.orEmpty(),
+            style = Rk.type.text12_5.tabular,
+            color = Rk.colors.text2,
+            modifier = Modifier.heightIn(max = 520.dp).verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp),
+        )
+    }
+}
+
 private fun folderSize(dir: File?): Long = dir?.walkBottomUp()?.filter { it.isFile }?.sumOf { it.length() } ?: 0L
 private val SWIPE_LABELS = mapOf(SwipeAction.NONE to R.string.settings_actions_none, SwipeAction.READ to R.string.settings_actions_read,
     SwipeAction.ARCHIVE to R.string.settings_actions_archive, SwipeAction.DELETE to R.string.settings_actions_delete,
@@ -558,10 +642,12 @@ enum class BatteryPlace { PhoneTools, TeamChat }
 object BatteryTexts {
     @StringRes fun value(unrestricted: Boolean): Int =
         if (unrestricted) R.string.settings_phone_tools_battery_unrestricted else R.string.settings_phone_tools_battery_optimized
-    @StringRes fun help(place: BatteryPlace, samsung: Boolean, phoneTools: Boolean, notifyChat: Boolean = true): Int = when (place) {
+    @StringRes fun help(place: BatteryPlace, samsung: Boolean, phoneTools: Boolean, notifyChat: Boolean = true, push: Boolean = false, embedded: Boolean = false): Int = when (place) {
         BatteryPlace.PhoneTools -> if (samsung) R.string.settings_phone_tools_battery_help else R.string.settings_phone_tools_battery_help_other
         BatteryPlace.TeamChat -> when {
             !notifyChat -> R.string.settings_notifications_chat_battery_help_off
+            push && embedded -> R.string.settings_notifications_chat_battery_help_fcm
+            push -> R.string.settings_notifications_chat_battery_help_push
             phoneTools -> R.string.settings_notifications_chat_battery_help_phone_tools
             else -> R.string.settings_notifications_chat_battery_help
         }
@@ -569,11 +655,13 @@ object BatteryTexts {
     /** Shown under Team chat while someone is signed in: signed out, nothing checks for messages, so its line would promise what can't happen. */
     fun showUnderChat(chatAvailable: Boolean, signedIn: Boolean): Boolean = chatAvailable && signedIn
 }
-@Composable fun BatteryRow(place: BatteryPlace, phoneTools: Boolean = false, notifyChat: Boolean = true) {
+@Composable fun BatteryRow(place: BatteryPlace, phoneTools: Boolean = false, notifyChat: Boolean = true, pushThrough: String? = null, pushEmbedded: Boolean = false) {
     val context = LocalContext.current; val lifecycle = LocalLifecycleOwner.current.lifecycle
     var unrestricted by remember { mutableStateOf(isUnrestricted(context)) }
     LaunchedEffect(lifecycle) { lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) { unrestricted = isUnrestricted(context) } }
-    SettingsRow(str(R.string.settings_phone_tools_battery_row), description = str(BatteryTexts.help(place, isSamsung(), phoneTools, notifyChat)),
+    SettingsRow(str(R.string.settings_phone_tools_battery_row), description = BatteryTexts.help(place, isSamsung(), phoneTools, notifyChat, pushThrough != null, pushEmbedded).let { res ->
+            if (pushThrough != null && res == R.string.settings_notifications_chat_battery_help_push) str(res, pushThrough) else str(res)
+        },
         value = str(BatteryTexts.value(unrestricted)), leading = { RowIcon(PanelIcons.Bolt) }, onClick = { openBatterySettings(context) })
 }
 private fun isUnrestricted(context: Context): Boolean =

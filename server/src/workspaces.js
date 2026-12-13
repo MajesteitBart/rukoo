@@ -7,6 +7,7 @@ import * as config from './config.js';
 import { downloadable, fileRoute, filesOff, needFiles, reserved } from './files.js';
 import { json, send } from './http.js';
 import { HttpError, bool, given, integer, invalid, readJson } from './input.js';
+import { pushKey } from './webpush.js';
 import { schedulePreviews } from './previews.js';
 
 // The wire versions this server speaks. A client names the one it uses in Rukoo-Workspace-Version; none means 1.
@@ -56,12 +57,14 @@ export async function workspaceInfo(env, url) {
   const where = String(env.JURISDICTION ?? '');
   if (registry && !installations.has(where)) installations.set(where, await registry.installation());
   const limits = config.workspaceLimits(env);
+  const vapid = await pushKey(env);
   const files = { maxBytes: limits.fileBytes, workspaceBytes: limits.filesBytes, origin: config.filesOrigin(env, url) };
   return {
     versions: VERSIONS,
     home: { origin: config.workspaceOrigin(env) ?? url.origin, installation: installations.get(where) ?? null },
-    // runner, mcp, protected-recovery and push-wake are named here once this server has them.
-    capabilities: capabilities(env),
+    // runner, mcp and protected-recovery are named here once this server has them.
+    capabilities: capabilities(env, vapid !== null),
+    ...(vapid !== null ? { push: { vapid } } : {}),
     ...(config.filesOn(env) ? { files } : {}),
     ...(config.agentsOn(env) ? { agents: agentInfo(env) } : {}),
     recovery: 'basic',
@@ -82,8 +85,8 @@ export async function workspaceInfo(env, url) {
 }
 
 /** @param {ServerEnv} env */
-export function capabilities(env) {
-  const extra = [config.filesOn(env) && 'files', config.previewsOn(env) && 'previews', config.agentsOn(env) && 'agents'];
+export function capabilities(env, push = false) {
+  const extra = [config.filesOn(env) && 'files', config.previewsOn(env) && 'previews', config.agentsOn(env) && 'agents', push && 'push-wake'];
   return ['reactions', 'unread', ...extra.filter(Boolean)];
 }
 

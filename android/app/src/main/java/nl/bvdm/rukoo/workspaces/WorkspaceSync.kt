@@ -18,7 +18,9 @@ interface SyncEvents {
     suspend fun read(ws: String, room: String, readLocal: Long) {}
 }
 data class RunOutcome(val changed: Set<String> = emptySet(), val pass: Boolean = false, val more: Boolean = false, val skipped: Boolean = false,
-    val quarantined: Boolean = false, val gone: Boolean = false, val upgrade: Boolean = false, val error: WorkspaceError? = null)
+    val quarantined: Boolean = false, val gone: Boolean = false, val upgrade: Boolean = false, val error: WorkspaceError? = null) {
+    val ok: Boolean get() = error == null && !skipped && !quarantined && !gone && !upgrade
+}
 data class RunnerState(val running: Boolean = false, val error: String? = null, val failures: Int = 0)
 private typealias Waiter = CompletableDeferred<RunOutcome>
 /** One feed loop for one workspace: single flight, runs at least `MIN_FETCH_GAP` apart. */
