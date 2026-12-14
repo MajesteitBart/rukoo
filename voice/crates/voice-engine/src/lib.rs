@@ -11,6 +11,8 @@ pub mod meetings;
 pub mod permissions;
 mod pill;
 mod platform;
+#[cfg(windows)]
+mod rolling;
 pub mod services;
 mod settings;
 pub mod sync;

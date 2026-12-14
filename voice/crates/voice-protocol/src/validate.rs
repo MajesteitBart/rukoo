@@ -45,6 +45,7 @@ fn invalid<T>(reason: &str) -> Checked<T> {
 pub fn validate_incoming(from: Side, value: &Value) -> Result<Message, Invalid> {
     let fields = Fields(value.as_object().ok_or_else(|| Invalid::new("type"))?);
     match (from, fields.read("type", Value::as_str)?) {
+        (_, "rolling") => Ok(Message::Rolling { request: fields.read("request", uint32)? }),
         (Side::Rukoo, "hello") => Hello::checked(&fields).map(Message::Hello),
         (Side::Rukoo, "command") => command(&fields).map(Message::Command),
         (Side::Voice, "welcome") => Welcome::checked(&fields).map(Message::Welcome),

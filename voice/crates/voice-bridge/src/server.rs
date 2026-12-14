@@ -113,6 +113,7 @@ struct Entry {
     client: Client,
     sent: AtomicU64,
     welcomed: AtomicBool,
+    rolling_ack: AtomicU64,
 }
 
 impl Entry {
@@ -176,6 +177,7 @@ impl BridgeServer {
             server: None,
             runtime: Some(runtime),
             registry: Arc::default(),
+            rolling: watch::channel(0).0,
         };
         let listener = StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
@@ -198,7 +200,16 @@ impl BridgeServer {
             started_at: now_ms(),
         };
         let (clients, registry) = (Arc::new(Semaphore::new(MAX_CLIENTS)), handle.registry.clone());
-        let shared = Shared { log, control, token, version: version.to_owned(), options, clients, registry };
+        let shared = Shared {
+            rolling: handle.rolling.clone(),
+            log,
+            control,
+            token,
+            version: version.to_owned(),
+            options,
+            clients,
+            registry,
+        };
         let server = runtime.spawn(accept(listener, Arc::new(shared), quit));
         // The file comes last: Rukoo may connect the moment it appears.
         handle.discovery = Some(Discovery::write(discovery_path, &file)?);
@@ -209,6 +220,7 @@ impl BridgeServer {
 
 /// A running bridge server. Dropping it shuts the server down, as [`Handle::shutdown`] does.
 pub struct Handle {
+    rolling: watch::Sender<u32>,
     port: u16,
     discovery_path: PathBuf,
     discovery: Option<Discovery>,
@@ -218,7 +230,54 @@ pub struct Handle {
     registry: Arc<Mutex<Registry>>,
 }
 
+/// A live hold only. Never enters the event log, a meeting or replay.
+pub struct RollingProtection {
+    registry: Arc<Mutex<Registry>>,
+    signal: watch::Sender<u32>,
+    request: u32,
+    confirmed: std::sync::OnceLock<Vec<u64>>,
+}
+
+impl RollingProtection {
+    pub fn ready(&self) -> bool {
+        if *self.signal.borrow() != self.request {
+            return false;
+        }
+        // Once capture starts, losing a protected connection must not turn
+        // the acknowledgement check into a vacuous success.
+        let registry = lock(&self.registry);
+        let mut clients = Vec::new();
+        for (id, entry) in &registry.connected {
+            if entry.client.client == "rukoo" {
+                if entry.rolling_ack.load(SeqCst) != u64::from(self.request) {
+                    return false;
+                }
+                clients.push(*id);
+            }
+        }
+        self.confirmed.get_or_init(|| clients.clone()) == &clients
+    }
+}
+
+impl Drop for RollingProtection {
+    fn drop(&mut self) {
+        self.signal.send_replace(0);
+    }
+}
+
 impl Handle {
+    pub fn protect_rolling(&self) -> RollingProtection {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let request = NEXT.fetch_add(1, SeqCst) as u32;
+        self.rolling.send_replace(request);
+        RollingProtection {
+            registry: self.registry.clone(),
+            signal: self.rolling.clone(),
+            request,
+            confirmed: Default::default(),
+        }
+    }
+
     pub fn protection_clients(&self) -> Vec<u64> {
         lock(&self.registry).connected.iter().filter(|(_, entry)| entry.welcomed_rukoo()).map(|(id, _)| *id).collect()
     }
@@ -267,6 +326,7 @@ impl Handle {
     fn stop(&mut self) {
         let Some(runtime) = self.runtime.take() else { return };
         // The file goes first, so Rukoo doesn't reconnect to a server that is going away.
+        self.rolling.send_replace(0);
         drop(self.discovery.take());
         let _ = self.shutdown.send(true);
         if let Some(server) = self.server.take() {
@@ -288,6 +348,7 @@ impl Drop for Handle {
 }
 
 struct Shared {
+    rolling: watch::Sender<u32>,
     log: EventLog,
     control: Arc<dyn MeetingControl>,
     token: String,
@@ -310,7 +371,12 @@ impl Shared {
             welcomed: false,
             connected_at: now_ms(),
         };
-        let entry = Arc::new(Entry { client, sent: AtomicU64::new(hello.after), welcomed: AtomicBool::new(false) });
+        let entry = Arc::new(Entry {
+            client,
+            rolling_ack: AtomicU64::new(0),
+            sent: AtomicU64::new(hello.after),
+            welcomed: AtomicBool::new(false),
+        });
         let mut registry = lock(&self.registry);
         registry.last_admitted_at = Some(entry.client.connected_at);
         registry.next += 1;
@@ -552,6 +618,10 @@ impl Session {
         jobs: &mpsc::Sender<Job>,
         replies: &mut mpsc::UnboundedReceiver<Answered>,
     ) -> Result<End, End> {
+        let mut rolling = self.shared.rolling.subscribe();
+        if *rolling.borrow_and_update() != 0 {
+            rolling.mark_changed();
+        }
         let options = &self.shared.options;
         let mut ping = interval_at(Instant::now() + options.ping_interval, options.ping_interval);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -576,6 +646,10 @@ impl Session {
             tokio::select! {
                 biased;
                 _ = self.quit.changed() => return Ok(End::Quit),
+                _ = rolling.changed(), if self.client.welcomed_rukoo() => {
+                    let request = *rolling.borrow_and_update();
+                    self.sink.send(Frame::text(Message::Rolling { request }.to_json())).await.map_err(|_| End::Dropped)?;
+                }
                 frame = source.next(), if !skip_input => {
                     page_next = true;
                     read_last = true;
@@ -625,7 +699,16 @@ impl Session {
     /// Queues a frame's command, stamped now so its deadline counts the wait. A `meeting.protected` ack
     /// skips the queue: `screen.set` waits for every client's ack, this one's too, so it would deadlock.
     async fn command(&mut self, text: &str, jobs: &mpsc::Sender<Job>) -> Result<bool, End> {
-        match read_command(text, std::time::Instant::now()) {
+        let Ok(value) = serde_json::from_str::<Value>(text) else { return Ok(false) };
+        if value["type"] == "rolling" {
+            if let Ok(Message::Rolling { request }) = validate_incoming(Side::Rukoo, &value) {
+                if request == *self.shared.rolling.borrow() {
+                    self.client.rolling_ack.store(request.into(), SeqCst);
+                }
+            }
+            return Ok(false);
+        }
+        match read_command(&value, std::time::Instant::now()) {
             Some(Job::Run(Command { id, body: CommandBody::MeetingProtected { meeting, request } }, _)) => {
                 let answer = self.shared.control.protected_for(meeting.as_str(), request.as_deref(), self.connection);
                 let reply = Reply { id, outcome: answer.map(|()| Object::new()).map_err(reply_error) };
@@ -692,9 +775,8 @@ enum Job {
 }
 
 /// The job for a text frame read at `received`, or `None` when there is nothing to answer.
-fn read_command(text: &str, received: std::time::Instant) -> Option<Job> {
-    let value: Value = serde_json::from_str(text).ok()?;
-    match validate_incoming(Side::Rukoo, &value) {
+fn read_command(value: &Value, received: std::time::Instant) -> Option<Job> {
+    match validate_incoming(Side::Rukoo, value) {
         Ok(Message::Command(command)) => Some(Job::Run(command, received)),
         // A second hello.
         Ok(_) => None,

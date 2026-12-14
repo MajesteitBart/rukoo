@@ -6,6 +6,7 @@
   "permissions": [
     "core:event:default",
     "allow-settings-state",
+    "allow-settings-rolling",
     "allow-settings-set",
     "allow-settings-save-provider",
     "allow-settings-save-key",

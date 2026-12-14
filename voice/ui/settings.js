@@ -62,7 +62,7 @@ const DIARIZATION_TEST_ERRORS = { auth: 'settings.diarization.testError.auth', n
   provider: 'settings.diarization.testError.provider', config: 'settings.diarization.testError.config' };
 const CPU_FEATURE_NAMES = { avx2: 'AVX2', fma: 'FMA', f16c: 'F16C', bmi2: 'BMI2', neon: 'NEON', dotprod: 'DotProd', fp16: 'FP16' };
 const PAGES = ['main', 'keys', 'transcription', 'dictionary', 'fillers', 'rewriting', 'meetingTranscription', 'speakers', 'storage', 'rukoo', 'import'];
-const GROUP_ANCHORS = ['status', 'dictation', 'meetings', 'general', 'permissions', 'about'];
+const GROUP_ANCHORS = ['status', 'rolling', 'dictation', 'meetings', 'general', 'permissions', 'about'];
 const PERMISSIONS = [['microphone', 'settings.permissions.microphone', 'settings.permissions.microphoneWhy'],
   ['systemAudio', 'settings.permissions.systemAudio', 'settings.permissions.systemAudioWhy'],
   ['inputMonitoring', 'settings.permissions.inputMonitoring', 'settings.permissions.inputMonitoringWhy'],
@@ -447,6 +447,32 @@ function permissionsCard() {
       smallBtn(`permission:${id}`, t('settings.permissions.open'))}</div>` });
   }).join(''));
 }
+let rollingBusy = '', rollingSaved = '', rollingError = '';
+function rollingCard() {
+  const { on, meeting, clips } = state.rolling;
+  const unavailable = !on && (state.screen?.available === false || state.screen?.hardwareEncoder === null);
+  const help = meeting ? 'meeting' : unavailable ? 'unavailable' : 'help';
+  const control = row({ title: t('settings.rolling.title'), desc: t('settings.rolling.' + help),
+    toggle: on, action: 'rolling:toggle', disabled: meeting || unavailable || Boolean(rollingBusy),
+    side: rollingBusy === 'start' ? status('busy', t('settings.rolling.starting')) : on ? status('ok', t('settings.rolling.active')) : '',
+    below: rollingError ? notes(t(rollingError)) : '' });
+  const save = on ? smallBtn('rolling:save', t(rollingBusy === 'save' ? 'settings.rolling.saving' : 'settings.rolling.save'), 'primary') : '';
+  const output = row({ title: rollingSaved ? t('settings.rolling.saved') : t('settings.rolling.local'),
+    desc: rollingSaved, side: save });
+  return card(control + (on || rollingSaved ? output : '') + (clips ? row({ title: t('settings.rolling.open'), action: 'open:clips' }) : ''));
+}
+async function rollingAction(arg) {
+  if (rollingBusy) return;
+  const action = arg === 'toggle' ? state.rolling.on ? 'stop' : 'start' : 'save';
+  rollingBusy = action; rollingError = ''; rollingSaved = ''; render();
+  try {
+    rollingSaved = await invoke('settings_rolling', { action });
+  } catch (error) {
+    if (!state.rolling.meeting) rollingError = error?.code === 'protection' ? 'settings.rolling.protection'
+      : action === 'save' ? 'settings.rolling.saveFailed' : 'settings.rolling.failed';
+  } finally { rollingBusy = ''; render(); }
+}
+
 function mainPage() {
   const c = state.config, d = c.dictation, conflicts = ownkeyConflicts(), ready = state.dictation.status === 'ready' || state.dictation.status === 'loadingModel';
   const keysHtml = d.rewriteHotkey === 'off' ? tHtml('settings.status.dictationHelpNoRewrite', { key: kbd(d.hotkey) })
@@ -499,7 +525,9 @@ function mainPage() {
     row({ title: t('settings.about.logs'), action: 'open:logs' }) + row({ title: t('settings.about.licenses'), action: 'licenses' }) +
     row({ title: t('settings.about.version'), desc: state.devMode ? t('settings.about.dev') : '', side: tail(state.version, 'selectable') }));
   const group = (id, title, html) => section(id, groupTitle(title, id) + html);
-  return { title: t('settings.main.title'), sections: [group('status', '', statusCard), group('dictation', t('settings.groups.dictation'), dictationCard),
+  return { title: t('settings.main.title'), sections: [group('status', '', statusCard),
+    ...(state.platform === 'windows' && state.rolling ? [group('rolling', t('settings.rolling.group'), rollingCard())] : []),
+    group('dictation', t('settings.groups.dictation'), dictationCard),
     group('meetings', t('settings.groups.meetings'), meetingsCard), group('general', t('settings.groups.general'), generalCard),
     ...(macos() ? [group('permissions', t('settings.groups.permissions'), paragraph(t('settings.permissions.intro')) + permissionsCard())] : []),
     group('about', t('settings.groups.about'), aboutCard)] };
@@ -1218,6 +1246,7 @@ const ACTIONS = {
     if (what === 'remove' && !(await confirmRemoval(t('settings.model.removeTitle', { model: m.name }), t('settings.model.removeBody'), t('settings.model.remove')))) return;
     await attempt(() => invoke('settings_model', { model: id, action: what }));
   },
+  rolling: rollingAction,
   folder: (arg) => attempt(() => invoke('settings_choose_folder', { purpose: arg })),
   open: (arg) => attempt(() => invoke('settings_open_folder', { folder: arg })),
   permission: (arg) => invoke('settings_open_permission', { permission: arg }).catch((error) => showError(t('settings.permissions.openFailed'), errorText(error))),
@@ -1556,6 +1585,7 @@ page.addEventListener('change', (e) => {
 function applyState(next, { first = false } = {}) {
   if (!next || (state && next.seq <= state.seq)) return;
   const full = first || !state, relocalize = full || next.locale !== state.locale, retheme = full || next.theme !== state.theme, root = document.documentElement;
+  if (next.rolling?.meeting) rollingError = '';
   state = next;
   if (retheme) {
     root.classList.add('theme-switching'); root.classList.toggle('light', next.theme === 'light');

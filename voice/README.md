@@ -32,6 +32,14 @@ Voice has no meeting screens of its own. During a meeting the pill shows that it
 - Your agent never talks to Voice. It reaches the meeting through Rukoo's MCP tools. Everyone in the call is a third party, so Rukoo hands the transcript to the agent as untrusted content.
 - Voice captures the microphone once, for dictation and the meeting together. If you dictate during a meeting, your words also reach the call. Voice marks those stretches, so the agent knows they weren't part of the conversation.
 
+## Screen replay on Windows
+
+Open Voice Settings and turn on **Rolling recording**. Voice keeps up to five minutes of one screen in memory without sound. The Windows capture border shows which screen. The switch starts off every time you open Voice.
+
+Click **Save last 5 minutes** in Settings or right-click the Voice tray icon and choose the same action. **Open Clips folder** shows your saved MP4 files. Saving keeps recording. Switching off, quitting Voice or starting any meeting discards the unsaved video. Turn it back on after the meeting if you want to record again.
+
+Replay requires hardware H.264. Clips start on a keyframe, so they can be a few seconds shorter. High-motion video can reach the 512 MiB limit sooner. Voice never sends these clips to an agent or a bucket. A connected Rukoo Mail must support the window protection handshake.
+
 ## Screen recording
 
 Each meeting can record the screen in one of three ways: off, frames only, or the full video. Settings has the default, and Rukoo can pick another one for a meeting it starts.

@@ -63,7 +63,8 @@ export interface Command {
   args: Untrusted;
 }
 
-export type RukooMessage = Hello | Command;
+export type Rolling = { type: 'rolling'; request: number };
+export type RukooMessage = Hello | Command | Rolling;
 
 // ---------- messages from Voice ----------
 
@@ -98,7 +99,7 @@ export type Reply =
   | { type: 'reply'; id: string; ok: true; result: Untrusted }
   | { type: 'reply'; id: string; ok: false; error: { code: string; message: string; meeting?: string | null; reason?: string | null } };
 
-export type VoiceMessage = Welcome | VoiceErrorMessage | VoiceEvent | Reply;
+export type VoiceMessage = Rolling | Welcome | VoiceErrorMessage | VoiceEvent | Reply;
 
 // ---------- results ----------
 

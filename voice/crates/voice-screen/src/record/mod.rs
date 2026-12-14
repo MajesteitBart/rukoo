@@ -255,7 +255,7 @@ fn test_wait(var: &str, min: u64, default: Duration) -> Duration {
 
 /// The monitor that shows the call (spec 2.7): the topmost real window's, else the cursor's, else the
 /// primary.
-fn choose_monitor<P: Platform>(
+pub(crate) fn choose_monitor<P: Platform>(
     platform: &P,
     test: Option<&TestSpec>,
     list: &[MonitorInfo],

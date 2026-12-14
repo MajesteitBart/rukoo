@@ -10,7 +10,9 @@ use voice_screen_files::caps::{video_size, EncoderInfo};
 use windows::core::{Interface, GUID, HSTRING};
 use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::Media::MediaFoundation::*;
+use windows::Win32::System::Com::{IStream, STREAM_SEEK_END, STREAM_SEEK_SET};
 use windows::Win32::System::Variant::VARIANT;
+use windows::Win32::UI::Shell::SHCreateMemStream;
 
 use super::encoders;
 use super::fault;
@@ -69,7 +71,8 @@ pub struct VideoWriter {
     /// The last frame written and the newest one held back, newer than it, with their capture times.
     last_texture: Option<(ID3D11Texture2D, u64)>,
     held: Option<(ID3D11Texture2D, u64)>,
-    path: PathBuf,
+    path: Option<PathBuf>,
+    memory: Option<IStream>,
     encoder: String,
     hardware: bool,
     options: WriterOptions,
@@ -78,13 +81,47 @@ pub struct VideoWriter {
 }
 
 impl VideoWriter {
+    pub fn finish_memory(mut self, end: u64) -> Result<Vec<u8>, VideoError> {
+        self.flush()?;
+        if let (Some((texture, time)), Some(start)) = (self.pending.take(), self.start_boot) {
+            let until = sample_time(end.saturating_sub(start) as i64, Some(time));
+            self.emit(&texture, time, until - time)?;
+        }
+        let stream = self.memory.take().expect("memory writer");
+        self.finish()?;
+        let mut len = 0;
+        unsafe { stream.Seek(0, STREAM_SEEK_END, Some(&mut len)) }.map_err(classify)?;
+        if len > 64 * 1024 * 1024 {
+            return Err(VideoError::Encoder("oversized video segment".into()));
+        }
+        let mut data = vec![0; len as usize];
+        let mut read = 0;
+        unsafe {
+            stream.Seek(0, STREAM_SEEK_SET, None).map_err(classify)?;
+            stream.Read(data.as_mut_ptr().cast(), len as u32, Some(&mut read)).ok().map_err(classify)?;
+        }
+        if read as u64 != len {
+            return Err(VideoError::Encoder("incomplete video segment".into()));
+        }
+        Ok(data)
+    }
+
+    fn file_len(&self) -> u64 {
+        self.path.as_ref().and_then(|path| std::fs::metadata(path).ok()).map_or(0, |m| m.len())
+    }
+
     fn open(&mut self, hardware_encoders: &[EncoderInfo]) -> Result<(), VideoError> {
         let mf = self.mf;
-        let url = HSTRING::from(self.path.as_os_str());
-        // Fail-if-exists, and shared for reading, so `clip.get` can cut the fragments already written (spike 1).
-        let bytes = mf
-            .create_file(MF_ACCESSMODE_WRITE, MF_OPENMODE_FAIL_IF_EXIST, MF_FILEFLAGS_NONE, &url)
-            .map_err(classify)?;
+        let bytes = if let Some(path) = &self.path {
+            let url = HSTRING::from(path.as_os_str());
+            mf.create_file(MF_ACCESSMODE_WRITE, MF_OPENMODE_FAIL_IF_EXIST, MF_FILEFLAGS_NONE, &url).map_err(classify)?
+        } else {
+            let stream =
+                unsafe { SHCreateMemStream(None) }.ok_or_else(|| VideoError::Encoder("memory stream".into()))?;
+            let bytes = mf.memory_stream(&stream).map_err(classify)?;
+            self.memory = Some(stream);
+            bytes
+        };
         let bytes = match self.options.disk_fail_at {
             Some(_) => fault::wrap(bytes, self.disk_failing.clone()),
             None => bytes,
@@ -322,7 +359,7 @@ impl PlatformWriter for VideoWriter {
         if let Some(writer) = self.writer.take() {
             result = result.and(unsafe { writer.Finalize() }.map_err(classify));
         }
-        let bytes = std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0);
+        let bytes = self.file_len();
         result.map(|()| bytes)
     }
 
@@ -331,7 +368,7 @@ impl PlatformWriter for VideoWriter {
         self.held = None;
         self.writer = None;
         self.codec = None;
-        std::fs::metadata(&self.path).map(|m| m.len()).unwrap_or(0)
+        self.file_len()
     }
 
     fn encoder(&self) -> (&str, bool) {
@@ -366,13 +403,25 @@ impl VideoMaker for WinVideoMaker {
     /// Creates `path` (it must not exist) for frames of `width` x `height`; the video processor scales them to
     /// `caps::video_size`. On failure nothing stays at `path`.
     fn create(&mut self, path: &Path, width: u32, height: u32, opts: WriterOptions) -> Result<VideoWriter, VideoError> {
+        self.make(Some(path), width, height, opts)
+    }
+}
+
+impl WinVideoMaker {
+    pub fn make(
+        &mut self,
+        path: Option<&Path>,
+        width: u32,
+        height: u32,
+        opts: WriterOptions,
+    ) -> Result<VideoWriter, VideoError> {
         let (mf, d3d, options) = (self.mf, &self.d3d, opts);
         let hardware_encoders = if options.no_hardware { Vec::new() } else { encoders::hardware_h264(mf) };
         if hardware_encoders.is_empty() && !options.allow_software {
             return Err(VideoError::Software);
         }
         let gpu = d3d.video && !hardware_encoders.is_empty() && !options.allow_software;
-        if let Some(parent) = path.parent() {
+        if let Some(parent) = path.and_then(Path::parent) {
             std::fs::create_dir_all(parent).map_err(|e| match crate::disk::is_disk_full(&e) {
                 true => VideoError::Disk(e.to_string()),
                 false => VideoError::Encoder(format!("can't create the video folder: {e}")),
@@ -398,7 +447,8 @@ impl VideoMaker for WinVideoMaker {
             last_time: None,
             last_texture: None,
             held: None,
-            path: path.to_path_buf(),
+            path: path.map(Path::to_path_buf),
+            memory: None,
             encoder: String::new(),
             hardware: false,
             options,
@@ -406,7 +456,9 @@ impl VideoMaker for WinVideoMaker {
         };
         writer.open(&hardware_encoders).inspect_err(|_| {
             writer.abandon();
-            let _ = std::fs::remove_file(path);
+            if let Some(path) = path {
+                let _ = std::fs::remove_file(path);
+            }
         })?;
         Ok(writer)
     }

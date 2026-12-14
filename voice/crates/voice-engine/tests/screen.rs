@@ -51,6 +51,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     warm_vision();
     let passed = runner::run_cases!(
+        rolling_yields_to_audio_only_meetings,
         voice_started_meeting_waits_for_rukoo_then_captures,
         the_watchdog_restarts_a_killed_screen_process,
     );
@@ -92,6 +93,58 @@ fn warm_vision() {
     let _ = screen.kill();
     let _ = screen.wait();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn rolling_yields_to_audio_only_meetings() {
+    #[cfg(windows)]
+    {
+        let mut h = support::Harness::new("rolling");
+        h.recorder_exe = exe();
+        h.test_sources = Some("mic=synthetic:tone:440,call=synthetic:idle".into());
+        h.config(json!({"meetingsScreen": "off"}));
+        let start = || {
+            let mut options = h.options();
+            options.test_screen = Some(format!("{SCREEN},software-encoder,warp"));
+            let mut services = h.services();
+            services.screen_exe = exe();
+            voice_engine::start_with(options, h.sink.clone(), services).unwrap()
+        };
+        let engine = start();
+        engine.settings_set("meetings.screen", json!("off")).unwrap();
+        assert!(!engine.tray_state().rolling);
+        engine.settings_rolling("start").unwrap();
+        assert!(engine.tray_state().rolling);
+        assert!(engine.settings_rolling("start").is_err());
+        assert_eq!(engine.settings_state()["sync"]["screenRecording"], true);
+        thread::sleep(Duration::from_secs(2));
+        let clips = h.data().join("Clips");
+        assert!(!clips.exists());
+        let movie = clips.join(engine.settings_rolling("save").unwrap());
+        let index = voice_screen_files::mp4::index_path(&movie).unwrap();
+        assert!(index.fragments[0].first_sync);
+        assert!(index.to_ms(index.fragments.last().unwrap().end()) >= 1500);
+        let id = engine.start_meeting().unwrap();
+        assert!(!engine.tray_state().rolling);
+        assert!(engine.settings_rolling("save").is_err());
+        assert!(engine.settings_rolling("start").is_err());
+        engine.pause_meeting().unwrap();
+        assert!(engine.settings_rolling("start").is_err());
+        assert!(!h.data().join("meetings").join(&id).join("screen").exists());
+        engine.stop_meeting(voice_engine::StopReason::User).unwrap();
+        assert!(!engine.tray_state().rolling);
+        engine.settings_rolling("start").unwrap();
+        engine.settings_rolling("stop").unwrap();
+        assert!(!engine.tray_state().rolling);
+        engine.settings_rolling("start").unwrap();
+        engine.shutdown();
+        drop(engine);
+        std::fs::write(clips.join("rolling.partial"), b"interrupted").unwrap();
+        let again = start();
+        assert!(!again.tray_state().rolling);
+        assert_eq!(std::fs::read_dir(clips).unwrap().count(), 1);
+        assert!(movie.is_file());
+        again.shutdown();
+    }
 }
 
 fn exe() -> PathBuf {

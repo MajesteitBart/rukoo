@@ -97,6 +97,12 @@ Voice sends a WebSocket ping every 20 seconds and closes a connection that doesn
 
 A message from Rukoo is at most 1 MiB. A message from Voice is at most 8 MiB.
 
+## Window protection for screen replay
+
+On Windows, Voice sends `{"type":"rolling","request":42}` to each connected Rukoo before starting screen replay. A positive unsigned 32-bit request identifies a hold. Rukoo suppresses mail and booking notifications, applies its window hiding preference, waits for composition when hiding, then echoes the message on that connection. Voice waits up to two seconds for every Rukoo. A missing acknowledgement, including from an older client that ignores this message, cancels capture. Zero releases the hold without a reply.
+
+These messages travel only on an authenticated live connection. They have no sequence number or meeting ID and never enter the event log. The optional exchange keeps protocol 2. A client connecting while replay runs receives the current hold after welcome. If the set of connected Rukoo clients changes after capture starts, Voice stops replay and discards the buffer. Rukoo keeps its windows protected for two seconds after a disconnect to allow Voice to stop.
+
 ## Events
 
 Voice sends events. Every event has a sequence number, and Voice stores events, so Rukoo can ask for everything after the last number it saw.

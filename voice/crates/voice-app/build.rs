@@ -4,6 +4,7 @@ const COMMANDS: &[&str] = &[
     "pill_ack",
     "pill_layout",
     "settings_state",
+    "settings_rolling",
     "settings_set",
     "settings_save_provider",
     "settings_save_key",

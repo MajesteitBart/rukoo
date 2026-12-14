@@ -523,10 +523,15 @@ function reply(m) {
   }
 }
 
+/** @param {Untrusted} message */
+function rolling(message) {
+  check(int(message, 'request') <= 0xffffffff, 'request');
+}
+
 /** @type {Record<string, Record<string, (message: Untrusted) => Untrusted | void> | undefined>} */
 const FROM = {
-  rukoo: { hello, command },
-  voice: { welcome, error: errorMessage, event, reply }
+  rukoo: { hello, command, rolling },
+  voice: { rolling, welcome, error: errorMessage, event, reply }
 };
 
 // from: who sent it, 'rukoo' or 'voice'. {ok: true, message} with a command's args defaulted to {}, or

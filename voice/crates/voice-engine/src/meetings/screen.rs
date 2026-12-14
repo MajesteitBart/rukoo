@@ -513,6 +513,11 @@ impl ScreenSupervisor {
         self.caps.get().cloned()
     }
 
+    #[cfg(windows)]
+    pub(crate) fn occupied(&self) -> bool {
+        self.lock().is_some()
+    }
+
     pub fn available(&self) -> bool {
         self.exe.is_file() && self.caps.get().is_none_or(|caps| caps.capture)
     }

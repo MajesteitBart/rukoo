@@ -196,6 +196,9 @@ pub fn state(core: &Core, read_permissions: bool) -> Value {
             "available": screen.available(), "hardwareEncoder": caps.hardware_encoder.map(|e| e.name),
             "ocr": caps.ocr, "monitors": caps.monitors.len(),
         })),
+        "rolling": { "on": core.meetings.controller.rolling_active(),
+            "meeting": core.meetings.controller.current().is_some(),
+            "clips": core.opts.data_dir.join("Clips").is_dir() },
         "updates": { "state": update_state, "version": update_version },
         "ownkey": ownkey::state(core, &cfg, &slow.ownkey_keys, slow.ownkey_found, slow.ownkey_running),
         "sync": sync,
@@ -1171,6 +1174,7 @@ pub fn import_ownkey(core: &Arc<Core>) -> Result<Value, ApiError> {
 pub fn folder_path(core: &Core, folder: Folder) -> Option<PathBuf> {
     let data = &core.opts.data_dir;
     Some(match folder {
+        Folder::Clips => data.join("Clips"),
         Folder::Logs => voice_core::paths::logs_dir(data),
         Folder::Recordings => core.meetings.library().root().to_path_buf(),
         Folder::Bridge => core.meetings.bridge.as_ref()?.discovery_path().parent()?.to_path_buf(),

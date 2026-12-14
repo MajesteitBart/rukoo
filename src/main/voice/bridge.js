@@ -122,7 +122,8 @@ class VoiceBridge extends EventEmitter {
       this.setState({ status: 'connected', voiceVersion: msg.voiceVersion, protocol: msg.protocol });
       this.startHeartbeat(); this.emit('welcome', msg); return;
     }
-    if (msg.type === 'event') this.emit('event', msg);
+    if (msg.type === 'rolling') this.emit('rolling', msg.request);
+    else if (msg.type === 'event') this.emit('event', msg);
     else if (msg.type === 'reply') this.onReply(msg);
   }
   onReply(msg) {
@@ -189,7 +190,12 @@ class VoiceBridge extends EventEmitter {
     });
   }
   closeSocket() { if (this.ws) closeWs(this.ws); }
-  drop() { const ws = this.ws; if (!ws) return; this.ws = null; this.welcomed = false; this.stopTimers(); this.failPending('offline'); closeWs(ws); }
+  drop() {
+    const ws = this.ws; if (!ws) return;
+    const wasWelcomed = this.welcomed;
+    this.ws = null; this.welcomed = false; this.stopTimers(); this.failPending('offline'); closeWs(ws);
+    if (wasWelcomed && !this.closed) this.emit('closed');
+  }
   close() {
     this.closed = true; clearTimeout(this.retryTimer); clearInterval(this.pollTimer); this.retryTimer = this.pollTimer = null;
     if (this.watcher) this.watcher.close();

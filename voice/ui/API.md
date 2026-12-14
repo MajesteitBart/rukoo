@@ -268,7 +268,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
 | `sync.lastError` | `{ "at", "code", "message" }` of the last failure, `null` after a success. `code` is one of the Test connection codes; `message` is English, for Error details. |
 | `sync.failingSince` | When uploads started failing without a success since, or `null`. |
 | `sync.lost` | Files Voice removed from this computer before they reached the bucket, because the disk was almost full (under 10 GiB free). |
-| `sync.screenRecording` | A meeting records the screen now. The page closes the key dialogs when it turns true. |
+| `sync.screenRecording` | A meeting or screen replay records the screen now. The page closes the key dialogs when it turns true. |
 | `sync.key` | `exists`: Voice has an encryption key, and on macOS could open it the last time it read it (`false` there while `lastError` is a `key` or `key_denied` for the key itself); `id`: its first 8 hex characters, to tell keys apart; `exported`: the user said they saved it. Never the key. |
 | `sync.restore` | `state`: `idle`, `listing`, `available`, `restoring`, `done` or `failed`; `available`: meetings in the bucket that aren't on this computer and didn't come by themselves: they didn't finish on their computer, or a pull couldn't bring them; `done` and `total` while restoring; `error`: English text after a failure. |
 | `sync.pull` | Meetings from the user's other computers. Every 5 minutes, when sync starts and when Rukoo opens its meetings (`sync.pull` on the bridge), Voice reads the bucket's indexes: a finished meeting that isn't here comes in as text, newer text of a meeting that is here replaces the old, and a meeting another computer deleted is deleted here. `at`: when the last look finished, or `null`; `running`; `error`: English text when the last look stopped, `null` after one that finished. |
@@ -436,6 +436,10 @@ A meeting keeps the labels it started with: a change of the switch, the model, t
 
 Settings shows speaker diarization right under the Meeting transcription form, and the same on the Speaker labels page (`?page=speakers`) with a row back to Meeting transcription. A meeting model with diarization built in gets a "Built-in speaker diarization" callout with the live switch, then a "Post-meeting diarization" card for the provider; any other model gets "No built-in speaker diarization" and the provider's card with the live switch. The same answer also shows right under the Meeting transcription form's Model field, where it follows the model as it is typed. Under the provider choice, a line says where each operation sends audio whenever any audio leaves the computer, such as "Transcription stays on this computer. Speaker labels stream call audio to pyannoteAI.", so Orukeet's and Nemotron's local promises cover only their own operation. Back from either page asks "Discard changes" or "Keep editing" when the diarization form holds changes Save hasn't applied. The top page's Speaker labels row shows who labels new meetings (Mistral Realtime, Nemotron or pyannoteAI), Unavailable with the reason, "Manual · <provider>" while the switch is off and `postMeetingReady` is true, or Off.
 
+### Command `settings_rolling`
+
+Windows Settings calls `invoke('settings_rolling', { action })` with `start`, `stop` or `save`. Save returns the local MP4 filename. Start and stop return an empty string. `rolling.on` reports the session switch, `rolling.meeting` disables it through a meeting including pauses, and `rolling.clips` shows the folder action. The switch is never persisted. `busy` means a conflicting operation, `protection` means Mail did not confirm window protection, `rolling_failed` means capture failed and `save_failed` means the clip could not be written.
+
 ### Command `settings_set`
 
 `invoke('settings_set', { key, value })` → nothing. Saves one value from the table above, applies it at once and emits `settings://state`. A key change updates the keys sampled by the hotkey poller; `ui.language` and `ui.theme` re-resolve the language and theme for Settings and the pill at once; `ui.pillEdge` and `ui.hidePillFromCapture` take effect at the pill's next show; `startAtLogin` writes or removes the Run value.
@@ -520,7 +524,7 @@ The page enables Test connection once a key is typed or a saved key applies, sho
 
 ### Command `settings_open_folder`
 
-`invoke('settings_open_folder', { folder })` → nothing. Opens Explorer at `logs`, `bridge` (the discovery file's folder), `recordings` or `models`.
+`invoke('settings_open_folder', { folder })` → nothing. Opens Explorer at `logs`, `bridge` (the discovery file's folder), `recordings`, `clips` or `models`.
 
 ### Command `settings_open_link`
 

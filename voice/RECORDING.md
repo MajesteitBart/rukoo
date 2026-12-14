@@ -406,6 +406,14 @@ The screen process listens on `127.0.0.1` at the port in `screen.json` and speak
 
 Errors are `{"ok":false,"error":"<code>"}`. `bad_token`, and a line that isn't a JSON object (`bad_request`), close the connection; a missing `cmd` or bad arguments (`bad_request`), `unknown_command`, `unknown_monitor` and `stopped` leave it open.
 
+## Windows screen replay
+
+`rukoo-voice-screen rolling <clips-folder> [--test <synthetic-spec>]` waits for `start` on its owner's stdin. It replies `ready` after opening the first encoder. The Windows capture source chooses the monitor as for a meeting and keeps the system border. Video uses the same frame gate and hardware H.264 writer. The test switch requires a development profile.
+
+Media Foundation writes ten-second segments to memory. Voice keeps complete fragments for 300 seconds, up to 512 MiB plus the active segment and encoder buffers. It drops expired fragments through the next keyframe and checks age again on Save. Each `save` closes the current segment and starts the next. Voice renumbers fragments and adjusts absolute byte offsets, writes `Clips/rolling.partial` under its data folder, syncs and renames the file, then returns its MP4 filename or `failed`. No audio, JPEGs, OCR, meeting files or sync jobs are involved.
+
+The meeting controller stops the process before launching any meeting recorder. It refuses to enable replay while recording or paused. Closing stdin ends the process even if capture stalls. A lock, display loss, resize or encoder failure ends replay. Only a user-requested save can leave a partial file after a crash. Voice removes it at the next start.
+
 ## Other readers
 
 Bucket sync and media links read the meeting folder too, and never write to a file the recorder or the screen recorder writes. Bucket sync reads a segment once its `segment_end` line exists, `timeline.jsonl` once it has `stop`, and `transcript.db` through a snapshot. A media link may also read the open segment of a meeting that still records, up to the samples its header counts, as any other process may (see "Writing, in crash-safe order"). In `screen/`, both read a frame once a `frame` line names it, a video file once its `video_end` line exists, and `journal.jsonl` once it ends with `stop`; `screen/clips/` and `screen/screen.json` never leave this computer. A file restored from the bucket comes back byte for byte at its own path.

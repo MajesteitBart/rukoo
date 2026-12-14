@@ -14,6 +14,41 @@ use voice_protocol::{validate_discovery, SplitResult, SplitStage};
 const A: &str = "m-20261030-171203-4f2a";
 const B: &str = "m-20261030-180000-0b0b";
 
+#[test]
+fn rolling_requires_each_window_protection_ack_and_leaves_no_history() {
+    let bridge = Bridge::start("rolling");
+    let (mut client, _) = bridge.client(None, 0);
+    let hold = bridge.handle.as_ref().unwrap().protect_rolling();
+    let msg = client.read();
+    assert_eq!(msg["type"], "rolling");
+    assert_ne!(msg["request"], 0);
+    assert!(!hold.ready());
+    client.send(msg.clone());
+    let (mut other, _) = bridge.client(None, 0);
+    assert_eq!(other.read(), msg);
+    other.send(json!({"type":"rolling","request":0}));
+    assert!(!hold.ready());
+    other.send(msg);
+    for _ in 0..100 {
+        if hold.ready() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(hold.ready());
+    drop(other);
+    for _ in 0..100 {
+        if !hold.ready() {
+            break;
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+    assert!(!hold.ready());
+    drop(hold);
+    assert_eq!(client.read(), json!({"type":"rolling","request":0}));
+    assert_eq!(bridge.log.head(), 0);
+}
+
 fn fill(log: &EventLog, meeting: &str, count: u64) {
     for i in 0..count {
         log.append("passage", Some(meeting), passage(i * 1000)).unwrap();

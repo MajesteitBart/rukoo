@@ -163,6 +163,10 @@ impl From<String> for MarkKind {
 #[derive(Clone, Debug, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 pub enum Message {
+    /// Live window protection, echoed by each Rukoo. Zero releases the hold.
+    Rolling {
+        request: u32,
+    },
     Hello(Hello),
     Welcome(Welcome),
     Error(ErrorMessage),

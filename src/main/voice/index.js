@@ -87,7 +87,7 @@ class VoiceService extends EventEmitter {
     // dataRefused: an older Voice doesn't take documents, so Rukoo stops sending until the next connection.
     Object.assign(this, { dataAfterMs, dataTimer: null, dataRefused: false }); this.store.onDamaged = () => this.recoverDamaged();
     this.bridge = new VoiceBridge({ file: discovery, clientVersion: appVersion, cursor: () => this.store.cursor(), WebSocket, log, ...bridge });
-    Object.assign(this, { hide, protect, calendars, protectDelayMs, protectRetryMs, protectRetry: null, startingHoldMs, emitMs, mediaTimeoutMs, now, log, starting: 0 });
+    Object.assign(this, { hide, protect, calendars, protectDelayMs, protectRetryMs, protectRetry: null, startingHoldMs, emitMs, mediaTimeoutMs, now, log, starting: 0, rolling: 0, rollingRelease: null });
     Object.assign(this, { holds: new Map(), screenHolds: new Set(), heldOver: 0, startScreen: null, screenKnown: new Map(), screenUncertain: null, screenGeneration: 0 });
     // clipChain: clip.get goes one at a time on a connection, as a cut can take 4 s and would hold up the heartbeat.
     Object.assign(this, { clipChain: null, protectedNow: null, lastRecording: null, deltas: new Map(), pieceVersions: new Map(), deltaTimer: null, waiting: new Set() });
@@ -96,7 +96,16 @@ class VoiceService extends EventEmitter {
   }
   init() {
     this.store.load(); this.lastRecording = this.store.status().recording; this.bridge.on('state', () => this.emit('state', this.state()));
-    this.bridge.on('closed', () => { this.clipChain = null; }); this.bridge.on('welcome', (msg) => this.onWelcome(msg));
+    this.bridge.on('rolling', (request) => this.onRolling(request));
+    this.bridge.on('closed', () => {
+      this.clipChain = null;
+      // Keep windows hidden through Voice's next one-second capture check.
+      if (this.rolling) {
+        clearTimeout(this.rollingRelease);
+        this.rollingRelease = setTimeout(() => this.onRolling(0), 2000);
+      }
+    });
+    this.bridge.on('welcome', (msg) => this.onWelcome(msg));
     this.bridge.on('event', (ev) => this.onEvent(ev)); this.bridge.on('status', (status) => { if (this.store.setStatus(status)) this.statusChanged(); });
     this.refreshProtection(); this.bridge.start(); return this; // The last status heard may be a recording: protect before any window shows.
   }
@@ -107,7 +116,7 @@ class VoiceService extends EventEmitter {
   recording() { return this.store.status().recording; }
   // Whether Voice may record the screen now (main holds back notifications); only a mode known for this meeting says no.
   screenRecording() {
-    if (this.starting > 0) return true;
+    if (this.rolling || this.starting > 0) return true;
     const id = this.recording(); if (!id) return false;
     if (!this.connected || this.screenUncertain === id) return true; // Another connected Rukoo can enable capture while this one is down.
     if (this.screenKnown.has(id)) return this.screenKnown.get(id) !== 'off';
@@ -115,7 +124,17 @@ class VoiceService extends EventEmitter {
     const asked = this.startScreen && this.startScreen.id === id ? this.startScreen.screen : null; return asked !== 'off';
   }
   get connected() { return this.bridge.connected; }
-  shouldProtect() { return Boolean(this.hide()) && (Boolean(this.recording()) || this.starting > 0); }
+  shouldProtect() { return Boolean(this.hide()) && (Boolean(this.rolling) || Boolean(this.recording()) || this.starting > 0); }
+  // This hold is connection-local. It never creates a meeting or enters the store.
+  async onRolling(request) {
+    clearTimeout(this.rollingRelease); this.rollingRelease = null;
+    this.rolling = request;
+    if (!this.refreshProtection() || !request) return;
+    if (this.shouldProtect()) await delay(this.protectDelayMs);
+    if (this.rolling === request && this.connected && (!this.shouldProtect() || this.protectedNow)) {
+      this.bridge.sendRaw({ type: 'rolling', request });
+    }
+  }
   refreshProtection() {
     clearTimeout(this.protectRetry); this.protectRetry = null; const on = this.shouldProtect(); if (on === this.protectedNow) return true;
     let ok = false;
@@ -660,7 +679,7 @@ class VoiceService extends EventEmitter {
   }
   close() {
     if (this.closed) return;
-    this.closed = true; clearTimeout(this.deltaTimer); clearTimeout(this.protectRetry); clearTimeout(this.dataTimer);
+    this.closed = true; clearTimeout(this.rollingRelease); clearTimeout(this.deltaTimer); clearTimeout(this.protectRetry); clearTimeout(this.dataTimer);
     this.deltaTimer = this.protectRetry = this.dataTimer = null;
     for (const timers of this.holds.values()) for (const timer of timers) clearTimeout(timer);
     this.holds.clear(); this.screenHolds.clear(); this.bridge.close(); this.store.close();

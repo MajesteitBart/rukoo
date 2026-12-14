@@ -1,4 +1,68 @@
 {
+  "settings.rolling.protection": {
+    "message": "Rukoo Mail could not confirm window protection. Update Rukoo Mail and try again.",
+    "description": "Windows screen replay when a connected Rukoo did not acknowledge the capture request."
+  },
+  "settings.rolling.group": {
+    "message": "Screen replay",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.title": {
+    "message": "Rolling recording",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.help": {
+    "message": "Keep the last 5 minutes of one screen in memory, without sound. Starting a meeting or turning this off clears unsaved video.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.active": {
+    "message": "Recording screen",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.meeting": {
+    "message": "Available again after the meeting ends.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.unavailable": {
+    "message": "Requires Windows screen capture and a hardware H.264 encoder.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.save": {
+    "message": "Save last 5 minutes",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.saving": {
+    "message": "Saving…",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.starting": {
+    "message": "Starting…",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.local": {
+    "message": "Local MP4",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.saved": {
+    "message": "Saved to Clips",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.open": {
+    "message": "Open Clips folder",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.failed": {
+    "message": "Recording stopped. Check your display and hardware encoder, then try again.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.saveFailed": {
+    "message": "Couldn't save the clip. Check free space and try again.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.stop": {
+    "message": "Stop rolling recording",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
   "common.back": {
     "message": "Back",
     "description": "Settings: the back button in the page bar of every sub-page, also its tooltip. voice/ui/settings.js (render)."

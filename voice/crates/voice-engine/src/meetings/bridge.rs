@@ -444,6 +444,11 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    #[cfg(windows)]
+    pub(crate) fn protect_rolling(&self) -> Option<voice_bridge::RollingProtection> {
+        lock(&self.handle).as_ref().map(Handle::protect_rolling)
+    }
+
     pub fn protection_clients(&self) -> Vec<u64> {
         lock(&self.handle).as_ref().map_or_else(Vec::new, Handle::protection_clients)
     }
