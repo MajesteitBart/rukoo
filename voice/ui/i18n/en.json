@@ -44,11 +44,11 @@
     "description": "Windows screen replay in Voice Settings and the tray."
   },
   "settings.rolling.saved": {
-    "message": "Saved to Clips",
+    "message": "Clip saved",
     "description": "Windows screen replay in Voice Settings and the tray."
   },
-  "settings.rolling.open": {
-    "message": "Open Clips folder",
+  "settings.rolling.folder": {
+    "message": "Save clips to",
     "description": "Windows screen replay in Voice Settings and the tray."
   },
   "settings.rolling.failed": {

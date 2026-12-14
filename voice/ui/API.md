@@ -135,7 +135,7 @@ The app has text of its own and reads it from `i18n/en.json` (the `message` fiel
 - `app.pill.screenOff`, `app.pill.screenFrames`, `app.pill.screenVideo`, `app.pill.screenMonitor`: labels in the pill's native screen menu. It offers Off, Frames, Video and the available monitors. Opening it calls `EngineApi::pill_screen_clicked`; selecting calls `pill_screen_set` with the meeting id so a stale menu cannot change the next meeting.
 - `pill.screenButton`: the title of the native monitor window, which screen readers announce.
 - `settings.title`: the Settings window's title.
-- `settings.model.folder`, `settings.storage.folder`: the title of the folder picker that `settings_choose_folder` opens for `models` and `recordings`. Settings 0.1 asks only for `models` (see the command below).
+- `settings.model.folder`, `settings.storage.folder`: the title of the folder picker that `settings_choose_folder` opens for `models` and `recordings`. `settings.rolling.folder` titles the Windows clip picker.
 - `app.tray.tooltip`, `app.tray.tooltipRecording`, `app.tray.settings`, `app.tray.startMeeting`, `app.tray.pauseMeeting`, `app.tray.resumeMeeting`, `app.tray.stopMeeting`, `app.tray.quit`: the tray.
 - `app.notify.dictationFailed`, `app.notify.rewriteFailed`, `app.notify.noTextBox`, `app.notify.meeting`, `app.notify.settings`, `app.notify.welcome`, `app.notify.sync`: the titles of the engine's tray notifications (`Notification.title_key`). The body comes from the engine as it is, unless the notification has a `body_key`: then the app shows that catalog string in the user's language, and the engine's body is the English fallback. `app.notify.screenPermission` is the body, under the title `app.notify.meeting`, when macOS doesn't let Voice record the screen: Screen Recording is off at the start of a meeting or is switched off during it. `app.notify.screenStopped` is the body, under the same title, when the user stopped the screen recording from macOS' screen sharing control. `app.notify.callSilent` is the body, under the same title, when the call track has recorded only exact silence while another app played sound, once per meeting.
 
@@ -438,7 +438,7 @@ Settings shows speaker diarization right under the Meeting transcription form, a
 
 ### Command `settings_rolling`
 
-Windows Settings calls `invoke('settings_rolling', { action })` with `start`, `stop` or `save`. Save returns the local MP4 filename. Start and stop return an empty string. `rolling.on` reports the session switch, `rolling.meeting` disables it through a meeting including pauses, and `rolling.clips` shows the folder action. The switch is never persisted. `busy` means a conflicting operation, `protection` means Mail did not confirm window protection, `rolling_failed` means capture failed and `save_failed` means the clip could not be written.
+Windows Settings calls `invoke('settings_rolling', { action })` with `start`, `stop` or `save`. Save returns the local MP4 filename. Start and stop return an empty string. `rolling.on` reports the session switch, `rolling.meeting` disables it through a meeting including pauses, and `rolling.clips` shows the folder action. `rolling.folder` is the current destination. Only the folder is persisted, never the switch. `busy` means a conflicting operation, `protection` means Mail did not confirm window protection, `rolling_failed` means capture failed and `save_failed` means the clip could not be written.
 
 ### Command `settings_set`
 
@@ -520,7 +520,7 @@ The page enables Test connection once a key is typed or a saved key applies, sho
 
 ### Command `settings_choose_folder`
 
-`invoke('settings_choose_folder', { purpose })` → the chosen path, or `null` when the user cancelled. Opens the system's folder picker and saves the choice itself: `models` sets `local.modelFolder` (Ownkey's dialog title was "Choose model download or existing model folder"). `recordings` comes later than 0.1: Voice 0.1 keeps meetings in its data folder (`storage.folder`) and rejects it with `invalid_value`, so Settings > Storage offers Open folder there, not Browse.
+`invoke('settings_choose_folder', { purpose })` → the chosen path, or `null` when the user cancelled. Opens the system's folder picker and saves the choice itself. On Windows, `clips` sets the folder for subsequent saves, even during capture. For models, `models` sets `local.modelFolder` (Ownkey's dialog title was "Choose model download or existing model folder"). `recordings` comes later than 0.1: Voice 0.1 keeps meetings in its data folder (`storage.folder`) and rejects it with `invalid_value`, so Settings > Storage offers Open folder there, not Browse.
 
 ### Command `settings_open_folder`
 

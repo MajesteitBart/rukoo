@@ -68,13 +68,13 @@ impl Ring {
         }
     }
 
-    fn save(&mut self, dir: &Path) -> io::Result<String> {
+    fn save(&mut self, dir: &Path, destination: &Path) -> io::Result<String> {
         if self.pieces.is_empty() {
             return Err(io::Error::other("waiting for a keyframe"));
         }
         fs::create_dir_all(dir)?;
         let name = format!("Rukoo-{}.mp4", wall_ms());
-        let target = dir.join(&name);
+        let target = destination.join(&name);
         let temp = dir.join("rolling.partial");
         let mut file = File::create_new(&temp)?;
         let write = || -> io::Result<()> {
@@ -91,7 +91,14 @@ impl Ring {
             if target.exists() {
                 return Err(io::ErrorKind::AlreadyExists.into());
             }
-            fs::rename(&temp, target)
+            // Keep the only scratch file in Voice's own folder. The chosen
+            // destination may be on another volume. Never replace an existing clip.
+            use windows::core::HSTRING;
+            use windows::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_COPY_ALLOWED};
+            unsafe {
+                MoveFileExW(&HSTRING::from(temp.as_os_str()), &HSTRING::from(target.as_os_str()), MOVEFILE_COPY_ALLOWED)
+            }
+            .map_err(err)
         };
         write().inspect_err(|_| {
             let _ = fs::remove_file(temp);
@@ -205,12 +212,13 @@ pub fn run(args: &[String]) -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             _ => return Err(err("screen changed or disconnected")),
         }
-        let save = match commands.try_recv() {
-            Ok(cmd) if cmd == "save" => true,
-            Err(mpsc::TryRecvError::Empty) => false,
+        let destination = match commands.try_recv() {
+            Ok(cmd) if cmd == "save" => Some(std::path::PathBuf::from(dir)),
+            Ok(cmd) if cmd.starts_with("save ") => Some(serde_json::from_str(&cmd[5..])?),
+            Err(mpsc::TryRecvError::Empty) => None,
             _ => break,
         };
-        if !save && now.saturating_sub(start) < SEGMENT {
+        if destination.is_none() && now.saturating_sub(start) < SEGMENT {
             writer.tick(now).map_err(err)?;
         } else {
             let data = writer.finish_memory(now).map_err(err)?;
@@ -219,8 +227,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
             start = now;
             writer = maker.make(None, w, h, options.clone()).map_err(err)?;
             writer.write(&latest.picture, start).map_err(err)?;
-            if save {
-                match ring.save(Path::new(dir)) {
+            if let Some(destination) = destination {
+                match ring.save(Path::new(dir), &destination) {
                     Ok(name) => crate::print_line(&name),
                     Err(e) => {
                         crate::log(e);

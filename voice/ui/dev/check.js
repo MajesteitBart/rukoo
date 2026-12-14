@@ -305,6 +305,8 @@ check('Windows rolling recording starts off, saves locally and yields to meeting
   await en(); eq(await attr(toggle, 'aria-checked'), 'false'); eq(await count(save), 0);
   await click(toggle); await wait(save); eq(await text(save), 'Save last 5 minutes');
   await click(save); await wait(clips); like(await text('.page'), /Rukoo-\d+\.mp4/);
+  await click('[data-a="folder:clips"]'); await page.getByText('D:\\Videos\\Replays').waitFor();
+  eq(await attr(toggle, 'aria-checked'), 'true'); unlike(await text('.page'), /Rukoo-\d+\.mp4/);
   await click(toggle); await gone(save); eq(await count(clips), 1);
   await edit('rolling.meeting', true); await wait(toggle + ':disabled');
   await nl('noEncoder=1'); ok(await disabled(toggle)); eq(await count(save), 0);

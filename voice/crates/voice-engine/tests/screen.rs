@@ -123,6 +123,19 @@ fn rolling_yields_to_audio_only_meetings() {
         let index = voice_screen_files::mp4::index_path(&movie).unwrap();
         assert!(index.fragments[0].first_sync);
         assert!(index.to_ms(index.fragments.last().unwrap().end()) >= 1500);
+        let chosen = h.data().join("Saved clips \u{00e9}");
+        assert!(engine.settings_set_folder("clips", chosen.clone()).is_err());
+        std::fs::create_dir(&chosen).unwrap();
+        std::fs::write(chosen.join("rolling.partial"), b"unrelated").unwrap();
+        engine.settings_set_folder("clips", chosen.clone()).unwrap();
+        assert_eq!(engine.settings_state()["rolling"]["folder"], json!(chosen));
+        assert!(engine.tray_state().rolling);
+        thread::sleep(Duration::from_millis(500));
+        let custom = chosen.join(engine.settings_rolling("save").unwrap());
+        let index = voice_screen_files::mp4::index_path(&custom).unwrap();
+        assert!(index.to_ms(index.fragments.last().unwrap().end()) >= 2000);
+        assert!(movie.is_file());
+        assert_eq!(std::fs::read(chosen.join("rolling.partial")).unwrap(), b"unrelated");
         let id = engine.start_meeting().unwrap();
         assert!(!engine.tray_state().rolling);
         assert!(engine.settings_rolling("save").is_err());
@@ -141,6 +154,8 @@ fn rolling_yields_to_audio_only_meetings() {
         std::fs::write(clips.join("rolling.partial"), b"interrupted").unwrap();
         let again = start();
         assert!(!again.tray_state().rolling);
+        assert_eq!(again.folder_path(voice_engine::Folder::Clips), Some(chosen));
+        assert!(custom.is_file());
         assert_eq!(std::fs::read_dir(clips).unwrap().count(), 1);
         assert!(movie.is_file());
         again.shutdown();

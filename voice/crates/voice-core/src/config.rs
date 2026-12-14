@@ -192,6 +192,7 @@ configuration! { dev_mode;
     audio_endpoint: String = DEFAULT_AUDIO_ENDPOINT.into(),
     audio_model: String = DEFAULT_AUDIO_MODEL.into() => plain,
     language: String = "auto".into() => |v| json!(sanitized_choice(v, &LANGUAGES, "auto")),
+    clip_directory: String = String::new() => plain, // empty uses Clips under the Voice data folder
     local_model_directory: String = String::new() => plain, // extracted Orukeet files; "" uses Ownkey's or ours
     local_model_idle_timeout_minutes: f64 = DEFAULT_IDLE_MINUTES => idle_minutes, // 0 keeps the model loaded
     vocabulary: Vec<String> = Vec::new() => |v| json!(cleanup::normalize_vocabulary(or_null(v))),

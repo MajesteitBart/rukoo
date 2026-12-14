@@ -101,6 +101,13 @@ impl Core {
             let replies = session.replies.take().ok_or_else(|| ApiError::new("busy", "Capture is busy."))?;
             Ok((session.child.id(), replies))
         })?;
+        // Resolve at Save, so changing folders never restarts capture or clears the buffer.
+        let command = if action == "save" {
+            let folder = crate::settings::clip_folder(self, &self.config());
+            format!("save {}", serde_json::json!(folder))
+        } else {
+            action.to_owned()
+        };
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
         loop {
             let mut slot = lock(&controller.rolling);
@@ -108,7 +115,7 @@ impl Core {
                 return Err(ApiError::new("busy", "Capture stopped."));
             };
             if session.protected() {
-                if let Err(e) = writeln!(session.child.stdin.as_mut().unwrap(), "{action}") {
+                if let Err(e) = writeln!(session.child.stdin.as_mut().unwrap(), "{command}") {
                     *slot = None;
                     return Err(failed(e));
                 }

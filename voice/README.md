@@ -36,7 +36,7 @@ Voice has no meeting screens of its own. During a meeting the pill shows that it
 
 Open Voice Settings and turn on **Rolling recording**. Voice keeps up to five minutes of one screen in memory without sound. The Windows capture border shows which screen. The switch starts off every time you open Voice.
 
-Click **Save last 5 minutes** in Settings or right-click the Voice tray icon and choose the same action. **Open Clips folder** shows your saved MP4 files. Saving keeps recording. Switching off, quitting Voice or starting any meeting discards the unsaved video. Turn it back on after the meeting if you want to record again.
+Click **Save last 5 minutes** in Settings or right-click the Voice tray icon and choose the same action. Under **Save clips to**, click **Browse** to choose a folder for future MP4 files. Voice remembers it after restart. The default is the Clips folder under Voice's data folder. **Open folder** shows the current destination. Changing folders keeps the buffer and leaves earlier clips in place. Saving keeps recording. Switching off, quitting Voice or starting any meeting discards the unsaved video. Turn it back on after the meeting if you want to record again.
 
 Replay requires hardware H.264. Clips start on a keyframe, so they can be a few seconds shorter. High-motion video can reach the 512 MiB limit sooner. Voice never sends these clips to an agent or a bucket. A connected Rukoo Mail must support the window protection handshake.
 

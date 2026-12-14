@@ -100,6 +100,7 @@ fn choose_folder(
     owner: Option<isize>,
 ) -> Result<Option<String>, ApiError> {
     let (title_key, folder) = match purpose {
+        "clips" => ("settings.rolling.folder", Folder::Clips),
         "models" => (keys::FOLDER_MODELS, Folder::Models),
         "recordings" => (keys::FOLDER_RECORDINGS, Folder::Recordings),
         _ => return Err(ApiError::new("invalid_value", format!("Unknown folder purpose {purpose}"))),

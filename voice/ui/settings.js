@@ -449,7 +449,7 @@ function permissionsCard() {
 }
 let rollingBusy = '', rollingSaved = '', rollingError = '';
 function rollingCard() {
-  const { on, meeting, clips } = state.rolling;
+  const { on, meeting, clips, folder } = state.rolling;
   const unavailable = !on && (state.screen?.available === false || state.screen?.hardwareEncoder === null);
   const help = meeting ? 'meeting' : unavailable ? 'unavailable' : 'help';
   const control = row({ title: t('settings.rolling.title'), desc: t('settings.rolling.' + help),
@@ -459,7 +459,11 @@ function rollingCard() {
   const save = on ? smallBtn('rolling:save', t(rollingBusy === 'save' ? 'settings.rolling.saving' : 'settings.rolling.save'), 'primary') : '';
   const output = row({ title: rollingSaved ? t('settings.rolling.saved') : t('settings.rolling.local'),
     desc: rollingSaved, side: save });
-  return card(control + (on || rollingSaved ? output : '') + (clips ? row({ title: t('settings.rolling.open'), action: 'open:clips' }) : ''));
+  const destination = row({ title: t('settings.rolling.folder'),
+    side: '<div class="side">' + (clips ? smallBtn('open:clips', t('common.openFolder')) : '') +
+      smallBtn('folder:clips', t('common.browse')) + '</div>',
+    below: '<div class="value plain mono selectable">' + esc(folder) + '</div>' });
+  return card(control + (on || rollingSaved ? output : '') + destination);
 }
 async function rollingAction(arg) {
   if (rollingBusy) return;
@@ -1585,6 +1589,7 @@ page.addEventListener('change', (e) => {
 function applyState(next, { first = false } = {}) {
   if (!next || (state && next.seq <= state.seq)) return;
   const full = first || !state, relocalize = full || next.locale !== state.locale, retheme = full || next.theme !== state.theme, root = document.documentElement;
+  if (next.rolling?.folder !== state?.rolling?.folder) { rollingSaved = ''; rollingError = ''; }
   if (next.rolling?.meeting) rollingError = '';
   state = next;
   if (retheme) {
