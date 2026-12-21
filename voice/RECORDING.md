@@ -408,7 +408,7 @@ Errors are `{"ok":false,"error":"<code>"}`. `bad_token`, and a line that isn't a
 
 ## Windows screen replay
 
-`rukoo-voice-screen rolling <clips-folder> [--test <synthetic-spec>]` waits for `start` on its owner's stdin. It replies `ready` after opening the first encoder. The Windows capture source chooses the monitor as for a meeting and keeps the system border. Video uses the same frame gate and hardware H.264 writer. The test switch requires a development profile.
+`rukoo-voice-screen rolling <clips-folder> [--test <synthetic-spec>]` waits for `start` on its owner's stdin. It replies `ready` after opening the first encoder. The Windows capture source chooses the monitor as for a meeting. Only replay requests borderless access before capture starts. If Windows declines or lacks support, recording continues with the system border. Video uses the same frame gate and hardware H.264 writer. The test switch requires a development profile.
 
 Media Foundation writes ten-second segments to memory. Voice keeps complete fragments for 300 seconds, up to 512 MiB plus the active segment and encoder buffers. It drops expired fragments through the next keyframe and checks age again on Save. Each `save` optionally carries the destination as a JSON string after a space. Voice reads the folder preference at save time. Each save closes the current segment and starts the next. Voice renumbers fragments and adjusts absolute byte offsets, writes `Clips/rolling.partial` under its data folder, syncs it and moves it to the selected folder, copying across volumes when necessary, then returns its MP4 filename or `failed`. The MP4 has no audio. Replay creates no meeting files, saved OCR records or sync jobs.
 

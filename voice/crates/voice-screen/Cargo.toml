@@ -66,6 +66,7 @@ windows = { version = "=0.62.2", features = [
   "Graphics_DirectX_Direct3D11",
   "Graphics_Imaging",
   "Media_Ocr",
+  "Security_Authorization_AppCapabilityAccess",
   "Storage",
   "Storage_Streams",
   "Win32_Devices_Display",

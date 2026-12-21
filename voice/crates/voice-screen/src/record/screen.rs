@@ -260,7 +260,11 @@ impl<P: Platform> Screen<P> {
         }
         let device = self.device.clone().ok_or_else(|| PlatformError::new("no graphics device"))?;
         if self.source.is_none() {
-            let options = SourceOptions { test: self.test.clone(), exclude_pids: self.exclude_pids.clone() };
+            let options = SourceOptions {
+                test: self.test.clone(),
+                exclude_pids: self.exclude_pids.clone(),
+                ..Default::default()
+            };
             self.source = Some(self.platform.source(device, &options, self.events.clone()));
         }
         self.generation += 1;

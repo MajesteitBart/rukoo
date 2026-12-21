@@ -77,6 +77,8 @@ pub trait Source: Send {
 pub struct SourceOptions {
     pub test: Option<TestSpec>,
     pub exclude_pids: Vec<u32>,
+    /// Only rolling replay asks Windows for borderless capture. Meetings keep the default.
+    pub prefer_borderless: bool,
 }
 
 /// What ended a video file early.

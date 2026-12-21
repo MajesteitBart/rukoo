@@ -152,7 +152,8 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let mut maker =
         WinVideoMaker::new(mf::shared().ok_or_else(|| err("Media Foundation unavailable"))?, device.clone());
     let (tx, rx) = mpsc::sync_channel(6);
-    let mut source = platform.source(device.clone(), &SourceOptions { test, ..Default::default() }, tx);
+    let capture = SourceOptions { test, prefer_borderless: true, ..Default::default() };
+    let mut source = platform.source(device.clone(), &capture, tx);
     source.start(&monitor, 1).map_err(err)?;
     let Ev::Frame(mut latest) = rx.recv_timeout(Duration::from_secs(5)).map_err(err)? else {
         return Err(err("capture failed"));

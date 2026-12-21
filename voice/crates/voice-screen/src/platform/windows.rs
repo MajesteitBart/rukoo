@@ -83,7 +83,7 @@ impl Platform for WindowsPlatform {
         // Windows leaves Rukoo out through Rukoo's own content protection, so the exclusions are ignored here.
         match &options.test {
             Some(spec) => Box::new(synthetic::new(device, to_main, spec)),
-            None => Box::new(wgc::new(device, to_main)),
+            None => Box::new(wgc::new(device, to_main, options.prefer_borderless)),
         }
     }
 

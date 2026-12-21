@@ -34,7 +34,7 @@ Voice has no meeting screens of its own. During a meeting the pill shows that it
 
 ## Screen replay on Windows
 
-Open Voice Settings and turn on **Rolling recording**. Voice keeps up to five minutes of one screen in memory without sound. The Windows capture border shows which screen. The switch starts off every time you open Voice.
+Open Voice Settings and turn on **Rolling recording**. Voice keeps up to five minutes of one screen in memory without sound. The tray icon shows when recording is active. Voice asks Windows to hide the yellow screen border for replay. Windows can keep it visible if permission is unavailable or another app requires the border. The switch starts off every time you open Voice.
 
 Click **Save last 5 minutes** in Settings or right-click the Voice tray icon and choose the same action. Under **Save clips to**, click **Browse** to choose a folder for future MP4 files. Voice remembers it after restart. The default is the Clips folder under Voice's data folder. **Open folder** shows the current destination. Changing folders keeps the buffer and leaves earlier clips in place. Saving keeps recording. Switching off, quitting Voice or starting any meeting discards the unsaved video. Turn it back on after the meeting if you want to record again.
 

@@ -1,5 +1,5 @@
 //! Windows.Graphics.Capture of one monitor. The free-threaded frame pool calls on a thread-pool thread; each frame
-//! is copied into a texture the process owns. No cursor; Windows' yellow capture border stays (spec 1.1, question 6).
+//! is copied into a texture the process owns. Meetings keep the Windows border. Replay requests permission to omit it.
 
 use std::sync::mpsc::SyncSender;
 use std::sync::{Arc, Mutex};
@@ -9,11 +9,12 @@ use windows::core::{factory, h, IInspectable, Interface};
 use windows::Foundation::Metadata::ApiInformation;
 use windows::Foundation::{TimeSpan, TypedEventHandler};
 use windows::Graphics::Capture::{
-    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureDirtyRegionMode, GraphicsCaptureItem,
-    GraphicsCaptureSession,
+    Direct3D11CaptureFrame, Direct3D11CaptureFramePool, GraphicsCaptureAccess, GraphicsCaptureAccessKind,
+    GraphicsCaptureDirtyRegionMode, GraphicsCaptureItem, GraphicsCaptureSession,
 };
 use windows::Graphics::DirectX::DirectXPixelFormat;
 use windows::Graphics::SizeInt32;
+use windows::Security::Authorization::AppCapabilityAccess::AppCapabilityAccessStatus;
 use windows::Win32::Graphics::Direct3D11::{ID3D11Texture2D, D3D11_BOX, D3D11_TEXTURE2D_DESC};
 use windows::Win32::System::WinRT::Direct3D11::IDirect3DDxgiInterfaceAccess;
 use windows::Win32::System::WinRT::Graphics::Capture::IGraphicsCaptureItemInterop;
@@ -54,6 +55,7 @@ pub struct WgcSource {
     d3d: D3D,
     to_main: SyncSender<Ev<Texture>>,
     features: Features,
+    prefer_borderless: bool,
     live: Option<Live>,
 }
 
@@ -66,8 +68,23 @@ struct Live {
     handler: Arc<Mutex<Handler>>,
 }
 
-pub fn new(d3d: D3D, to_main: SyncSender<Ev<Texture>>) -> WgcSource {
-    WgcSource { d3d, to_main, features: features(), live: None }
+pub fn new(d3d: D3D, to_main: SyncSender<Ev<Texture>>, prefer_borderless: bool) -> WgcSource {
+    WgcSource { d3d, to_main, features: features(), prefer_borderless, live: None }
+}
+
+fn request_borderless(session: &GraphicsCaptureSession) -> windows::core::Result<bool> {
+    if !ApiInformation::IsPropertyPresent(
+        h!("Windows.Graphics.Capture.GraphicsCaptureSession"),
+        h!("IsBorderRequired"),
+    )? {
+        return Ok(false);
+    }
+    let access = GraphicsCaptureAccess::RequestAccessAsync(GraphicsCaptureAccessKind::Borderless)?.join()?;
+    if access != AppCapabilityAccessStatus::Allowed {
+        return Ok(false);
+    }
+    session.SetIsBorderRequired(false)?;
+    Ok(!session.IsBorderRequired()?)
 }
 
 impl Source for WgcSource {
@@ -82,6 +99,10 @@ impl Source for WgcSource {
         let format = DirectXPixelFormat::B8G8R8A8UIntNormalized;
         let pool = Direct3D11CaptureFramePool::CreateFreeThreaded(&self.d3d.winrt, format, 2, size)?;
         let session = pool.CreateCaptureSession(&item)?;
+        // Borderless capture is optional. A denial or an older OS must not disable replay.
+        if self.prefer_borderless && !request_borderless(&session).unwrap_or(false) {
+            crate::log("rolling: Windows kept the capture border");
+        }
         let Features { cursor, min_update_interval, dirty_regions } = self.features;
         if cursor {
             session.SetIsCursorCaptureEnabled(false)?;
@@ -217,4 +238,32 @@ fn dirty_fraction(frame: &Direct3D11CaptureFrame, width: u32, height: u32) -> Op
     let area =
         (&regions).into_iter().fold(0f64, |area, r| area + f64::from(r.Width.max(0)) * f64::from(r.Height.max(0)));
     Some((area / (f64::from(width) * f64::from(height))).min(1.0) as f32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::platform::{windows::WindowsPlatform, Platform, SourceOptions};
+
+    #[test]
+    #[ignore = "requires a demo desktop and Windows permission for borderless capture"]
+    fn replay_border_does_not_change_subsequent_meetings() {
+        if std::env::var("VOICE_SCREEN_TEST_REAL_SCREEN").as_deref() != Ok("1") {
+            eprintln!("skipped: needs VOICE_SCREEN_TEST_REAL_SCREEN=1 and demo windows on every display");
+            return;
+        }
+        WindowsPlatform.init();
+        let display = monitors_win::list().remove(0);
+        let device = WindowsPlatform.create_device(false, false).unwrap();
+        for (prefer_borderless, expected_border) in [(true, false), (SourceOptions::default().prefer_borderless, true)]
+        {
+            let (tx, rx) = std::sync::mpsc::sync_channel(2);
+            let mut source = new(device.clone(), tx, prefer_borderless);
+            source.start(&display, 1).unwrap();
+            let frame = rx.recv_timeout(std::time::Duration::from_secs(3)).unwrap();
+            assert!(matches!(frame, Ev::Frame(_)));
+            assert_eq!(source.live.as_ref().unwrap().session.IsBorderRequired().unwrap(), expected_border);
+            source.stop();
+        }
+    }
 }
