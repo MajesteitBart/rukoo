@@ -86,6 +86,9 @@ fn replay_commands_are_isolated_from_meeting_events_and_commands() {
     assert_eq!(mail.read_reply("start")["result"]["meeting"], NEW_MEETING);
     mail.command("freeze", "replay.freeze", json!({"seconds": 1}));
     assert_eq!(mail.read_reply("freeze")["error"]["code"], "not_available");
+    let pin = "a".repeat(64);
+    mail.command("text", "replay.text", json!({"pin":pin,"start":0}));
+    assert_eq!(mail.read_reply("text")["error"]["code"], "not_available");
     fill(&bridge.log, A, 3);
 
     let mut client = Client::connect(bridge.port());
@@ -109,11 +112,12 @@ fn replay_commands_are_isolated_from_meeting_events_and_commands() {
     }
     client.command("bad", "replay.freeze", json!({"seconds":301}));
     assert_eq!(client.read_reply("bad")["error"]["code"], "bad_request");
-    let pin = "a".repeat(64);
     client.command("f", "replay.freeze", json!({"seconds":300}));
     assert_eq!(client.read_reply("f")["result"], json!({"pin":pin,"count":1,"offsetsMs":[0]}));
     client.command("r", "replay.frame", json!({"pin":pin,"index":0}));
     assert_eq!(client.read_reply("r")["result"], json!({"jpeg":"/9j/2Q=="}));
+    client.command("t", "replay.text", json!({"pin":pin,"start":0}));
+    assert_eq!(client.read_reply("t")["result"], json!({"frames":[{"text":"Demo","ocr":"ok"}]}));
     client.command("d", "replay.release", json!({"pin":pin}));
     assert_eq!(client.read_reply("d")["result"], json!({"released":true}));
     assert_eq!(
@@ -121,6 +125,7 @@ fn replay_commands_are_isolated_from_meeting_events_and_commands() {
         [
             json!({"op":"freeze","seconds":300}).to_string(),
             json!({"op":"frame","id":pin,"index":0}).to_string(),
+            json!({"op":"text","id":pin,"start":0}).to_string(),
             json!({"op":"release","id":pin}).to_string(),
         ]
     );

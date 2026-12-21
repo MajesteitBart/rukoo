@@ -166,7 +166,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let mut writer = maker.make(None, w, h, options.clone()).map_err(err)?;
     writer.write(&latest.picture, start).map_err(err)?;
     crate::log(format_args!("rolling: {}", writer.encoder().0));
-    let mut history = history::History::default();
+    let mut history = history::History::start();
     history.sample(&device, &latest, boot_100ns() / 10_000);
     crate::print_line("ready");
     let mut checked = start;

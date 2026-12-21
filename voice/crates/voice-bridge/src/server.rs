@@ -727,6 +727,7 @@ impl Session {
                         body,
                         CommandBody::ReplayFreeze { .. }
                             | CommandBody::ReplayFrame { .. }
+                            | CommandBody::ReplayText { .. }
                             | CommandBody::ReplayRelease { .. }
                     ) =>
             {
@@ -900,6 +901,10 @@ fn dispatch(
         MediaRead { media, offset, length } => control.media_read(&media, offset, length)?,
         ReplayFreeze { seconds } => control.replay(json!({ "op": "freeze", "seconds": seconds }))?,
         ReplayFrame { pin, index } => control.replay(json!({ "op": "frame", "id": pin, "index": index }))?,
+        ReplayText { pin, start } => {
+            let page = control.replay(json!({ "op": "text", "id": pin, "start": start }))?;
+            replay_text(page, start).ok_or_else(|| ControlError::failed("Invalid replay text page."))?
+        }
         ReplayRelease { pin } => control.replay(json!({ "op": "release", "id": pin }))?,
         SpeakersSplit { meeting, track } => control.split_speakers(meeting.as_str(), track)?,
         SpeakersDiarize { meeting, track, force } => control.diarize_speakers(meeting.as_str(), track, force)?,
@@ -934,6 +939,25 @@ fn dispatch(
     }
 }
 
+/// Forward only text and its recognition state, even if a future recorder also returns images.
+fn replay_text(mut page: Value, start: u64) -> Option<Value> {
+    let frames = page.get_mut("frames")?.as_array_mut()?;
+    if frames.is_empty() || frames.len() > 16 || start + frames.len() as u64 > 300 {
+        return None;
+    }
+    for frame in frames.iter_mut() {
+        let fields = frame.as_object_mut()?;
+        if fields.get("text")?.as_str()?.chars().count() > voice_protocol::MAX_FRAME_TEXT_CHARS
+            || !matches!(fields.get("ocr")?.as_str()?, "ok" | "none" | "skipped" | "failed")
+        {
+            return None;
+        }
+        fields.retain(|key, _| key == "text" || key == "ocr");
+    }
+    page.as_object_mut()?.retain(|key, _| key == "frames");
+    Some(page)
+}
+
 fn reply_error(error: ControlError) -> ReplyError {
     ReplyError {
         code: error.code.as_str().to_owned(),
@@ -952,4 +976,26 @@ fn within_limit(reply: Reply) -> String {
     }
     let message = format!("The reply would be {} bytes, more than a message may hold.", json.len());
     Message::Reply(Reply::error(reply.id, ReplyError::new(ErrorCode::Failed, message))).to_json()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_text_keeps_order_and_rejects_bad_pages() {
+        let frame = json!({"text":"", "ocr":"none"});
+        let mut frames = vec![frame.clone(); 16];
+        frames[0] = json!({"text":"📷".repeat(8000), "ocr":"ok"});
+        frames[1]["ocr"] = json!("skipped");
+        frames[2]["ocr"] = json!("failed");
+        let page = json!({"frames":frames});
+        assert_eq!(replay_text(page.clone(), 284), Some(page.clone()));
+        assert!(replay_text(page, 285).is_none());
+        frames[0]["text"] = json!("x".repeat(8001));
+        assert!(replay_text(json!({"frames":frames}), 0).is_none());
+        assert!(replay_text(json!({"frames":[{"text":"", "ocr":"unknown"}]}), 0).is_none());
+        assert!(replay_text(json!({"frames":vec![frame;17]}), 0).is_none());
+        assert!(replay_text(json!({"frames":[]}), 0).is_none());
+    }
 }

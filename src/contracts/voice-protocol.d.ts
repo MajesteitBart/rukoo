@@ -13,6 +13,10 @@ export type PrefetchKind = 'frames';
 export type SplitTrack = 'mic';
 export type SplitStage = 'uploading' | 'queued' | 'running';
 export type Replay = 'partial' | 'full' | 'gap';
+/** One replay.text page, in the same order as the pinned frame indices. */
+export interface ReplayTextResult {
+  frames: Array<{ text: string; ocr: 'ok' | 'none' | 'skipped' | 'failed' }>;
+}
 export type ErrorCode = 'bad_request' | 'unknown_command' | 'not_found' | 'not_recording' | 'busy' | 'not_available' | 'failed';
 export type SyncField = 'service' | 'endpoint' | 'region' | 'bucket' | 'prefix' | 'accessKeyId' | 'urlStyle' | 'retention' | 'secret' | 'key';
 

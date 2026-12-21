@@ -549,6 +549,10 @@ wire_body! { CommandBody, commands, command, args, |f|;
         pin: String = f.read("pin", check::replay_pin)?,
         index: u64 = f.read("index", |v| v.as_u64().filter(|n| *n < 300))?,
     },
+    REPLAY_TEXT = "replay.text" => ReplayText {
+        pin: String = f.read("pin", check::replay_pin)?,
+        start: u64 = f.read("start", |v| v.as_u64().filter(|n| *n < 300))?,
+    },
     REPLAY_RELEASE = "replay.release" => ReplayRelease {
         pin: String = f.read("pin", check::replay_pin)?,
     },

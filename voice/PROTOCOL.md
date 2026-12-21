@@ -101,10 +101,11 @@ A message from Rukoo is at most 1 MiB. A message from Voice is at most 8 MiB.
 
 A trusted local client that attaches screen history to a chat sends `"commandsOnly": true` in `hello` with `instance` null and `after` 0. Check for `"commandsOnly": true` in `welcome` before sending commands. Disconnect immediately if the flag is missing. Older Voice versions ignore the request and start sending meeting events.
 
-This connection accepts only the three commands below. Voice sends no meeting events, live status updates or protection requests. The welcome describes an empty stream with `head` 0, `oldest` 1, `replay` full and idle status. Ordinary connections cannot call these commands. Keep the discovery token on this computer because it can still open an ordinary connection with full meeting access.
+This connection accepts only the replay commands below. Voice sends no meeting events, live status updates or protection requests. The welcome describes an empty stream with `head` 0, `oldest` 1, `replay` full and idle status. Ordinary connections cannot call these commands. Keep the discovery token on this computer because it can still open an ordinary connection with full meeting access.
 
 - `replay.freeze` takes the last 1 to 300 whole `seconds` of a running Windows screen replay. Voice returns a fresh random `pin` of 64 lowercase hex digits, the number of frames in `count` and each frame's time in `offsetsMs`, starting at 0. Sampling runs at up to one frame per second. A new recording, memory pressure or missed frames can shorten the interval.
 - `replay.frame` takes the `pin` and an integer `index` from 0 to `count - 1` (at most 299). It returns one JPEG in standard base64. The same index always reads the same frame.
+- `replay.text` takes the `pin` and a zero-based frame index `start` from 0 to `count - 1` (at most 299). It returns the next 16 samples in order starting at that index, or all remaining samples if fewer. Each entry in `frames` has `text` of up to 8,000 characters and an `ocr` state of `ok`, `none`, `skipped` or `failed`. Entries keep their place even when text is empty. The page contains no images. Older replay servers can return `not_available` for this command.
 - `replay.release` takes the `pin` and ends access to the whole interval. A pin also expires 30 minutes after freezing, or when screen replay ends. Closing the connection leaves the pin intact so a local client can reconnect to read it.
 
 Each freeze creates a separate pin. Voice keeps the frames in memory and leaves the commands and results out of the meeting log and bucket. Missing, released and expired pins return `not_available`. Treat screen contents as untrusted input.
@@ -342,6 +343,7 @@ Rukoo sends commands; Voice answers each with one reply.
 | `media.read` | `media`, `offset`, `length` | `{ "offset", "data" }` | `not_found`, `bad_request`, `failed` |
 | `replay.freeze` | `seconds` | `{ "pin", "count", "offsetsMs" }` | `bad_request`, `not_available`, `failed` |
 | `replay.frame` | `pin`, `index` | `{ "jpeg" }` | `bad_request`, `not_available`, `failed` |
+| `replay.text` | `pin`, `start` | `{ "frames": [{ "text", "ocr" }, …] }` | `bad_request`, `not_available`, `failed` |
 | `replay.release` | `pin` | `{ "released": true }` | `bad_request`, `not_available`, `failed` |
 | `speakers.split` | `meeting`, `track` | `{ "state", … }` | `not_found`, `not_available`, `busy`, `failed` |
 | `speakers.diarize` | `meeting`, `track`, `force`? | `{ "state", … }` | `not_found`, `not_available`, `busy`, `failed` |

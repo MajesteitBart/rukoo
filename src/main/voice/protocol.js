@@ -372,6 +372,10 @@ const COMMAND_ARGS = {
     pattern(a, 'pin', REPLAY_PIN);
     check(int(a, 'index') < 300, 'index');
   },
+  'replay.text': (a) => {
+    pattern(a, 'pin', REPLAY_PIN);
+    check(int(a, 'start') < 300, 'start');
+  },
   'replay.release': (a) => pattern(a, 'pin', REPLAY_PIN),
   // What Rukoo owns of a meeting, for Voice to keep in the user's bucket.
   'meeting.data.set': (a) => {

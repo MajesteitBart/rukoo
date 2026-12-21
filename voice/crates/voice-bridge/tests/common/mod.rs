@@ -75,6 +75,9 @@ impl MeetingControl for FakeControl {
         match request["op"].as_str() {
             Some("freeze") => Ok(json!({"pin": "a".repeat(64), "count": 1, "offsetsMs": [0]})),
             Some("frame") => Ok(json!({"jpeg": "/9j/2Q=="})),
+            Some("text") => {
+                Ok(json!({"frames": [{"text": "Demo", "ocr": "ok", "jpeg": "/9j/2Q=="}], "jpeg": "/9j/2Q=="}))
+            }
             Some("release") => Ok(json!({"released": true})),
             _ => unreachable!(),
         }

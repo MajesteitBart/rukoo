@@ -44,7 +44,9 @@ Replay requires hardware H.264. Clips start on a keyframe, so they can be a few 
 
 With rolling recording on, a trusted local app such as [Dudan for Windows](https://github.com/MajesteitBart/dudan/blob/main/docs/windows.md) can freeze the last minute or five minutes through the [local bridge](PROTOCOL.md#window-protection-for-screen-replay). Voice samples one JPEG per second in memory alongside the video. A short recording, a gap in capture or the 128 MiB image limit can leave fewer frames. Saving an MP4 is independent of sharing.
 
-The selection stays fixed while recording continues. Up to eight selections can be held at once, with a combined limit of 256 MiB. Release them in the chat app or stop rolling recording to clear all of them. They also expire 30 minutes after selection. A meeting, screen lock or Voice shutdown ends replay. A recipient can retain images it has already read.
+Windows reads the text in sampled images locally with the same OCR engine used for meetings. Replay reads the compressed JPEG, so small text can be harder to recognize than in a meeting. Unchanged images reuse the previous reading. The chat app can search text or show a timeline of changes without sending images. An app can still request individual images, including when a language pack is missing or recognition was unfinished at selection time. Voice keeps replay text in memory and leaves it out of saved MP4s.
+
+The selection stays fixed while recording continues. Up to eight selections can be held at once, with a combined image limit of 256 MiB. Release them in the chat app or stop rolling recording to clear all of them. They also expire 30 minutes after selection. A meeting, screen lock or Voice shutdown ends replay. A recipient can retain text and images it has already read.
 
 Keep the Voice discovery file private. Its token allows local apps to freeze intervals as well as read meeting data. Only the chat app should expose selected frames to a remote agent.
 
