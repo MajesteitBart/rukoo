@@ -48,6 +48,7 @@ const MEDIA_KINDS = ['audio', 'frame', 'video'];
 /** @type {import('../../contracts/voice-protocol').PrefetchKind[]} */
 const PREFETCH_KINDS = ['frames'];
 const MEDIA_ID = /^md-[A-Za-z0-9_-]{22}$/;
+const REPLAY_PIN = /^[0-9a-f]{64}$/;
 const MEDIA_SPAN_MAX = 3600000;
 const MEDIA_READ_MAX = 1024 * 1024;
 // The tracks speakers.split splits. speakers.diarize labels the voices of either track (TRACKS).
@@ -267,6 +268,8 @@ function hello(m) {
   pattern(m, 'instance', INSTANCE, { nullable: true });
   int(m, 'after', 0);
   if (given(m, 'clientVersion')) str(m, 'clientVersion');
+  if (given(m, 'protectReplay')) bool(m, 'protectReplay');
+  if (given(m, 'commandsOnly')) bool(m, 'commandsOnly');
   // Rukoo's process id, so Voice can leave its windows out of a screen recording.
   if (given(m, 'pid')) int(m, 'pid', 1);
 }
@@ -364,6 +367,12 @@ const COMMAND_ARGS = {
     int(a, 'length', 1);
     check(a.length <= MEDIA_READ_MAX, 'length');
   },
+  'replay.freeze': (a) => check(int(a, 'seconds', 1) <= 300, 'seconds'),
+  'replay.frame': (a) => {
+    pattern(a, 'pin', REPLAY_PIN);
+    check(int(a, 'index') < 300, 'index');
+  },
+  'replay.release': (a) => pattern(a, 'pin', REPLAY_PIN),
   // What Rukoo owns of a meeting, for Voice to keep in the user's bucket.
   'meeting.data.set': (a) => {
     pattern(a, 'meeting', MEETING_ID);
@@ -421,6 +430,7 @@ function welcome(m) {
   int(m, 'head', 0);
   int(m, 'oldest', 0);
   oneOf(m, 'replay', ['partial', 'full', 'gap']);
+  if (given(m, 'commandsOnly')) bool(m, 'commandsOnly');
   check(isObj(m.status), 'status');
   status(m.status);
 }

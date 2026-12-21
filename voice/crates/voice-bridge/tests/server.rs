@@ -14,17 +14,40 @@ use voice_protocol::{validate_discovery, SplitResult, SplitStage};
 const A: &str = "m-20261030-171203-4f2a";
 const B: &str = "m-20261030-180000-0b0b";
 
+fn replay_client(bridge: &Bridge, name: &str) -> Client {
+    let mut client = Client::connect(bridge.port());
+    client.send(json!({"type":"hello","protocol":voice_protocol::PROTOCOL,"token":bridge.token(),
+        "client":name,"protectReplay":true,"instance":null,"after":0}));
+    assert_eq!(client.read()["type"], "welcome");
+    client
+}
+
+#[test]
+fn standalone_rolling_works_with_no_clients_and_legacy_mail() {
+    let bridge = Bridge::start("standalone-replay");
+    let handle = bridge.handle.as_ref().unwrap();
+    let hold = handle.protect_rolling();
+    assert!(hold.ready());
+    let (mut legacy, _) = bridge.client(None, 0);
+    assert!(hold.ready());
+    legacy.command("heartbeat", "status.get", json!({}));
+    assert_eq!(legacy.read()["id"], "heartbeat");
+    let mut desktop = replay_client(&bridge, "revenueos");
+    assert_eq!(desktop.read()["type"], "rolling");
+    assert!(!hold.ready());
+}
+
 #[test]
 fn rolling_requires_each_window_protection_ack_and_leaves_no_history() {
     let bridge = Bridge::start("rolling");
-    let (mut client, _) = bridge.client(None, 0);
+    let mut client = replay_client(&bridge, "rukoo");
     let hold = bridge.handle.as_ref().unwrap().protect_rolling();
     let msg = client.read();
     assert_eq!(msg["type"], "rolling");
     assert_ne!(msg["request"], 0);
     assert!(!hold.ready());
     client.send(msg.clone());
-    let (mut other, _) = bridge.client(None, 0);
+    let mut other = replay_client(&bridge, "revenueos");
     assert_eq!(other.read(), msg);
     other.send(json!({"type":"rolling","request":0}));
     assert!(!hold.ready());
@@ -53,6 +76,58 @@ fn fill(log: &EventLog, meeting: &str, count: u64) {
     for i in 0..count {
         log.append("passage", Some(meeting), passage(i * 1000)).unwrap();
     }
+}
+
+#[test]
+fn replay_commands_are_isolated_from_meeting_events_and_commands() {
+    let bridge = Bridge::start("replay-only");
+    let (mut mail, _) = bridge.client(None, 0);
+    mail.command("start", "meeting.start", json!({}));
+    assert_eq!(mail.read_reply("start")["result"]["meeting"], NEW_MEETING);
+    mail.command("freeze", "replay.freeze", json!({"seconds": 1}));
+    assert_eq!(mail.read_reply("freeze")["error"]["code"], "not_available");
+    fill(&bridge.log, A, 3);
+
+    let mut client = Client::connect(bridge.port());
+    client.send(json!({"type":"hello","protocol":voice_protocol::PROTOCOL,"token":bridge.token(),
+        "client":"dudan","commandsOnly":true,"protectReplay":true,"instance":null,"after":0}));
+    let welcome = client.read();
+    assert_eq!(welcome["commandsOnly"], true);
+    assert_eq!(welcome["status"], json!({"recording": null, "dictating": false}));
+    assert_eq!(welcome["head"], 0);
+    let hold = bridge.handle.as_ref().unwrap().protect_rolling();
+    assert!(hold.ready());
+    fill(&bridge.log, B, 1);
+    for (name, args) in [
+        ("status.get", json!({})),
+        ("meeting.protected", json!({"meeting": NEW_MEETING})),
+        ("sync.settings.get", json!({})),
+        ("meeting.stop", json!({"meeting": NEW_MEETING})),
+    ] {
+        client.command(name, name, args);
+        assert_eq!(client.read_reply(name)["error"]["code"], "not_available");
+    }
+    client.command("bad", "replay.freeze", json!({"seconds":301}));
+    assert_eq!(client.read_reply("bad")["error"]["code"], "bad_request");
+    let pin = "a".repeat(64);
+    client.command("f", "replay.freeze", json!({"seconds":300}));
+    assert_eq!(client.read_reply("f")["result"], json!({"pin":pin,"count":1,"offsetsMs":[0]}));
+    client.command("r", "replay.frame", json!({"pin":pin,"index":0}));
+    assert_eq!(client.read_reply("r")["result"], json!({"jpeg":"/9j/2Q=="}));
+    client.command("d", "replay.release", json!({"pin":pin}));
+    assert_eq!(client.read_reply("d")["result"], json!({"released":true}));
+    assert_eq!(
+        *bridge.control.calls.lock().unwrap(),
+        [
+            json!({"op":"freeze","seconds":300}).to_string(),
+            json!({"op":"frame","id":pin,"index":0}).to_string(),
+            json!({"op":"release","id":pin}).to_string(),
+        ]
+    );
+    assert_eq!(bridge.log.head(), 4);
+    assert_eq!(seqs(&mut mail, 4), [1, 2, 3, 4]);
+    mail.command("status", "status.get", json!({}));
+    assert_eq!(mail.read_reply("status")["result"]["recording"], NEW_MEETING);
 }
 
 fn seqs(client: &mut Client, count: usize) -> Vec<u64> {

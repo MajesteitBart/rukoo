@@ -2,6 +2,11 @@
   "note": "Examples for voice/PROTOCOL.md, version 2. Voice (voice/crates/voice-protocol) and Rukoo (src/main/voice/) must both accept every message under valid, reject every message under invalid, accept and refuse the speakers.split, speakers.diarize and speakers.status results under splitResults the same way, compute every path under paths, and agree on negotiation and replay. Paths are written with the separators of their platform, whatever system runs the test.",
   "protocol": 2,
   "valid": [
+    { "name": "replay commands only", "from": "rukoo", "message": { "type": "hello", "protocol": 2, "token": "q7hR0lJ3x2b8Yc5vN1mK4sT9wE6uA0dF3gH2jL5pZ8o", "client": "dudan", "commandsOnly": true, "instance": null, "after": 0 } },
+    { "name": "replay connection acknowledged", "from": "voice", "message": { "type": "welcome", "protocol": 2, "voiceVersion": "0.1.0", "instance": "Vb3kQ9m2X7pL1sR4tY8wZQ", "head": 0, "oldest": 1, "replay": "full", "commandsOnly": true, "status": { "recording": null, "dictating": false } } },
+    { "name": "freeze five minutes", "from": "rukoo", "message": { "type": "command", "id": "p1", "command": "replay.freeze", "args": { "seconds": 300 } } },
+    { "name": "read the last possible replay frame", "from": "rukoo", "message": { "type": "command", "id": "p2", "command": "replay.frame", "args": { "pin": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "index": 299 } } },
+    { "name": "release a replay", "from": "rukoo", "message": { "type": "command", "id": "p3", "command": "replay.release", "args": { "pin": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" } } },
     { "name": "protect for rolling video", "from": "voice", "message": { "type": "rolling", "request": 42 } },
     { "name": "rolling protection applied", "from": "rukoo", "message": { "type": "rolling", "request": 42 } },
     { "name": "release rolling protection", "from": "voice", "message": { "type": "rolling", "request": 0 } },
@@ -737,6 +742,12 @@
     }
   ],
   "invalid": [
+    { "name": "wrong replay connection flag", "from": "rukoo", "reason": "commandsOnly", "message": { "type": "hello", "protocol": 2, "token": "q7hR0lJ3x2b8Yc5vN1mK4sT9wE6uA0dF3gH2jL5pZ8o", "client": "dudan", "commandsOnly": "yes", "instance": null, "after": 0 } },
+    { "name": "freeze zero seconds", "from": "rukoo", "reason": "seconds", "message": { "type": "command", "id": "p1", "command": "replay.freeze", "args": { "seconds": 0 } } },
+    { "name": "freeze beyond the replay window", "from": "rukoo", "reason": "seconds", "message": { "type": "command", "id": "p1", "command": "replay.freeze", "args": { "seconds": 301 } } },
+    { "name": "read a frame beyond the replay window", "from": "rukoo", "reason": "index", "message": { "type": "command", "id": "p2", "command": "replay.frame", "args": { "pin": "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", "index": 300 } } },
+    { "name": "read a frame with no pin", "from": "rukoo", "reason": "pin", "message": { "type": "command", "id": "p2", "command": "replay.frame", "args": { "index": 0 } } },
+    { "name": "release a malformed pin", "from": "rukoo", "reason": "pin", "message": { "type": "command", "id": "p3", "command": "replay.release", "args": { "pin": "0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF0123456789ABCDEF" } } },
     { "name": "negative rolling request", "from": "voice", "message": { "type": "rolling", "request": -1 }, "reason": "request" },
     { "name": "diarize without a track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-70", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a" } } },
     { "name": "diarize an unknown track", "from": "rukoo", "reason": "track", "message": { "type": "command", "id": "c-70", "command": "speakers.diarize", "args": { "meeting": "m-20261030-171203-4f2a", "track": "room" } } },

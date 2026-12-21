@@ -117,6 +117,11 @@ pub trait MeetingControl: Send + Sync {
         Err(ControlError::not_found("There is no media with that id."))
     }
 
+    /// Freeze, read or release frames from a running replay. These calls never append meeting events.
+    fn replay(&self, _request: Value) -> Result<Value, ControlError> {
+        Err(ControlError::not_available("Screen replay is unavailable."))
+    }
+
     /// At once [`SplitResult`] `running`, then `done`; `busy` while it records, or [`split_reasons`].
     fn split_speakers(&self, _id: &str, _track: Track) -> Result<Value, ControlError> {
         Err(ControlError::not_available("This Voice doesn't tell apart the voices on a track."))

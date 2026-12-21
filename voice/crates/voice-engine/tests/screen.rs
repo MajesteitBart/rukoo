@@ -111,6 +111,9 @@ fn rolling_yields_to_audio_only_meetings() {
         };
         let engine = start();
         engine.settings_set("meetings.screen", json!("off")).unwrap();
+        let control = engine.meeting_control().unwrap();
+        let freeze = || control.replay(json!({"op":"freeze","seconds":60}));
+        assert!(freeze().is_err());
         assert!(!engine.tray_state().rolling);
         engine.settings_rolling("start").unwrap();
         assert!(engine.tray_state().rolling);
@@ -118,6 +121,12 @@ fn rolling_yields_to_audio_only_meetings() {
         assert_eq!(engine.settings_state()["sync"]["screenRecording"], true);
         thread::sleep(Duration::from_secs(2));
         let clips = h.data().join("Clips");
+        let pin = freeze().unwrap();
+        assert!(pin["count"].as_u64().unwrap() >= 1);
+        assert_eq!(pin["pin"].as_str().unwrap().len(), 64);
+        let frame = || control.replay(json!({"op":"frame","id":pin["pin"],"index":0}));
+        let first = frame().unwrap();
+        assert!(first["jpeg"].as_str().unwrap().starts_with("/9j/"));
         assert!(!clips.exists());
         let movie = clips.join(engine.settings_rolling("save").unwrap());
         let index = voice_screen_files::mp4::index_path(&movie).unwrap();
@@ -136,7 +145,13 @@ fn rolling_yields_to_audio_only_meetings() {
         assert!(index.to_ms(index.fragments.last().unwrap().end()) >= 2000);
         assert!(movie.is_file());
         assert_eq!(std::fs::read(chosen.join("rolling.partial")).unwrap(), b"unrelated");
+        assert_eq!(frame().unwrap(), first);
+        control.replay(json!({"op":"release","id":pin["pin"]})).unwrap();
+        assert!(frame().is_err());
+        let other = freeze().unwrap();
         let id = engine.start_meeting().unwrap();
+        assert!(control.replay(json!({"op":"frame","id":other["pin"],"index":0})).is_err());
+        drop(control);
         assert!(!engine.tray_state().rolling);
         assert!(engine.settings_rolling("save").is_err());
         assert!(engine.settings_rolling("start").is_err());

@@ -113,12 +113,14 @@ struct Entry {
     client: Client,
     sent: AtomicU64,
     welcomed: AtomicBool,
+    protect_replay: bool,
+    commands_only: bool,
     rolling_ack: AtomicU64,
 }
 
 impl Entry {
     fn welcomed_rukoo(&self) -> bool {
-        self.client.client == "rukoo" && self.welcomed.load(SeqCst)
+        !self.commands_only && self.client.client == "rukoo" && self.welcomed.load(SeqCst)
     }
 }
 
@@ -248,7 +250,7 @@ impl RollingProtection {
         let registry = lock(&self.registry);
         let mut clients = Vec::new();
         for (id, entry) in &registry.connected {
-            if entry.client.client == "rukoo" {
+            if entry.protect_replay {
                 if entry.rolling_ack.load(SeqCst) != u64::from(self.request) {
                     return false;
                 }
@@ -373,6 +375,8 @@ impl Shared {
         };
         let entry = Arc::new(Entry {
             client,
+            protect_replay: hello.commands_only != Some(true) && hello.protect_replay == Some(true),
+            commands_only: hello.commands_only == Some(true),
             rolling_ack: AtomicU64::new(0),
             sent: AtomicU64::new(hello.after),
             welcomed: AtomicBool::new(false),
@@ -589,14 +593,22 @@ impl Session {
     async fn serve(&mut self, hello: Hello, source: &mut Source) -> Result<End, End> {
         // Subscribe before reading the log: an event appended meanwhile arrives twice and `last` drops one.
         let mut live = self.shared.log.subscribe();
-        let log = self.shared.log.clone();
-        let (head, oldest) = blocking(move || log.bounds()).await?;
         let instance = self.shared.log.instance().to_owned();
-        let (replay, from) = replay_plan(hello.instance.as_deref(), hello.after, &instance, head, oldest);
-        let control = self.shared.control.clone();
-        let status = tokio::task::spawn_blocking(move || control.status()).await.unwrap_or_default();
+        let (head, oldest, replay, from, status) = if self.client.commands_only {
+            // A replay attachment needs no meeting cursor, activity or event stream.
+            (0, 1, voice_protocol::Replay::Full, 1, voice_protocol::Status::default())
+        } else {
+            let log = self.shared.log.clone();
+            let (head, oldest) = blocking(move || log.bounds()).await?;
+            let (replay, from) = replay_plan(hello.instance.as_deref(), hello.after, &instance, head, oldest);
+            let control = self.shared.control.clone();
+            let status = tokio::task::spawn_blocking(move || control.status()).await.unwrap_or_default();
+            (head, oldest, replay, from, status)
+        };
         let voice_version = self.shared.version.clone();
-        let welcome = Welcome { protocol: hello.protocol, voice_version, instance, head, oldest, replay, status };
+        let commands_only = self.client.commands_only.then_some(true);
+        let welcome =
+            Welcome { protocol: hello.protocol, voice_version, instance, head, oldest, replay, status, commands_only };
         self.sink.send(Frame::text(Message::Welcome(welcome).to_json())).await.map_err(|_| End::Dropped)?;
         self.client.welcomed.store(true, SeqCst);
         self.reached(from.saturating_sub(1));
@@ -631,7 +643,7 @@ impl Session {
             return Ok(End::Quit);
         }
         // Events this connection lacks (replay, a lagged burst, a reply's) go out a page at a time from the log.
-        let mut behind = true;
+        let mut behind = !self.client.commands_only;
         // After a frame or reply an owed page goes first, so a busy client can't hold back its replies' pages.
         let mut page_next = false;
         // The last pass read a frame: the next leaves input out, so replies and live events get a turn.
@@ -646,7 +658,7 @@ impl Session {
             tokio::select! {
                 biased;
                 _ = self.quit.changed() => return Ok(End::Quit),
-                _ = rolling.changed(), if self.client.welcomed_rukoo() => {
+                _ = rolling.changed(), if self.client.protect_replay => {
                     let request = *rolling.borrow_and_update();
                     self.sink.send(Frame::text(Message::Rolling { request }.to_json())).await.map_err(|_| End::Dropped)?;
                 }
@@ -677,7 +689,7 @@ impl Session {
                 _ = sleep_until(pong_due.unwrap_or_else(Instant::now)), if pong_due.is_some() => {
                     return Ok(End::Dropped);
                 }
-                received = live.recv(), if !behind => match received {
+                received = live.recv(), if !self.client.commands_only && !behind => match received {
                     Ok(stored) if stored.seq <= self.last => {}
                     Ok(stored) if stored.seq == self.last + 1 => {
                         self.last = stored.seq;
@@ -702,13 +714,25 @@ impl Session {
         let Ok(value) = serde_json::from_str::<Value>(text) else { return Ok(false) };
         if value["type"] == "rolling" {
             if let Ok(Message::Rolling { request }) = validate_incoming(Side::Rukoo, &value) {
-                if request == *self.shared.rolling.borrow() {
+                if self.client.protect_replay && request == *self.shared.rolling.borrow() {
                     self.client.rolling_ack.store(request.into(), SeqCst);
                 }
             }
             return Ok(false);
         }
         match read_command(&value, std::time::Instant::now()) {
+            Some(Job::Run(Command { id, body }, _))
+                if self.client.commands_only
+                    != matches!(
+                        body,
+                        CommandBody::ReplayFreeze { .. }
+                            | CommandBody::ReplayFrame { .. }
+                            | CommandBody::ReplayRelease { .. }
+                    ) =>
+            {
+                let error = ReplyError::new(ErrorCode::NotAvailable, "Command unavailable on this connection.");
+                jobs.send(Job::Answer(Reply::error(id, error))).await.map(|()| false).map_err(|_| End::Dropped)
+            }
             Some(Job::Run(Command { id, body: CommandBody::MeetingProtected { meeting, request } }, _)) => {
                 let answer = self.shared.control.protected_for(meeting.as_str(), request.as_deref(), self.connection);
                 let reply = Reply { id, outcome: answer.map(|()| Object::new()).map_err(reply_error) };
@@ -721,6 +745,10 @@ impl Session {
 
     /// Sends a reply after earlier replies and the events stored before its command finished; true while it waits.
     async fn answer(&mut self, answered: Answered) -> Result<bool, End> {
+        if self.client.commands_only {
+            self.sink.send(Frame::text(answered.json)).await.map_err(|_| End::Dropped)?;
+            return Ok(false);
+        }
         self.waiting.push_back(answered);
         if self.release(self.last).await? {
             self.sink.flush().await.map_err(|_| End::Dropped)?;
@@ -870,6 +898,9 @@ fn dispatch(
         FrameGet { meeting, at } => control.frame(meeting.as_str(), at)?,
         MediaOpen(args) => control.media_open(&args)?,
         MediaRead { media, offset, length } => control.media_read(&media, offset, length)?,
+        ReplayFreeze { seconds } => control.replay(json!({ "op": "freeze", "seconds": seconds }))?,
+        ReplayFrame { pin, index } => control.replay(json!({ "op": "frame", "id": pin, "index": index }))?,
+        ReplayRelease { pin } => control.replay(json!({ "op": "release", "id": pin }))?,
         SpeakersSplit { meeting, track } => control.split_speakers(meeting.as_str(), track)?,
         SpeakersDiarize { meeting, track, force } => control.diarize_speakers(meeting.as_str(), track, force)?,
         SpeakersStatus { meeting, track } => control.speakers_status(meeting.as_str(), track)?,

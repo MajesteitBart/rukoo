@@ -51,6 +51,8 @@ export interface Hello {
   instance: string | null;
   after: number;
   clientVersion?: string | null;
+  protectReplay?: boolean | null;
+  commandsOnly?: boolean | null;
   /** Rukoo's process id, so Voice can leave its windows out of a screen recording. */
   pid?: number | null;
 }
@@ -76,6 +78,7 @@ export interface Welcome {
   head: number;
   oldest: number;
   replay: Replay;
+  commandsOnly?: boolean | null;
   status: VoiceStatus;
 }
 

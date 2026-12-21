@@ -206,13 +206,19 @@ macro_rules! payload {
 }
 
 payload! {
-    /// Rukoo's first message.
+    /// A desktop client's first message.
     Hello(Eq) |f| {
         protocol: u32 = f.read("protocol", check::version)?,
         token: String = f.read("token", check::token)?,
         client: String = f.read("client", check::short_text)?,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         client_version: Option<String> = f.read_optional("clientVersion", check::owned_text)?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// Participate in the live-only replay protection handshake.
+        protect_replay: Option<bool> = f.read_optional("protectReplay", Value::as_bool)?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// Receive replies without the historical or live event stream.
+        commands_only: Option<bool> = f.read_optional("commandsOnly", Value::as_bool)?,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         /// The window owner to exclude from screen recordings, when supplied.
         pid: Option<u64> = f.read_optional("pid", check::positive)?,
@@ -221,7 +227,7 @@ payload! {
     }
 }
 
-debug_fields! { Hello { protocol, token = "<redacted>", client, client_version, pid, instance, after } }
+debug_fields! { Hello { protocol, token = "<redacted>", client, client_version, protect_replay, commands_only, pid, instance, after } }
 
 payload! {
     /// Voice's answer to a good `hello`.
@@ -232,6 +238,8 @@ payload! {
         head: u64 = f.read("head", Value::as_u64)?,
         oldest: u64 = f.read("oldest", Value::as_u64)?,
         replay: Replay = f.named("replay", Replay::parse)?,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        commands_only: Option<bool> = f.read_optional("commandsOnly", Value::as_bool)?,
         status: Status = Status::checked(&check::Fields(f.read("status", Value::as_object)?))?,
     }
 }
@@ -534,6 +542,16 @@ wire_body! { CommandBody, commands, command, args, |f|;
         monitor: Option<String> = f.read_optional("monitor", check::short_text)?,
     },
     MEDIA_OPEN = "media.open" => MediaOpen(MediaOpenArgs),
+    REPLAY_FREEZE = "replay.freeze" => ReplayFreeze {
+        seconds: u64 = f.read("seconds", |v| check::positive(v).filter(|n| *n <= 300))?,
+    },
+    REPLAY_FRAME = "replay.frame" => ReplayFrame {
+        pin: String = f.read("pin", check::replay_pin)?,
+        index: u64 = f.read("index", |v| v.as_u64().filter(|n| *n < 300))?,
+    },
+    REPLAY_RELEASE = "replay.release" => ReplayRelease {
+        pin: String = f.read("pin", check::replay_pin)?,
+    },
     MEDIA_READ = "media.read" => MediaRead {
         media: String = f.read("media", check::media_id)?,
         offset: u64 = f.read("offset", Value::as_u64)?,

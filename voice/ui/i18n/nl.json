@@ -1,8 +1,8 @@
 {
-  "settings.rolling.protection": "Rukoo Mail kon de vensterbeveiliging niet bevestigen. Werk Rukoo Mail bij en probeer het opnieuw.",
+  "settings.rolling.protection": "Een verbonden app heeft de vensterbeveiliging niet bevestigd. Controleer de app en probeer het opnieuw.",
   "settings.rolling.group": "Schermopname",
   "settings.rolling.title": "Doorlopende opname",
-  "settings.rolling.help": "Bewaar de laatste 5 minuten van één scherm in het geheugen, zonder geluid. Zodra je een vergadering start of dit uitzet, verdwijnt de niet-opgeslagen video.",
+  "settings.rolling.help": "Bewaar de laatste 5 minuten van een scherm zonder geluid. Zichtbare vensters en meldingen kunnen in beeld komen. De tijdelijke opnamen verdwijnen als je dit uitzet, een vergadering start of een beveiligde app opnieuw verbinding maakt.",
   "settings.rolling.active": "Scherm wordt opgenomen",
   "settings.rolling.meeting": "Weer beschikbaar na de vergadering.",
   "settings.rolling.unavailable": "Vereist Windows-schermopname en een hardwarematige H.264-encoder.",

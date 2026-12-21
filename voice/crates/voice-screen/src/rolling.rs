@@ -1,5 +1,7 @@
 //! Windows screen replay. Only a Save crosses the filesystem boundary. The owner
 //! holds stdin open: losing Voice also destroys the encoder and the in-memory ring.
+mod history;
+
 use std::collections::VecDeque;
 use std::fs::{self, File};
 use std::io::{self, BufRead, Cursor, Write};
@@ -120,14 +122,14 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let (tx, commands) = mpsc::sync_channel(1);
     std::thread::spawn(move || {
         for line in io::stdin().lock().lines().map_while(Result::ok) {
-            if tx.send(line).is_err() {
+            if tx.send((line, boot_100ns() / 10_000)).is_err() {
                 return;
             }
         }
         // Even a blocked display driver must not keep recording after Voice dies.
         std::process::exit(0);
     });
-    if commands.recv().as_deref() != Ok("start") {
+    if !matches!(commands.recv(), Ok((cmd, _)) if cmd == "start") {
         return Err(err("missing owner"));
     }
     let platform = WindowsPlatform;
@@ -164,11 +166,14 @@ pub fn run(args: &[String]) -> io::Result<()> {
     let mut writer = maker.make(None, w, h, options.clone()).map_err(err)?;
     writer.write(&latest.picture, start).map_err(err)?;
     crate::log(format_args!("rolling: {}", writer.encoder().0));
+    let mut history = history::History::default();
+    history.sample(&device, &latest, boot_100ns() / 10_000);
     crate::print_line("ready");
     let mut checked = start;
     let mut monitor_check = start;
     loop {
-        let event = rx.recv_timeout(Duration::from_millis(80));
+        let wait = history.until_sample(boot_100ns() / 10_000).min(Duration::from_millis(80));
+        let event = rx.recv_timeout(wait);
         let now = boot_100ns();
         if now.saturating_sub(checked) >= 5_000_000 {
             if (real && platform.locked())
@@ -191,6 +196,7 @@ pub fn run(args: &[String]) -> io::Result<()> {
             }
             checked = now;
             ring.expire(now / 10_000);
+            history.expire(now / 10_000);
         }
         match event {
             Ok(Ev::Frame(frame)) if (frame.width, frame.height) == (w, h) => {
@@ -212,9 +218,15 @@ pub fn run(args: &[String]) -> io::Result<()> {
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             _ => return Err(err("screen changed or disconnected")),
         }
+        history.sample(&device, &latest, now / 10_000);
         let destination = match commands.try_recv() {
-            Ok(cmd) if cmd == "save" => Some(std::path::PathBuf::from(dir)),
-            Ok(cmd) if cmd.starts_with("save ") => Some(serde_json::from_str(&cmd[5..])?),
+            Ok((cmd, _)) if cmd == "save" => Some(std::path::PathBuf::from(dir)),
+            Ok((cmd, _)) if cmd.starts_with("save ") => Some(serde_json::from_str(&cmd[5..])?),
+            Ok((cmd, received)) if cmd.starts_with('{') => {
+                let reply = history.request(&cmd, received, boot_100ns() / 10_000);
+                crate::print_line(&reply.to_string());
+                None
+            }
             Err(mpsc::TryRecvError::Empty) => None,
             _ => break,
         };
@@ -235,6 +247,10 @@ pub fn run(args: &[String]) -> io::Result<()> {
                         crate::print_line("failed");
                     }
                 }
+                // A cross-volume save can take longer than the capture watchdog.
+                // Check the lock and monitor again on the very next iteration.
+                checked = boot_100ns().saturating_sub(5_000_000);
+                monitor_check = 0;
             }
         }
     }

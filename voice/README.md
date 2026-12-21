@@ -38,7 +38,15 @@ Open Voice Settings and turn on **Rolling recording**. Voice keeps up to five mi
 
 Click **Save last 5 minutes** in Settings or right-click the Voice tray icon and choose the same action. Under **Save clips to**, click **Browse** to choose a folder for future MP4 files. Voice remembers it after restart. The default is the Clips folder under Voice's data folder. **Open folder** shows the current destination. Changing folders keeps the buffer and leaves earlier clips in place. Saving keeps recording. Switching off, quitting Voice or starting any meeting discards the unsaved video. Turn it back on after the meeting if you want to record again.
 
-Replay requires hardware H.264. Clips start on a keyframe, so they can be a few seconds shorter. High-motion video can reach the 512 MiB limit sooner. Voice never sends these clips to an agent or a bucket. A connected Rukoo Mail must support the window protection handshake.
+Replay requires hardware H.264. Clips start on a keyframe, so they can be a few seconds shorter. High-motion video can reach the 512 MiB limit sooner. Voice never sends these clips to an agent or a bucket. Voice works on its own. Apps can opt into [replay protection](PROTOCOL.md#window-protection-for-screen-replay) over the local bridge. Voice waits for each participating app. If one joins or disconnects during replay, Voice stops recording and clears the buffer and frozen selections. Visible content from apps without this capability, including older Mail versions, can appear in the video.
+
+### Attach a replay to a chat
+
+With rolling recording on, a trusted local app such as [Dudan for Windows](https://github.com/MajesteitBart/dudan/blob/main/docs/windows.md) can freeze the last minute or five minutes through the [local bridge](PROTOCOL.md#window-protection-for-screen-replay). Voice samples one JPEG per second in memory alongside the video. A short recording, a gap in capture or the 128 MiB image limit can leave fewer frames. Saving an MP4 is independent of sharing.
+
+The selection stays fixed while recording continues. Up to eight selections can be held at once, with a combined limit of 256 MiB. Release them in the chat app or stop rolling recording to clear all of them. They also expire 30 minutes after selection. A meeting, screen lock or Voice shutdown ends replay. A recipient can retain images it has already read.
+
+Keep the Voice discovery file private. Its token allows local apps to freeze intervals as well as read meeting data. Only the chat app should expose selected frames to a remote agent.
 
 ## Screen recording
 

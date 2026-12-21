@@ -121,6 +121,7 @@ describe("Reconnect and replay", () => {
     const peer = [...voice.peers][0];
     const sent = [], send = s.bridge.sendRaw.bind(s.bridge);
     s.bridge.sendRaw = (msg) => { sent.push(msg); return send(msg); };
+    assert.equal(voice.hellos.at(-1).protectReplay, true);
     peer.send({ type: 'rolling', request: 17 });
     await until(() => sent.some((m) => m.type === 'rolling' && m.request === 17), 'protection ack');
     assert.equal(s.protects.at(-1).on, true);

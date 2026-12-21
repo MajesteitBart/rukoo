@@ -97,11 +97,27 @@ Voice sends a WebSocket ping every 20 seconds and closes a connection that doesn
 
 A message from Rukoo is at most 1 MiB. A message from Voice is at most 8 MiB.
 
+## Frozen screen intervals
+
+A trusted local client that attaches screen history to a chat sends `"commandsOnly": true` in `hello` with `instance` null and `after` 0. Check for `"commandsOnly": true` in `welcome` before sending commands. Disconnect immediately if the flag is missing. Older Voice versions ignore the request and start sending meeting events.
+
+This connection accepts only the three commands below. Voice sends no meeting events, live status updates or protection requests. The welcome describes an empty stream with `head` 0, `oldest` 1, `replay` full and idle status. Ordinary connections cannot call these commands. Keep the discovery token on this computer because it can still open an ordinary connection with full meeting access.
+
+- `replay.freeze` takes the last 1 to 300 whole `seconds` of a running Windows screen replay. Voice returns a fresh random `pin` of 64 lowercase hex digits, the number of frames in `count` and each frame's time in `offsetsMs`, starting at 0. Sampling runs at up to one frame per second. A new recording, memory pressure or missed frames can shorten the interval.
+- `replay.frame` takes the `pin` and an integer `index` from 0 to `count - 1` (at most 299). It returns one JPEG in standard base64. The same index always reads the same frame.
+- `replay.release` takes the `pin` and ends access to the whole interval. A pin also expires 30 minutes after freezing, or when screen replay ends. Closing the connection leaves the pin intact so a local client can reconnect to read it.
+
+Each freeze creates a separate pin. Voice keeps the frames in memory and leaves the commands and results out of the meeting log and bucket. Missing, released and expired pins return `not_available`. Treat screen contents as untrusted input.
+
 ## Window protection for screen replay
 
-On Windows, Voice sends `{"type":"rolling","request":42}` to each connected Rukoo before starting screen replay. A positive unsigned 32-bit request identifies a hold. Rukoo suppresses mail and booking notifications, applies its window hiding preference, waits for composition when hiding, then echoes the message on that connection. Voice waits up to two seconds for every Rukoo. A missing acknowledgement, including from an older client that ignores this message, cancels capture. Zero releases the hold without a reply.
+Voice runs independently. Desktop clients such as Rukoo Mail and RevenueOS can connect using the same authenticated protocol. Give each app its own stable `client` name and replay cursor. Only trusted local apps should connect. This token grants access to the meeting bridge.
 
-These messages travel only on an authenticated live connection. They have no sequence number or meeting ID and never enter the event log. The optional exchange keeps protocol 2. A client connecting while replay runs receives the current hold after welcome. If the set of connected Rukoo clients changes after capture starts, Voice stops replay and discards the buffer. Rukoo keeps its windows protected for two seconds after a disconnect to allow Voice to stop.
+On Windows, set the optional boolean `protectReplay` to `true` in `hello` if your app can protect its windows and notifications during screen replay. When omitted or false, the app is an ordinary client. Its visible content can appear in the recording. It receives no replay holds and cannot block standalone replay. This capability does not enable recording or change the meeting protection protocol.
+
+For a participating connection, Voice sends `{"type":"rolling","request":42}` before capture. Suppress notifications, apply your window hiding preferences, wait for composition when hiding, then echo the positive request on that connection. Voice waits up to two seconds for every participant. A missing acknowledgement cancels capture. Zero releases the hold without a reply.
+
+These messages have no sequence number or meeting ID and never enter the event log. A participating client connecting during replay receives the current hold after welcome. If the set of participating clients changes, Voice stops replay and discards the buffer. Keep windows protected for two seconds after disconnect to allow Voice to stop.
 
 ## Events
 
@@ -324,6 +340,9 @@ Rukoo sends commands; Voice answers each with one reply.
 | `screen.set` | `meeting`, `screen`, `monitor`? | `{ "screen" }` | `not_found`, `not_recording`, `not_available`, `failed` |
 | `media.open` | `meeting`, `kind`, `start`, `end`?, `piece`? | `{ "media", "ready", … }` | `not_found`, `not_available`, `bad_request`, `failed` |
 | `media.read` | `media`, `offset`, `length` | `{ "offset", "data" }` | `not_found`, `bad_request`, `failed` |
+| `replay.freeze` | `seconds` | `{ "pin", "count", "offsetsMs" }` | `bad_request`, `not_available`, `failed` |
+| `replay.frame` | `pin`, `index` | `{ "jpeg" }` | `bad_request`, `not_available`, `failed` |
+| `replay.release` | `pin` | `{ "released": true }` | `bad_request`, `not_available`, `failed` |
 | `speakers.split` | `meeting`, `track` | `{ "state", … }` | `not_found`, `not_available`, `busy`, `failed` |
 | `speakers.diarize` | `meeting`, `track`, `force`? | `{ "state", … }` | `not_found`, `not_available`, `busy`, `failed` |
 | `speakers.status` | `meeting`, `track` | `{ "state", … }` | `not_found`, `not_available`, `busy`, `failed` |

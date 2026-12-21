@@ -266,6 +266,11 @@ macro_rules! delegate {
 }
 
 impl MeetingControl for Control {
+    #[cfg(windows)]
+    fn replay(&self, request: Value) -> Reply<Value> {
+        self.engine()?.replay(request)
+    }
+
     delegate! { this;
         delete(id: &str) -> Reply<()> => this.delete_meeting(id);
         retry(id: &str) -> Reply<()> => this.retry_meeting(id);
