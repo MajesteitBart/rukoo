@@ -9,6 +9,7 @@ pub mod fmp4;
 mod follow;
 pub mod frames;
 pub mod gate;
+pub mod history;
 pub mod journal;
 pub mod media;
 pub mod monitors;

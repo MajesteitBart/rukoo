@@ -114,9 +114,10 @@ class VoiceService extends EventEmitter {
     return { status: s.status, reason: s.reason, voiceVersion: s.voiceVersion, protocol: s.protocol, older: s.older, recording: status.recording, dictating: status.dictating, screenDefault: status.screenDefault, diarization: status.diarization };
   }
   recording() { return this.store.status().recording; }
-  // Whether Voice may record the screen now (main holds back notifications); only a mode known for this meeting says no.
+  // Whether a meeting may record the screen now (main holds back notifications); only a mode known for this meeting says no.
+  // The rolling history doesn't count: it can be on all day, stays on this computer and holds other apps' notifications too.
   screenRecording() {
-    if (this.rolling || this.starting > 0) return true;
+    if (this.starting > 0) return true;
     const id = this.recording(); if (!id) return false;
     if (!this.connected || this.screenUncertain === id) return true; // Another connected Rukoo can enable capture while this one is down.
     if (this.screenKnown.has(id)) return this.screenKnown.get(id) !== 'off';

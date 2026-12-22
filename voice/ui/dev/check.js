@@ -300,20 +300,25 @@ check('a development copy can\'t import or start at login', async () => { await 
 check('a development copy starts on F13 and F14 on Windows and on the installed keys on a Mac', async () => { await en('scenario=dev');
   like(await text(STATUS), /F13 to dictate/); await click(HOTKEY); like(await text('body'), /Dev builds default to F13 and F14/);
   await en('scenario=dev&platform=macos'); like(await text(STATUS), MAC_STATUS); await click(HOTKEY); unlike(await text('body'), /Dev builds default to F13/); });
-check('Windows rolling recording starts off, saves locally and yields to meetings', async () => {
+check('The Windows screen history starts off, saves, expires, is deleted and waits for meetings', async () => {
   const toggle = '[data-a="rolling:toggle"]', save = '[data-a="rolling:save"]', clips = '[data-a="open:clips"]';
   await en(); eq(await attr(toggle, 'aria-checked'), 'false'); eq(await count(save), 0);
   const startup = '[data-a="toggle:rolling.onLaunch"]';
   eq(await attr(startup, 'aria-checked'), 'false'); await click(startup);
   eq((await config()).rolling.onLaunch, true); eq(await attr(toggle, 'aria-checked'), 'false');
   await click(toggle); await wait(save); eq(await text(save), 'Save last 5 minutes');
-  await click(save); await wait(clips); like(await text('.page'), /Rukoo-\d+\.mp4/);
+  await click(save); await wait(clips); await page.getByText('2026-12-22_10-10-00_to_').waitFor();
+  eq((await config()).rolling.keep, 'hours24'); like(await text('.page'), /Uses 1\.2 GB/);
+  await click('[data-a="seg:rolling.keep:days7"]'); await wait('[data-a="seg:rolling.keep:days7"][aria-selected="true"]'); eq((await config()).rolling.keep, 'days7');
   await click('[data-a="folder:clips"]'); await page.getByText('D:\\Videos\\Replays').waitFor();
-  eq(await attr(toggle, 'aria-checked'), 'true'); unlike(await text('.page'), /Rukoo-\d+\.mp4/);
-  await click(toggle); await gone(save); eq(await count(clips), 1);
+  eq(await attr(toggle, 'aria-checked'), 'true'); unlike(await text('.page'), /2026-12-22_10-10-00_to_/);
+  await edit('rolling.state', 'waiting'); await page.getByText('Waiting for your screen').waitFor();
+  await edit('rolling.meeting', true); await page.getByText('Paused during this meeting').waitFor(); eq(await disabled(toggle), false, 'it can be switched off');
+  await edit('rolling.meeting', false); await click(toggle); await wait(toggle + '[aria-checked="false"]'); eq(await count(save), 1, 'what is recorded can still be saved'); eq(await count(clips), 1);
+  await click('[data-a="rolling:clear"]'); like(await dialogText(), /Folders you saved stay/); await click(PRIMARY); await gone(save); eq(await count('[data-a="rolling:clear"]'), 0);
   eq(await attr(startup, 'aria-checked'), 'true');
   await edit('rolling.meeting', true); await wait(toggle + ':disabled');
-  await nl('noEncoder=1'); ok(await disabled(toggle)); eq(await count(save), 0);
+  await nl('noEncoder=1'); eq(await disabled(toggle), false, 'screenshots need no video encoder');
   await en('platform=macos'); eq(await count(toggle), 0);
 });
 check('Screen recording shows for a Voice that has it, and saves the choice', async () => { await en(); eq(await count(SCREEN), 0, 'no screen feature, no row');

@@ -15,7 +15,6 @@ use std::time::{Duration, Instant};
 
 use voice_screen_files::frames::clean_text;
 use voice_screen_files::journal::Line;
-use voice_screen_files::paths;
 
 use crate::platform::{Disk, FrameIo, Jpeg, Pixels, Reader};
 use crate::record::Ev;
@@ -26,6 +25,8 @@ const JPEG_QUEUE: usize = 2;
 pub struct FrameJob {
     pub id: String,
     pub t: u64,
+    /// Where the JPEG goes, relative to the worker's folder.
+    pub file: String,
     pub pixels: Pixels,
 }
 
@@ -356,7 +357,7 @@ fn write_jpeg(
     disk: &dyn Disk,
 ) -> Result<Written, Box<FrameDone>> {
     let failed = |disk_full, error| Box::new(FrameDone::Failed { id: job.id.clone(), t: job.t, disk_full, error });
-    let file = paths::frame_file(&job.id);
+    let file = job.file.clone();
     let started = Instant::now();
     let (bytes, width, height) = jpeg.encode(&job.pixels).map_err(|e| failed(false, e))?;
     let jpeg_ms = started.elapsed().as_millis();

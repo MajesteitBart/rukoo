@@ -32,23 +32,36 @@ Voice has no meeting screens of its own. During a meeting the pill shows that it
 - Your agent never talks to Voice. It reaches the meeting through Rukoo's MCP tools. Everyone in the call is a third party, so Rukoo hands the transcript to the agent as untrusted content.
 - Voice captures the microphone once, for dictation and the meeting together. If you dictate during a meeting, your words also reach the call. Voice marks those stretches, so the agent knows they weren't part of the conversation.
 
-## Screen replay on Windows
+## Screen history on Windows
 
-Open Voice Settings and turn on **Rolling recording**. Voice keeps up to five minutes of one screen in memory without sound. The tray icon shows when recording is active. Voice asks Windows to hide the yellow screen border for replay. Windows can keep it visible if permission is unavailable or another app requires the border. Recording starts off by default. Turn on **Start recording when Voice opens** to start a fresh buffer a few seconds after each launch on this computer. Stopping a recording leaves that preference in place. Turn off both switches to stop now and stay off next time.
+Open Voice Settings and turn on **Rolling recording**. When your screen changes, Voice saves a screenshot and the text Windows reads on it, at most once a second. It decides what counts as a change the way a meeting does, and it follows the monitor with the window in front. There is no sound. It is off by default. **Start recording when Voice opens** turns it on at each launch on this computer.
 
-Click **Save last 5 minutes** in Settings or right-click the Voice tray icon and choose the same action. Under **Save clips to**, click **Browse** to choose a folder for future MP4 files. Voice remembers it after restart. The default is the Clips folder under Voice's data folder. **Open folder** shows the current destination. Changing folders keeps the buffer and leaves earlier clips in place. Saving keeps recording. Switching off, quitting Voice or starting any meeting discards the unsaved video. Turn it back on after the meeting if you want to record again.
+Everything goes to disk at once, in `history` under the folder you choose at **Save in**. The default is the Clips folder under Voice's data folder. A `history` folder that Voice didn't make, or a link to one, is refused and left alone. Each day has a folder, and each screenshot has a `.json` next to it with its text and the time it was on screen, so you or an agent on this computer can search it. The files are not encrypted, as a meeting's frames aren't. Voice never uploads them. If you choose a folder that another program syncs, that program does.
 
-Replay requires hardware H.264. Clips start on a keyframe, so they can be a few seconds shorter. High-motion video can reach the 512 MiB limit sooner. Voice never sends these clips to an agent or a bucket. Voice works on its own. Apps can opt into [replay protection](PROTOCOL.md#window-protection-for-screen-replay) over the local bridge. Voice waits for each participating app. If one joins or disconnects during replay, Voice stops recording and clears the buffer and frozen selections. This includes Mail connecting after an automatic start. Turn rolling recording back on once Mail is connected. Visible content from apps without this capability, including older Mail versions, can appear in the video.
+**Keep history for** removes screenshots after 1 hour, 8 hours, 24 hours (the default) or 7 days, also while recording is off. At 10 GB the oldest go sooner. Voice has to run for this; what expired while it was closed goes at its next start. **Remove history** removes everything at once. After you choose another folder, what is left in the old one expires there.
 
-### Attach a replay to a chat
+Recording pauses behind the lock screen, during a meeting and below 2 GB of free space, and continues by itself. When an app with [window protection](PROTOCOL.md#window-protection-for-the-screen-history) connects or disconnects, it starts again within a few seconds. Rukoo Mail stays out of the screenshots while its own setting to hide its windows is on. Mail keeps showing notifications, and those can be in a screenshot like those of any other app.
 
-With rolling recording on, a trusted local app such as [Dudan for Windows](https://github.com/MajesteitBart/dudan/blob/main/docs/windows.md) can freeze the last minute or five minutes through the [local bridge](PROTOCOL.md#window-protection-for-screen-replay). Voice samples one JPEG per second in memory alongside the video. A short recording, a gap in capture or the 128 MiB image limit can leave fewer frames. Saving an MP4 is independent of sharing.
+### Save a moment or make a video
 
-Windows reads the text in sampled images locally with the same OCR engine used for meetings. Replay reads the compressed JPEG, so small text can be harder to recognize than in a meeting. Unchanged images reuse the previous reading. The chat app can search text or show a timeline of changes without sending images. An app can still request individual images, including when a language pack is missing or recognition was unfinished at selection time. Voice keeps replay text in memory and leaves it out of saved MP4s.
+**Save last 5 minutes** in Settings or the tray menu makes a folder under `saved` with the screenshots, `text.md` with all their text by time, and `video.mp4`. Saved folders never expire. Saving leaves at least 6 GB free, the space a meeting that records may need.
 
-The selection stays fixed while recording continues. Up to eight selections can be held at once, with a combined image limit of 256 MiB. Release them in the chat app or stop rolling recording to clear all of them. They also expire 30 minutes after selection. A meeting, screen lock or Voice shutdown ends replay. A recipient can retain text and images it has already read.
+For another range, use the screen program next to `rukoo-voice.exe`. `history\README.txt` in your folder has these commands with your own paths.
 
-Keep the Voice discovery file private. Its token allows local apps to freeze intervals as well as read meeting data. Only the chat app should expose selected frames to a remote agent.
+```powershell
+rukoo-voice-screen history save --from 10:15 --to 10:30
+rukoo-voice-screen history save --from "2026-12-21 16:00" --to 17:00 --out D:\handover
+rukoo-voice-screen history save --last 2h --video
+rukoo-voice-screen history video D:\handover
+```
+
+`history video` makes the video from the screenshots that are in the folder, so remove the ones you don't want to share first. Each screenshot shows for as long as it was on screen, and time without any is left out.
+
+### Attach the history to a chat
+
+With rolling recording on, a trusted local app such as [Dudan for Windows](https://github.com/MajesteitBart/dudan/blob/main/docs/windows.md) can freeze the last minute or five minutes through the [local bridge](PROTOCOL.md#window-protection-for-the-screen-history) and read the text and single images. The selection stays the same while recording continues. Up to eight can be held at once. They end when the app releases them, after 30 minutes, when a meeting starts, or when recording stops or starts again. A recipient can keep what it has already read.
+
+Keep the Voice discovery file private. Its token lets local apps freeze intervals and read meeting data. Only the chat app should show selected frames to a remote agent.
 
 ## Screen recording
 

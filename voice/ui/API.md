@@ -135,7 +135,7 @@ The app has text of its own and reads it from `i18n/en.json` (the `message` fiel
 - `app.pill.screenOff`, `app.pill.screenFrames`, `app.pill.screenVideo`, `app.pill.screenMonitor`: labels in the pill's native screen menu. It offers Off, Frames, Video and the available monitors. Opening it calls `EngineApi::pill_screen_clicked`; selecting calls `pill_screen_set` with the meeting id so a stale menu cannot change the next meeting.
 - `pill.screenButton`: the title of the native monitor window, which screen readers announce.
 - `settings.title`: the Settings window's title.
-- `settings.model.folder`, `settings.storage.folder`: the title of the folder picker that `settings_choose_folder` opens for `models` and `recordings`. `settings.rolling.folder` titles the Windows clip picker.
+- `settings.model.folder`, `settings.storage.folder`: the title of the folder picker that `settings_choose_folder` opens for `models` and `recordings`. `settings.rolling.folder` titles the picker for the screen history's folder.
 - `app.tray.tooltip`, `app.tray.tooltipRecording`, `app.tray.settings`, `app.tray.startMeeting`, `app.tray.pauseMeeting`, `app.tray.resumeMeeting`, `app.tray.stopMeeting`, `app.tray.quit`: the tray.
 - `app.notify.dictationFailed`, `app.notify.rewriteFailed`, `app.notify.noTextBox`, `app.notify.meeting`, `app.notify.settings`, `app.notify.welcome`, `app.notify.sync`: the titles of the engine's tray notifications (`Notification.title_key`). The body comes from the engine as it is, unless the notification has a `body_key`: then the app shows that catalog string in the user's language, and the engine's body is the English fallback. `app.notify.screenPermission` is the body, under the title `app.notify.meeting`, when macOS doesn't let Voice record the screen: Screen Recording is off at the start of a meeting or is switched off during it. `app.notify.screenStopped` is the body, under the same title, when the user stopped the screen recording from macOS' screen sharing control. `app.notify.callSilent` is the body, under the same title, when the call track has recorded only exact silence while another app played sound, once per meeting.
 
@@ -175,7 +175,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
   "theme": "dark",
   "locale": "en",
   "config": {
-    "rolling": { "onLaunch": false },
+    "rolling": { "onLaunch": false, "keep": "hours24" },
     "dictation": { "hotkey": "right alt", "rewriteHotkey": "right ctrl", "pasteMode": true, "readyChime": false, "startAtLogin": true },
     "transcription": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "language": "auto", "keySaved": false, "ownKey": false },
     "local": { "modelFolder": "", "idleMinutes": 20 },
@@ -282,7 +282,8 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
 | `dictation.hotkey` | `right alt`, `right ctrl`, `right shift`, `f13`, `f14`, `f15`, `pause`, `scroll lock` on Windows; `right alt`, `right command`, `right shift` on macOS | `right alt` on Windows; Right Option (stored as `right alt`) on macOS; `f13` in dev mode | `hotkey` |
 | `dictation.rewriteHotkey` | `off` or a key above | `right ctrl` on Windows; `right command` on macOS; `f14` in dev mode | `rewrite_hotkey` |
 | `dictation.pasteMode` | bool | `true` | `paste_mode` |
-| `rolling.onLaunch` | bool, Windows only | `false` | `rolling_on_launch` |
+| `rolling.onLaunch` | bool, Windows only | `false` | new |
+| `rolling.keep` | `hour1`, `hours8`, `hours24`, `days7`, Windows only: how long the screen history keeps a screenshot | `hours24` | new |
 | `dictation.readyChime` | bool | `false` | `ready_chime` |
 | `dictation.startAtLogin` | bool; `dev_mode` error in dev mode | `true` for an installed copy | the Run key |
 | `ui.pillEdge` | `bottom`, `top`: where the pill appears | `bottom` | new |
@@ -440,7 +441,7 @@ Settings shows speaker diarization right under the Meeting transcription form, a
 
 ### Command `settings_rolling`
 
-Windows Settings calls `invoke('settings_rolling', { action })` with `start`, `stop` or `save`. Save returns the local MP4 filename. Start and stop return an empty string. `rolling.on` reports the session switch, `rolling.meeting` disables it through a meeting including pauses, and `rolling.clips` shows the folder action. `rolling.folder` is the current destination. The folder and the separate `rolling.onLaunch` preference persist. Stopping the current session leaves that preference unchanged. `busy` means a conflicting operation, `protection` means Mail did not confirm window protection, `rolling_failed` means capture failed and `save_failed` means the clip could not be written.
+Windows Settings calls `invoke('settings_rolling', { action })` with `start`, `stop`, `save` or `clear`. Save makes a folder of the last five minutes and returns its name, also while recording is off or paused; the others return an empty string. Clear removes every screenshot of the history, and recording goes on if it was on. In the state, `rolling.on` is the switch and `rolling.state` what happens now: `off`, `waiting`, `recording` or `disk` (too little free space). `rolling.meeting` says a meeting pauses it: the switch can then only go off. `rolling.bytes` is what the history takes, `rolling.folder` where it goes and `rolling.clips` whether that folder is there to open. The folder, `rolling.keep` and `rolling.onLaunch` persist; stopping leaves them unchanged. `busy` means a conflicting operation, `protection` means a connected app didn't confirm window protection, `rolling_failed` means capture or deleting failed, `save_failed` means the folder could not be written, `no_video` means the folder is there without its video, and `nothing_recorded` means the last five minutes hold nothing.
 
 ### Command `settings_set`
 
@@ -522,7 +523,7 @@ The page enables Test connection once a key is typed or a saved key applies, sho
 
 ### Command `settings_choose_folder`
 
-`invoke('settings_choose_folder', { purpose })` → the chosen path, or `null` when the user cancelled. Opens the system's folder picker and saves the choice itself. On Windows, `clips` sets the folder for subsequent saves, even during capture. For models, `models` sets `local.modelFolder` (Ownkey's dialog title was "Choose model download or existing model folder"). `recordings` comes later than 0.1: Voice 0.1 keeps meetings in its data folder (`storage.folder`) and rejects it with `invalid_value`, so Settings > Storage offers Open folder there, not Browse.
+`invoke('settings_choose_folder', { purpose })` → the chosen path, or `null` when the user cancelled. Opens the system's folder picker and saves the choice itself. On Windows, `clips` sets the folder of the screen history, also while it records. For models, `models` sets `local.modelFolder` (Ownkey's dialog title was "Choose model download or existing model folder"). `recordings` comes later than 0.1: Voice 0.1 keeps meetings in its data folder (`storage.folder`) and rejects it with `invalid_value`, so Settings > Storage offers Open folder there, not Browse.
 
 ### Command `settings_open_folder`
 

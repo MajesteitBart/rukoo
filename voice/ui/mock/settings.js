@@ -64,7 +64,7 @@ function baseState() {
   return {
     seq: 1, version: '0.1.0', devMode: false, platform: 'windows', features: { screen: false, speakers: false, sync: false }, theme: 'dark', locale: 'en',
     config: {
-      rolling: { onLaunch: false },
+      rolling: { onLaunch: false, keep: 'hours24' },
       dictation: { hotkey: 'right alt', rewriteHotkey: 'right ctrl', pasteMode: true, readyChime: false, startAtLogin: true },
       transcription: { ...ORUKEET, language: 'auto', keySaved: false, ownKey: false }, local: { modelFolder: '', idleMinutes: 20 },
       dictionary: { vocabulary: ['Rukoo', 'Orukeet', 'Hermes', 'bvdm.ai', 'Keendoc'], corrections: [{ from: 'rocco', to: 'Rukoo' }, { from: 'own key', to: 'Ownkey' }] },
@@ -83,7 +83,7 @@ function baseState() {
     models: { orukeet: model('orukeet', 'Orukeet', 487, 'loaded'), nemotron: model('nemotron', 'Nemotron 3 Diarization', 107, null) },
     speakers: null,
     storage: { folder: `${LOCAL}\\Rukoo Voice\\meetings`, usedBytes: 2.4e9, freeBytes: 182e9, cacheBytes: 0 },
-    rolling: { on: false, meeting: false, clips: false, folder: LOCAL + '\\Rukoo Voice\\Clips' },
+    rolling: { on: false, state: 'off', bytes: 0, meeting: false, clips: false, folder: LOCAL + '\\Rukoo Voice\\Clips' },
     screen: { available: true, hardwareEncoder: 'NVIDIA H.264 Encoder MFT', ocr: ['nl-NL', 'en-US'], monitors: 2 }, updates: { state: 'idle', version: null },
     ownkey: {
       running: false, keys: ['right alt', 'right ctrl'], configFound: true, configPath: '%APPDATA%\\Ownkey\\config.json', lastImport: NOW - 3 * 86_400_000,
@@ -401,11 +401,14 @@ export function createMock(params) {
       return answer;
     },
     settings_rolling: ({ action }) => {
-      if (state.rolling.meeting) fail('busy', 'Meeting in progress');
-      state.rolling.on = action !== 'stop';
-      if (action === 'save') state.rolling.clips = true;
+      const r = state.rolling;
+      if (action === 'start' && r.meeting) fail('busy', 'Meeting in progress');
+      if (action === 'save' && !r.bytes) fail('nothing_recorded', 'Nothing was recorded in the last 5 minutes.');
+      if (action === 'start') Object.assign(r, { on: true, state: 'recording', bytes: 1.2e9, clips: true });
+      if (action === 'stop') Object.assign(r, { on: false, state: 'off' });
+      if (action === 'clear') r.bytes = 0;
       emit();
-      return action === 'save' ? 'Rukoo-1797263844609.mp4' : '';
+      return action === 'save' ? '2026-12-22_10-10-00_to_2026-12-22_10-15-00' : '';
     },
     settings_set: ({ key, value }) => {
       const roles = ['dictation.hotkey', 'dictation.rewriteHotkey', 'meetings.stopKey'];

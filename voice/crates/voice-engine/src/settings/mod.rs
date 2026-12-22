@@ -197,9 +197,7 @@ pub fn state(core: &Core, read_permissions: bool) -> Value {
             "available": screen.available(), "hardwareEncoder": caps.hardware_encoder.map(|e| e.name),
             "ocr": caps.ocr, "monitors": caps.monitors.len(),
         })),
-        "rolling": { "on": core.meetings.controller.rolling_active(),
-            "meeting": core.meetings.controller.current().is_some(),
-            "clips": clips.is_dir(), "folder": clips },
+        "rolling": rolling_view(core, clips),
         "updates": { "state": update_state, "version": update_version },
         "ownkey": ownkey::state(core, &cfg, &slow.ownkey_keys, slow.ownkey_found, slow.ownkey_running),
         "sync": sync,
@@ -1105,7 +1103,25 @@ pub fn set_folder(core: &Arc<Core>, purpose: &str, path: PathBuf) -> Result<(), 
             if !path.is_absolute() || !path.is_dir() {
                 return Err(invalid("Choose an existing folder for clips."));
             }
-            commit(core, |cfg| cfg.clip_directory = path.display().to_string())
+            let old = clip_folder(core, &core.config());
+            if old == path {
+                return Ok(());
+            }
+            commit(core, |cfg| {
+                let (old, new) = (old.display().to_string(), path.display().to_string());
+                // What is left in the old folder expires there. The same folder under another name, such as a mapped
+                // drive, is still the current one.
+                let real = |f: &str| std::fs::canonicalize(f).unwrap_or_else(|_| PathBuf::from(f));
+                let now = real(&new);
+                cfg.rolling_old_folders.retain(|f| *f != old && real(f) != now);
+                if real(&old) != now {
+                    cfg.rolling_old_folders.push(old);
+                }
+                cfg.clip_directory = new;
+            })?;
+            #[cfg(windows)]
+            core.rolling_folder_changed();
+            Ok(())
         }
         "models" => commit(core, |cfg| cfg.local_model_directory = path.display().to_string()),
         // Meetings live in the data folder (voice/RECORDING.md); voice-meetings opens them there.
@@ -1178,6 +1194,18 @@ pub fn import_ownkey(core: &Arc<Core>) -> Result<Value, ApiError> {
     ownkey::import_into(core, &path)
 }
 
+/// `on` is the switch, `state` what happens now; `clips` whether the folder is there to open.
+fn rolling_view(core: &Core, folder: PathBuf) -> Value {
+    let meeting = core.meetings.controller.current().is_some();
+    #[cfg(windows)]
+    let (state, bytes) = (core.rolling_state(), core.meetings.controller.rolling_bytes.load(Ordering::Acquire));
+    #[cfg(not(windows))]
+    let (state, bytes) = ("off", 0);
+    let on = state != "off";
+    json!({ "on": on, "state": state, "bytes": bytes, "meeting": meeting, "clips": folder.is_dir(), "folder": folder })
+}
+
+/// Holds the screen history and what is saved from it.
 pub(crate) fn clip_folder(core: &Core, cfg: &Config) -> PathBuf {
     let path = PathBuf::from(&cfg.clip_directory);
     if path.is_absolute() {

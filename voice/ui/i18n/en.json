@@ -4,16 +4,16 @@
     "description": "Windows screen replay when a connected app did not acknowledge the capture request."
   },
   "settings.rolling.group": {
-    "message": "Screen replay",
-    "description": "Windows screen replay in Voice Settings and the tray."
+    "message": "Screen history",
+    "description": "Group title for the rolling screenshots with their text. voice/ui/settings.js (rollingCard)."
   },
   "settings.rolling.title": {
     "message": "Rolling recording",
     "description": "Windows screen replay in Voice Settings and the tray."
   },
   "settings.rolling.help": {
-    "message": "Keep the last 5 minutes of one screen without sound. Visible windows and notifications may appear. Turning this off, starting a meeting or reconnecting a protected app clears replays.",
-    "description": "Windows screen replay in Voice Settings and the tray."
+    "message": "Saves a screenshot and its text when your screen changes, at most once a second. Follows the screen you work on. Visible windows and notifications are included.",
+    "description": "Windows screen history in Voice Settings."
   },
   "settings.rolling.onLaunch": {
     "message": "Start recording when Voice opens",
@@ -27,13 +27,49 @@
     "message": "Recording screen",
     "description": "Windows screen replay in Voice Settings and the tray."
   },
+  "settings.rolling.waiting": {
+    "message": "Waiting for your screen",
+    "description": "Status next to the switch while recording is on but the screen can't be captured yet, such as behind the lock screen."
+  },
+  "settings.rolling.disk": {
+    "message": "Not enough disk space",
+    "description": "Status next to the switch while recording is on but waits for free disk space."
+  },
+  "settings.rolling.paused": {
+    "message": "Paused during this meeting. Continues afterwards.",
+    "description": "Replaces the help text while a meeting records and the switch is on."
+  },
   "settings.rolling.meeting": {
     "message": "Available again after the meeting ends.",
     "description": "Windows screen replay in Voice Settings and the tray."
   },
   "settings.rolling.unavailable": {
-    "message": "Requires Windows screen capture and a hardware H.264 encoder.",
-    "description": "Windows screen replay in Voice Settings and the tray."
+    "message": "Requires Windows screen capture.",
+    "description": "Windows screen history in Voice Settings."
+  },
+  "settings.rolling.keep": {
+    "message": "Keep history for",
+    "description": "Row title of the choice between 1 hour and 7 days."
+  },
+  "settings.rolling.keepHelp": {
+    "message": "Uses {size}. The oldest screenshots go sooner at 10 GB.",
+    "description": "How much disk space the history takes; {size} is such as 1.2 GB."
+  },
+  "settings.rolling.hour1": {
+    "message": "1 hour",
+    "description": "A choice of Keep history for."
+  },
+  "settings.rolling.hours8": {
+    "message": "8 hours",
+    "description": "A choice of Keep history for."
+  },
+  "settings.rolling.hours24": {
+    "message": "24 hours",
+    "description": "A choice of Keep history for."
+  },
+  "settings.rolling.days7": {
+    "message": "7 days",
+    "description": "A choice of Keep history for."
   },
   "settings.rolling.save": {
     "message": "Save last 5 minutes",
@@ -48,24 +84,52 @@
     "description": "Windows screen replay in Voice Settings and the tray."
   },
   "settings.rolling.local": {
-    "message": "Local MP4",
-    "description": "Windows screen replay in Voice Settings and the tray."
+    "message": "Save a moment",
+    "description": "Row title next to the save button."
+  },
+  "settings.rolling.saveHelp": {
+    "message": "Screenshots, text and a video in a folder of their own.",
+    "description": "What the save button makes."
   },
   "settings.rolling.saved": {
-    "message": "Clip saved",
-    "description": "Windows screen replay in Voice Settings and the tray."
+    "message": "Saved",
+    "description": "Windows screen history in Voice Settings and the tray."
   },
   "settings.rolling.folder": {
-    "message": "Save clips to",
-    "description": "Windows screen replay in Voice Settings and the tray."
+    "message": "Save in",
+    "description": "Row title, and title of the folder picker: where the history and what is saved from it goes."
   },
   "settings.rolling.failed": {
-    "message": "Recording stopped. Check your display and hardware encoder, then try again.",
-    "description": "Windows screen replay in Voice Settings and the tray."
+    "message": "Recording didn't start. Check your display and folder, then try again.",
+    "description": "Windows screen history in Voice Settings."
   },
   "settings.rolling.saveFailed": {
-    "message": "Couldn't save the clip. Check free space and try again.",
-    "description": "Windows screen replay in Voice Settings and the tray."
+    "message": "Couldn't save. Check free space and try again.",
+    "description": "Windows screen history in Voice Settings."
+  },
+  "settings.rolling.nothing": {
+    "message": "Nothing was recorded in the last 5 minutes.",
+    "description": "Windows screen history in Voice Settings."
+  },
+  "settings.rolling.noVideo": {
+    "message": "Saved the screenshots and text. The video failed.",
+    "description": "Windows screen history in Voice Settings, when only the video could not be made."
+  },
+  "settings.rolling.clear": {
+    "message": "Remove history",
+    "description": "Row title and button that remove every screenshot of the history."
+  },
+  "settings.rolling.clearHelp": {
+    "message": "Removes every screenshot and its text. Folders you saved stay.",
+    "description": "Row description, also the question before deleting."
+  },
+  "settings.rolling.clearTitle": {
+    "message": "Remove your screen history?",
+    "description": "Title of the question before deleting."
+  },
+  "settings.rolling.clearFailed": {
+    "message": "Couldn't remove everything. Try again.",
+    "description": "Windows screen history in Voice Settings."
   },
   "settings.rolling.stop": {
     "message": "Stop rolling recording",

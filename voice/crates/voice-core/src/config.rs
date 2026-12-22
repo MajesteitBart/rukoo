@@ -93,12 +93,26 @@ config_choices! {
     RewriteTone { Auto, Professional, Casual, Friendly, Concise }
     Retention { #[serde(rename = "days7")] Days7, Keep, AfterTranscription }
     ScreenMode { Off, Frames, Video }
+    RollingKeep { Hours24, Hour1, Hours8, Days7 }
     UiLanguage { System, En, Nl }
     Theme { System, Light, Dark }
     PillEdge { Bottom, Top }
     // How meeting audio goes: recorded windows of up to 28 s, a realtime stream (for diarization it
     // covers uploads after the meeting too), or a finished track uploaded for diarization only.
     ConsentMode { Windows, Stream, Batch }
+}
+
+impl RollingKeep {
+    /// How long the screen history keeps a screenshot after it was last on screen.
+    pub fn ms(self) -> u64 {
+        3_600_000
+            * match self {
+                RollingKeep::Hour1 => 1,
+                RollingKeep::Hours8 => 8,
+                RollingKeep::Hours24 => 24,
+                RollingKeep::Days7 => 7 * 24,
+            }
+    }
 }
 
 impl Retention {
@@ -192,8 +206,12 @@ configuration! { dev_mode;
     audio_endpoint: String = DEFAULT_AUDIO_ENDPOINT.into(),
     audio_model: String = DEFAULT_AUDIO_MODEL.into() => plain,
     language: String = "auto".into() => |v| json!(sanitized_choice(v, &LANGUAGES, "auto")),
-    rolling_on_launch: bool = false => |v| json!(v == Some(&Value::Bool(true))),
+    // Not `rolling_on_launch`, which agreed to five minutes in memory and not to screenshots on disk.
+    screen_history_on_launch: bool = false => |v| json!(v == Some(&Value::Bool(true))),
+    rolling_keep: RollingKeep = RollingKeep::Hours24 => sanitized_enum::<RollingKeep>,
     clip_directory: String = String::new() => plain, // empty uses Clips under the Voice data folder
+    rolling_old_folders: Vec<String> = Vec::new() // chosen before, until the history left in them expired
+        => |v| json!(v.and_then(Value::as_array).map_or(Vec::new(), |f| f.iter().filter_map(Value::as_str).collect())),
     local_model_directory: String = String::new() => plain, // extracted Orukeet files; "" uses Ownkey's or ours
     local_model_idle_timeout_minutes: f64 = DEFAULT_IDLE_MINUTES => idle_minutes, // 0 keeps the model loaded
     vocabulary: Vec<String> = Vec::new() => |v| json!(cleanup::normalize_vocabulary(or_null(v))),
