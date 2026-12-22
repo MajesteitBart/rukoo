@@ -1,6 +1,6 @@
 # Rukoo's skills
 
-Each folder here is a skill in the [Agent Skills](https://agentskills.io) format: instructions for an email task that Rukoo offers to every agent in its chat panel. Rukoo ships this folder with the app.
+Each folder here is a skill in the [Agent Skills](https://agentskills.io) format: instructions for a task that Rukoo offers to every agent in its chat panel. Rukoo ships this folder with the app.
 
 A skill is a folder with a `SKILL.md` and, if it needs them, more files:
 

@@ -617,7 +617,7 @@
     "args": {
       "name": "nope"
     },
-    "error": "There is no skill named \"nope\". Skills: data-deletion-request, unsubscribe-via-browser."
+    "error": "There is no skill named \"nope\". Skills: data-deletion-request, screen-history, unsubscribe-via-browser."
   },
   {
     "tool": "read_skill",
@@ -627,6 +627,11 @@
         {
           "name": "data-deletion-request",
           "description": "Draft a GDPR request (AVG in Dutch) that asks the company behind an email to erase the user's personal data, say where it got the address and stop direct marketing, addressed to its privacy contact. Use for marketing mail from a company the user wants to be rid of. Writes a draft in the email's language for the user to send. Declines for spam, phishing and senders it can't identify.",
+          "source": "rukoo"
+        },
+        {
+          "name": "screen-history",
+          "description": "Search Rukoo Voice's rolling screen history on Windows or a saved range. Use when the user asks what was on screen, wants to find something they saw earlier, or wants to save a time range.",
           "source": "rukoo"
         },
         {
