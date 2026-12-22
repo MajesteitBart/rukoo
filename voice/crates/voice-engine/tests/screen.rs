@@ -222,7 +222,19 @@ fn the_screen_history_records_between_meetings_and_saves_ranges() {
         assert_eq!(rolling()["on"], false);
         let mine = chosen.join("history").join("notes.txt");
         std::fs::write(&mine, b"mine").unwrap();
+        // An earlier folder on a drive that isn't there now stays on the list, and is cleaned up once it is back.
+        let earlier = || {
+            let config = std::fs::read_to_string(h.data().join("config.json")).unwrap();
+            serde_json::from_str::<serde_json::Value>(&config).unwrap()["rolling_old_folders"].clone()
+        };
+        let away = h.data().join("unplugged");
+        std::fs::rename(&clips, &away).unwrap();
         engine.settings_rolling("clear").unwrap();
+        assert_eq!(earlier(), json!([clips]));
+        assert!(screenshots(&chosen).is_empty() && !screenshots(&away).is_empty());
+        std::fs::rename(&away, &clips).unwrap();
+        engine.settings_rolling("clear").unwrap();
+        assert_eq!(earlier(), json!([]));
         assert!(screenshots(&chosen).is_empty() && screenshots(&clips).is_empty());
         assert_eq!(rolling()["bytes"], 0);
         assert!(mine.is_file() && saved.join("video.mp4").is_file());

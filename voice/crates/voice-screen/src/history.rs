@@ -110,9 +110,11 @@ fn moment(text: &str, now: u64, after: Option<u64>) -> Option<u64> {
     if let Some((year, month, day)) = date {
         return on(Local { year, month, day, hour, minute, second });
     }
+    // From noon, as a day can have 23 or 25 hours.
+    let noon = |t| unix(&Local { hour: 12, minute: 0, second: 0, ..local(t)? });
     match after {
-        Some(after) => on(local(after)?).filter(|t| *t > after).or_else(|| on(local(after + DAY_MS)?)),
-        None => on(local(now)?).filter(|t| *t <= now).or_else(|| on(local(now - DAY_MS)?)),
+        Some(after) => on(local(after)?).filter(|t| *t > after).or_else(|| on(local(noon(after)? + DAY_MS)?)),
+        None => on(local(now)?).filter(|t| *t <= now).or_else(|| on(local(noon(now)? - DAY_MS)?)),
     }
 }
 
@@ -221,5 +223,13 @@ mod tests {
         assert_eq!(moment("2026-12-20 10:15", now, None), Some(at(20, 10, 15)));
         assert_eq!(moment("2026-02-30 10:15", now, None), None);
         assert_eq!(local(at(20, 10, 15)).unwrap().time(), "2026-12-20 10:15:00");
+    }
+
+    /// Days of 23 and 25 hours in Europe; where the clock doesn't change these hold too.
+    #[test]
+    fn the_day_beside_one_with_a_clock_change_is_its_neighbour() {
+        let at = |month, day, hour, minute| unix(&Local { year: 2026, month, day, hour, minute, second: 0 }).unwrap();
+        assert_eq!(moment("23:50", at(3, 30, 0, 10), None), Some(at(3, 29, 23, 50)));
+        assert_eq!(moment("00:10", at(10, 26, 0, 20), Some(at(10, 25, 0, 30))), Some(at(10, 26, 0, 10)));
     }
 }

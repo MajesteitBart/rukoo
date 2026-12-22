@@ -160,8 +160,10 @@ impl Core {
             match work(path, bytes) {
                 Ok(kept) => {
                     bytes += kept.bytes;
+                    // A folder on a drive that isn't there now looks empty too: it stays on the list until it is back.
+                    let there = path.parent().filter(|folder| folder.is_dir());
                     if n > 0 && kept.shots == 0 {
-                        empty.extend(path.parent().map(|p| p.display().to_string()));
+                        empty.extend(there.map(|folder| folder.display().to_string()));
                     }
                 }
                 Err(e) => error = Some(failed(format!("Couldn't clean up the screen history: {e}"))),
