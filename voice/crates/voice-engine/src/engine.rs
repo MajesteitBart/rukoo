@@ -782,9 +782,10 @@ pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
     loop {
         thread::sleep(WATCH_POLL);
         let Some(core) = core.upgrade().filter(|core| !core.shutting_down()) else { return };
-        // Keep connection and handshake-refusal status responsive even when idle.
+        // Here and not in `rolling::supervise`, whose cleanup can take long: an app that left shows its windows 2 s later.
         #[cfg(windows)]
         core.reap_rolling();
+        // Keep connection and handshake-refusal status responsive even when idle.
         core.rukoo_changed();
         let active =
             core.meetings.following() || core.meetings.bridge.as_ref().is_some_and(|bridge| bridge.rukoo_clients() > 0);

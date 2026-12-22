@@ -448,33 +448,40 @@ function permissionsCard() {
   }).join(''));
 }
 let rollingBusy = '', rollingSaved = '', rollingError = '';
+const ROLLING_KEEP = [['hour1', 'settings.rolling.hour1'], ['hours8', 'settings.rolling.hours8'], ['hours24', 'settings.rolling.hours24'], ['days7', 'settings.rolling.days7']];
+const ROLLING_STATES = { recording: ['ok', 'settings.rolling.active'], waiting: ['off', 'settings.rolling.waiting'], disk: ['warn', 'settings.rolling.disk'] };
+const ROLLING_ERRORS = { protection: 'settings.rolling.protection', nothing_recorded: 'settings.rolling.nothing', no_video: 'settings.rolling.noVideo' };
+const ROLLING_FAILED = { save: 'settings.rolling.saveFailed', clear: 'settings.rolling.clearFailed' };
 function rollingCard() {
-  const { on, meeting, clips, folder } = state.rolling;
-  const unavailable = !on && (state.screen?.available === false || state.screen?.hardwareEncoder === null);
-  const help = meeting ? 'meeting' : unavailable ? 'unavailable' : 'help';
+  const { on, meeting, clips, folder, bytes: used } = state.rolling;
+  const unavailable = !on && state.screen?.available === false;
+  const help = meeting ? (on ? 'paused' : 'meeting') : unavailable ? 'unavailable' : 'help';
   const control = row({ title: t('settings.rolling.title'), desc: t('settings.rolling.' + help),
-    toggle: on, action: 'rolling:toggle', disabled: meeting || unavailable || Boolean(rollingBusy),
-    side: rollingBusy === 'start' ? status('busy', t('settings.rolling.starting')) : on ? status('ok', t('settings.rolling.active')) : '',
+    toggle: on, action: 'rolling:toggle', disabled: (meeting && !on) || unavailable || Boolean(rollingBusy),
+    side: rollingBusy === 'start' ? status('busy', t('settings.rolling.starting')) : on && !meeting ? statusOf(ROLLING_STATES, state.rolling.state, ROLLING_STATES.waiting) : '',
     below: rollingError ? notes(t(rollingError)) : '' });
-  const save = on ? smallBtn('rolling:save', t(rollingBusy === 'save' ? 'settings.rolling.saving' : 'settings.rolling.save'), 'primary') : '';
-  const output = row({ title: rollingSaved ? t('settings.rolling.saved') : t('settings.rolling.local'),
-    desc: rollingSaved, side: save });
+  const startup = toggleRow('rolling.onLaunch', 'settings.rolling.onLaunch', 'settings.rolling.launchHelp');
+  const keep = row({ title: t('settings.rolling.keep'), desc: t('settings.rolling.keepHelp', { size: bytes(used || 0) }),
+    side: segmented('rolling.keep', ROLLING_KEEP, state.config.rolling.keep, t('settings.rolling.keep')) });
+  const save = row({ title: t(rollingSaved ? 'settings.rolling.saved' : 'settings.rolling.local'), desc: rollingSaved || t('settings.rolling.saveHelp'),
+    side: smallBtn('rolling:save', t(rollingBusy === 'save' ? 'settings.rolling.saving' : 'settings.rolling.save'), 'primary') });
   const destination = row({ title: t('settings.rolling.folder'),
     side: '<div class="side">' + (clips ? smallBtn('open:clips', t('common.openFolder')) : '') +
       smallBtn('folder:clips', t('common.browse')) + '</div>',
     below: '<div class="value plain mono selectable">' + esc(folder) + '</div>' });
-  const startup = toggleRow('rolling.onLaunch', 'settings.rolling.onLaunch', 'settings.rolling.launchHelp');
-  return card(control + startup + (on || rollingSaved ? output : '') + destination);
+  const clear = row({ title: t('settings.rolling.clear'), desc: t('settings.rolling.clearHelp'), side: smallBtn('rolling:clear', t('common.remove')) });
+  return card(control + startup + keep + (on || used || rollingSaved ? save : '') + destination + (used ? clear : ''));
 }
 async function rollingAction(arg) {
   if (rollingBusy) return;
-  const action = arg === 'toggle' ? state.rolling.on ? 'stop' : 'start' : 'save';
+  const action = arg === 'toggle' ? state.rolling.on ? 'stop' : 'start' : arg;
+  if (action === 'clear' && !(await confirmRemoval(t('settings.rolling.clearTitle'), t('settings.rolling.clearHelp'), t('common.remove')))) return;
   rollingBusy = action; rollingError = ''; rollingSaved = ''; render();
   try {
     rollingSaved = await invoke('settings_rolling', { action });
   } catch (error) {
-    if (!state.rolling.meeting) rollingError = error?.code === 'protection' ? 'settings.rolling.protection'
-      : action === 'save' ? 'settings.rolling.saveFailed' : 'settings.rolling.failed';
+    rollingError = ROLLING_ERRORS[error?.code] || ROLLING_FAILED[action] || 'settings.rolling.failed';
+    if (action === 'start' && state.rolling.meeting) rollingError = '';
   } finally { rollingBusy = ''; render(); }
 }
 

@@ -51,7 +51,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     warm_vision();
     let passed = runner::run_cases!(
-        rolling_yields_to_audio_only_meetings,
+        the_screen_history_records_between_meetings_and_saves_ranges,
         voice_started_meeting_waits_for_rukoo_then_captures,
         the_watchdog_restarts_a_killed_screen_process,
     );
@@ -95,97 +95,163 @@ fn warm_vision() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
-fn rolling_yields_to_audio_only_meetings() {
+/// What is written about a screenshot.
+#[cfg(windows)]
+fn sidecar(path: &Path) -> serde_json::Value {
+    std::fs::read(path.with_extension("json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+}
+
+/// The screenshots in a folder's history whose text is read, oldest first.
+#[cfg(windows)]
+fn screenshots(folder: &Path) -> Vec<PathBuf> {
+    let list =
+        |dir: &Path| std::fs::read_dir(dir).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
+    let mut shots: Vec<_> = list(&folder.join("history")).iter().flat_map(|day| list(day)).collect();
+    shots.retain(|path| path.extension().is_some_and(|e| e == "jpg"));
+    shots.retain(|path| sidecar(path)["ocr"].as_str().is_some_and(|ocr| ocr != "skipped"));
+    shots.sort();
+    shots
+}
+
+fn the_screen_history_records_between_meetings_and_saves_ranges() {
     #[cfg(windows)]
     {
         let mut h = support::Harness::new("rolling");
         h.recorder_exe = exe();
         h.test_sources = Some("mic=synthetic:tone:440,call=synthetic:idle".into());
-        h.config(json!({"meetingsScreen": "off"}));
+        // Recording in memory was agreed to before; screenshots on disk start off.
+        h.config(json!({"meetingsScreen": "off", "rolling_on_launch": true}));
+        let (free, front) = (h.data().join("free"), h.data().join("front"));
+        std::fs::write(&free, "9000000000").unwrap();
         let start = || {
             let mut options = h.options();
-            options.test_screen = Some(format!("{SCREEN},software-encoder,warp"));
+            let (free, front) = (free.display(), front.display());
+            options.test_screen = Some(format!("{SCREEN},warp,monitors=2,free-bytes-file={free},front-file={front}"));
             let mut services = h.services();
             services.screen_exe = exe();
             voice_engine::start_with(options, h.sink.clone(), services).unwrap()
         };
         let engine = start();
-        assert_eq!(engine.settings_state()["config"]["rolling"]["onLaunch"], false);
+        let rolling = || engine.settings_state()["rolling"].clone();
+        assert_eq!(engine.settings_state()["config"]["rolling"], json!({"onLaunch": false, "keep": "hours24"}));
         engine.settings_set("rolling.onLaunch", json!(true)).unwrap();
-        engine.settings_set("meetings.screen", json!("off")).unwrap();
+        engine.settings_set("rolling.keep", json!("hour1")).unwrap();
+        assert!(engine.settings_set("rolling.keep", json!("forever")).is_err());
         let control = engine.meeting_control().unwrap();
         let freeze = || control.replay(json!({"op":"freeze","seconds":60}));
         assert!(freeze().is_err());
-        assert!(!engine.tray_state().rolling);
+        assert_eq!(rolling()["on"], false);
+        assert_eq!(engine.settings_rolling("save").unwrap_err().code, "nothing_recorded");
+
         engine.settings_rolling("start").unwrap();
         assert!(engine.tray_state().rolling);
         assert!(engine.settings_rolling("start").is_err());
         assert_eq!(engine.settings_state()["sync"]["screenRecording"], true);
-        thread::sleep(Duration::from_secs(2));
         let clips = h.data().join("Clips");
+        wait_for("screenshots on disk", || screenshots(&clips).len() >= 2);
+        wait_for("the recording state", || rolling()["state"] == "recording");
         let pin = freeze().unwrap();
-        assert!(pin["count"].as_u64().unwrap() >= 1);
+        assert!(pin["count"].as_u64().unwrap() >= 2);
         assert_eq!(pin["pin"].as_str().unwrap().len(), 64);
         let frame = || control.replay(json!({"op":"frame","id":pin["pin"],"index":0}));
         let first = frame().unwrap();
         assert!(first["jpeg"].as_str().unwrap().starts_with("/9j/"));
-        assert!(!clips.exists());
-        let movie = clips.join(engine.settings_rolling("save").unwrap());
-        let index = voice_screen_files::mp4::index_path(&movie).unwrap();
-        assert!(index.fragments[0].first_sync);
-        assert!(index.to_ms(index.fragments.last().unwrap().end()) >= 1500);
-        let chosen = h.data().join("Saved clips \u{00e9}");
-        assert!(engine.settings_set_folder("clips", chosen.clone()).is_err());
-        std::fs::create_dir(&chosen).unwrap();
-        std::fs::write(chosen.join("rolling.partial"), b"unrelated").unwrap();
-        engine.settings_set_folder("clips", chosen.clone()).unwrap();
-        assert_eq!(engine.settings_state()["rolling"]["folder"], json!(chosen));
-        assert!(engine.tray_state().rolling);
-        thread::sleep(Duration::from_millis(500));
-        let custom = chosen.join(engine.settings_rolling("save").unwrap());
-        let index = voice_screen_files::mp4::index_path(&custom).unwrap();
-        assert!(index.to_ms(index.fragments.last().unwrap().end()) >= 2000);
-        assert!(movie.is_file());
-        assert_eq!(std::fs::read(chosen.join("rolling.partial")).unwrap(), b"unrelated");
+
+        let saved = clips.join("saved").join(engine.settings_rolling("save").unwrap());
+        assert!(voice_screen_files::history::read_folder(&saved).unwrap().len() >= 2);
+        let video = voice_screen_files::mp4::index_path(&saved.join("video.mp4")).unwrap();
+        assert!(video.to_ms(video.fragments.last().unwrap().end()) >= 1500);
+        assert!(saved.join("text.md").is_file());
         assert_eq!(frame().unwrap(), first);
         control.replay(json!({"op":"release","id":pin["pin"]})).unwrap();
         assert!(frame().is_err());
+
+        // It follows the window in front to the other monitor.
+        let monitor = |path: &PathBuf| sidecar(path)["monitor"].clone();
+        assert!(screenshots(&clips).iter().all(|path| monitor(path) == r"\\.\SYNTHETIC1"));
+        std::fs::write(&front, r"\\.\SYNTHETIC2").unwrap();
+        wait_for("the monitor in front", || {
+            screenshots(&clips).last().is_some_and(|path| monitor(path) == r"\\.\SYNTHETIC2")
+        });
+
+        // A nearly full disk pauses it, and it goes on by itself.
+        std::fs::write(&free, "1000").unwrap();
+        wait_for("the pause", || rolling()["state"] == "disk");
+        thread::sleep(Duration::from_millis(1500)); // for the text of the last ones
+        let full = screenshots(&clips).len();
+        thread::sleep(Duration::from_millis(2000));
+        assert_eq!(screenshots(&clips).len(), full);
+        std::fs::write(&free, "9000000000").unwrap();
+        wait_for("space again", || screenshots(&clips).len() > full);
+
+        // Another folder takes over by itself; what is left in the first one stays until it expires.
+        let chosen = h.data().join("Screen \u{00e9}");
+        assert!(engine.settings_set_folder("clips", chosen.clone()).is_err());
+        std::fs::create_dir(&chosen).unwrap();
+        engine.settings_set_folder("clips", chosen.clone()).unwrap();
+        assert_eq!(rolling()["folder"], json!(chosen));
+        wait_for("screenshots in the chosen folder", || !screenshots(&chosen).is_empty());
+        assert!(!screenshots(&clips).is_empty());
+
+        // The same folder under another name is not an earlier one.
+        let again = chosen.join("..").join(chosen.file_name().unwrap());
+        engine.settings_set_folder("clips", again).unwrap();
+        let config = std::fs::read_to_string(h.data().join("config.json")).unwrap();
+        let config: serde_json::Value = serde_json::from_str(&config).unwrap();
+        assert_eq!(config["rolling_old_folders"], json!([clips]));
+        engine.settings_set_folder("clips", chosen.clone()).unwrap();
+        wait_for("recording again", || rolling()["state"] == "recording");
+        wait_for("a new frame", || freeze().is_ok());
+
         let other = freeze().unwrap();
         let id = engine.start_meeting().unwrap();
         assert!(control.replay(json!({"op":"frame","id":other["pin"],"index":0})).is_err());
-        drop(control);
         assert!(!engine.tray_state().rolling);
-        assert!(engine.settings_rolling("save").is_err());
         assert!(engine.settings_rolling("start").is_err());
+        assert_eq!(rolling()["on"], true, "it goes on after the meeting");
+        engine.settings_rolling("save").unwrap();
+        let during = screenshots(&chosen).len();
         engine.pause_meeting().unwrap();
-        assert!(engine.settings_rolling("start").is_err());
+        thread::sleep(Duration::from_millis(1500));
+        assert_eq!(screenshots(&chosen).len(), during, "nothing is recorded during a meeting");
         assert!(!h.data().join("meetings").join(&id).join("screen").exists());
         engine.stop_meeting(voice_engine::StopReason::User).unwrap();
-        assert!(!engine.tray_state().rolling);
-        engine.settings_rolling("start").unwrap();
+        wait_for("recording after the meeting", || screenshots(&chosen).len() > during);
+
         engine.settings_rolling("stop").unwrap();
-        assert!(!engine.tray_state().rolling);
-        engine.settings_rolling("start").unwrap();
+        assert_eq!(rolling()["on"], false);
+        let mine = chosen.join("history").join("notes.txt");
+        std::fs::write(&mine, b"mine").unwrap();
+        // An earlier folder on a drive that isn't there now stays on the list, and is cleaned up once it is back.
+        let earlier = || {
+            let config = std::fs::read_to_string(h.data().join("config.json")).unwrap();
+            serde_json::from_str::<serde_json::Value>(&config).unwrap()["rolling_old_folders"].clone()
+        };
+        let away = h.data().join("unplugged");
+        std::fs::rename(&clips, &away).unwrap();
+        engine.settings_rolling("clear").unwrap();
+        assert_eq!(earlier(), json!([clips]));
+        assert!(screenshots(&chosen).is_empty() && !screenshots(&away).is_empty());
+        std::fs::rename(&away, &clips).unwrap();
+        engine.settings_rolling("clear").unwrap();
+        assert_eq!(earlier(), json!([]));
+        assert!(screenshots(&chosen).is_empty() && screenshots(&clips).is_empty());
+        assert_eq!(rolling()["bytes"], 0);
+        assert!(mine.is_file() && saved.join("video.mp4").is_file());
+        thread::sleep(Duration::from_millis(1500));
+        assert!(!engine.tray_state().rolling, "it stays off");
+        drop(control);
         engine.shutdown();
         drop(engine);
-        std::fs::write(clips.join("rolling.partial"), b"interrupted").unwrap();
+
         let again = start();
-        wait_for("automatic rolling recording", || again.tray_state().rolling);
-        let replay = again.meeting_control().unwrap();
-        wait_for("first new replay sample", || replay.replay(json!({"op":"freeze","seconds":60})).is_ok());
-        assert!(replay.replay(json!({"op":"frame","id":other["pin"],"index":0})).is_err());
-        drop(replay);
+        wait_for("recording when Voice opens", || !screenshots(&chosen).is_empty());
         again.settings_set("rolling.onLaunch", json!(false)).unwrap();
         assert!(again.tray_state().rolling);
-        assert_eq!(again.folder_path(voice_engine::Folder::Clips), Some(chosen));
-        assert!(custom.is_file());
-        assert_eq!(std::fs::read_dir(clips).unwrap().count(), 1);
-        assert!(movie.is_file());
         again.shutdown();
         drop(again);
         let off = start();
-        assert_eq!(off.settings_state()["config"]["rolling"]["onLaunch"], false);
-        assert!(!off.tray_state().rolling);
+        assert_eq!(off.settings_state()["rolling"]["on"], false);
         off.shutdown();
     }
 }

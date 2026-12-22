@@ -253,15 +253,10 @@ pub fn start_with(options: EngineOptions, sink: Arc<dyn UiSink>, services: Servi
     core.meetings.screen.recover(live.as_deref());
     core.meetings.screen.probe_async();
     #[cfg(windows)]
-    if cfg.rolling_on_launch {
+    {
+        core.meetings.controller.rolling_on.store(cfg.screen_history_on_launch, std::sync::atomic::Ordering::Release);
         let weak = Arc::downgrade(&core);
-        let _ = std::thread::Builder::new().name("rolling-launch".into()).spawn(move || {
-            // Give an already running Mail time to discover Voice (5 s poll) and protect its windows.
-            std::thread::sleep(std::time::Duration::from_secs(6));
-            if let Some(core) = weak.upgrade() {
-                core.launch_rolling();
-            }
-        });
+        let _ = std::thread::Builder::new().name("rolling-screen".into()).spawn(move || rolling::supervise(weak));
     }
     for id in core.meetings.unfinished() {
         core.follow(&id);

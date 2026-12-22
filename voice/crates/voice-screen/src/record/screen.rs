@@ -674,7 +674,7 @@ impl<P: Platform> Screen<P> {
         }
         match self.platform.pixels(&device, frame) {
             Ok(pixels) => {
-                if self.worker.send(FrameJob { id: id.clone(), t, pixels }) {
+                if self.worker.send(FrameJob { id: id.clone(), t, file: paths::frame_file(&id), pixels }) {
                     self.saver.saved(t, thumb);
                     self.last_frame_id = Some(id);
                 }
@@ -735,6 +735,7 @@ impl<P: Platform> Screen<P> {
             start_t: t,
             encoder_fail_at: test.encoder_fail_at_ms,
             disk_fail_at: if let Some((Part::Video, at)) = test.write_fail { Some(at) } else { None },
+            from_files: false,
         };
         let (width, height) = (frame.width, frame.height);
         let start = VideoStart { path: self.dir.join(&file), file: file.clone(), seq, width, height, options };

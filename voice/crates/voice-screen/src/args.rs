@@ -12,7 +12,8 @@ usage:
   rukoo-voice-screen record   --meeting <dir> --mode off|frames|video [--resume] [--monitor <id>] [--test <spec>]
   rukoo-voice-screen finalize --meeting <dir> [--reason interrupted|failed]
   rukoo-voice-screen probe
-  rukoo-voice-screen inspect <file.mp4>";
+  rukoo-voice-screen inspect <file.mp4>
+  rukoo-voice-screen history  save|video ...";
 
 /// macOS also takes `--exclude-pid`, the processes whose windows ScreenCaptureKit leaves out.
 #[cfg(target_os = "macos")]
@@ -61,6 +62,8 @@ pub struct TestSpec {
     pub software_encoder: bool,
     pub no_hardware: bool,
     pub free_bytes_file: Option<PathBuf>,
+    /// Holds the id of the monitor with the window in front, for the rolling history.
+    pub front_file: Option<PathBuf>,
     pub encoder_fail_at_ms: Option<u64>,
     pub write_fail: Option<(Part, u64)>,
     pub device_lost_at_ms: Option<u64>,
@@ -110,6 +113,7 @@ impl TestSpec {
                 #[cfg(target_os = "macos")]
                 ("format", Some("bgra")) => test.biplanar = false,
                 ("free-bytes-file", Some(v)) if !v.is_empty() => test.free_bytes_file = Some(PathBuf::from(v)),
+                ("front-file", Some(v)) if !v.is_empty() => test.front_file = Some(PathBuf::from(v)),
                 ("encoder-fail-at", Some(v)) => test.encoder_fail_at_ms = Some(ms(v, key)?),
                 ("write-fail", Some(v)) => {
                     let (what, at) = v

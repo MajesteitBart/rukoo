@@ -113,7 +113,7 @@ describe("Reconnect and replay", () => {
     return s;
   }
 
-  test('rolling video protects windows and suppresses notifications without a meeting', async (t) => {
+  test('the rolling screen history protects windows without a meeting and leaves notifications on', async (t) => {
     const { dir, file, voice } = await setup(t);
     voice.writeDiscovery();
     const s = service(t, dir, file, { protectDelayMs: 5 }).init();
@@ -125,11 +125,10 @@ describe("Reconnect and replay", () => {
     peer.send({ type: 'rolling', request: 17 });
     await until(() => sent.some((m) => m.type === 'rolling' && m.request === 17), 'protection ack');
     assert.equal(s.protects.at(-1).on, true);
-    assert.equal(s.screenRecording(), true);
+    assert.equal(s.screenRecording(), false);
     assert.equal(s.recording(), null);
     peer.send({ type: 'rolling', request: 0 });
-    await until(() => !s.screenRecording(), 'release');
-    assert.equal(s.protects.at(-1).on, false);
+    await until(() => s.protects.at(-1).on === false, 'release');
   });
 
   test('after a restart Rukoo asks for what came after the last event it applied, and gets only that', async (t) => {

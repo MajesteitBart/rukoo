@@ -179,7 +179,10 @@ type Inner<'a> = MutexGuard<'a, Option<Live>>;
 
 pub struct Controller {
     #[cfg(windows)]
-    pub(crate) allow_launch: std::sync::atomic::AtomicBool,
+    /// Whether the screen history is on: it records between meetings, which end its session.
+    pub(crate) rolling_on: std::sync::atomic::AtomicBool,
+    #[cfg(windows)]
+    pub(crate) rolling_bytes: std::sync::atomic::AtomicU64,
     #[cfg(windows)]
     pub(crate) rolling: Mutex<Option<crate::rolling::Session>>,
     lib: Library,
@@ -206,12 +209,11 @@ impl Controller {
     ) -> io::Result<Arc<Controller>> {
         let controller = Arc::new(Controller {
             #[cfg(windows)]
-            allow_launch: std::sync::atomic::AtomicBool::new(true),
+            rolling_on: std::sync::atomic::AtomicBool::new(false),
             #[cfg(windows)]
-            rolling: {
-                let _ = fs::remove_file(options.data_dir.join("Clips/rolling.partial"));
-                Mutex::new(None)
-            },
+            rolling_bytes: std::sync::atomic::AtomicU64::new(0),
+            #[cfg(windows)]
+            rolling: Mutex::new(None),
             lib: Library::open(&options.data_dir)?,
             exe: options.recorder_exe,
             logs: voice_core::paths::logs_dir(&options.data_dir),
@@ -270,7 +272,6 @@ impl Controller {
     fn stop_rolling(&self) {
         #[cfg(windows)]
         {
-            self.allow_launch.store(false, std::sync::atomic::Ordering::Release);
             *lock(&self.rolling) = None;
         }
     }

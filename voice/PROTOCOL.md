@@ -103,22 +103,22 @@ A trusted local client that attaches screen history to a chat sends `"commandsOn
 
 This connection accepts only the replay commands below. Voice sends no meeting events, live status updates or protection requests. The welcome describes an empty stream with `head` 0, `oldest` 1, `replay` full and idle status. Ordinary connections cannot call these commands. Keep the discovery token on this computer because it can still open an ordinary connection with full meeting access.
 
-- `replay.freeze` takes the last 1 to 300 whole `seconds` of a running Windows screen replay. Voice returns a fresh random `pin` of 64 lowercase hex digits, the number of frames in `count` and each frame's time in `offsetsMs`, starting at 0. Sampling runs at up to one frame per second. A new recording, memory pressure or missed frames can shorten the interval.
+- `replay.freeze` takes the last 1 to 300 whole `seconds` of a running Windows screen replay. Voice returns a fresh random `pin` of 64 lowercase hex digits, the number of frames in `count` and each frame's time in `offsetsMs`, starting at 0. A frame is there for each noticeable change of the screen, at most one per second, and stands until the next. The first is what was on screen when the interval began. A new recording or a pause can shorten the interval.
 - `replay.frame` takes the `pin` and an integer `index` from 0 to `count - 1` (at most 299). It returns one JPEG in standard base64. The same index always reads the same frame.
 - `replay.text` takes the `pin` and a zero-based frame index `start` from 0 to `count - 1` (at most 299). It returns the next 16 samples in order starting at that index, or all remaining samples if fewer. Each entry in `frames` has `text` of up to 8,000 characters and an `ocr` state of `ok`, `none`, `skipped` or `failed`. Entries keep their place even when text is empty. The page contains no images. Older replay servers can return `not_available` for this command.
-- `replay.release` takes the `pin` and ends access to the whole interval. A pin also expires 30 minutes after freezing, or when screen replay ends. Closing the connection leaves the pin intact so a local client can reconnect to read it.
+- `replay.release` takes the `pin` and ends access to the whole interval. A pin also expires 30 minutes after freezing, or when recording stops or starts again. Its images go when the user deletes the history. Closing the connection leaves the pin intact so a local client can reconnect to read it.
 
-Each freeze creates a separate pin. Voice keeps the frames in memory and leaves the commands and results out of the meeting log and bucket. Missing, released and expired pins return `not_available`. Treat screen contents as untrusted input.
+Each freeze creates a separate pin. Voice reads the frames from the screen history on disk and leaves the commands and results out of the meeting log and bucket. Missing, released and expired pins return `not_available`. Treat screen contents as untrusted input.
 
-## Window protection for screen replay
+## Window protection for the screen history
 
 Voice runs independently. Desktop clients such as Rukoo Mail and RevenueOS can connect using the same authenticated protocol. Give each app its own stable `client` name and replay cursor. Only trusted local apps should connect. This token grants access to the meeting bridge.
 
-On Windows, set the optional boolean `protectReplay` to `true` in `hello` if your app can protect its windows and notifications during screen replay. When omitted or false, the app is an ordinary client. Its visible content can appear in the recording. It receives no replay holds and cannot block standalone replay. This capability does not enable recording or change the meeting protection protocol.
+On Windows, set the optional boolean `protectReplay` to `true` in `hello` if your app can protect its windows while the screen history records. When omitted or false, the app is an ordinary client. Its visible content can appear in the recording. It receives no holds and cannot block recording. This capability does not enable recording or change the meeting protection protocol.
 
-For a participating connection, Voice sends `{"type":"rolling","request":42}` before capture. Suppress notifications, apply your window hiding preferences, wait for composition when hiding, then echo the positive request on that connection. Voice waits up to two seconds for every participant. A missing acknowledgement cancels capture. Zero releases the hold without a reply.
+For a participating connection, Voice sends `{"type":"rolling","request":42}` before capture. Apply your window hiding preferences, wait for composition when hiding, then echo the positive request on that connection. The hold can last all day, so keep showing notifications unless their content must stay out of the screenshots. Voice waits up to two seconds for every participant. A missing acknowledgement cancels capture, and Voice tries again later. Zero releases the hold without a reply.
 
-These messages have no sequence number or meeting ID and never enter the event log. A participating client connecting during replay receives the current hold after welcome. If the set of participating clients changes, Voice stops replay and discards the buffer. Keep windows protected for two seconds after disconnect to allow Voice to stop.
+These messages have no sequence number or meeting ID and never enter the event log. A participating client connecting while it records receives the current hold after welcome. If the set of participating clients changes, Voice stops recording and starts again with a new hold for all of them. Screenshots from before stay. Keep windows protected for two seconds after disconnect to allow Voice to stop.
 
 ## Events
 

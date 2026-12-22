@@ -112,6 +112,8 @@ pub struct WriterOptions {
     pub start_t: u64,
     pub encoder_fail_at: Option<u64>,
     pub disk_fail_at: Option<u64>,
+    /// Frames come from files, faster than real time: the sink writer makes the caller wait for the encoder.
+    pub from_files: bool,
 }
 
 /// One video file, driven by the encoder thread. A frame goes in when the next arrives, so a sample lasts

@@ -81,11 +81,31 @@ pub enum Decision {
     Save,
 }
 
+/// How often frames may be saved. A meeting saves the moments that matter; the rolling history follows along.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pace {
+    pub min_gap: u64,
+    pub busy_gap: u64,
+    pub max_pending: u64,
+}
+
+impl Pace {
+    /// At most one frame a second, also while the screen keeps changing.
+    pub const HISTORY: Pace = Pace { min_gap: 1_000, busy_gap: 1_000, max_pending: 1_000 };
+}
+
+impl Default for Pace {
+    fn default() -> Pace {
+        Pace { min_gap: MIN_GAP_MS, busy_gap: BUSY_GAP_MS, max_pending: MAX_PENDING_MS }
+    }
+}
+
 /// Decides which captured frames to save; pure, times in meeting ms. Offer every frame, a still screen re-offered on
 /// a timer too (a pending change is saved once an offer finds the screen settled), with its thumbnail whenever
 /// `needs_thumb` asks, and call `saved` with the thumbnail of each frame saved.
 #[derive(Debug, Default)]
 pub struct Saver {
+    pace: Pace,
     /// The last saved frame, which changes are measured against.
     last_saved: Option<(u64, Thumb)>,
     /// When the last save happened, kept across `reset` for the pace.
@@ -108,9 +128,13 @@ impl Saver {
         Saver::default()
     }
 
+    pub fn with_pace(pace: Pace) -> Saver {
+        Saver { pace, ..Saver::default() }
+    }
+
     /// The next offer saves.
     pub fn reset(&mut self) {
-        *self = Saver { last_save_t: self.last_save_t, streak: self.streak, ..Saver::default() };
+        *self = Saver { pace: self.pace, last_save_t: self.last_save_t, streak: self.streak, ..Saver::default() };
     }
 
     /// Whether `offer` needs the thumbnail of a frame whose dirty regions cover `dirty` of the screen.
@@ -144,7 +168,7 @@ impl Saver {
         }
         let pending_since = *self.pending_since.get_or_insert(t);
         let settled = t.saturating_sub(still_since) >= SETTLE_MS;
-        let overdue = t.saturating_sub(pending_since) >= MAX_PENDING_MS;
+        let overdue = t.saturating_sub(pending_since) >= self.pace.max_pending;
         let paced = t.saturating_sub(*saved_t) >= self.gap();
         if (settled || overdue) && paced {
             Decision::Save
@@ -157,7 +181,7 @@ impl Saver {
     pub fn saved(&mut self, t: u64, thumb: Thumb) {
         // A save within a short pace of the one before keeps the streak going; one after a quiet stretch ends it.
         self.streak = match self.last_save_t {
-            Some(last) if t.saturating_sub(last) < self.gap() + MIN_GAP_MS => self.streak.saturating_add(1),
+            Some(last) if t.saturating_sub(last) < self.gap() + self.pace.min_gap => self.streak.saturating_add(1),
             _ => 0,
         };
         (self.last_save_t, self.pending_since, self.unseen, self.stale) = (Some(t), None, 0.0, false);
@@ -167,9 +191,9 @@ impl Saver {
 
     fn gap(&self) -> u64 {
         if self.streak >= BUSY_AFTER {
-            BUSY_GAP_MS
+            self.pace.busy_gap
         } else {
-            MIN_GAP_MS
+            self.pace.min_gap
         }
     }
 }

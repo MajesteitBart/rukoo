@@ -40,7 +40,6 @@ pub struct Mf {
     create_surface_buffer: unsafe extern "system" fn(*const GUID, *mut c_void, u32, BOOL, Out) -> HRESULT,
     tenum_ex: TEnumEx,
     create_file: CreateFile,
-    from_stream: Option<unsafe extern "system" fn(*mut c_void, Out) -> HRESULT>,
     sink_writer_from_url: unsafe extern "system" fn(PCWSTR, *mut c_void, *mut c_void, Out) -> HRESULT,
     source_reader_from_url: unsafe extern "system" fn(PCWSTR, *mut c_void, Out) -> HRESULT,
 }
@@ -75,7 +74,6 @@ impl Mf {
                 create_device_manager: symbol(plat, s!("MFCreateDXGIDeviceManager"))?,
                 create_surface_buffer: symbol(plat, s!("MFCreateDXGISurfaceBuffer"))?,
                 tenum_ex: symbol(plat, s!("MFTEnumEx"))?,
-                from_stream: symbol(plat, s!("MFCreateMFByteStreamOnStream")),
                 create_file: symbol(plat, s!("MFCreateFile"))?,
                 sink_writer_from_url: symbol(rw, s!("MFCreateSinkWriterFromURL"))?,
                 source_reader_from_url: symbol(rw, s!("MFCreateSourceReaderFromURL"))?,
@@ -133,11 +131,6 @@ impl Mf {
             }
             Ok(list)
         }
-    }
-
-    pub fn memory_stream(&self, stream: &windows::Win32::System::Com::IStream) -> windows::core::Result<IMFByteStream> {
-        let create = self.from_stream.ok_or_else(windows::core::Error::empty)?;
-        unsafe { made(|out| create(stream.as_raw(), out)) }
     }
 
     pub fn create_file(

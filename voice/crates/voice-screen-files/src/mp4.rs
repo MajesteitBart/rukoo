@@ -419,7 +419,29 @@ pub fn cut_until(src: &Path, from: u64, to: u64, dst: &Path, deadline: Option<In
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "the cut ran out of time"));
             }
             let mut moof = read_box(&mut source, &Header { kind: *b"moof", offset: f.offset, size: f.moof_size })?;
-            relocate(&mut moof, &movie, f.offset, written, n, &mut rebase)?;
+            let parsed = parse_moof(&moof, &movie)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a moof changed"))?;
+            if let Some(at) = parsed.sequence_at {
+                moof[at..at + 4].copy_from_slice(&(n as u32 + 1).to_be_bytes());
+            }
+            // Base data offsets are file positions: move them by as much as the moof moved.
+            for at in parsed.base_offsets_at {
+                let moved = be64(&moof, at).unwrap_or(0).wrapping_sub(f.offset).wrapping_add(written);
+                moof[at..at + 8].copy_from_slice(&moved.to_be_bytes());
+            }
+            if n == 0 {
+                rebase = parsed.decode_time;
+            }
+            for (at, wide) in parsed.decode_times_at {
+                let Some(base) = rebase else { break };
+                if wide {
+                    let time = be64(&moof, at).unwrap_or(0).saturating_sub(base);
+                    moof[at..at + 8].copy_from_slice(&time.to_be_bytes());
+                } else {
+                    let time = u64::from(be32(&moof, at).unwrap_or(0)).saturating_sub(base);
+                    moof[at..at + 4].copy_from_slice(&u32::try_from(time).unwrap_or(u32::MAX).to_be_bytes());
+                }
+            }
             out.write_all(&moof)?;
             source.seek(SeekFrom::Start(f.offset + f.moof_size))?;
             if io::copy(&mut (&mut source).take(f.mdat_size), &mut out)? != f.mdat_size {
@@ -435,52 +457,6 @@ pub fn cut_until(src: &Path, from: u64, to: u64, dst: &Path, deadline: Option<In
         let _ = std::fs::remove_file(dst);
     }
     Ok(index.cut_of(fragments, result?))
-}
-
-fn relocate(
-    moof: &mut [u8],
-    movie: &Movie,
-    offset: u64,
-    written: u64,
-    n: usize,
-    rebase: &mut Option<u64>,
-) -> io::Result<()> {
-    let parsed = parse_moof(moof, movie).ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a moof changed"))?;
-    if let Some(at) = parsed.sequence_at {
-        moof[at..at + 4].copy_from_slice(&(n as u32 + 1).to_be_bytes());
-    }
-    // Base data offsets are file positions: move them by as much as the moof moved.
-    for at in parsed.base_offsets_at {
-        let moved = be64(moof, at).unwrap_or(0).wrapping_sub(offset).wrapping_add(written);
-        moof[at..at + 8].copy_from_slice(&moved.to_be_bytes());
-    }
-    if n == 0 {
-        *rebase = parsed.decode_time;
-    }
-    for (at, wide) in parsed.decode_times_at {
-        let Some(base) = *rebase else { break };
-        if wide {
-            let time = be64(moof, at).unwrap_or(0).saturating_sub(base);
-            moof[at..at + 8].copy_from_slice(&time.to_be_bytes());
-        } else {
-            let time = u64::from(be32(moof, at).unwrap_or(0)).saturating_sub(base);
-            moof[at..at + 4].copy_from_slice(&u32::try_from(time).unwrap_or(u32::MAX).to_be_bytes());
-        }
-    }
-    Ok(())
-}
-
-/// Append independently encoded Windows fragments with the same format to one stream.
-/// Media Foundation uses absolute byte offsets and implicit decode times.
-pub fn write_windows_fragment(
-    out: &mut impl Write,
-    fragment: &mut [u8],
-    offset: u64,
-    written: u64,
-    n: usize,
-) -> io::Result<()> {
-    relocate(fragment, &Movie::default(), offset, written, n, &mut None)?;
-    out.write_all(fragment)
 }
 
 pub fn fragment_ms(index: &Index) -> Vec<u64> {

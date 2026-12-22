@@ -10,6 +10,8 @@ pub mod args;
 pub mod finalize;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod frames;
+#[cfg(windows)]
+mod history;
 pub mod inspect;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod platform;
@@ -54,6 +56,8 @@ pub mod exit {
     pub const BUSY: i32 = 4;
     /// macOS' Screen Recording grant is off: nothing starts or is written, so Voice shows why and doesn't retry.
     pub const NO_PERMISSION: i32 = 5;
+    /// The history holds nothing from the time asked for.
+    pub const NOTHING: i32 = 6;
 }
 
 #[derive(Debug)]
@@ -101,7 +105,11 @@ pub fn dev_mode() -> bool {
 pub fn run(args: &[String]) -> Result<(), ExitError> {
     #[cfg(windows)]
     if args.first().is_some_and(|s| s == "rolling") {
-        return rolling::run(&args[1..]).map_err(|e| ExitError::failed(e.to_string()));
+        return rolling::run(&args[1..]);
+    }
+    #[cfg(windows)]
+    if args.first().is_some_and(|s| s == "history") {
+        return history::run(&args[1..]);
     }
     match args::parse(args, dev_mode())? {
         args::Cmd::Inspect(path) => {
