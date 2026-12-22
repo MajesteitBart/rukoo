@@ -167,6 +167,7 @@ pub fn state(core: &Core, read_permissions: bool) -> Value {
     let sync = crate::sync::sync_view(core);
     let secret_saved = core.sync.as_ref().is_some_and(|s| s.secret_saved());
     let screen = &core.meetings.screen;
+    let clips = clip_folder(core, &cfg);
     #[cfg(not(target_os = "macos"))]
     let _ = read_permissions;
     #[cfg_attr(not(target_os = "macos"), allow(unused_mut))]
@@ -196,6 +197,9 @@ pub fn state(core: &Core, read_permissions: bool) -> Value {
             "available": screen.available(), "hardwareEncoder": caps.hardware_encoder.map(|e| e.name),
             "ocr": caps.ocr, "monitors": caps.monitors.len(),
         })),
+        "rolling": { "on": core.meetings.controller.rolling_active(),
+            "meeting": core.meetings.controller.current().is_some(),
+            "clips": clips.is_dir(), "folder": clips },
         "updates": { "state": update_state, "version": update_version },
         "ownkey": ownkey::state(core, &cfg, &slow.ownkey_keys, slow.ownkey_found, slow.ownkey_running),
         "sync": sync,
@@ -1097,10 +1101,16 @@ fn remove(core: &Arc<Core>, model: Model) -> Result<(), ApiError> {
 
 pub fn set_folder(core: &Arc<Core>, purpose: &str, path: PathBuf) -> Result<(), ApiError> {
     match purpose {
+        "clips" => {
+            if !path.is_absolute() || !path.is_dir() {
+                return Err(invalid("Choose an existing folder for clips."));
+            }
+            commit(core, |cfg| cfg.clip_directory = path.display().to_string())
+        }
         "models" => commit(core, |cfg| cfg.local_model_directory = path.display().to_string()),
         // Meetings live in the data folder (voice/RECORDING.md); voice-meetings opens them there.
         "recordings" => Err(invalid("Meetings are kept in Voice's data folder in this version.")),
-        _ => Err(invalid("purpose is models or recordings.")),
+        _ => Err(invalid("purpose is clips, models or recordings.")),
     }
 }
 
@@ -1168,9 +1178,19 @@ pub fn import_ownkey(core: &Arc<Core>) -> Result<Value, ApiError> {
     ownkey::import_into(core, &path)
 }
 
+pub(crate) fn clip_folder(core: &Core, cfg: &Config) -> PathBuf {
+    let path = PathBuf::from(&cfg.clip_directory);
+    if path.is_absolute() {
+        path
+    } else {
+        core.opts.data_dir.join("Clips")
+    }
+}
+
 pub fn folder_path(core: &Core, folder: Folder) -> Option<PathBuf> {
     let data = &core.opts.data_dir;
     Some(match folder {
+        Folder::Clips => clip_folder(core, &core.config()),
         Folder::Logs => voice_core::paths::logs_dir(data),
         Folder::Recordings => core.meetings.library().root().to_path_buf(),
         Folder::Bridge => core.meetings.bridge.as_ref()?.discovery_path().parent()?.to_path_buf(),

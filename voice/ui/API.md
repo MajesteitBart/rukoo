@@ -135,7 +135,7 @@ The app has text of its own and reads it from `i18n/en.json` (the `message` fiel
 - `app.pill.screenOff`, `app.pill.screenFrames`, `app.pill.screenVideo`, `app.pill.screenMonitor`: labels in the pill's native screen menu. It offers Off, Frames, Video and the available monitors. Opening it calls `EngineApi::pill_screen_clicked`; selecting calls `pill_screen_set` with the meeting id so a stale menu cannot change the next meeting.
 - `pill.screenButton`: the title of the native monitor window, which screen readers announce.
 - `settings.title`: the Settings window's title.
-- `settings.model.folder`, `settings.storage.folder`: the title of the folder picker that `settings_choose_folder` opens for `models` and `recordings`. Settings 0.1 asks only for `models` (see the command below).
+- `settings.model.folder`, `settings.storage.folder`: the title of the folder picker that `settings_choose_folder` opens for `models` and `recordings`. `settings.rolling.folder` titles the Windows clip picker.
 - `app.tray.tooltip`, `app.tray.tooltipRecording`, `app.tray.settings`, `app.tray.startMeeting`, `app.tray.pauseMeeting`, `app.tray.resumeMeeting`, `app.tray.stopMeeting`, `app.tray.quit`: the tray.
 - `app.notify.dictationFailed`, `app.notify.rewriteFailed`, `app.notify.noTextBox`, `app.notify.meeting`, `app.notify.settings`, `app.notify.welcome`, `app.notify.sync`: the titles of the engine's tray notifications (`Notification.title_key`). The body comes from the engine as it is, unless the notification has a `body_key`: then the app shows that catalog string in the user's language, and the engine's body is the English fallback. `app.notify.screenPermission` is the body, under the title `app.notify.meeting`, when macOS doesn't let Voice record the screen: Screen Recording is off at the start of a meeting or is switched off during it. `app.notify.screenStopped` is the body, under the same title, when the user stopped the screen recording from macOS' screen sharing control. `app.notify.callSilent` is the body, under the same title, when the call track has recorded only exact silence while another app played sound, once per meeting.
 
@@ -175,6 +175,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
   "theme": "dark",
   "locale": "en",
   "config": {
+    "rolling": { "onLaunch": false },
     "dictation": { "hotkey": "right alt", "rewriteHotkey": "right ctrl", "pasteMode": true, "readyChime": false, "startAtLogin": true },
     "transcription": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "language": "auto", "keySaved": false, "ownKey": false },
     "local": { "modelFolder": "", "idleMinutes": 20 },
@@ -268,7 +269,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
 | `sync.lastError` | `{ "at", "code", "message" }` of the last failure, `null` after a success. `code` is one of the Test connection codes; `message` is English, for Error details. |
 | `sync.failingSince` | When uploads started failing without a success since, or `null`. |
 | `sync.lost` | Files Voice removed from this computer before they reached the bucket, because the disk was almost full (under 10 GiB free). |
-| `sync.screenRecording` | A meeting records the screen now. The page closes the key dialogs when it turns true. |
+| `sync.screenRecording` | A meeting or screen replay records the screen now. The page closes the key dialogs when it turns true. |
 | `sync.key` | `exists`: Voice has an encryption key, and on macOS could open it the last time it read it (`false` there while `lastError` is a `key` or `key_denied` for the key itself); `id`: its first 8 hex characters, to tell keys apart; `exported`: the user said they saved it. Never the key. |
 | `sync.restore` | `state`: `idle`, `listing`, `available`, `restoring`, `done` or `failed`; `available`: meetings in the bucket that aren't on this computer and didn't come by themselves: they didn't finish on their computer, or a pull couldn't bring them; `done` and `total` while restoring; `error`: English text after a failure. |
 | `sync.pull` | Meetings from the user's other computers. Every 5 minutes, when sync starts and when Rukoo opens its meetings (`sync.pull` on the bridge), Voice reads the bucket's indexes: a finished meeting that isn't here comes in as text, newer text of a meeting that is here replaces the old, and a meeting another computer deleted is deleted here. `at`: when the last look finished, or `null`; `running`; `error`: English text when the last look stopped, `null` after one that finished. |
@@ -281,6 +282,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
 | `dictation.hotkey` | `right alt`, `right ctrl`, `right shift`, `f13`, `f14`, `f15`, `pause`, `scroll lock` on Windows; `right alt`, `right command`, `right shift` on macOS | `right alt` on Windows; Right Option (stored as `right alt`) on macOS; `f13` in dev mode | `hotkey` |
 | `dictation.rewriteHotkey` | `off` or a key above | `right ctrl` on Windows; `right command` on macOS; `f14` in dev mode | `rewrite_hotkey` |
 | `dictation.pasteMode` | bool | `true` | `paste_mode` |
+| `rolling.onLaunch` | bool, Windows only | `false` | `rolling_on_launch` |
 | `dictation.readyChime` | bool | `false` | `ready_chime` |
 | `dictation.startAtLogin` | bool; `dev_mode` error in dev mode | `true` for an installed copy | the Run key |
 | `ui.pillEdge` | `bottom`, `top`: where the pill appears | `bottom` | new |
@@ -436,6 +438,10 @@ A meeting keeps the labels it started with: a change of the switch, the model, t
 
 Settings shows speaker diarization right under the Meeting transcription form, and the same on the Speaker labels page (`?page=speakers`) with a row back to Meeting transcription. A meeting model with diarization built in gets a "Built-in speaker diarization" callout with the live switch, then a "Post-meeting diarization" card for the provider; any other model gets "No built-in speaker diarization" and the provider's card with the live switch. The same answer also shows right under the Meeting transcription form's Model field, where it follows the model as it is typed. Under the provider choice, a line says where each operation sends audio whenever any audio leaves the computer, such as "Transcription stays on this computer. Speaker labels stream call audio to pyannoteAI.", so Orukeet's and Nemotron's local promises cover only their own operation. Back from either page asks "Discard changes" or "Keep editing" when the diarization form holds changes Save hasn't applied. The top page's Speaker labels row shows who labels new meetings (Mistral Realtime, Nemotron or pyannoteAI), Unavailable with the reason, "Manual · <provider>" while the switch is off and `postMeetingReady` is true, or Off.
 
+### Command `settings_rolling`
+
+Windows Settings calls `invoke('settings_rolling', { action })` with `start`, `stop` or `save`. Save returns the local MP4 filename. Start and stop return an empty string. `rolling.on` reports the session switch, `rolling.meeting` disables it through a meeting including pauses, and `rolling.clips` shows the folder action. `rolling.folder` is the current destination. The folder and the separate `rolling.onLaunch` preference persist. Stopping the current session leaves that preference unchanged. `busy` means a conflicting operation, `protection` means Mail did not confirm window protection, `rolling_failed` means capture failed and `save_failed` means the clip could not be written.
+
 ### Command `settings_set`
 
 `invoke('settings_set', { key, value })` → nothing. Saves one value from the table above, applies it at once and emits `settings://state`. A key change updates the keys sampled by the hotkey poller; `ui.language` and `ui.theme` re-resolve the language and theme for Settings and the pill at once; `ui.pillEdge` and `ui.hidePillFromCapture` take effect at the pill's next show; `startAtLogin` writes or removes the Run value.
@@ -516,11 +522,11 @@ The page enables Test connection once a key is typed or a saved key applies, sho
 
 ### Command `settings_choose_folder`
 
-`invoke('settings_choose_folder', { purpose })` → the chosen path, or `null` when the user cancelled. Opens the system's folder picker and saves the choice itself: `models` sets `local.modelFolder` (Ownkey's dialog title was "Choose model download or existing model folder"). `recordings` comes later than 0.1: Voice 0.1 keeps meetings in its data folder (`storage.folder`) and rejects it with `invalid_value`, so Settings > Storage offers Open folder there, not Browse.
+`invoke('settings_choose_folder', { purpose })` → the chosen path, or `null` when the user cancelled. Opens the system's folder picker and saves the choice itself. On Windows, `clips` sets the folder for subsequent saves, even during capture. For models, `models` sets `local.modelFolder` (Ownkey's dialog title was "Choose model download or existing model folder"). `recordings` comes later than 0.1: Voice 0.1 keeps meetings in its data folder (`storage.folder`) and rejects it with `invalid_value`, so Settings > Storage offers Open folder there, not Browse.
 
 ### Command `settings_open_folder`
 
-`invoke('settings_open_folder', { folder })` → nothing. Opens Explorer at `logs`, `bridge` (the discovery file's folder), `recordings` or `models`.
+`invoke('settings_open_folder', { folder })` → nothing. Opens Explorer at `logs`, `bridge` (the discovery file's folder), `recordings`, `clips` or `models`.
 
 ### Command `settings_open_link`
 

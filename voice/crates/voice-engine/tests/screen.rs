@@ -51,6 +51,7 @@ fn main() {
     #[cfg(target_os = "macos")]
     warm_vision();
     let passed = runner::run_cases!(
+        rolling_yields_to_audio_only_meetings,
         voice_started_meeting_waits_for_rukoo_then_captures,
         the_watchdog_restarts_a_killed_screen_process,
     );
@@ -92,6 +93,101 @@ fn warm_vision() {
     let _ = screen.kill();
     let _ = screen.wait();
     let _ = std::fs::remove_dir_all(&root);
+}
+
+fn rolling_yields_to_audio_only_meetings() {
+    #[cfg(windows)]
+    {
+        let mut h = support::Harness::new("rolling");
+        h.recorder_exe = exe();
+        h.test_sources = Some("mic=synthetic:tone:440,call=synthetic:idle".into());
+        h.config(json!({"meetingsScreen": "off"}));
+        let start = || {
+            let mut options = h.options();
+            options.test_screen = Some(format!("{SCREEN},software-encoder,warp"));
+            let mut services = h.services();
+            services.screen_exe = exe();
+            voice_engine::start_with(options, h.sink.clone(), services).unwrap()
+        };
+        let engine = start();
+        assert_eq!(engine.settings_state()["config"]["rolling"]["onLaunch"], false);
+        engine.settings_set("rolling.onLaunch", json!(true)).unwrap();
+        engine.settings_set("meetings.screen", json!("off")).unwrap();
+        let control = engine.meeting_control().unwrap();
+        let freeze = || control.replay(json!({"op":"freeze","seconds":60}));
+        assert!(freeze().is_err());
+        assert!(!engine.tray_state().rolling);
+        engine.settings_rolling("start").unwrap();
+        assert!(engine.tray_state().rolling);
+        assert!(engine.settings_rolling("start").is_err());
+        assert_eq!(engine.settings_state()["sync"]["screenRecording"], true);
+        thread::sleep(Duration::from_secs(2));
+        let clips = h.data().join("Clips");
+        let pin = freeze().unwrap();
+        assert!(pin["count"].as_u64().unwrap() >= 1);
+        assert_eq!(pin["pin"].as_str().unwrap().len(), 64);
+        let frame = || control.replay(json!({"op":"frame","id":pin["pin"],"index":0}));
+        let first = frame().unwrap();
+        assert!(first["jpeg"].as_str().unwrap().starts_with("/9j/"));
+        assert!(!clips.exists());
+        let movie = clips.join(engine.settings_rolling("save").unwrap());
+        let index = voice_screen_files::mp4::index_path(&movie).unwrap();
+        assert!(index.fragments[0].first_sync);
+        assert!(index.to_ms(index.fragments.last().unwrap().end()) >= 1500);
+        let chosen = h.data().join("Saved clips \u{00e9}");
+        assert!(engine.settings_set_folder("clips", chosen.clone()).is_err());
+        std::fs::create_dir(&chosen).unwrap();
+        std::fs::write(chosen.join("rolling.partial"), b"unrelated").unwrap();
+        engine.settings_set_folder("clips", chosen.clone()).unwrap();
+        assert_eq!(engine.settings_state()["rolling"]["folder"], json!(chosen));
+        assert!(engine.tray_state().rolling);
+        thread::sleep(Duration::from_millis(500));
+        let custom = chosen.join(engine.settings_rolling("save").unwrap());
+        let index = voice_screen_files::mp4::index_path(&custom).unwrap();
+        assert!(index.to_ms(index.fragments.last().unwrap().end()) >= 2000);
+        assert!(movie.is_file());
+        assert_eq!(std::fs::read(chosen.join("rolling.partial")).unwrap(), b"unrelated");
+        assert_eq!(frame().unwrap(), first);
+        control.replay(json!({"op":"release","id":pin["pin"]})).unwrap();
+        assert!(frame().is_err());
+        let other = freeze().unwrap();
+        let id = engine.start_meeting().unwrap();
+        assert!(control.replay(json!({"op":"frame","id":other["pin"],"index":0})).is_err());
+        drop(control);
+        assert!(!engine.tray_state().rolling);
+        assert!(engine.settings_rolling("save").is_err());
+        assert!(engine.settings_rolling("start").is_err());
+        engine.pause_meeting().unwrap();
+        assert!(engine.settings_rolling("start").is_err());
+        assert!(!h.data().join("meetings").join(&id).join("screen").exists());
+        engine.stop_meeting(voice_engine::StopReason::User).unwrap();
+        assert!(!engine.tray_state().rolling);
+        engine.settings_rolling("start").unwrap();
+        engine.settings_rolling("stop").unwrap();
+        assert!(!engine.tray_state().rolling);
+        engine.settings_rolling("start").unwrap();
+        engine.shutdown();
+        drop(engine);
+        std::fs::write(clips.join("rolling.partial"), b"interrupted").unwrap();
+        let again = start();
+        wait_for("automatic rolling recording", || again.tray_state().rolling);
+        let replay = again.meeting_control().unwrap();
+        wait_for("first new replay sample", || replay.replay(json!({"op":"freeze","seconds":60})).is_ok());
+        assert!(replay.replay(json!({"op":"frame","id":other["pin"],"index":0})).is_err());
+        drop(replay);
+        again.settings_set("rolling.onLaunch", json!(false)).unwrap();
+        assert!(again.tray_state().rolling);
+        assert_eq!(again.folder_path(voice_engine::Folder::Clips), Some(chosen));
+        assert!(custom.is_file());
+        assert_eq!(std::fs::read_dir(clips).unwrap().count(), 1);
+        assert!(movie.is_file());
+        again.shutdown();
+        drop(again);
+        let off = start();
+        assert_eq!(off.settings_state()["config"]["rolling"]["onLaunch"], false);
+        assert!(!off.tray_state().rolling);
+        off.shutdown();
+    }
 }
 
 fn exe() -> PathBuf {

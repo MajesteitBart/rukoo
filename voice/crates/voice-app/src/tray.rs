@@ -19,16 +19,20 @@ pub enum TrayAction {
     Resume,
     Stop,
     Quit,
+    SaveClip,
+    StopRolling,
 }
 
 /// Each action's menu id and catalog key, in the enum's order.
-const ACTIONS: [(TrayAction, &str, &str); 6] = [
+const ACTIONS: [(TrayAction, &str, &str); 8] = [
     (TrayAction::Settings, "settings", keys::TRAY_SETTINGS),
     (TrayAction::Start, "start", keys::TRAY_START),
     (TrayAction::Pause, "pause", keys::TRAY_PAUSE),
     (TrayAction::Resume, "resume", keys::TRAY_RESUME),
     (TrayAction::Stop, "stop", keys::TRAY_STOP),
     (TrayAction::Quit, "quit", keys::TRAY_QUIT),
+    (TrayAction::SaveClip, "save-clip", "settings.rolling.save"),
+    (TrayAction::StopRolling, "stop-rolling", "settings.rolling.stop"),
 ];
 
 /// At most `max` UTF-16 units, ending in an ellipsis when cut.
@@ -112,6 +116,9 @@ impl Tray {
     fn tooltip(&self) -> String {
         let (state, locale) = self.current();
         let recording = matches!(state.meeting.as_deref(), Some("recording" | "paused"));
+        if state.rolling {
+            return self.catalog.text(locale, "settings.rolling.active");
+        }
         let base = self.catalog.text(locale, if recording { keys::TRAY_TOOLTIP_RECORDING } else { keys::TRAY_TOOLTIP });
         let text = match state.status.as_deref() {
             Some(status) if !status.trim().is_empty() => format!("{base}\n{}", status.trim()),
@@ -134,6 +141,11 @@ impl Tray {
         };
         menu.append(&item(TrayAction::Settings)?)?;
         menu.append(&PredefinedMenuItem::separator(&self.app)?)?;
+        if state.rolling {
+            menu.append(&item(TrayAction::SaveClip)?)?;
+            menu.append(&item(TrayAction::StopRolling)?)?;
+            menu.append(&PredefinedMenuItem::separator(&self.app)?)?;
+        }
         for action in middle {
             menu.append(&item(*action)?)?;
         }
@@ -164,6 +176,15 @@ impl Tray {
             match this.menu() {
                 Ok(menu) => drop(icon.set_menu(Some(menu))),
                 Err(error) => log::warn!("tray: could not build the menu: {error}"),
+            }
+            #[cfg(windows)]
+            {
+                let image = if this.current().0.rolling {
+                    Some(tauri::include_image!("icons/tray-recording.png"))
+                } else {
+                    this.app.default_window_icon().cloned()
+                };
+                let _ = icon.set_icon(image);
             }
             let _ = icon.set_tooltip(Some(this.tooltip()));
         });

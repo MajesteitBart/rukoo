@@ -91,7 +91,7 @@ class VoiceBridge extends EventEmitter {
     ws.addEventListener('open', () => {
       if (!mine()) return; const { instance, after } = this.cursor();
       // On macOS the hello carries Rukoo's pid, so Voice's screen process leaves Rukoo's windows out of the capture.
-      this.sendRaw({ type: 'hello', protocol: d.protocol, token: d.discovery.token, client: 'rukoo', clientVersion: this.clientVersion, ...(process.platform === 'darwin' ? { pid: process.pid } : {}), instance: instance || null, after: Number.isInteger(after) && after >= 0 ? after : 0 });
+      this.sendRaw({ type: 'hello', protocol: d.protocol, token: d.discovery.token, client: 'rukoo', clientVersion: this.clientVersion, protectReplay: true, ...(process.platform === 'darwin' ? { pid: process.pid } : {}), instance: instance || null, after: Number.isInteger(after) && after >= 0 ? after : 0 });
       this.welcomeTimer = setTimeout(() => {
         if (!mine() || this.welcomed) return;
         this.log('bridge', 'no welcome from Voice'); this.closeSocket();
@@ -122,7 +122,8 @@ class VoiceBridge extends EventEmitter {
       this.setState({ status: 'connected', voiceVersion: msg.voiceVersion, protocol: msg.protocol });
       this.startHeartbeat(); this.emit('welcome', msg); return;
     }
-    if (msg.type === 'event') this.emit('event', msg);
+    if (msg.type === 'rolling') this.emit('rolling', msg.request);
+    else if (msg.type === 'event') this.emit('event', msg);
     else if (msg.type === 'reply') this.onReply(msg);
   }
   onReply(msg) {
@@ -189,7 +190,12 @@ class VoiceBridge extends EventEmitter {
     });
   }
   closeSocket() { if (this.ws) closeWs(this.ws); }
-  drop() { const ws = this.ws; if (!ws) return; this.ws = null; this.welcomed = false; this.stopTimers(); this.failPending('offline'); closeWs(ws); }
+  drop() {
+    const ws = this.ws; if (!ws) return;
+    const wasWelcomed = this.welcomed;
+    this.ws = null; this.welcomed = false; this.stopTimers(); this.failPending('offline'); closeWs(ws);
+    if (wasWelcomed && !this.closed) this.emit('closed');
+  }
   close() {
     this.closed = true; clearTimeout(this.retryTimer); clearInterval(this.pollTimer); this.retryTimer = this.pollTimer = null;
     if (this.watcher) this.watcher.close();

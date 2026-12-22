@@ -71,7 +71,7 @@ api_enums! {
     #[derive(Serialize, Deserialize)] #[serde(rename_all = "camelCase")]
     Locale { En, Nl }
     /// Folders the app opens in Explorer or lets the user choose.
-    Folder { Logs, Bridge, Recordings, Models }
+    Folder { Logs, Bridge, Recordings, Models, Clips }
     /// Who asked to stop a meeting.
     StopReason { User, Rukoo }
 }
@@ -133,6 +133,7 @@ pub struct UiOptions {
 /// The tray's menu and tooltip.
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct TrayState {
+    pub rolling: bool,
     /// `None` without a meeting, otherwise `recording`, `paused` or `processing`.
     pub meeting: Option<String>,
     /// The meeting time when this state was made, for the tooltip.
@@ -183,6 +184,9 @@ pub trait EngineApi: Send + Sync + 'static {
     fn pill_screen_set(&self, meeting: &str, mode: &str, monitor: Option<&str>) -> Result<(), ApiError>;
     /// The whole Settings state, reading the privacy permissions because the page is asking.
     fn settings_state(&self) -> Value;
+    fn settings_rolling(&self, _action: &str) -> Result<String, ApiError> {
+        Err(ApiError::new("not_available", "Rolling recording needs Windows."))
+    }
     /// The same without reading the privacy permissions, so macOS doesn't list Voice while Settings is closed.
     #[doc(hidden)]
     fn settings_state_quiet(&self) -> Value;

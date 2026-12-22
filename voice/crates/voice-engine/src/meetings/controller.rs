@@ -178,6 +178,10 @@ impl CallSound {
 type Inner<'a> = MutexGuard<'a, Option<Live>>;
 
 pub struct Controller {
+    #[cfg(windows)]
+    pub(crate) allow_launch: std::sync::atomic::AtomicBool,
+    #[cfg(windows)]
+    pub(crate) rolling: Mutex<Option<crate::rolling::Session>>,
     lib: Library,
     exe: PathBuf,
     logs: PathBuf,
@@ -201,6 +205,13 @@ impl Controller {
         on_change: impl Fn(Change) + Send + Sync + 'static,
     ) -> io::Result<Arc<Controller>> {
         let controller = Arc::new(Controller {
+            #[cfg(windows)]
+            allow_launch: std::sync::atomic::AtomicBool::new(true),
+            #[cfg(windows)]
+            rolling: {
+                let _ = fs::remove_file(options.data_dir.join("Clips/rolling.partial"));
+                Mutex::new(None)
+            },
             lib: Library::open(&options.data_dir)?,
             exe: options.recorder_exe,
             logs: voice_core::paths::logs_dir(&options.data_dir),
@@ -234,6 +245,33 @@ impl Controller {
             default
         } else {
             ScreenMode::Off
+        }
+    }
+
+    #[cfg(windows)]
+    pub(crate) fn while_idle<T>(
+        &self,
+        work: impl FnOnce() -> Result<T, crate::ApiError>,
+    ) -> Result<T, crate::ApiError> {
+        let live = self.lock();
+        if live.is_some() {
+            return Err(crate::ApiError::new("busy", "A meeting is in progress."));
+        }
+        work()
+    }
+
+    pub(crate) fn rolling_active(&self) -> bool {
+        #[cfg(windows)]
+        return lock(&self.rolling).is_some();
+        #[cfg(not(windows))]
+        false
+    }
+
+    fn stop_rolling(&self) {
+        #[cfg(windows)]
+        {
+            self.allow_launch.store(false, std::sync::atomic::Ordering::Release);
+            *lock(&self.rolling) = None;
         }
     }
 
@@ -325,6 +363,7 @@ impl Controller {
         if inner.is_some() {
             return;
         }
+        self.stop_rolling();
         let history = History::from_lines(lines);
         let status = answers.then(|| request(&file, json!({"cmd": "status"}), Duration::from_secs(2)).ok()).flatten();
         let (paused, at_ms) = match &status {
@@ -367,6 +406,7 @@ impl Controller {
         let made = self.lib.create(&create);
         let dir = made.map_err(|e| ControlError::failed(format!("Couldn't make the meeting folder: {e}")))?;
         let id = dir.id().to_string();
+        self.stop_rolling();
         match self.launch(&id, dir.path(), &tracks, false) {
             Ok((child, file)) => {
                 *inner = Some(Live::new(id.clone(), dir.path().to_path_buf(), tracks, Some(child), file));
@@ -491,6 +531,7 @@ impl Controller {
 
     /// Stops watching. The recorder keeps recording; the next start reattaches to it.
     pub fn shutdown(&self) {
+        self.stop_rolling();
         self.watch.stop();
         self.watch.join();
     }

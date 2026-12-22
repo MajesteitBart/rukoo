@@ -70,6 +70,18 @@ impl MeetingControl for FakeControl {
     fn frame(&self, _: &str, _: u64) -> Result<Value, ControlError> {
         unreachable!()
     }
+    fn replay(&self, request: Value) -> Result<Value, ControlError> {
+        self.calls.lock().unwrap().push(request.to_string());
+        match request["op"].as_str() {
+            Some("freeze") => Ok(json!({"pin": "a".repeat(64), "count": 1, "offsetsMs": [0]})),
+            Some("frame") => Ok(json!({"jpeg": "/9j/2Q=="})),
+            Some("text") => {
+                Ok(json!({"frames": [{"text": "Demo", "ocr": "ok", "jpeg": "/9j/2Q=="}], "jpeg": "/9j/2Q=="}))
+            }
+            Some("release") => Ok(json!({"released": true})),
+            _ => unreachable!(),
+        }
+    }
     fn mark(&self, _: &str, label: Option<&str>) -> Result<(String, u64), ControlError> {
         assert_eq!(label, Some("wait"));
         self.gate.lock().unwrap().take().unwrap().recv_timeout(READ_TIMEOUT).unwrap();

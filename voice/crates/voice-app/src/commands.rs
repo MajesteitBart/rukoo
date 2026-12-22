@@ -75,6 +75,7 @@ fn open_link(shell: &dyn Shell, link: &str) -> Result<(), ApiError> {
 
 fn open_folder(engine: &dyn EngineApi, shell: &dyn Shell, name: &str) -> Result<(), ApiError> {
     let folder = match name {
+        "clips" => Folder::Clips,
         "logs" => Folder::Logs,
         "bridge" => Folder::Bridge,
         "recordings" => Folder::Recordings,
@@ -99,6 +100,7 @@ fn choose_folder(
     owner: Option<isize>,
 ) -> Result<Option<String>, ApiError> {
     let (title_key, folder) = match purpose {
+        "clips" => ("settings.rolling.folder", Folder::Clips),
         "models" => (keys::FOLDER_MODELS, Folder::Models),
         "recordings" => (keys::FOLDER_RECORDINGS, Folder::Recordings),
         _ => return Err(ApiError::new("invalid_value", format!("Unknown folder purpose {purpose}"))),
@@ -152,6 +154,7 @@ macro_rules! engine_commands {
     )* };
 }
 engine_commands! {
+    settings_rolling(action: String) -> String [&action];
     settings_set(key: String, value: Value) -> () [&key, value];
     settings_save_provider(save: Value) -> () [save];
     settings_save_key(provider: String, key: String) -> () [&provider, key];
@@ -233,6 +236,7 @@ pub fn handler() -> impl Fn(tauri::ipc::Invoke) -> bool + Send + Sync + 'static 
         pill_ack,
         pill_layout,
         settings_state,
+        settings_rolling,
         settings_set,
         settings_save_provider,
         settings_save_key,

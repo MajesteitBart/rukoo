@@ -397,6 +397,7 @@ impl State {
     }
     fn tray(&self) -> TrayState {
         self.meeting.as_ref().map_or_else(TrayState::default, |m| TrayState {
+            rolling: false,
             meeting: Some(m.state.to_string()),
             meeting_at_ms: Some(m.started.elapsed().as_millis() as u64),
             status: None,
@@ -871,6 +872,7 @@ impl EngineApi for FakeEngine {
         let st = self.lock();
         let settings = &st.settings;
         Some(match folder {
+            Folder::Clips => self.data_dir.join("Clips"),
             Folder::Logs => voice_core::paths::logs_dir(&self.data_dir),
             // As the real engine: the folder chosen in Settings, else Voice's own models/.
             Folder::Models => match settings["config"]["local"]["modelFolder"].as_str().unwrap_or("").trim() {

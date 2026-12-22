@@ -15,6 +15,8 @@ pub mod inspect;
 pub mod platform;
 #[cfg(any(windows, target_os = "macos"))]
 pub mod record;
+#[cfg(windows)]
+mod rolling;
 pub mod video;
 
 #[cfg(any(windows, target_os = "macos"))]
@@ -97,6 +99,10 @@ pub fn dev_mode() -> bool {
 /// Runs one command line without the program name (`args::USAGE`). Tests call this from their own binary to
 /// play the screen process.
 pub fn run(args: &[String]) -> Result<(), ExitError> {
+    #[cfg(windows)]
+    if args.first().is_some_and(|s| s == "rolling") {
+        return rolling::run(&args[1..]).map_err(|e| ExitError::failed(e.to_string()));
+    }
     match args::parse(args, dev_mode())? {
         args::Cmd::Inspect(path) => {
             let report = inspect::inspect(&path);

@@ -13,6 +13,10 @@ export type PrefetchKind = 'frames';
 export type SplitTrack = 'mic';
 export type SplitStage = 'uploading' | 'queued' | 'running';
 export type Replay = 'partial' | 'full' | 'gap';
+/** One replay.text page, in the same order as the pinned frame indices. */
+export interface ReplayTextResult {
+  frames: Array<{ text: string; ocr: 'ok' | 'none' | 'skipped' | 'failed' }>;
+}
 export type ErrorCode = 'bad_request' | 'unknown_command' | 'not_found' | 'not_recording' | 'busy' | 'not_available' | 'failed';
 export type SyncField = 'service' | 'endpoint' | 'region' | 'bucket' | 'prefix' | 'accessKeyId' | 'urlStyle' | 'retention' | 'secret' | 'key';
 
@@ -51,6 +55,8 @@ export interface Hello {
   instance: string | null;
   after: number;
   clientVersion?: string | null;
+  protectReplay?: boolean | null;
+  commandsOnly?: boolean | null;
   /** Rukoo's process id, so Voice can leave its windows out of a screen recording. */
   pid?: number | null;
 }
@@ -63,7 +69,8 @@ export interface Command {
   args: Untrusted;
 }
 
-export type RukooMessage = Hello | Command;
+export type Rolling = { type: 'rolling'; request: number };
+export type RukooMessage = Hello | Command | Rolling;
 
 // ---------- messages from Voice ----------
 
@@ -75,6 +82,7 @@ export interface Welcome {
   head: number;
   oldest: number;
   replay: Replay;
+  commandsOnly?: boolean | null;
   status: VoiceStatus;
 }
 
@@ -98,7 +106,7 @@ export type Reply =
   | { type: 'reply'; id: string; ok: true; result: Untrusted }
   | { type: 'reply'; id: string; ok: false; error: { code: string; message: string; meeting?: string | null; reason?: string | null } };
 
-export type VoiceMessage = Welcome | VoiceErrorMessage | VoiceEvent | Reply;
+export type VoiceMessage = Rolling | Welcome | VoiceErrorMessage | VoiceEvent | Reply;
 
 // ---------- results ----------
 

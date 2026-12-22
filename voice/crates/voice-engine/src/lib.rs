@@ -11,6 +11,8 @@ pub mod meetings;
 pub mod permissions;
 mod pill;
 mod platform;
+#[cfg(windows)]
+mod rolling;
 pub mod services;
 mod settings;
 pub mod sync;
@@ -250,6 +252,17 @@ pub fn start_with(options: EngineOptions, sink: Arc<dyn UiSink>, services: Servi
     let live = core.meetings.controller.current().map(|r| r.id);
     core.meetings.screen.recover(live.as_deref());
     core.meetings.screen.probe_async();
+    #[cfg(windows)]
+    if cfg.rolling_on_launch {
+        let weak = Arc::downgrade(&core);
+        let _ = std::thread::Builder::new().name("rolling-launch".into()).spawn(move || {
+            // Give an already running Mail time to discover Voice (5 s poll) and protect its windows.
+            std::thread::sleep(std::time::Duration::from_secs(6));
+            if let Some(core) = weak.upgrade() {
+                core.launch_rolling();
+            }
+        });
+    }
     for id in core.meetings.unfinished() {
         core.follow(&id);
     }

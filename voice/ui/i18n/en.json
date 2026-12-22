@@ -1,4 +1,76 @@
 {
+  "settings.rolling.protection": {
+    "message": "A connected app did not confirm window protection. Check the app and try again.",
+    "description": "Windows screen replay when a connected app did not acknowledge the capture request."
+  },
+  "settings.rolling.group": {
+    "message": "Screen replay",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.title": {
+    "message": "Rolling recording",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.help": {
+    "message": "Keep the last 5 minutes of one screen without sound. Visible windows and notifications may appear. Turning this off, starting a meeting or reconnecting a protected app clears replays.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.onLaunch": {
+    "message": "Start recording when Voice opens",
+    "description": "Windows screen replay on this computer."
+  },
+  "settings.rolling.launchHelp": {
+    "message": "This applies to future launches on this computer. Stopping a recording keeps your choice.",
+    "description": "Explain how the startup preference differs from the current recording."
+  },
+  "settings.rolling.active": {
+    "message": "Recording screen",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.meeting": {
+    "message": "Available again after the meeting ends.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.unavailable": {
+    "message": "Requires Windows screen capture and a hardware H.264 encoder.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.save": {
+    "message": "Save last 5 minutes",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.saving": {
+    "message": "Saving…",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.starting": {
+    "message": "Starting…",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.local": {
+    "message": "Local MP4",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.saved": {
+    "message": "Clip saved",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.folder": {
+    "message": "Save clips to",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.failed": {
+    "message": "Recording stopped. Check your display and hardware encoder, then try again.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.saveFailed": {
+    "message": "Couldn't save the clip. Check free space and try again.",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
+  "settings.rolling.stop": {
+    "message": "Stop rolling recording",
+    "description": "Windows screen replay in Voice Settings and the tray."
+  },
   "common.back": {
     "message": "Back",
     "description": "Settings: the back button in the page bar of every sub-page, also its tooltip. voice/ui/settings.js (render)."

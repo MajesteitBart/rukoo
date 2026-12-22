@@ -26,6 +26,7 @@ const PAGES: &[&str] = &[
     "rukoo",
     "import",
     "status",
+    "rolling",
     "dictation",
     "meetings",
     "general",

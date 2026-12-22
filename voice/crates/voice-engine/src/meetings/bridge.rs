@@ -266,6 +266,11 @@ macro_rules! delegate {
 }
 
 impl MeetingControl for Control {
+    #[cfg(windows)]
+    fn replay(&self, request: Value) -> Reply<Value> {
+        self.engine()?.replay(request)
+    }
+
     delegate! { this;
         delete(id: &str) -> Reply<()> => this.delete_meeting(id);
         retry(id: &str) -> Reply<()> => this.retry_meeting(id);
@@ -444,6 +449,11 @@ pub struct Bridge {
 }
 
 impl Bridge {
+    #[cfg(windows)]
+    pub(crate) fn protect_rolling(&self) -> Option<voice_bridge::RollingProtection> {
+        lock(&self.handle).as_ref().map(Handle::protect_rolling)
+    }
+
     pub fn protection_clients(&self) -> Vec<u64> {
         lock(&self.handle).as_ref().map_or_else(Vec::new, Handle::protection_clients)
     }

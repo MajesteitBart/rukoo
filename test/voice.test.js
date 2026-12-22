@@ -113,6 +113,25 @@ describe("Reconnect and replay", () => {
     return s;
   }
 
+  test('rolling video protects windows and suppresses notifications without a meeting', async (t) => {
+    const { dir, file, voice } = await setup(t);
+    voice.writeDiscovery();
+    const s = service(t, dir, file, { protectDelayMs: 5 }).init();
+    await until(() => s.connected, 'welcome');
+    const peer = [...voice.peers][0];
+    const sent = [], send = s.bridge.sendRaw.bind(s.bridge);
+    s.bridge.sendRaw = (msg) => { sent.push(msg); return send(msg); };
+    assert.equal(voice.hellos.at(-1).protectReplay, true);
+    peer.send({ type: 'rolling', request: 17 });
+    await until(() => sent.some((m) => m.type === 'rolling' && m.request === 17), 'protection ack');
+    assert.equal(s.protects.at(-1).on, true);
+    assert.equal(s.screenRecording(), true);
+    assert.equal(s.recording(), null);
+    peer.send({ type: 'rolling', request: 0 });
+    await until(() => !s.screenRecording(), 'release');
+    assert.equal(s.protects.at(-1).on, false);
+  });
+
   test('after a restart Rukoo asks for what came after the last event it applied, and gets only that', async (t) => {
     const { dir, file, voice } = await setup(t);
     voice.writeDiscovery();

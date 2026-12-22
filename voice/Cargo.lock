@@ -4852,6 +4852,7 @@ version = "0.3.0-rc.1"
 dependencies = [
  "base64 0.22.1",
  "cpal",
+ "getrandom 0.4.3",
  "libc",
  "log",
  "objc2",
@@ -4956,6 +4957,7 @@ dependencies = [
 name = "voice-screen"
 version = "0.3.0-rc.1"
 dependencies = [
+ "base64 0.22.1",
  "block2",
  "dispatch2",
  "libc",

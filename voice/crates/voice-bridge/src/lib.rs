@@ -26,7 +26,7 @@ use serde_json::Value;
 
 pub use discovery::Discovery;
 pub use log::{EventLog, LogError, Stored, DB_FILE};
-pub use server::{BridgeServer, Client, Clients, Handle, Options, Refused};
+pub use server::{BridgeServer, Client, Clients, Handle, Options, Refused, RollingProtection};
 pub use voice_protocol::{
     retry_reasons, split_reasons, sync_reasons, ErrorCode, MediaKind, MediaOpenArgs, MeetingSummary, SplitResult,
     SplitStage, StartArgs, Status, StatusDiarization, SyncSettings, Track,
@@ -115,6 +115,11 @@ pub trait MeetingControl: Send + Sync {
     /// [`voice_protocol::media_read_result`] of at most `length` bytes; `bad_request` before it is ready.
     fn media_read(&self, _media: &str, _offset: u64, _length: u64) -> Result<Value, ControlError> {
         Err(ControlError::not_found("There is no media with that id."))
+    }
+
+    /// Freeze, read or release frames from a running replay. These calls never append meeting events.
+    fn replay(&self, _request: Value) -> Result<Value, ControlError> {
+        Err(ControlError::not_available("Screen replay is unavailable."))
     }
 
     /// At once [`SplitResult`] `running`, then `done`; `busy` while it records, or [`split_reasons`].

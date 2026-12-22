@@ -300,6 +300,22 @@ check('a development copy can\'t import or start at login', async () => { await 
 check('a development copy starts on F13 and F14 on Windows and on the installed keys on a Mac', async () => { await en('scenario=dev');
   like(await text(STATUS), /F13 to dictate/); await click(HOTKEY); like(await text('body'), /Dev builds default to F13 and F14/);
   await en('scenario=dev&platform=macos'); like(await text(STATUS), MAC_STATUS); await click(HOTKEY); unlike(await text('body'), /Dev builds default to F13/); });
+check('Windows rolling recording starts off, saves locally and yields to meetings', async () => {
+  const toggle = '[data-a="rolling:toggle"]', save = '[data-a="rolling:save"]', clips = '[data-a="open:clips"]';
+  await en(); eq(await attr(toggle, 'aria-checked'), 'false'); eq(await count(save), 0);
+  const startup = '[data-a="toggle:rolling.onLaunch"]';
+  eq(await attr(startup, 'aria-checked'), 'false'); await click(startup);
+  eq((await config()).rolling.onLaunch, true); eq(await attr(toggle, 'aria-checked'), 'false');
+  await click(toggle); await wait(save); eq(await text(save), 'Save last 5 minutes');
+  await click(save); await wait(clips); like(await text('.page'), /Rukoo-\d+\.mp4/);
+  await click('[data-a="folder:clips"]'); await page.getByText('D:\\Videos\\Replays').waitFor();
+  eq(await attr(toggle, 'aria-checked'), 'true'); unlike(await text('.page'), /Rukoo-\d+\.mp4/);
+  await click(toggle); await gone(save); eq(await count(clips), 1);
+  eq(await attr(startup, 'aria-checked'), 'true');
+  await edit('rolling.meeting', true); await wait(toggle + ':disabled');
+  await nl('noEncoder=1'); ok(await disabled(toggle)); eq(await count(save), 0);
+  await en('platform=macos'); eq(await count(toggle), 0);
+});
 check('Screen recording shows for a Voice that has it, and saves the choice', async () => { await en(); eq(await count(SCREEN), 0, 'no screen feature, no row');
   await en('page=storage'); unlike(await text('.page'), /drops video/); await en('features=screen'); const row = page.locator('.row', { has: page.locator(SCREEN) });
   like(await text(row), /Screen recording/); eq(await count(row.locator('.note')), 0, 'this computer records everything'); await click('[data-a="seg:meetings.screen:video"]');

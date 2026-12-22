@@ -21,6 +21,7 @@ pub fn view(cfg: &Config, start_at_login: bool, secret_saved: bool) -> Value {
     let sync = sync_value.as_object().cloned().unwrap_or_default();
     let sync_text = |name: &str| sync.get(name).and_then(Value::as_str).unwrap_or_default().to_string();
     json!({
+        "rolling": { "onLaunch": cfg.rolling_on_launch },
         "dictation": {
             "hotkey": cfg.hotkey, "rewriteHotkey": cfg.rewrite_hotkey, "pasteMode": cfg.paste_mode,
             "readyChime": cfg.ready_chime, "startAtLogin": start_at_login,
@@ -183,6 +184,8 @@ pub fn set(cfg: &mut Config, key: &str, value: Value) -> Result<(), ApiError> {
             }
         }
         "dictation.pasteMode" => cfg.paste_mode = boolean(key, &value)?,
+        #[cfg(windows)]
+        "rolling.onLaunch" => cfg.rolling_on_launch = boolean(key, &value)?,
         "dictation.readyChime" => cfg.ready_chime = boolean(key, &value)?,
         "ui.pillEdge" => cfg.pill_edge = choice::<PillEdge>(key, &value)?,
         "ui.hidePillFromCapture" => cfg.pill_hide_from_capture = boolean(key, &value)?,

@@ -345,6 +345,14 @@ fn tray_action(app: &AppHandle, action: TrayAction) {
                 app.exit(0);
                 Ok(())
             }
+            TrayAction::StopRolling => engine.settings_rolling("stop").map(|_| ()),
+            TrayAction::SaveClip => engine.settings_rolling("save").map(|name| {
+                shared.tray.notify(&Notification {
+                    title_key: "settings.rolling.saved".into(),
+                    body: name,
+                    body_key: None,
+                });
+            }),
             TrayAction::Start => engine.start_meeting().map(|id| log::info!("tray: started meeting {id}")),
             TrayAction::Pause => engine.pause_meeting(),
             TrayAction::Resume => engine.resume_meeting(),

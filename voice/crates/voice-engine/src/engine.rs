@@ -265,6 +265,7 @@ impl Core {
     pub fn tray(&self) -> TrayState {
         let recording = self.meetings.controller.current();
         TrayState {
+            rolling: self.meetings.controller.rolling_active(),
             meeting: recording.as_ref().map(|r| if r.paused { "paused" } else { "recording" }.to_string()),
             meeting_at_ms: recording.map(|r| r.at_ms),
             status: None,
@@ -650,7 +651,12 @@ impl Core {
 
     /// Whether a meeting records the screen now: key dialogs refuse to open, since it could capture the code.
     pub fn screen_recording(&self) -> bool {
-        self.meetings.controller.current().is_some_and(|r| self.meetings.screen.mode_of(&r.id) != ScreenMode::Off)
+        self.meetings.controller.rolling_active()
+            || self
+                .meetings
+                .controller
+                .current()
+                .is_some_and(|r| self.meetings.screen.mode_of(&r.id) != ScreenMode::Off)
     }
 
     fn meeting_changed(&self) {
@@ -663,6 +669,10 @@ impl Core {
     pub fn shutdown(&self) {
         if self.shutting_down.swap(true, Ordering::SeqCst) {
             return;
+        }
+        #[cfg(windows)]
+        {
+            *lock(&self.meetings.controller.rolling) = None;
         }
         // First, so an upload stops between requests while the rest shuts down (at most 2 s).
         if let Some(sync) = &self.sync {
@@ -773,6 +783,8 @@ pub(crate) fn watch(core: Weak<Core>, mut seq: u64) {
         thread::sleep(WATCH_POLL);
         let Some(core) = core.upgrade().filter(|core| !core.shutting_down()) else { return };
         // Keep connection and handshake-refusal status responsive even when idle.
+        #[cfg(windows)]
+        core.reap_rolling();
         core.rukoo_changed();
         let active =
             core.meetings.following() || core.meetings.bridge.as_ref().is_some_and(|bridge| bridge.rukoo_clients() > 0);
@@ -891,6 +903,11 @@ impl EngineApi for EngineImpl {
         settings_sync_key_copy() -> Result<(), ApiError> => settings::sync_key_copy;
         settings_sync_restore(action: &str) -> Result<Value, ApiError> => settings::sync_restore;
         folder_path(folder: Folder) -> Option<PathBuf> => settings::folder_path;
+    }
+
+    #[cfg(windows)]
+    fn settings_rolling(&self, action: &str) -> Result<String, ApiError> {
+        self.0.settings_rolling(action)
     }
 
     fn pill_snapshot(&self) -> PillSnapshot {

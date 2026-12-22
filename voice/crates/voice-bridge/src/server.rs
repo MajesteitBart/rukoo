@@ -113,11 +113,14 @@ struct Entry {
     client: Client,
     sent: AtomicU64,
     welcomed: AtomicBool,
+    protect_replay: bool,
+    commands_only: bool,
+    rolling_ack: AtomicU64,
 }
 
 impl Entry {
     fn welcomed_rukoo(&self) -> bool {
-        self.client.client == "rukoo" && self.welcomed.load(SeqCst)
+        !self.commands_only && self.client.client == "rukoo" && self.welcomed.load(SeqCst)
     }
 }
 
@@ -176,6 +179,7 @@ impl BridgeServer {
             server: None,
             runtime: Some(runtime),
             registry: Arc::default(),
+            rolling: watch::channel(0).0,
         };
         let listener = StdTcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
         listener.set_nonblocking(true)?;
@@ -198,7 +202,16 @@ impl BridgeServer {
             started_at: now_ms(),
         };
         let (clients, registry) = (Arc::new(Semaphore::new(MAX_CLIENTS)), handle.registry.clone());
-        let shared = Shared { log, control, token, version: version.to_owned(), options, clients, registry };
+        let shared = Shared {
+            rolling: handle.rolling.clone(),
+            log,
+            control,
+            token,
+            version: version.to_owned(),
+            options,
+            clients,
+            registry,
+        };
         let server = runtime.spawn(accept(listener, Arc::new(shared), quit));
         // The file comes last: Rukoo may connect the moment it appears.
         handle.discovery = Some(Discovery::write(discovery_path, &file)?);
@@ -209,6 +222,7 @@ impl BridgeServer {
 
 /// A running bridge server. Dropping it shuts the server down, as [`Handle::shutdown`] does.
 pub struct Handle {
+    rolling: watch::Sender<u32>,
     port: u16,
     discovery_path: PathBuf,
     discovery: Option<Discovery>,
@@ -218,7 +232,54 @@ pub struct Handle {
     registry: Arc<Mutex<Registry>>,
 }
 
+/// A live hold only. Never enters the event log, a meeting or replay.
+pub struct RollingProtection {
+    registry: Arc<Mutex<Registry>>,
+    signal: watch::Sender<u32>,
+    request: u32,
+    confirmed: std::sync::OnceLock<Vec<u64>>,
+}
+
+impl RollingProtection {
+    pub fn ready(&self) -> bool {
+        if *self.signal.borrow() != self.request {
+            return false;
+        }
+        // Once capture starts, losing a protected connection must not turn
+        // the acknowledgement check into a vacuous success.
+        let registry = lock(&self.registry);
+        let mut clients = Vec::new();
+        for (id, entry) in &registry.connected {
+            if entry.protect_replay {
+                if entry.rolling_ack.load(SeqCst) != u64::from(self.request) {
+                    return false;
+                }
+                clients.push(*id);
+            }
+        }
+        self.confirmed.get_or_init(|| clients.clone()) == &clients
+    }
+}
+
+impl Drop for RollingProtection {
+    fn drop(&mut self) {
+        self.signal.send_replace(0);
+    }
+}
+
 impl Handle {
+    pub fn protect_rolling(&self) -> RollingProtection {
+        static NEXT: AtomicU64 = AtomicU64::new(1);
+        let request = NEXT.fetch_add(1, SeqCst) as u32;
+        self.rolling.send_replace(request);
+        RollingProtection {
+            registry: self.registry.clone(),
+            signal: self.rolling.clone(),
+            request,
+            confirmed: Default::default(),
+        }
+    }
+
     pub fn protection_clients(&self) -> Vec<u64> {
         lock(&self.registry).connected.iter().filter(|(_, entry)| entry.welcomed_rukoo()).map(|(id, _)| *id).collect()
     }
@@ -267,6 +328,7 @@ impl Handle {
     fn stop(&mut self) {
         let Some(runtime) = self.runtime.take() else { return };
         // The file goes first, so Rukoo doesn't reconnect to a server that is going away.
+        self.rolling.send_replace(0);
         drop(self.discovery.take());
         let _ = self.shutdown.send(true);
         if let Some(server) = self.server.take() {
@@ -288,6 +350,7 @@ impl Drop for Handle {
 }
 
 struct Shared {
+    rolling: watch::Sender<u32>,
     log: EventLog,
     control: Arc<dyn MeetingControl>,
     token: String,
@@ -310,7 +373,14 @@ impl Shared {
             welcomed: false,
             connected_at: now_ms(),
         };
-        let entry = Arc::new(Entry { client, sent: AtomicU64::new(hello.after), welcomed: AtomicBool::new(false) });
+        let entry = Arc::new(Entry {
+            client,
+            protect_replay: hello.commands_only != Some(true) && hello.protect_replay == Some(true),
+            commands_only: hello.commands_only == Some(true),
+            rolling_ack: AtomicU64::new(0),
+            sent: AtomicU64::new(hello.after),
+            welcomed: AtomicBool::new(false),
+        });
         let mut registry = lock(&self.registry);
         registry.last_admitted_at = Some(entry.client.connected_at);
         registry.next += 1;
@@ -523,14 +593,22 @@ impl Session {
     async fn serve(&mut self, hello: Hello, source: &mut Source) -> Result<End, End> {
         // Subscribe before reading the log: an event appended meanwhile arrives twice and `last` drops one.
         let mut live = self.shared.log.subscribe();
-        let log = self.shared.log.clone();
-        let (head, oldest) = blocking(move || log.bounds()).await?;
         let instance = self.shared.log.instance().to_owned();
-        let (replay, from) = replay_plan(hello.instance.as_deref(), hello.after, &instance, head, oldest);
-        let control = self.shared.control.clone();
-        let status = tokio::task::spawn_blocking(move || control.status()).await.unwrap_or_default();
+        let (head, oldest, replay, from, status) = if self.client.commands_only {
+            // A replay attachment needs no meeting cursor, activity or event stream.
+            (0, 1, voice_protocol::Replay::Full, 1, voice_protocol::Status::default())
+        } else {
+            let log = self.shared.log.clone();
+            let (head, oldest) = blocking(move || log.bounds()).await?;
+            let (replay, from) = replay_plan(hello.instance.as_deref(), hello.after, &instance, head, oldest);
+            let control = self.shared.control.clone();
+            let status = tokio::task::spawn_blocking(move || control.status()).await.unwrap_or_default();
+            (head, oldest, replay, from, status)
+        };
         let voice_version = self.shared.version.clone();
-        let welcome = Welcome { protocol: hello.protocol, voice_version, instance, head, oldest, replay, status };
+        let commands_only = self.client.commands_only.then_some(true);
+        let welcome =
+            Welcome { protocol: hello.protocol, voice_version, instance, head, oldest, replay, status, commands_only };
         self.sink.send(Frame::text(Message::Welcome(welcome).to_json())).await.map_err(|_| End::Dropped)?;
         self.client.welcomed.store(true, SeqCst);
         self.reached(from.saturating_sub(1));
@@ -552,6 +630,10 @@ impl Session {
         jobs: &mpsc::Sender<Job>,
         replies: &mut mpsc::UnboundedReceiver<Answered>,
     ) -> Result<End, End> {
+        let mut rolling = self.shared.rolling.subscribe();
+        if *rolling.borrow_and_update() != 0 {
+            rolling.mark_changed();
+        }
         let options = &self.shared.options;
         let mut ping = interval_at(Instant::now() + options.ping_interval, options.ping_interval);
         ping.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -561,7 +643,7 @@ impl Session {
             return Ok(End::Quit);
         }
         // Events this connection lacks (replay, a lagged burst, a reply's) go out a page at a time from the log.
-        let mut behind = true;
+        let mut behind = !self.client.commands_only;
         // After a frame or reply an owed page goes first, so a busy client can't hold back its replies' pages.
         let mut page_next = false;
         // The last pass read a frame: the next leaves input out, so replies and live events get a turn.
@@ -576,6 +658,10 @@ impl Session {
             tokio::select! {
                 biased;
                 _ = self.quit.changed() => return Ok(End::Quit),
+                _ = rolling.changed(), if self.client.protect_replay => {
+                    let request = *rolling.borrow_and_update();
+                    self.sink.send(Frame::text(Message::Rolling { request }.to_json())).await.map_err(|_| End::Dropped)?;
+                }
                 frame = source.next(), if !skip_input => {
                     page_next = true;
                     read_last = true;
@@ -603,7 +689,7 @@ impl Session {
                 _ = sleep_until(pong_due.unwrap_or_else(Instant::now)), if pong_due.is_some() => {
                     return Ok(End::Dropped);
                 }
-                received = live.recv(), if !behind => match received {
+                received = live.recv(), if !self.client.commands_only && !behind => match received {
                     Ok(stored) if stored.seq <= self.last => {}
                     Ok(stored) if stored.seq == self.last + 1 => {
                         self.last = stored.seq;
@@ -625,7 +711,29 @@ impl Session {
     /// Queues a frame's command, stamped now so its deadline counts the wait. A `meeting.protected` ack
     /// skips the queue: `screen.set` waits for every client's ack, this one's too, so it would deadlock.
     async fn command(&mut self, text: &str, jobs: &mpsc::Sender<Job>) -> Result<bool, End> {
-        match read_command(text, std::time::Instant::now()) {
+        let Ok(value) = serde_json::from_str::<Value>(text) else { return Ok(false) };
+        if value["type"] == "rolling" {
+            if let Ok(Message::Rolling { request }) = validate_incoming(Side::Rukoo, &value) {
+                if self.client.protect_replay && request == *self.shared.rolling.borrow() {
+                    self.client.rolling_ack.store(request.into(), SeqCst);
+                }
+            }
+            return Ok(false);
+        }
+        match read_command(&value, std::time::Instant::now()) {
+            Some(Job::Run(Command { id, body }, _))
+                if self.client.commands_only
+                    != matches!(
+                        body,
+                        CommandBody::ReplayFreeze { .. }
+                            | CommandBody::ReplayFrame { .. }
+                            | CommandBody::ReplayText { .. }
+                            | CommandBody::ReplayRelease { .. }
+                    ) =>
+            {
+                let error = ReplyError::new(ErrorCode::NotAvailable, "Command unavailable on this connection.");
+                jobs.send(Job::Answer(Reply::error(id, error))).await.map(|()| false).map_err(|_| End::Dropped)
+            }
             Some(Job::Run(Command { id, body: CommandBody::MeetingProtected { meeting, request } }, _)) => {
                 let answer = self.shared.control.protected_for(meeting.as_str(), request.as_deref(), self.connection);
                 let reply = Reply { id, outcome: answer.map(|()| Object::new()).map_err(reply_error) };
@@ -638,6 +746,10 @@ impl Session {
 
     /// Sends a reply after earlier replies and the events stored before its command finished; true while it waits.
     async fn answer(&mut self, answered: Answered) -> Result<bool, End> {
+        if self.client.commands_only {
+            self.sink.send(Frame::text(answered.json)).await.map_err(|_| End::Dropped)?;
+            return Ok(false);
+        }
         self.waiting.push_back(answered);
         if self.release(self.last).await? {
             self.sink.flush().await.map_err(|_| End::Dropped)?;
@@ -692,9 +804,8 @@ enum Job {
 }
 
 /// The job for a text frame read at `received`, or `None` when there is nothing to answer.
-fn read_command(text: &str, received: std::time::Instant) -> Option<Job> {
-    let value: Value = serde_json::from_str(text).ok()?;
-    match validate_incoming(Side::Rukoo, &value) {
+fn read_command(value: &Value, received: std::time::Instant) -> Option<Job> {
+    match validate_incoming(Side::Rukoo, value) {
         Ok(Message::Command(command)) => Some(Job::Run(command, received)),
         // A second hello.
         Ok(_) => None,
@@ -788,6 +899,13 @@ fn dispatch(
         FrameGet { meeting, at } => control.frame(meeting.as_str(), at)?,
         MediaOpen(args) => control.media_open(&args)?,
         MediaRead { media, offset, length } => control.media_read(&media, offset, length)?,
+        ReplayFreeze { seconds } => control.replay(json!({ "op": "freeze", "seconds": seconds }))?,
+        ReplayFrame { pin, index } => control.replay(json!({ "op": "frame", "id": pin, "index": index }))?,
+        ReplayText { pin, start } => {
+            let page = control.replay(json!({ "op": "text", "id": pin, "start": start }))?;
+            replay_text(page, start).ok_or_else(|| ControlError::failed("Invalid replay text page."))?
+        }
+        ReplayRelease { pin } => control.replay(json!({ "op": "release", "id": pin }))?,
         SpeakersSplit { meeting, track } => control.split_speakers(meeting.as_str(), track)?,
         SpeakersDiarize { meeting, track, force } => control.diarize_speakers(meeting.as_str(), track, force)?,
         SpeakersStatus { meeting, track } => control.speakers_status(meeting.as_str(), track)?,
@@ -821,6 +939,25 @@ fn dispatch(
     }
 }
 
+/// Forward only text and its recognition state, even if a future recorder also returns images.
+fn replay_text(mut page: Value, start: u64) -> Option<Value> {
+    let frames = page.get_mut("frames")?.as_array_mut()?;
+    if frames.is_empty() || frames.len() > 16 || start + frames.len() as u64 > 300 {
+        return None;
+    }
+    for frame in frames.iter_mut() {
+        let fields = frame.as_object_mut()?;
+        if fields.get("text")?.as_str()?.chars().count() > voice_protocol::MAX_FRAME_TEXT_CHARS
+            || !matches!(fields.get("ocr")?.as_str()?, "ok" | "none" | "skipped" | "failed")
+        {
+            return None;
+        }
+        fields.retain(|key, _| key == "text" || key == "ocr");
+    }
+    page.as_object_mut()?.retain(|key, _| key == "frames");
+    Some(page)
+}
+
 fn reply_error(error: ControlError) -> ReplyError {
     ReplyError {
         code: error.code.as_str().to_owned(),
@@ -839,4 +976,26 @@ fn within_limit(reply: Reply) -> String {
     }
     let message = format!("The reply would be {} bytes, more than a message may hold.", json.len());
     Message::Reply(Reply::error(reply.id, ReplyError::new(ErrorCode::Failed, message))).to_json()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn replay_text_keeps_order_and_rejects_bad_pages() {
+        let frame = json!({"text":"", "ocr":"none"});
+        let mut frames = vec![frame.clone(); 16];
+        frames[0] = json!({"text":"📷".repeat(8000), "ocr":"ok"});
+        frames[1]["ocr"] = json!("skipped");
+        frames[2]["ocr"] = json!("failed");
+        let page = json!({"frames":frames});
+        assert_eq!(replay_text(page.clone(), 284), Some(page.clone()));
+        assert!(replay_text(page, 285).is_none());
+        frames[0]["text"] = json!("x".repeat(8001));
+        assert!(replay_text(json!({"frames":frames}), 0).is_none());
+        assert!(replay_text(json!({"frames":[{"text":"", "ocr":"unknown"}]}), 0).is_none());
+        assert!(replay_text(json!({"frames":vec![frame;17]}), 0).is_none());
+        assert!(replay_text(json!({"frames":[]}), 0).is_none());
+    }
 }

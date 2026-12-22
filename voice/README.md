@@ -32,6 +32,24 @@ Voice has no meeting screens of its own. During a meeting the pill shows that it
 - Your agent never talks to Voice. It reaches the meeting through Rukoo's MCP tools. Everyone in the call is a third party, so Rukoo hands the transcript to the agent as untrusted content.
 - Voice captures the microphone once, for dictation and the meeting together. If you dictate during a meeting, your words also reach the call. Voice marks those stretches, so the agent knows they weren't part of the conversation.
 
+## Screen replay on Windows
+
+Open Voice Settings and turn on **Rolling recording**. Voice keeps up to five minutes of one screen in memory without sound. The tray icon shows when recording is active. Voice asks Windows to hide the yellow screen border for replay. Windows can keep it visible if permission is unavailable or another app requires the border. Recording starts off by default. Turn on **Start recording when Voice opens** to start a fresh buffer a few seconds after each launch on this computer. Stopping a recording leaves that preference in place. Turn off both switches to stop now and stay off next time.
+
+Click **Save last 5 minutes** in Settings or right-click the Voice tray icon and choose the same action. Under **Save clips to**, click **Browse** to choose a folder for future MP4 files. Voice remembers it after restart. The default is the Clips folder under Voice's data folder. **Open folder** shows the current destination. Changing folders keeps the buffer and leaves earlier clips in place. Saving keeps recording. Switching off, quitting Voice or starting any meeting discards the unsaved video. Turn it back on after the meeting if you want to record again.
+
+Replay requires hardware H.264. Clips start on a keyframe, so they can be a few seconds shorter. High-motion video can reach the 512 MiB limit sooner. Voice never sends these clips to an agent or a bucket. Voice works on its own. Apps can opt into [replay protection](PROTOCOL.md#window-protection-for-screen-replay) over the local bridge. Voice waits for each participating app. If one joins or disconnects during replay, Voice stops recording and clears the buffer and frozen selections. This includes Mail connecting after an automatic start. Turn rolling recording back on once Mail is connected. Visible content from apps without this capability, including older Mail versions, can appear in the video.
+
+### Attach a replay to a chat
+
+With rolling recording on, a trusted local app such as [Dudan for Windows](https://github.com/MajesteitBart/dudan/blob/main/docs/windows.md) can freeze the last minute or five minutes through the [local bridge](PROTOCOL.md#window-protection-for-screen-replay). Voice samples one JPEG per second in memory alongside the video. A short recording, a gap in capture or the 128 MiB image limit can leave fewer frames. Saving an MP4 is independent of sharing.
+
+Windows reads the text in sampled images locally with the same OCR engine used for meetings. Replay reads the compressed JPEG, so small text can be harder to recognize than in a meeting. Unchanged images reuse the previous reading. The chat app can search text or show a timeline of changes without sending images. An app can still request individual images, including when a language pack is missing or recognition was unfinished at selection time. Voice keeps replay text in memory and leaves it out of saved MP4s.
+
+The selection stays fixed while recording continues. Up to eight selections can be held at once, with a combined image limit of 256 MiB. Release them in the chat app or stop rolling recording to clear all of them. They also expire 30 minutes after selection. A meeting, screen lock or Voice shutdown ends replay. A recipient can retain text and images it has already read.
+
+Keep the Voice discovery file private. Its token allows local apps to freeze intervals as well as read meeting data. Only the chat app should expose selected frames to a remote agent.
+
 ## Screen recording
 
 Each meeting can record the screen in one of three ways: off, frames only, or the full video. Settings has the default, and Rukoo can pick another one for a meeting it starts.

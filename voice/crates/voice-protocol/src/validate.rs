@@ -45,6 +45,7 @@ fn invalid<T>(reason: &str) -> Checked<T> {
 pub fn validate_incoming(from: Side, value: &Value) -> Result<Message, Invalid> {
     let fields = Fields(value.as_object().ok_or_else(|| Invalid::new("type"))?);
     match (from, fields.read("type", Value::as_str)?) {
+        (_, "rolling") => Ok(Message::Rolling { request: fields.read("request", uint32)? }),
         (Side::Rukoo, "hello") => Hello::checked(&fields).map(Message::Hello),
         (Side::Rukoo, "command") => command(&fields).map(Message::Command),
         (Side::Voice, "welcome") => Welcome::checked(&fields).map(Message::Welcome),
@@ -215,6 +216,10 @@ pub(super) fn token(v: &Value) -> Option<String> {
 }
 pub(super) fn media_id(v: &Value) -> Option<String> {
     v.as_str().filter(|s| is_media_id(s)).map(str::to_owned)
+}
+pub(super) fn replay_pin(v: &Value) -> Option<String> {
+    let pin = v.as_str()?;
+    (pin.len() == 64 && pin.bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))).then(|| pin.to_owned())
 }
 pub(super) fn meeting_id(v: &Value) -> Option<MeetingId> {
     MeetingId::parse(v.as_str()?)
