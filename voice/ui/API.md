@@ -175,6 +175,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
   "theme": "dark",
   "locale": "en",
   "config": {
+    "rolling": { "onLaunch": false },
     "dictation": { "hotkey": "right alt", "rewriteHotkey": "right ctrl", "pasteMode": true, "readyChime": false, "startAtLogin": true },
     "transcription": { "provider": "orukeet", "endpoint": "", "model": "orukeet-onnx-int8", "language": "auto", "keySaved": false, "ownKey": false },
     "local": { "modelFolder": "", "idleMinutes": 20 },
@@ -281,6 +282,7 @@ A whole `SettingsState` with a higher `seq`, sent whenever anything in it change
 | `dictation.hotkey` | `right alt`, `right ctrl`, `right shift`, `f13`, `f14`, `f15`, `pause`, `scroll lock` on Windows; `right alt`, `right command`, `right shift` on macOS | `right alt` on Windows; Right Option (stored as `right alt`) on macOS; `f13` in dev mode | `hotkey` |
 | `dictation.rewriteHotkey` | `off` or a key above | `right ctrl` on Windows; `right command` on macOS; `f14` in dev mode | `rewrite_hotkey` |
 | `dictation.pasteMode` | bool | `true` | `paste_mode` |
+| `rolling.onLaunch` | bool, Windows only | `false` | `rolling_on_launch` |
 | `dictation.readyChime` | bool | `false` | `ready_chime` |
 | `dictation.startAtLogin` | bool; `dev_mode` error in dev mode | `true` for an installed copy | the Run key |
 | `ui.pillEdge` | `bottom`, `top`: where the pill appears | `bottom` | new |
@@ -438,7 +440,7 @@ Settings shows speaker diarization right under the Meeting transcription form, a
 
 ### Command `settings_rolling`
 
-Windows Settings calls `invoke('settings_rolling', { action })` with `start`, `stop` or `save`. Save returns the local MP4 filename. Start and stop return an empty string. `rolling.on` reports the session switch, `rolling.meeting` disables it through a meeting including pauses, and `rolling.clips` shows the folder action. `rolling.folder` is the current destination. Only the folder is persisted, never the switch. `busy` means a conflicting operation, `protection` means Mail did not confirm window protection, `rolling_failed` means capture failed and `save_failed` means the clip could not be written.
+Windows Settings calls `invoke('settings_rolling', { action })` with `start`, `stop` or `save`. Save returns the local MP4 filename. Start and stop return an empty string. `rolling.on` reports the session switch, `rolling.meeting` disables it through a meeting including pauses, and `rolling.clips` shows the folder action. `rolling.folder` is the current destination. The folder and the separate `rolling.onLaunch` preference persist. Stopping the current session leaves that preference unchanged. `busy` means a conflicting operation, `protection` means Mail did not confirm window protection, `rolling_failed` means capture failed and `save_failed` means the clip could not be written.
 
 ### Command `settings_set`
 

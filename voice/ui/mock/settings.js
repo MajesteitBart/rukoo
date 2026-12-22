@@ -64,6 +64,7 @@ function baseState() {
   return {
     seq: 1, version: '0.1.0', devMode: false, platform: 'windows', features: { screen: false, speakers: false, sync: false }, theme: 'dark', locale: 'en',
     config: {
+      rolling: { onLaunch: false },
       dictation: { hotkey: 'right alt', rewriteHotkey: 'right ctrl', pasteMode: true, readyChime: false, startAtLogin: true },
       transcription: { ...ORUKEET, language: 'auto', keySaved: false, ownKey: false }, local: { modelFolder: '', idleMinutes: 20 },
       dictionary: { vocabulary: ['Rukoo', 'Orukeet', 'Hermes', 'bvdm.ai', 'Keendoc'], corrections: [{ from: 'rocco', to: 'Rukoo' }, { from: 'own key', to: 'Ownkey' }] },

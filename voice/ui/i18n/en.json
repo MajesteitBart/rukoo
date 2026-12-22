@@ -15,6 +15,14 @@
     "message": "Keep the last 5 minutes of one screen without sound. Visible windows and notifications may appear. Turning this off, starting a meeting or reconnecting a protected app clears replays.",
     "description": "Windows screen replay in Voice Settings and the tray."
   },
+  "settings.rolling.onLaunch": {
+    "message": "Start recording when Voice opens",
+    "description": "Windows screen replay on this computer."
+  },
+  "settings.rolling.launchHelp": {
+    "message": "This applies to future launches on this computer. Stopping a recording keeps your choice.",
+    "description": "Explain how the startup preference differs from the current recording."
+  },
   "settings.rolling.active": {
     "message": "Recording screen",
     "description": "Windows screen replay in Voice Settings and the tray."

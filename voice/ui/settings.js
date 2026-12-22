@@ -463,7 +463,8 @@ function rollingCard() {
     side: '<div class="side">' + (clips ? smallBtn('open:clips', t('common.openFolder')) : '') +
       smallBtn('folder:clips', t('common.browse')) + '</div>',
     below: '<div class="value plain mono selectable">' + esc(folder) + '</div>' });
-  return card(control + (on || rollingSaved ? output : '') + destination);
+  const startup = toggleRow('rolling.onLaunch', 'settings.rolling.onLaunch', 'settings.rolling.launchHelp');
+  return card(control + startup + (on || rollingSaved ? output : '') + destination);
 }
 async function rollingAction(arg) {
   if (rollingBusy) return;

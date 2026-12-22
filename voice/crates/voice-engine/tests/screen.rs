@@ -110,6 +110,8 @@ fn rolling_yields_to_audio_only_meetings() {
             voice_engine::start_with(options, h.sink.clone(), services).unwrap()
         };
         let engine = start();
+        assert_eq!(engine.settings_state()["config"]["rolling"]["onLaunch"], false);
+        engine.settings_set("rolling.onLaunch", json!(true)).unwrap();
         engine.settings_set("meetings.screen", json!("off")).unwrap();
         let control = engine.meeting_control().unwrap();
         let freeze = || control.replay(json!({"op":"freeze","seconds":60}));
@@ -168,12 +170,23 @@ fn rolling_yields_to_audio_only_meetings() {
         drop(engine);
         std::fs::write(clips.join("rolling.partial"), b"interrupted").unwrap();
         let again = start();
-        assert!(!again.tray_state().rolling);
+        wait_for("automatic rolling recording", || again.tray_state().rolling);
+        let replay = again.meeting_control().unwrap();
+        wait_for("first new replay sample", || replay.replay(json!({"op":"freeze","seconds":60})).is_ok());
+        assert!(replay.replay(json!({"op":"frame","id":other["pin"],"index":0})).is_err());
+        drop(replay);
+        again.settings_set("rolling.onLaunch", json!(false)).unwrap();
+        assert!(again.tray_state().rolling);
         assert_eq!(again.folder_path(voice_engine::Folder::Clips), Some(chosen));
         assert!(custom.is_file());
         assert_eq!(std::fs::read_dir(clips).unwrap().count(), 1);
         assert!(movie.is_file());
         again.shutdown();
+        drop(again);
+        let off = start();
+        assert_eq!(off.settings_state()["config"]["rolling"]["onLaunch"], false);
+        assert!(!off.tray_state().rolling);
+        off.shutdown();
     }
 }
 

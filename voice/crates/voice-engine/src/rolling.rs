@@ -7,6 +7,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::os::windows::process::CommandExt;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering;
 use std::sync::mpsc::{self, Receiver};
 use std::time::Duration;
 use voice_bridge::ControlError;
@@ -95,8 +96,9 @@ impl Core {
             }
             request["id"] = Value::String(id);
         }
-        let line =
-            self.rolling_request("replay", Some(&request)).map_err(|e| ControlError::not_available(e.message))?;
+        let line = self
+            .rolling_request("replay", Some(&request), false)
+            .map_err(|e| ControlError::not_available(e.message))?;
         let mut reply: Value =
             serde_json::from_str(&line).map_err(|_| ControlError::failed("Invalid replay reply."))?;
         match reply["error"].as_str() {
@@ -110,7 +112,13 @@ impl Core {
         Ok(reply)
     }
 
-    fn rolling_request(&self, action: &str, replay: Option<&Value>) -> Result<String, ApiError> {
+    pub fn launch_rolling(&self) {
+        let _ = self.rolling_request("start", None, true);
+        self.sink.tray(self.tray());
+        self.settings_changed();
+    }
+
+    fn rolling_request(&self, action: &str, replay: Option<&Value>, launch: bool) -> Result<String, ApiError> {
         let controller = &self.meetings.controller;
         if action == "stop" {
             *lock(&controller.rolling) = None;
@@ -123,6 +131,10 @@ impl Core {
                 return Err(ApiError::new("busy", "The screen is in use."));
             }
             let mut slot = lock(&controller.rolling);
+            // Manual controls and meetings supersede the delayed launch, even if already stopped.
+            if launch && (!controller.allow_launch.load(Ordering::Acquire) || !self.config().rolling_on_launch) {
+                return Err(ApiError::new("busy", "Automatic recording cancelled."));
+            }
             match action {
                 "start" if slot.is_none() => *slot = Some(Session::new(self)?),
                 "save" if slot.is_some() => (),
@@ -184,7 +196,10 @@ impl Core {
     }
 
     pub fn settings_rolling(&self, action: &str) -> Result<String, ApiError> {
-        let result = self.rolling_request(action, None);
+        if matches!(action, "start" | "stop") {
+            self.meetings.controller.allow_launch.store(false, Ordering::Release);
+        }
+        let result = self.rolling_request(action, None, false);
         self.sink.tray(self.tray());
         self.settings_changed();
         result

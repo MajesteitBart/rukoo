@@ -303,11 +303,15 @@ check('a development copy starts on F13 and F14 on Windows and on the installed 
 check('Windows rolling recording starts off, saves locally and yields to meetings', async () => {
   const toggle = '[data-a="rolling:toggle"]', save = '[data-a="rolling:save"]', clips = '[data-a="open:clips"]';
   await en(); eq(await attr(toggle, 'aria-checked'), 'false'); eq(await count(save), 0);
+  const startup = '[data-a="toggle:rolling.onLaunch"]';
+  eq(await attr(startup, 'aria-checked'), 'false'); await click(startup);
+  eq((await config()).rolling.onLaunch, true); eq(await attr(toggle, 'aria-checked'), 'false');
   await click(toggle); await wait(save); eq(await text(save), 'Save last 5 minutes');
   await click(save); await wait(clips); like(await text('.page'), /Rukoo-\d+\.mp4/);
   await click('[data-a="folder:clips"]'); await page.getByText('D:\\Videos\\Replays').waitFor();
   eq(await attr(toggle, 'aria-checked'), 'true'); unlike(await text('.page'), /Rukoo-\d+\.mp4/);
   await click(toggle); await gone(save); eq(await count(clips), 1);
+  eq(await attr(startup, 'aria-checked'), 'true');
   await edit('rolling.meeting', true); await wait(toggle + ':disabled');
   await nl('noEncoder=1'); ok(await disabled(toggle)); eq(await count(save), 0);
   await en('platform=macos'); eq(await count(toggle), 0);

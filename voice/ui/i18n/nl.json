@@ -3,6 +3,8 @@
   "settings.rolling.group": "Schermopname",
   "settings.rolling.title": "Doorlopende opname",
   "settings.rolling.help": "Bewaar de laatste 5 minuten van een scherm zonder geluid. Zichtbare vensters en meldingen kunnen in beeld komen. De tijdelijke opnamen verdwijnen als je dit uitzet, een vergadering start of een beveiligde app opnieuw verbinding maakt.",
+  "settings.rolling.onLaunch": "Opnemen zodra Voice start",
+  "settings.rolling.launchHelp": "Dit geldt de volgende keer dat je Voice op deze computer start. Je keuze blijft bewaard als je de opname stopt.",
   "settings.rolling.active": "Scherm wordt opgenomen",
   "settings.rolling.meeting": "Weer beschikbaar na de vergadering.",
   "settings.rolling.unavailable": "Vereist Windows-schermopname en een hardwarematige H.264-encoder.",
