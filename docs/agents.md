@@ -381,8 +381,6 @@ The MCP server is stateless. Each request carries a bearer token, and Rukoo know
 
 ## Skills
 
-A skill is a set of instructions for one kind of task. Rukoo uses the [Agent Skills](https://agentskills.io) format, which Claude Code, Codex and Hermes also read: a folder with a `SKILL.md` that starts with a `name` and a `description`, followed by the instructions. Files next to `SKILL.md`, such as `scripts/` and `references/`, are part of the skill. [skills/README.md](../skills/README.md) has an example.
-
 Use [`/screen-history`](../skills/screen-history/SKILL.md) to find something you saw earlier, such as an error message. The agent needs access to [Rukoo Voice’s screen history](../voice/README.md#screen-history-on-windows) on the Windows PC that recorded it, or to a saved copy.
 
 Rukoo reads skills from two folders:
