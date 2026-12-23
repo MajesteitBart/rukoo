@@ -21,6 +21,7 @@ import * as owner from './owner.js';
 import { page } from './page.js';
 import { privacy, privacyLanguage } from './privacy.js';
 import { DOMAIN_LIMIT, checkAlert, registrableDomain, untilTomorrow, verifiedSignup } from './signups.js';
+import { endpointInput, pushOn } from './webpush.js';
 import { isPage } from './web.js';
 import { inviteSignups, signupInvite, workspaceInfo, workspaces } from './workspaces.js';
 
@@ -112,7 +113,8 @@ function statement(env, url) {
         inviteSignups: inviteSignups(env),
         previews: previewsOn(env),
         files: storage ? { ...storage, maxBytes: limits.fileBytes, workspaceBytes: limits.filesBytes } : null,
-        agents: agentsOn(env)
+        agents: agentsOn(env),
+        push: pushOn(env)
       }
     : null;
   return { ...config(env, url), chat, web: webAppOn(env), codes: codePurposes(env), expireDays: expiryDays(env) };
@@ -274,6 +276,35 @@ async function revoke(request, env, id) {
   return send(await stub.revoke(token, id));
 }
 
+// A session's push endpoint for team chat's wakes (webpush.js; WORKSPACES.md, Push wakes). The session is checked
+// first, with its own allowance of registrations, then the address against the push services this server posts to,
+// and the account checks the session again where it writes. A failure of the account object, which a client can't
+// tell from an outage, answers 503 so the device tries again; 400 is only for an endpoint that is wrong or not allowed.
+async function putPushEndpoint(request, env) {
+  if (!pushOn(env)) throw notFound();
+  const { stub, token } = session(request, env);
+  const allowed = await retryable(() => stub.checkWakeSession(token));
+  if (allowed.status !== 204) return send(allowed);
+  const fields = await endpointInput(await input.readJson(request), env);
+  return send(await retryable(() => stub.setWakeEndpoint(token, fields)));
+}
+
+// Taking an endpoint back works whatever the settings, so a device can still remove one after the operator turned push
+// wakes or team chat off.
+async function deletePushEndpoint(request, env) {
+  const { stub, token } = session(request, env);
+  return send(await retryable(() => stub.clearWakeEndpoint(token)));
+}
+
+async function retryable(call) {
+  try {
+    return await call();
+  } catch (err) {
+    console.error('A push endpoint request failed:', err?.message || err);
+    throw new HttpError(503, 'unavailable', 'The server could not save this right now. Try again shortly.', { 'retry-after': '30' });
+  }
+}
+
 // The account routes by method and path, after the workspace routes.
 const ROUTES = new Map(
   Object.entries({
@@ -289,6 +320,8 @@ const ROUTES = new Map(
     // Only checks the password, on the session's own lock (PROTOCOL.md, POST /v1/password/check).
     'POST /v1/password/check': withFields('checkPassword', ['authKey']),
     'POST /v1/recovery': withFields('replaceRecovery', ['authKey', 'recoveryAuth', 'recoveryWrappedKey']),
+    'PUT /v1/push-endpoint': putPushEndpoint,
+    'DELETE /v1/push-endpoint': deletePushEndpoint,
     'DELETE /v1/account': deleteAccount,
     'GET /v1/records': signedIn((stub, token, request, env, url) => {
       const { since, limit } = input.pullQuery(url);

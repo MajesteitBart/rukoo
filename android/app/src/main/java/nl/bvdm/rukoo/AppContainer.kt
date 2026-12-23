@@ -4,6 +4,7 @@ import android.app.Application
 import android.content.Context
 import android.net.Uri
 import android.os.SystemClock
+import androidx.lifecycle.*
 import androidx.sqlite.driver.AndroidSQLiteDriver
 import java.io.File
 import java.util.concurrent.TimeUnit
@@ -41,6 +42,7 @@ interface AppServices {
     val drafts: DraftStore get() = DraftStore.InMemory
     val account: AccountService? get() = null
     val categories: Categories? get() = null
+    val chatPush: ChatPushControl? get() = null
     val workspaces: Workspaces? get() = null
 }
 class AppContainer(context: Context) : AppServices {
@@ -91,11 +93,30 @@ class AppContainer(context: Context) : AppServices {
             scope = CoroutineScope(appScope.coroutineContext + Dispatchers.Default), settings = settingsSnapshot,
             screen = screen, sink = notifier, words = { notifier }, clock = clock, autoInfo = true).start()
     }
+    internal val push: ChatPush by lazy {
+        ChatPush(
+            account = AccountChat { account },
+            settings = settingsSnapshot,
+            distributors = UnifiedPushDistributors(appContext),
+            http = OkHttpAccountHttp(http),
+            file = File(appContext.filesDir, ChatPush.FILE_NAME),
+            scope = CoroutineScope(appScope.coroutineContext + Dispatchers.IO),
+            catchUp = { ChatSyncWorker.runNow(appContext) },
+            clock = clock,
+            retryLater = { wait -> PushRetryWorker.schedule(appContext, wait) },
+        )
+    }
+
+    override val chatPush: ChatPushControl get() = push
     val oauthReturns = MutableSharedFlow<Uri>(extraBufferCapacity = 1)
     init {
         appScope.launch(Dispatchers.IO) { categories } // Loads its files off the main thread.
         AccountBackground(appScope, { account }, { mail }).start()
-        ChatBackground(appContext, appScope, { workspaces }, mcp.status.map { it.running }).start()
+        ChatBackground(appContext, appScope, { workspaces }, mcp.status.map { it.running }, networkBack = { push.check(force = true) }).start()
+        appScope.launch(Dispatchers.IO) { push.start() }
+        appScope.launch(Dispatchers.Main) {
+            ProcessLifecycleOwner.get().lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { push.check(force = true) }
+        }
         // LocaleManager keeps the language, so only changes are applied.
         appScope.launch { settings.flow.map { it.language }.distinctUntilChanged().drop(1).collect { Locales.apply(appContext, it) } }
     }

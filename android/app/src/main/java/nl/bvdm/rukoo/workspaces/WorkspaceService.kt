@@ -394,16 +394,23 @@ class WorkspaceService internal constructor(private val account: ChatAccount, pr
     }
     val hasWorkspaces: Flow<Boolean>
         get() = scheduled.filterNotNull().distinctUntilChanged()
-    suspend fun backgroundCatchUp(budgetMs: Long): Int? {
+    suspend fun backgroundCatchUp(budgetMs: Long, first: Set<String> = emptySet(), caughtUp: (String) -> Unit = {}): Int? {
         withTimeoutOrNull(READY_WAIT) { ready.await() }; val l = liveNow() ?: return null
         val started = clock.now(); var ran = 0
         workerWindows.incrementAndGet()
         try {
             withTimeoutOrNull(budgetMs) {
                 quietly { list() }
-                for (row in okRows(l).sortedByDescending { it.activeAt ?: 0 }.take(timing.workerWorkspaces)) {
+                val (named, rest) = okRows(l).partition { it.id in first }
+                for (row in named + rest.sortedByDescending { it.activeAt ?: 0 }.take(timing.workerWorkspaces)) {
                     val s = l.sync(row.id) ?: continue; var runs = 0
-                    while (runs++ < WORKER_RUNS) if (quietly { guarded(l, s) { s.now(reset = true) } }?.more != true) break
+                    while (runs++ < WORKER_RUNS) {
+                        val outcome = quietly { guarded(l, s) { s.now(reset = true) } } ?: break
+                        if (!outcome.more) {
+                            if (outcome.ok && row.id in first) caughtUp(row.id)
+                            break
+                        }
+                    }
                     ran += 1
                 }
             }
